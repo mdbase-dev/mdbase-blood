@@ -91,7 +91,7 @@ Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `loc
 
 - `submit` can reject a new API change for a record error at validation level `error`. Use `warn` or `off` to change schema admission. Enforced uniqueness still applies. Detailed receipts include [affected paths, IDs, issues and link changes](files.md#preview-metadata).
 - `head` evaluates an ordered operation against the current state. Record validation issues can be reported here even when an equivalent submission would fail. Set `conflict_mode: 'reject'` to refuse a batch containing a recorded conflict.
-- `resurrect` handles an acknowledged change replayed against a different head. It can recover a deleted record, allocate a free name or retain competing values and record the decision in `notes`. Invalid shapes fail before this recovery logic runs.
+- `resurrect` handles an acknowledged change replayed against a different head. It can recover a deleted record, allocate a free name or retain competing values and record the decision in `notes`. If lifecycle now fails, recovery keeps the draft before that action sequence and reports the issue. Invalid shapes fail before this recovery logic runs.
 
 ## Change the registry in a mutation
 

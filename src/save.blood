@@ -90,7 +90,8 @@ pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStre
         let record = c.record(proposal.path,proposal.source)
         fail WriteError {error:issue("invalid_record"),issues:record.issues.clone()}
     }
-    c.document_lifecycle("on_update",d,r.persisted(),clock,mut proposal,mut ids)?
+    let r0 = Receipt {}
+    c.document_lifecycle("on_update",d,r.persisted(),clock,mut proposal,mut ids,mut r0)?
     c.write_path(proposal.path,r.path)?
     if proposal.path != r.path {
         let raw = parse_document(proposal.path,proposal.source).fields

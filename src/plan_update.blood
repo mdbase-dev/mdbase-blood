@@ -129,8 +129,7 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
         types = h.catalog.names_for(path,doc.fields.except(stored))
         let full = h.catalog.path_draft(path,types,doc.fields)
         let clock = h.catalog.operation_clock(history_clock(mutation)?)?
-        let fields = h.catalog.lifecycle("on_update",types,path,full,current,clock,mut ids)?
-        h.catalog.retain_membership(types,path,fields.except(h.catalog.stored_fields(types)),true)?
+        let fields = h.catalog.apply_lifecycle("on_update",mut types,path,full,current,clock,mut ids,mut r)?
         source = reassemble(doc,fields,doc.body)?
     }
     let changed = parse_document(path,source)
@@ -140,7 +139,7 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     r.plan_warnings(mode,old.id,warnings)
     let to = h.catalog.stored_target(types,path,normalized)?
     let raw = normalized.except(h.catalog.stored_fields(types))
-    if to != path { h.catalog.retain_membership(types,to,raw,false)? }
+    if to != path { h.catalog.check_move_types(types,to,raw,mut r)? }
     source = reassemble(changed,raw,changed.body)?
     if old.live && source == old.document && to == path { return }
     if !h.free(to,old.id) {

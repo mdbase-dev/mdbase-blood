@@ -19,7 +19,7 @@ priv fn Collection.create_path(c: Collection,path: str,plan: bool) fails { Write
     history_path(path)?
     if !c.record_path(path) { fail file_metadata_error("not_a_record_path") }
 }
-pub fn Collection.create_draft(c: Collection, args: Value, plan: bool, mut ids: IdStream) -> Draft fails { WriteError } {
+pub fn Collection.create_draft(c: Collection, args: Value, plan: bool, mut ids: IdStream, mut receipt: Receipt) -> Draft fails { WriteError } {
     let clock = c.operation_clock(args)?
     let source = args.get("document")
     let provided = args.get("path")
@@ -49,9 +49,8 @@ pub fn Collection.create_draft(c: Collection, args: Value, plan: bool, mut ids: 
     }
     let names = c.names_for(provisional,values)
     if !selected.is_empty() { add_unique(mut names,selected) }
-    let draft = c.lifecycle("on_create",names,provisional,values,obj(),clock,mut ids)?
+    let draft = c.apply_lifecycle("on_create",mut names,provisional,values,obj(),clock,mut ids,mut receipt)?
     let stored = c.stored_fields(names)
-    if !provisional.is_empty() { c.retain_membership(names,provisional,draft.except(stored),true)? }
     let warnings = list()
     let assigned = if path.is_empty() { draft.clone() } else { input.overlay(document_delta(values,draft)) }
     let normalized = c.normalize_assigned(names,draft,assigned,mut warnings)?
@@ -65,7 +64,7 @@ pub fn Collection.create_draft(c: Collection, args: Value, plan: bool, mut ids: 
     c.create_path(path,plan)?
     c.check_stored(names,path,normalized.only(assigned.keys))?
     let fields = normalized.except(stored)
-    c.retain_membership(names,path,fields,false)?
+    c.check_move_types(names,path,fields,mut receipt)?
     let d = if provided.kind is .Missing { parse_document(path,source.text) } else { original.clone() }
     valid_document(d)?
     let content = reassemble(d,fields,body)?
@@ -119,7 +118,7 @@ pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStre
 
 pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
     let kind = args.field("op")
-    if kind == "create" { return c.create_draft(args,false,mut ids)? }
+    if kind == "create" { let receipt = Receipt {}; return c.create_draft(args,false,mut ids,mut receipt)? }
     let path = if kind == "rename" { args.field("from") } else { args.field("path") }
     let source = c.files.get(path)
     if source.kind != .Text { fail rejection("not_found") }

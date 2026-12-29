@@ -63,8 +63,12 @@ priv fn Collection.actions(c: Collection, event: str, names: Vec<str>) -> Value 
                 if owners.has(k) && owners.field(k) != name && !assignments.get(k).strict(def) {
                     fail rejected_field("type_conflict",k)
                 }
-                owners.put(k,string(name))
-                assignments.put(k,move def)
+                // Later actions in one type may target the same field.
+                // Compare another type against the first declaration.
+                if !owners.has(k) {
+                    owners.put(k,string(name))
+                    assignments.put(k,move def)
+                }
             }
             if !actions.includes(action) { actions.items.push(action.clone()) }
         }
@@ -116,4 +120,55 @@ test "lifecycle set reads an action snapshot and slugifies by decomposition" {
     let ids = IdStream {}
     let result = c.lifecycle("on_create",["note"],"a.md",draft,obj(),EvalClock {},mut ids)?
     assert result.field("label") == "managed" && result.field("slug") == "my-note"
+}
+
+// A local write can fail a rule. During recovery, the same change was
+// acknowledged under an earlier catalog. Preserve its draft, not a partially
+// executed action, and report the failing rule on the receipt.
+pub fn Collection.apply_lifecycle(c: Collection,event: str,mut names: Vec<str>,path: str,fields: Value,old: Value,
+    clock: EvalClock,mut ids: IdStream,mut r: Receipt) -> Value fails { WriteError } {
+    let result = match try c.lifecycle(event,names,path,fields,old,clock,mut ids) {
+        .Ok(out) => out
+        .Err(problem) => {
+            let code = problem.error.field("code")
+            if code == "invalid_request" { code = "lifecycle_failed" }
+            if !r.recovering || code == "clock_required" || code == "seed_required" {
+                if code == "lifecycle_failed" { fail rejected_field(code,problem.error.field("field")) }
+                fail problem
+            }
+            r.warn("",code)
+            return fields.clone()
+        }
+    }
+    if event == "on_create" && path == "" { return result }
+    let raw = result.except(c.stored_fields(names))
+    let resolved = c.names_for(path,raw)
+    if resolved != names {
+        if !r.recovering { fail rejection("type_membership_changed") }
+        r.warn("","type_membership_changed")
+        names = move resolved
+    }
+    result
+}
+
+pub fn Collection.check_move_types(c: Collection,names: Vec<str>,path: str,fields: Value,mut r: Receipt)
+    fails { WriteError } {
+    if (try c.retain_membership(names,path,fields,false)) is .Err(e) {
+        if !r.recovering { fail e }
+        r.warn("","type_membership_changed")
+    }
+}
+
+test "recovering an edit after a rule change keeps the untouched draft" {
+    let rule = flow("{lifecycle:{on_update:[{set:{title:{literal:changed}}},{set:{n.x:{literal:1}}}]}}")?
+    let c = Collection {types:single("entry",move rule)}
+    let values = flow("{type:entry,n:1,title:original}")?
+    let names: Vec<str> = ["entry"]
+    let ids = IdStream {}
+    let receipt = Receipt {recovering:true}
+    let result = c.apply_lifecycle("on_update",mut names,"a.md",values,obj(),EvalClock {},mut ids,mut receipt)?
+    assert result.equal(values)
+    assert receipt.notes.items.len() == 1
+    assert receipt.notes.items[0].field("code") == "lifecycle_failed"
+    assert !receipt.merged
 }

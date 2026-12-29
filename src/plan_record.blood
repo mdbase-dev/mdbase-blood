@@ -28,7 +28,7 @@ pub fn plan_error(err: WriteError) -> WriteError {
     let reason = err.error.get("details").field("reason")
     match code {
         "path_value_invalid" | "path_value_missing" | "unknown_type" | "invalid_frontmatter" |
-        "type_membership_changed" | "type_conflict" | "path_value_too_long" => file_metadata_error(code)
+        "lifecycle_failed" | "lifecycle_expression_error" | "type_membership_changed" | "type_conflict" | "path_value_too_long" => file_metadata_error(code)
         "invalid_request" => {
             if reason == "path_value_mismatch" || reason == "" { file_metadata_error("invalid_request") }
             else { err.clone() }
@@ -94,7 +94,7 @@ priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op:
     mut ids: IdStream,mut r: Receipt) fails { WriteError } {
     if !old.path.is_empty() { fail file_metadata_error("id_exists") }
     let clock = history_clock(mutation)?
-    let draft = h.catalog.create_draft(op.overlay(clock),true,mut ids)?
+    let draft = h.catalog.create_draft(op.overlay(clock),true,mut ids,mut r)?
     r.plan_warnings(mode,old.id,draft.diagnostics)
     let path = draft.to_path.clone()
     let record = h.catalog.record(path,draft.source)

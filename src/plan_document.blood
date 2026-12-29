@@ -43,14 +43,14 @@ priv fn RecordHistory.merge_document(h: RecordHistory,id: str,base: Value,cur_pa
 }
 
 pub fn Collection.document_lifecycle(c: Collection,event: str,d: Document,previous: Value,clock: EvalClock,mut proposal: ProposedDocument,
-    mut ids: IdStream) fails { WriteError } {
+    mut ids: IdStream,mut r: Receipt) fails { WriteError } {
     let path = proposal.path
     if !d.problem.is_empty() { return }
     let names = c.names_for(path,d.fields)
     let values = c.path_draft(path,names,d.fields)
-    let changed = c.lifecycle(event,names,path,values,previous,clock,mut ids)?
+    let applied = names.clone()
+    let changed = c.apply_lifecycle(event,mut applied,path,values,previous,clock,mut ids,mut r)?
     let stored = c.stored_fields(names)
-    c.retain_membership(names,path,changed.except(stored),true)?
     let warnings = list()
     let written = d.fields.overlay(document_delta(values,changed))
     let fields = c.normalize_assigned(names,changed,written,mut warnings)?
@@ -107,7 +107,7 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
         let event = if old.live { "on_update" } else { "on_create" }
         let clock = h.catalog.operation_clock(history_clock(mutation)?)?
         let d = parse_document(proposal.path,proposal.source)
-        h.catalog.document_lifecycle(event,d,persisted,clock,mut proposal,mut ids)?
+        h.catalog.document_lifecycle(event,d,persisted,clock,mut proposal,mut ids,mut r)?
         r.plan_warnings(mode,id,proposal.warnings)
     }
     let path = proposal.path.clone()
@@ -120,10 +120,7 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
     if !h.catalog.record_path(path) { fail rejection("invalid_path") }
     if mode.api && path != current.path {
         let raw = parse_document(path,proposal.source).fields
-        if (try h.catalog.retain_membership(assigned,path,raw,false)) is .Err(e) {
-            if !mode.recover { fail e }
-            r.warn("","type_membership_changed")
-        }
+        h.catalog.check_move_types(assigned,path,raw,mut r)?
     }
     if old.live && old.path == path && old.document == proposal.source { return }
     h.admit_record(id,path,proposal.source,previous,mode,mut r)?
