@@ -156,8 +156,8 @@ pub fn compile_query(args: Value) -> QueryPlan fails { QueryError } {
     plan.body = args.get("include_body").yes()
     plan.context = args.get("context").get("this").get("path")
     if plan.context.kind != .Missing && plan.context.kind != .Text { fail bad_query("context","Expected this.path to be a string") }
-    if args.has("timezone") && zone(args.field("timezone")).is_none() {
-        fail QueryError {code:"unsupported_timezone",location:"timezone",message:"Unknown time zone"}
+    if args.has("timezone") && (!plausible_timezone(args.field("timezone")) || zone(args.field("timezone")).is_none()) {
+        fail QueryError {code:"invalid_timezone",location:"timezone",message:"Unknown time zone"}
     }
     plan
 }

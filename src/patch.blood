@@ -10,7 +10,7 @@ pub fn WriteError.result(err: WriteError) -> Value {
     let out = invalid(err.error.clone())
     let issues = err.issues.clone()
     if issues.items.is_empty() {
-        let diagnostic_value = err.error.with("severity",string("error"))
+        let diagnostic_value = err.error.only(["code","field","message"]).with("severity",string("error"))
         issues.items.push(move diagnostic_value)
     }
     out.put("issues",issues.clone())

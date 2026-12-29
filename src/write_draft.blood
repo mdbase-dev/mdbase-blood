@@ -110,7 +110,8 @@ pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> 
     let source = c.files.get(path)
     if source.kind != .Text { fail rejection("not_found") }
     if args.has("if_revision") && !revision_matches(args.field("if_revision"),source.text) {
-        fail rejection_reason("concurrent_modification","revision_mismatch")
+        let details = single("reason",string("revision")).with("revision",string(revision(source.text)))
+        fail WriteError {error:issue("concurrent_modification").with("details",move details)}
     }
     if kind == "delete" { return Draft {from_path:move path} }
     let r = c.record(path,source.text)

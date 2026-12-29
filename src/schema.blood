@@ -52,7 +52,8 @@ priv fn Validation.report(mut state: Validation, code: str, field: str, location
     if state.issues.items.len() >= 1024 { return }
     let key = if field.starts_with("/") { tail(field,1) } else { field.clone() }
     let item = record_issue(code,"error",state.name,key,"Value at $field violates $location")
-    item.put("details",single("schema_location",string(location)))
+    let pointer = if location.starts_with("#") { tail(location,1) } else { location.clone() }
+    item.put("details",single("schema_location",string(pointer)))
     state.issues.items.push(move item)
 }
 

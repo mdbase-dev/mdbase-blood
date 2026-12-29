@@ -1,16 +1,19 @@
 namespace mdbase
 
 pub fn Collection.write_path(c: Collection, path: str, current: str) fails { WriteError } {
-    let issue = check_path(path)
-    if issue != "ok" {
-        let code = if issue == "absolute_path" || issue == "dot_segment" || issue == "backslash" { "path_traversal" } else { "invalid_path" }
-        fail rejection_reason(code,issue)
+    let path_error = check_path(path)
+    if path_error != "ok" {
+        let code = if path_error == "absolute_path" || path_error == "dot_segment" || path_error == "backslash" { "path_traversal" } else { "invalid_path" }
+        fail rejection_reason(code,path_error)
     }
     if !c.record_path(path) { fail rejection_reason("invalid_request","not_a_record_path") }
     if current == path { return }
     let key = path_key(path)
     for p in c.files.keys {
-        if p != current && path_key(p) == key { fail WriteError {error:field_issue("path_conflict","path").with("path",string(path))} }
+        if p != current && path_key(p) == key {
+            let details = single("reason",string("path_taken")).with("path",string(path))
+            fail WriteError {error:issue("path_conflict").with("details",move details)}
+        }
     }
 }
 pub fn Collection.names_for(c: Collection, path: str, fields: Value) -> Vec<str> {
