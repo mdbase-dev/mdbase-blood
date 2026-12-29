@@ -42,10 +42,15 @@ conformance: offline
 	node scripts/replays.mjs
 	node scripts/differential.mjs
 	node scripts/collections.mjs
+	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	python3 scripts/spec.py
+
+.PHONY: standalone
+standalone: all
+	spec="$$(scripts/spec-source)" && python3 scripts/spec.py --spec "$$spec"
 
 .PHONY: playground
 playground: wasm

@@ -109,6 +109,8 @@ These run locally against the checked-in code and fixtures. For live comparisons
 ```sh
 make oracle
 make conformance
+# Optional. The newer mdbase-spec revision includes floating date-times.
+MDBASE_SPEC=../mdbase-spec make standalone
 node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write
 node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links
 ```

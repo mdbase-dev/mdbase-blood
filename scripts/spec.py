@@ -14,7 +14,8 @@ from pack_cases import run_pack, check_pack_field
 from interop_cases import run_interop
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = ROOT / '.reference/runtime/conformance/spec'
+VENDORED = ROOT / '.reference/runtime/conformance/spec'
+SPEC = VENDORED
 CASES = SPEC / 'tests'
 
 
@@ -48,7 +49,7 @@ class Case:
 
 def cases():
     recorded = {s.split()[0]:s.split()[1] for s in (SPEC.parent / 'spec-expectations.txt').read_text().splitlines()
-                if s.strip() and not s.startswith('#')}
+                if s.strip() and not s.startswith('#')} if SPEC == VENDORED else None
     for src in sorted(CASES.rglob('*.yaml')):
         doc = yaml.load(src.read_text(), Loader=Loader)
         name = str(src.relative_to(CASES))
@@ -57,7 +58,7 @@ def cases():
                 key = test.get('id', f'{name}@g{i}.t{j}')
                 setup = {**(group.get('setup') or {}), **(test.get('setup') or {})}
                 yield Case(key, name, test['operation'], setup, test.get('input') or {},
-                           test.get('expect'), recorded[key], test.get('verify_after'))
+                           test.get('expect'), recorded[key] if recorded is not None else 'standalone', test.get('verify_after'))
 
 
 def artifact_inputs(data):
@@ -292,13 +293,22 @@ def execute(batch, backend):
 
 
 def main():
+    global SPEC, CASES
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pattern', nargs='?', default='.')
     parser.add_argument('--backend',choices=['dev','mdbase','wasm','both'],default='both')
     parser.add_argument('--list',action='store_true')
     parser.add_argument('--details',type=int,default=6)
     parser.add_argument('--required',action='store_true',help='only cases marked pass by the pinned Rust runner')
+    parser.add_argument('--spec',type=Path,help='directory containing the standalone specification with tests/v0.3')
     args = parser.parse_args()
+    if args.spec:
+        if args.required:
+            parser.error('--required applies to the Connect suite only')
+        SPEC = args.spec.resolve()
+        CASES = SPEC / 'tests/v0.3'
+        if not (CASES / 'manifest.yaml').is_file():
+            parser.error('Missing tests/v0.3/manifest.yaml')
     all_cases = list(cases())
     assert len(set(c.id for c in all_cases)) == len(all_cases) > 0
     chosen = [c for c in all_cases if re.search(args.pattern,c.file+' '+c.id+' '+c.op)
@@ -331,7 +341,7 @@ def main():
                 success.append(c.id)
             else:
                 mismatches.append(dict(id=c.id,op=c.op,status=c.status,expected=c.expect,actual=actual))
-    report = ROOT/'build'/f'spec-{args.backend}.json'
+    report = ROOT/'build'/('spec-' + ('standalone-' if args.spec else '') + args.backend + '.json')
     report.write_text(json.dumps(dict(passed=success,failed=mismatches),ensure_ascii=False,indent=2)+'\n')
     for op in sorted(totals):
         print(f'{op:40} {passes[op]:3}/{totals[op]}')

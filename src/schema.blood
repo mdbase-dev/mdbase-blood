@@ -24,11 +24,7 @@ pub fn schema_format(format: str, s: str) -> bool {
             let t = rfc3339(full) ?? { return false }
             return read_digits(full,17,2) < 60 || modulo(t.seconds,86400) == 0
         }
-        "local-date-time" | "date-time-local" => {
-            if s.len() < 16 || !std.text.is_ascii(s) { return false }
-            let candidate = if s.len() == 16 { "$s:00Z" } else { "${s}Z" }
-            return parse_timestamp(candidate).kind is .Timestamp
-        }
+        "local-date-time" | "date-time-local" => return floating_time(s).is_some()
         "uuid" => {
             if s.len() != 36 { return false }
             for i in 0..36u64 {

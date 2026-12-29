@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Keep the Connect reference suite and the later mdbase-spec revision independent.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ref=5b01afa9e0c720e9bf5c57b60c5fd803cf423924
+repository="${MDBASE_SPEC:-$PWD/../mdbase-spec}"
+mkdir -p .reference
+dest=".reference/spec-$ref"
+if [[ ! -f "$dest/REVISION" ]]; then
+    staging="$(mktemp -d .reference/spec.XXXXXXXX)"
+    trap 'rm -rf "$staging"' EXIT
+    git -C "$repository" archive "$ref" LICENSE tests/v0.3 standard-packs schemas _contracts _types testbed examples | tar -xf - -C "$staging"
+    echo "$ref" >"$staging/REVISION"
+    mv "$staging" "$dest"
+fi
+echo "$dest"

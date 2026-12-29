@@ -34,23 +34,10 @@ pub fn Record.file(r: Record) -> Value {
 }
 // CEL date-time fields are typed when every participating type agrees.
 // Retain the source spelling in the Record for a direct query selection.
-priv fn Collection.type_cells(c: Collection, names: Vec<str>, mut fields: Value, parent: str) {
-    if names.is_empty() { return }
-    for i in 0..fields.keys.len() {
-        let k = fields.keys[i]
-        let field = if parent.is_empty() { k.clone() } else { "$parent.$k" }
-        if fields.items[i].kind is .Object { c.type_cells(names,mut fields.items[i],field); continue }
-        if fields.items[i].kind != .Text || fields.items[i].text.len() < 16 || at(fields.items[i].text,4) != '-' { continue }
-        let format = c.field_format(names,field)
-        if format != "date-time" && format != "local-date-time" && format != "date-time-local" { continue }
-        let typed = temporal_sort_value(fields.items[i],format,c.timezone)
-        if typed.kind is .Timestamp { fields.items[i] = move typed }
-    }
-}
 pub fn Collection.cel_record(c: Collection, names: Vec<str>, path: str, fields: Value) -> Value {
     let out = fields.clone()
     out.text = path.clone()
-    c.type_cells(names,mut out,"")
+    c.type_cells(names,mut out)
     out
 }
 pub fn Collection.candidate(c: Collection, r: Record) -> Value {

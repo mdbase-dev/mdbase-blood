@@ -40,37 +40,6 @@ pub fn query_field(field: str, ctx: Activation, names: Vec<str>, aliases: Value)
     for j in first+1..path.len() { v = v.get(path[j]) }
     v
 }
-pub fn Collection.field_format(c: Collection, names: Vec<str>, field: str) -> str {
-    let hint = ""
-    if field.starts_with("projection.") || field.starts_with("file.") { return "" }
-    let path = if field.starts_with("raw.") { tail(field,4) } else { field.clone() }
-    for name in names {
-        let key = std.text.ascii_lower_str(name)
-        let schema = c.schemas.get(key)
-        for part_name in path.split(".") {
-            if schema.has("$$ref") { schema = schema_fragment(c.roots.get(key),schema.field("$$ref")) }
-            schema = schema.get("properties").get(part_name)
-        }
-        let fmt = schema.field("format")
-        if fmt.is_empty() || (!hint.is_empty() && fmt != hint) { return "" }
-        hint = fmt.clone()
-    }
-    hint
-}
-pub fn temporal_sort_value(v: Value, hint: str, timezone: str) -> Value {
-    if hint == "date-time" { return parse_timestamp(v.text) }
-    if hint == "date" && is_date(v.text) {
-        let days = date_days(v.text) ?? { return missing() }
-        return time_value(.Timestamp,days*86400,0)
-    }
-    if (hint == "date-time-local" || hint == "local-date-time") && !timezone.is_empty() && schema_format(hint,v.text) {
-        let z = zone(timezone) ?? { return missing() }
-        let s = v.text
-        let t = parse_timestamp(if s.len() == 16 { "$s:00Z" } else { "${s}Z" })
-        if t.kind is .Timestamp { return time_value(.Timestamp,z.wall_to_utc(t.items[0].i()),t.items[1].i()) }
-    }
-    missing()
-}
 pub fn persisted_or_null(x: Value) -> Value {
     let result = x.persist()
     if result.kind is .Missing { return nil() }
@@ -91,7 +60,7 @@ pub fn Collection.sort_value(c: Collection,col: Column,move v: Value,names: Vec<
         _ => 6u64
     }
     let key = SortKey {native:move v,value:move value,rank,desc:col.desc}
-    if rank == 3 {
+    if rank == 3 && (key.native.kind is .Timestamp || (key.value.text.len() >= 10 && at(key.value.text,4) == '-')) {
         let instant = if key.native.kind is .Timestamp { key.native.clone() }
             else if aliased { missing() }
             else { temporal_sort_value(key.value,c.field_format(names,col.field),c.timezone) }

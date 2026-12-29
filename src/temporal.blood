@@ -1,0 +1,213 @@
+namespace mdbase
+
+// A floating date-time has no offset. Parsing it never consults the clock
+// or the machine's timezone. Validation allows arbitrary fractional precision.
+pub fn floating_time(s: str) -> Option<Moment> {
+    if s.len() < 16 || at(s,10) != 'T' || !std.text.is_ascii(s) { return .None }
+    if s.len() == 16 { return rfc3339("$s:00Z") }
+    if read_digits(s,17,2) > 59 { return .None }
+    rfc3339("${s}Z")
+}
+
+@derive(Copy, Eq)
+pub struct CalendarType {
+    date: bool = false
+    local: bool = false
+    offset: bool = false
+}
+priv fn both_times() -> CalendarType { CalendarType {local:true,offset:true} }
+priv fn declared_format(s: str) -> CalendarType {
+    CalendarType {date:s == "date",local:s == "local-date-time" || s == "date-time-local",offset:s == "date-time"}
+}
+priv fn intersect(a: CalendarType,b: CalendarType) -> CalendarType {
+    CalendarType {date:a.date && b.date,local:a.local && b.local,offset:a.offset && b.offset}
+}
+
+// Local references and their siblings apply to the same instance. Bound
+// cycles and repeated references without treating composition as a type.
+priv fn chain(root: Value,schema: Value) -> Vec<Value> {
+    let current = schema.clone()
+    let nodes: Vec<Value> = []
+    let seen: Vec<str> = []
+    while current.kind is .Object {
+        let pointer = current.get("$$ref")
+        nodes.push(move current)
+        if pointer.kind != .Text || seen.contains(pointer.text) { break }
+        if seen.len() >= 64 { return [] }
+        seen.push(pointer.text.clone())
+        current = schema_fragment(root,pointer.text)
+    }
+    nodes
+}
+priv fn alternatives(root: Value,branches: Value) -> Option<CalendarType> {
+    if branches.kind != .List || branches.items.is_empty() { return .None }
+    let combined = CalendarType {}
+    for branch in branches.items {
+        let text = false
+        let typed = false
+        let formats = both_times()
+        for node in chain(root,branch) {
+            if node.has("type") {
+                let t = node.get("type")
+                if t.text != "string" && !(t.kind is .List && t.items.len() == 1 && t.items[0].text == "string") { return .None }
+                text = true
+            }
+            if node.has("format") {
+                let f = declared_format(node.field("format"))
+                if !f.local && !f.offset { return .None }
+                formats = intersect(formats,f)
+                typed = true
+            }
+        }
+        if !typed || !text { return .None }
+        combined.local = combined.local || formats.local
+        combined.offset = combined.offset || formats.offset
+    }
+    .Some(combined)
+}
+priv fn declaration(root: Value,schema: Value,path: Vec<str>) -> CalendarType {
+    let nodes: Vec<Value> = [schema.clone()]
+    for key in path {
+        let children: Vec<Value> = []
+        for n in nodes {
+            for node in chain(root,n) {
+                let child = if key == "[]" { node.get("items") } else { node.get("properties").get(key) }
+                if child.kind != .Object { continue }
+                if for other in children { if other.equal(child) { break false } } else { true } {
+                    if children.len() >= 64 { return CalendarType {} }
+                    children.push(move child)
+                }
+            }
+        }
+        if children.is_empty() { return CalendarType {} }
+        nodes = move children
+    }
+    let common = CalendarType {date:true,offset:true,local:true}
+    let declared = false
+    for n in nodes {
+        for node in chain(root,n) {
+            if node.has("format") {
+                common = intersect(common,declared_format(node.field("format")))
+                declared = true
+            }
+            for key in ["anyOf","oneOf"] {
+                if alternatives(root,node.get(key)) is .Some(union) {
+                    common = intersect(common,union)
+                    declared = true
+                }
+            }
+        }
+    }
+    if declared { common } else { CalendarType {} }
+}
+pub fn Collection.date_formats(c: Collection,names: Vec<str>,path: Vec<str>) -> CalendarType {
+    if names.is_empty() { return CalendarType {} }
+    let hint = CalendarType {date:true,offset:true,local:true}
+    for name in names {
+        let key = std.text.ascii_lower_str(name)
+        let .Some(schema) = c.schemas.peek(key) else { return CalendarType {} }
+        let .Some(root) = c.roots.peek(key) else { return CalendarType {} }
+        hint = intersect(hint,declaration(root,schema,path))
+        if !hint.date && !hint.local && !hint.offset { break }
+    }
+    hint
+}
+pub fn Collection.field_format(c: Collection,names: Vec<str>,field: str) -> CalendarType {
+    if field.starts_with("projection.") || field.starts_with("file.") { return CalendarType {} }
+    let path = if field.starts_with("raw.") { tail(field,4) } else { field.clone() }
+    c.date_formats(names,path.split("."))
+}
+
+pub fn temporal_sort_value(v: Value,hint: CalendarType,timezone: str) -> Value {
+    if hint.date && is_date(v.text) {
+        let days = date_days(v.text) ?? { return missing() }
+        return time_value(.Timestamp,days*86400,0)
+    }
+    if hint.offset {
+        let t = parse_timestamp(v.text)
+        if t.kind is .Timestamp { return t }
+    }
+    if !hint.local || timezone.is_empty() { return missing() }
+    let t = floating_time(v.text) ?? { return missing() }
+    let z = zone(timezone) ?? { return missing() }
+    let ns = 0i64
+    for i in 0..9u64 {
+        ns *= 10
+        if i < t.fraction.len() { ns += (at(t.fraction,i)-'0').to_i64() }
+    }
+    time_value(.Timestamp,z.wall_to_utc(t.seconds),ns)
+}
+
+// Walk the document using real keys, including dots and slashes. The schema
+// path uses [] for an item and the diagnostic pointer uses the actual index.
+priv fn Collection.walk_times(c: Collection,names: Vec<str>,mut cell: Value,
+                              mut path: Vec<str>,pointer: str,check: bool,mut issues: Value) {
+    if cell.kind is .Text {
+        if cell.text.len() < 16 || at(cell.text,4) != '-' || at(cell.text,7) != '-' { return }
+        if check && floating_time(cell.text).is_none() { return }
+        let hint = c.date_formats(names,path)
+        if check {
+            if hint.local && issues.items.len() < 1024 {
+                let d = record_issue("timezone_required","warning","",tail(pointer,1),
+                    "Set settings.timezone on the collection to resolve floating date-times.")
+                issues.items.push(move d)
+            }
+        } else if hint.local || hint.offset {
+            let typed = temporal_sort_value(cell,hint,c.timezone)
+            if typed.kind is .Timestamp { cell = move typed }
+        }
+        return
+    }
+    if !(cell.kind is .Object | .List) { return }
+    let array = cell.kind is .List
+    for i in 0..cell.items.len() {
+        let item = cell.items[i]
+        if item.kind is .Text && (item.text.len() < 16 || at(item.text,4) != '-') { continue }
+        if !(item.kind is .Object | .List | .Text) { continue }
+        let key = if array { "[]" } else { cell.keys[i].clone() }
+        let child = if !check { "" } else if array { "$pointer/$i" } else { let k = pointer_encode(key); "$pointer/$k" }
+        path.push(move key)
+        c.walk_times(names,mut cell.items[i],mut path,child,check,mut issues)
+        let _ = path.pop() ?? ""
+    }
+}
+pub fn Collection.type_cells(c: Collection,names: Vec<str>,mut fields: Value) {
+    if names.is_empty() { return }
+    let path: Vec<str> = []
+    let issues = list()
+    c.walk_times(names,mut fields,mut path,"",false,mut issues)
+}
+pub fn Collection.timezone_warnings(c: Collection,r: Record,mut issues: Value) {
+    if !c.timezone.is_empty() || r.names.is_empty() || !c.local_times { return }
+    let path: Vec<str> = []
+    let copy = r.effective.clone()
+    c.walk_times(r.names,mut copy,mut path,"",true,mut issues)
+}
+pub fn contains_local_format(v: Value) -> bool {
+    if v.kind is .Text { return v.text == "local-date-time" || v.text == "date-time-local" }
+    for child in v.items { if contains_local_format(child) { return true } }
+    false
+}
+
+test "floating date-time syntax has no zone and CEL resolves only the nanoseconds" {
+    for value in ["2024-02-29T01:02","2026-11-01T01:30:00.999999999123"] {
+        assert floating_time(value).is_some()
+    }
+    for value in ["2025-02-29T01:02","2024-02-29t01:02","2024-02-29T01:02:60",
+                  "2024-02-29T01:02:59Z","2024-02-29T01:02:59.","2024-02-29T01:02:00.٥"] {
+        assert floating_time(value).is_none()
+    }
+    let hint = both_times()
+    let earlier = temporal_sort_value(string("2026-11-01T01:30:00.12345678999"),hint,"America/New_York")
+    assert earlier.text == "2026-11-01T05:30:00.123456789Z"
+    let gap = temporal_sort_value(string("2026-10-04T02:15"),hint,"Australia/Lord_Howe")
+    assert gap.text == "2026-10-03T15:45:00Z"
+    assert temporal_sort_value(string("2026-11-01T01:30"),hint,"").kind is .Missing
+}
+
+test "typing intersects reference siblings and requires an explicit format in each branch" {
+    let root = flow("{'$$defs':{f:{format:local-date-time},s:{type:string}},properties:{a:{anyOf:[{type:string,'$$ref':'#/$$defs/f'},{format:date-time,'$$ref':'#/$$defs/s'}]},b:{oneOf:[{type:string,format:date},{type:string,format:date-time}]},c:{'$$ref':'#/$$defs/f',format:date-time},d:{items:{type:string,format:local-date-time}},e:{anyOf:[{format:date-time}]}}}")?
+    assert declaration(root,root,["a"]) == both_times()
+    for k in ["b","c","e"] { assert declaration(root,root,[k.clone()]) == CalendarType {} }
+    assert declaration(root,root,["d","[]"]).local
+}

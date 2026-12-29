@@ -26,6 +26,12 @@ For deterministic writes, inject a `clock` (ISO 8601 instant or an object with `
 4. [write_draft.blood](../src/write_draft.blood) and [write.blood](../src/write.blood) stage mutations. [references.blood](../src/references.blood) resolves references against the old and new snapshots and can rewrite affected links on a rename. The writer preserves surrounding Markdown and reuses untouched source slices when possible. Formatting of replaced values can change.
 5. [inspect.blood](../src/inspect.blood) builds record, uniqueness and reference indexes for bulk validation. A stateless invocation pays snapshot transfer and parsing costs on each call. [Sessions](sessions.md) keep the same indexes alive across commands. A content-only update refreshes the affected records, ID lookup and unique values. A path or resource change rebuilds the index. A single edit that preserves path and ID is checked against the existing index before changing any state.
 
+### Floating date-times
+
+[Temporal typing](../src/temporal.blood) follows schema properties, array items, local references and date-time-only unions. It intersects accepted formats across matched types. An untyped time or a union with a date branch remains a string. Dates sort using a separate date hint. A floating date-time resolves using the collection's `settings.timezone`, even when the query supplies a different clock zone. Ambiguous times use the earlier instant. Times in a gap advance by the gap length. CEL timestamps retain the first nine fractional digits. Direct field selection preserves the original spelling.
+
+Without a collection zone, the floating value remains text and validation reports `timezone_required` at warn or error level. Blood checks configured names against its embedded timezone table. An unknown but plausible name such as `Unknown/Missing` fails configuration here. The pinned Rust config parser checks the shape of a name before zone lookup.
+
 ### Saved views
 
 A named mdbase view and a `.base` document have different grammars. The [Bases adapter](../src/bases_collection.blood) discovers a registered `obsidian.base` data contract, selects the requested view, and executes its supported subset. [examples/bases](../examples/bases) includes the catalog and example sources. Hosts pass a property type map, a clock and a time zone when needed. A directory of arbitrary `.base` files on its own does not install that contract. An unavailable cell and a refusal to run a construct are distinct from an ordinary null value. No Obsidian process is required at runtime.

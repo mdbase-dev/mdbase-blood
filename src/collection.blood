@@ -24,6 +24,7 @@ pub struct Collection {
     exclude: Vec<str> = []
     level: str = "error"
     timezone: str = ""
+    local_times: bool = false
 }
 pub fn load_yaml(source: str) -> Value {
     let layout: Vec<Entry> = []

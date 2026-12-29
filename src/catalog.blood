@@ -236,6 +236,7 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         return
     }
     c.types.put(key,t.clone())
+    if !c.local_times && contains_local_format(root) { c.local_times = true }
     c.schemas.put(key,move schema)
     c.roots.put(key,move root)
 }

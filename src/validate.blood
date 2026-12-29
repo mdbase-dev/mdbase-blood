@@ -59,6 +59,7 @@ pub fn Collection.cross_issues(c: Collection, r: Record, mut links: Value) -> Va
 pub fn Collection.single_issues(c: Collection, r: Record) -> Value {
     let issues = r.issues.clone()
     if !r.doc.problem.is_empty() { return issues }
+    c.timezone_warnings(r,mut issues)
     for name in r.names {
         let key = std.text.ascii_lower_str(name)
         let schema = c.schemas.get(key)
