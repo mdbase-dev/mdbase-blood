@@ -88,7 +88,10 @@ priv fn append_json(mut out: str, v: Value) {
             }
             out.push(if map { "}" } else { "]" })
         }
-        _ => out.push(v.text)
+        .Bool | .Int | .UInt => out.push(v.text)
+        .Float => out.push(if v.f().is_finite() { v.text.clone() } else { "null" })
+        .Dictionary | .Optional => append_json(mut out,v.persist())
+        _ => out.push(std.json.encode(v.text))
     }
 }
 
@@ -141,3 +144,70 @@ test "ordered objects, JSON equality and numbers" {
     assert decimal(0.000001) == "0.000001"
     assert decimal(1.0 / 3.0) == "0.3333333333333333"
 }
+
+pub fn Value.with(v: Value, key: str, move x: Value) -> Value {
+    let out = v.clone()
+    out.put(key,move x)
+    out
+}
+pub fn Value.without(v: Value, key: str) -> Value {
+    let out = obj()
+    for i in 0..v.keys.len() {
+        if v.keys[i] != key {
+            out.keys.push(v.keys[i].clone())
+            out.items.push(v.items[i].clone())
+        }
+    }
+    out
+}
+pub fn Value.or_text(v: Value, fallback: str) -> str {
+    if v.kind is .Text { v.text.clone() } else { fallback.clone() }
+}
+pub fn Value.or_bool(v: Value, fallback: bool) -> bool {
+    if v.kind is .Bool { v.yes() } else { fallback }
+}
+pub fn Value.or_empty(v: Value) -> Value {
+    if v.kind is .Object { v.clone() } else { obj() }
+}
+pub fn Value.or_list(v: Value) -> Value {
+    if v.kind is .List { v.clone() } else { list() }
+}
+pub fn Value.except(v: Value, keys: Vec<str>) -> Value {
+    let out = obj()
+    for i in 0..v.keys.len() {
+        if keys.contains(v.keys[i]) { continue }
+        out.keys.push(v.keys[i].clone())
+        out.items.push(v.items[i].clone())
+    }
+    out
+}
+pub fn Value.only(v: Value, keys: Vec<str>) -> Value {
+    let out = obj()
+    for k in keys {
+        if v.has(k) { out.put(k,v.get(k)) }
+    }
+    out
+}
+pub fn Value.array(v: Value) -> Value {
+    if v.kind is .List { return v.clone() }
+    if v.kind is .Missing { return list() }
+    Value {kind:.List,items:[v.clone()]}
+}
+pub fn issue(code: str) -> Value { single("code",string(code)) }
+pub fn field_issue(code: str, key: str) -> Value {
+    issue(code).with("field",string(key))
+}
+pub fn problem(code: str) -> Value { single("error",issue(code)) }
+pub fn field_error(code: str, key: str) -> Value {
+    single("error",field_issue(code,key))
+}
+pub fn add_unique(mut xs: Vec<str>, s: str) {
+    if !xs.contains(s) { xs.push(s.clone()) }
+}
+pub fn Value.add_unique(mut v: Value, move item: Value) {
+    if !v.includes(item) { v.items.push(move item) }
+}
+pub fn Value.extend(mut v: Value, other: Value) {
+    for item in other.items { v.items.push(item.clone()) }
+}
+

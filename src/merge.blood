@@ -130,7 +130,7 @@ priv fn plan_fields(b: Document, f: Document, s: Document, rules: Value, mut con
     patch
 }
 
-priv fn merge_content(path: str, base: str, first: str, second: str, types: Value, mut conflicts: Value) -> str {
+priv fn merge_content(path: str, base: str, first: str, second: str, types: Value, explicit: Vec<str>, mut conflicts: Value) -> str {
     if first == second || second == base { return first.clone() }
     if first == base { return second.clone() }
     let b = parse_document(path,base)
@@ -140,7 +140,7 @@ priv fn merge_content(path: str, base: str, first: str, second: str, types: Valu
     let body = merged ?? f.body.clone()
     let result = ""
     if b.problem.is_empty() && f.problem.is_empty() && s.problem.is_empty() {
-        let rules = merge_rules(types,path,f.fields,["type","types"])
+        let rules = merge_rules(types,path,f.fields,explicit)
         let patch = plan_fields(b,f,s,rules,mut conflicts)
         let expected = amended(f.fields,patch.fields)
         let yaml: Option<str> = if patch.fields.keys.is_empty() { .Some(f.yaml.clone()) } else { patch_yaml(f,patch,expected) }
@@ -164,16 +164,46 @@ priv fn side_path(args: Value, side: str) -> str {
     if v.kind is .Text { v.text.clone() } else { args.field("path") }
 }
 pub fn merge_records(args: Value) -> Value {
+    merge_typed(args,read_types(args.get("types")),["type","types"])
+}
+pub fn Collection.merge(c: Collection, args: Value) -> Value { merge_typed(args,c.types,c.explicit) }
+priv fn merge_typed(args: Value, types: Value, keys: Vec<str>) -> Value {
     let b = side_path(args,"base")
     let f = side_path(args,"first")
     let s = side_path(args,"second")
     let conflicts = list()
-    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),read_types(args.get("types")),mut conflicts)
+    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),types,keys,mut conflicts)
     if b != f && b != s && f != s { conflicts.items.push(conflict("path","",string(b),string(f),string(s))) }
     let result = single("document",string(source))
     result.put("path",string(if b == f { s.clone() } else { f.clone() }))
     result.put("conflicts",move conflicts)
     result
+}
+
+pub fn Collection.strategies(c: Collection, args: Value) -> Value {
+    let path = args.field("path")
+    let fields = parse_document(path,args.field("document")).fields
+    let rules = merge_rules(c.types,path,fields,c.explicit)
+    let all = fields.keys.clone()
+    let explicit = obj()
+    for k in rules.keys { add_unique(mut all,k) }
+    for t in c.types.items {
+        if !type_applies(t,path,fields,c.explicit) { continue }
+        for key in t.get("schema").get("value").get("properties").keys { add_unique(mut all,key) }
+        let strategies = t.get("collection").get("merge")
+        for key in strategies.keys {
+            if explicit.has(key) && !explicit.get(key).equal(strategies.get(key)) { explicit.put(key,nil()) }
+            else { explicit.put(key,strategies.get(key)) }
+        }
+    }
+    if args.has("fields") { all = args.get("fields").strings() }
+    all.sort()
+    let result = obj()
+    for k in all {
+        if explicit.get(k).kind is .Null { return field_error("type_conflict",k) }
+        result.put(k,string(rules.get(k).or_text("conflict")))
+    }
+    single("strategies",move result)
 }
 
 test "merge is observed-remove, copies comments, keeps both sides of a conflict" {

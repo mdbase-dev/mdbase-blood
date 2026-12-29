@@ -1,0 +1,179 @@
+namespace mdbase
+
+// A collection contains source bytes. The catalog is computed from resources,
+// then each operation observes all successfully staged writes before it.
+pub struct Collection {
+    files: Value = obj()
+    settings: Value = obj()
+    types: Value = obj()
+    contracts: Value = obj()
+    resources: Value = obj()
+    diagnostics: Value = list()
+    changes: Value = obj()
+    bindings: Value = obj()
+    types_folder: str = "_types"
+    contracts_folder: str = "_contracts"
+    extensions: Vec<str> = ["md"]
+    explicit: Vec<str> = ["type","types"]
+    exclude: Vec<str> = []
+    level: str = "error"
+    timezone: str = ""
+}
+pub fn load_yaml(source: str) -> Value {
+    let layout: Vec<Entry> = []
+    parse_yaml(source,mut layout) ?? missing()
+}
+pub fn has_errors(issues: Value) -> bool {
+    for i in issues.items { if i.field("severity") == "error" { return true } }
+    false
+}
+pub fn valid_result(b: bool) -> Value { single("valid",boolean(b)) }
+pub fn reject(code: str) -> Value { valid_result(false).with("error",issue(code)) }
+pub fn invalid(move error: Value) -> Value { valid_result(false).with("error",move error) }
+pub fn diagnostic(code: str, severity: str, message: str) -> Value {
+    let d = issue(code)
+    d.put("severity",string(severity))
+    d.put("message",string(message))
+    d
+}
+
+pub fn Collection.record_path(c: Collection, path: str) -> bool {
+    if c.resources.has(path) { return false }
+    let types = c.types_folder
+    let contracts = c.contracts_folder
+    if path.starts_with("$types/") || path.starts_with("$contracts/") || path == "mdbase.yaml" { return false }
+    let i = path.rfind(".") ?? { return false }
+    if i == 0 || at(path,i-1) == '/' { return false }
+    if !c.extensions.contains(std.text.ascii_lower_str(tail(path,i+1))) { return false }
+    for part_name in path.split("/") {
+        if part_name.starts_with(".") || part_name == "node_modules" { return false }
+    }
+    for pattern in c.exclude { if glob(pattern,path) { return false } }
+    true
+}
+
+priv fn setup_resources(mut c: Collection, folder: str, data: Value) {
+    for i in 0..data.keys.len() {
+        let name = data.keys[i]
+        if data.items[i].kind is .Text { c.resources.put("$folder/$name",data.items[i].clone()) }
+    }
+}
+pub fn open_collection(input: Value) -> Collection {
+    let c = Collection {}
+    let files = input.get("files")
+    let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
+    let parsed = if config.kind is .Text { load_yaml(config.text) } else { config.clone() }
+    if config.kind is .Text { c.resources.put("mdbase.yaml",config.clone()) }
+    if config.kind != .Missing && parsed.kind != .Object {
+        c.diagnostics.items.push(diagnostic("invalid_config","error","Expected a YAML mapping in mdbase.yaml"))
+    }
+    let settings = parsed.get("settings").or_empty()
+    let tf = settings.get("types_folder").or_text("_types")
+    let cf = settings.get("contracts_folder").or_text("_contracts")
+    c.types_folder = tf.clone()
+    c.contracts_folder = cf.clone()
+    c.timezone = settings.field("timezone")
+    c.level = settings.get("validation").or_text("error")
+    if settings.has("explicit_type_keys") { c.explicit = settings.get("explicit_type_keys").strings() }
+    c.exclude = settings.get("exclude").strings()
+    if settings.has("record_extensions") {
+        c.extensions = []
+        for ext in settings.get("record_extensions").strings() { c.extensions.push(std.text.ascii_lower_str(ext)) }
+    }
+    c.settings = move settings
+    c.bindings = input.only(["event","steps"])
+    setup_resources(mut c,tf,input.get("types"))
+    setup_resources(mut c,cf,input.get("contracts"))
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        if files.items[i].kind != .Text { continue }
+        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" {
+            c.resources.put(path,files.items[i].clone())
+        }
+    }
+    let paths = c.resources.keys.clone()
+    paths.sort()
+    for path in paths {
+        if !path.ends_with(".md") { continue }
+        let doc = parse_document(path,c.resources.field(path))
+        if path.starts_with("$tf/") {
+            let name = doc.fields.field("name")
+            if doc.fields.field("kind") == "mdbase.type" && !name.is_empty() {
+                c.types.put(std.text.ascii_lower_str(name),doc.fields.clone())
+            }
+        } else if path.starts_with("$cf/") { c.contracts.put(path,doc.fields.clone()) }
+    }
+    let names = c.types.keys.clone()
+    names.sort()
+    c.types = c.types.only(names)
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        if files.items[i].kind is .Text && c.record_path(path) {
+            c.files.keys.push(path.clone())
+            c.files.items.push(files.items[i].clone())
+        }
+    }
+    c
+}
+
+pub fn Collection.type_named(c: Collection, name: str) -> Value {
+    c.types.get(std.text.ascii_lower_str(name))
+}
+pub fn Collection.type_names(c: Collection) -> Vec<str> {
+    let names: Vec<str> = []
+    for t in c.types.items { names.push(t.field("name")) }
+    names
+}
+
+pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
+    let op = args.field("op")
+    match op {
+        "path_equivalence" => single("groups",groups(args.get("paths").strings()))
+        "allocate_path" => single("path",string(allocate_path(args.field("requested"),args.get("existing").strings())))
+        "decode_path" | "derive_path" => path_operation(args)
+        "apply_body_edits" => apply_body_edits(args)
+        "detect_moves" => detect_moves(args)
+        "regex_match" => {
+            let answer = regex_match(args.field("pattern"),args.field("text"))
+            if answer.kind is .Bool { return single("matches",move answer) }
+            single("error",issue("invalid_pattern").with("message",answer.get("error")))
+        }
+        "merge_strategies" => c.strategies(args)
+        "merge_records" => c.merge(args)
+        "load_types" => {
+            let result = valid_result(!has_errors(c.diagnostics))
+            result.put("types",texts(c.type_names()))
+            result.put("diagnostics",c.diagnostics.clone())
+            result
+        }
+        "get_type" => {
+            let t = c.type_named(args.field("name"))
+            if t.kind is .Missing { return reject("not_found") }
+            valid_result(true).with("type",move t)
+        }
+        _ => reject("unsupported_operation").with("operation",string(op))
+    }
+}
+pub fn run_collection(input: Value) -> Value {
+    let c = open_collection(input)
+    let results = list()
+    for args in input.get("operations").items { results.items.push(c.execute(args)) }
+    let out = single("results",move results)
+    out.put("changes",c.changes.clone())
+    out
+}
+
+pub fn apply_body_edits(args: Value) -> Value {
+    let edits = list()
+    for e in args.get("edits").items {
+        let item = Value {kind:.List,items:[e.get("start"),e.get("end"),string(e.field("text"))]}
+        edits.items.push(move item)
+    }
+    let request = args.with("edits",move edits)
+    if !args.get("base_available").or_bool(true) && !args.get("base").equal(args.get("current")) { request.put("base",nil()) }
+    let result = body_edits(request)
+    if result.kind is .Missing { return problem("invalid_request") }
+    if !result.has("error") { return result }
+    single("error",issue(result.field("error")).with("details",single("reason",result.get("reason"))))
+}
+

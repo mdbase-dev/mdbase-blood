@@ -1,0 +1,277 @@
+namespace mdbase
+
+// A path pattern can persist fields in the filename instead of the YAML.
+// The decoder records byte spans so a rename can preserve untouched metadata.
+pub struct PathPiece { literal: str = "", key: str = "", format: str = "" }
+pub struct PathPolicy { pieces: Vec<PathPiece> = [], fields: Vec<str> = [] }
+pub struct DecodedPath {
+    matched: bool = false
+    values: Value = obj()
+    issues: Value = list()
+    ends: Vec<u64> = []
+}
+
+pub fn parse_policy(pattern: str, fields: Vec<str>) -> Option<PathPolicy> {
+    if pattern.len() > 8192 { return .None }
+    let policy = PathPolicy {fields:fields.clone()}
+    let start = 0u64
+    let previous = ""
+    while start < pattern.len() {
+        let open = pattern.find_from("{",start) ?? pattern.len()
+        if open > start {
+            let text = part(pattern,start,open)
+            if text.contains("}") { return .None }
+            policy.pieces.push(PathPiece {literal:move text})
+            previous = ""
+        }
+        if open == pattern.len() { break }
+        let close = pattern.find_from("}",open+1) ?? { return .None }
+        let inside = part(pattern,open+1,close)
+        if inside.contains("{") || inside.contains("/") || inside.contains("\\") { return .None }
+        let colon = inside.find(":") ?? inside.len()
+        let key = part(inside,0,colon)
+        if key.is_empty() || (!previous.is_empty() && (fields.contains(key) || fields.contains(previous))) { return .None }
+        let format = ""
+        if colon < inside.len() {
+            format = tail(inside,colon+1)
+            if !format.contains("YYYY") && !format.contains("MM") && !format.contains("DD") { return .None }
+        }
+        previous = key.clone()
+        policy.pieces.push(PathPiece {key:move key,format:move format})
+        start = close+1
+    }
+    for key in fields {
+        let plain = false
+        let dates = ""
+        for p in policy.pieces {
+            if p.key != key { continue }
+            if p.format.is_empty() { plain = true }
+            else { dates.push(p.format); dates.push(",") }
+        }
+        if plain && !dates.is_empty() { return .None }
+        if !plain && (!dates.contains("YYYY") || !dates.contains("MM") || !dates.contains("DD")) { return .None }
+    }
+    .Some(move policy)
+}
+
+pub fn normalize_filename(s: str) -> str {
+    let out = ""
+    let space = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) { space = true; continue }
+        if c < 32 || (c >= 127 && c <= 159) || ignorable(c) { continue }
+        match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '#' | '[' | ']' | '^' => continue
+            _ => {}
+        }
+        if space && !out.is_empty() { out.push(" ") }
+        space = false
+        std.text.push_scalar(mut out,c)
+    }
+    let start = 0u64
+    let end = out.len()
+    while start < end && (out.byte(start) == '.' || out.byte(start) == ' ') { start += 1 }
+    while end > start && (out.byte(end-1) == '.' || out.byte(end-1) == ' ') { end -= 1 }
+    part(out,start,end)
+}
+
+pub fn PathPolicy.normalize(policy: PathPolicy, data: Value) -> Value {
+    let values = data.clone()
+    for key in policy.fields {
+        let value = data.get(key)
+        if value.kind is .Missing | .Null { return field_error("path_value_missing",key) }
+        if value.kind != .Text { return field_error("path_value_invalid",key) }
+        let date = false
+        for p in policy.pieces { if p.key == key && !p.format.is_empty() { date = true } }
+        let text = if date { value.text.clone() } else { normalize_filename(value.text) }
+        if text.is_empty() || (date && !is_date(text)) { return field_error("path_value_invalid",key) }
+        values.put(key,string(text))
+    }
+    single("values",move values)
+}
+
+// Formats have fixed width. Test literal bytes first, then only slice at
+// character boundaries when extracting digits.
+priv fn format_matches(format: str, path: str, start: u64) -> bool {
+    if start+format.len() > path.len() { return false }
+    let i = 0u64
+    while i < format.len() {
+        let width = if format[i..format.len()].starts_with("YYYY") { 4u64 }
+            else if format[i..format.len()].starts_with("MM") || format[i..format.len()].starts_with("DD") { 2u64 }
+            else { 0u64 }
+        if width == 0 {
+            if format.byte(i) != at(path,start+i) { return false }
+            i += 1
+            while i < format.len() && !format.is_char_boundary(i) {
+                if format.byte(i) != at(path,start+i) { return false }
+                i += 1
+            }
+        } else {
+            for j in 0..width { if !digit(at(path,start+i+j)) { return false } }
+            i += width
+        }
+    }
+    true
+}
+
+priv fn capture_date(mut date: Value, format: str, path: str, start: u64) -> bool {
+    let i = 0u64
+    while i < format.len() {
+        let rest = format[i..format.len()]
+        let width = if rest.starts_with("YYYY") { 4u64 } else if rest.starts_with("MM") || rest.starts_with("DD") { 2u64 } else { 0u64 }
+        if width != 0 {
+            let name = part(format,i,i+width)
+            let digits = part(path,start+i,start+i+width)
+            if date.has(name) && date.field(name) != digits { return false }
+            date.put(name,string(digits))
+            i += width
+        } else {
+            i += 1
+            while i < format.len() && !format.is_char_boundary(i) { i += 1 }
+        }
+    }
+    true
+}
+
+pub fn PathPolicy.decode(policy: PathPolicy, path: str) -> DecodedPath {
+    // Each cell for (piece, byte offset) stores the shortest viable end.
+    // A backward scan resets at '/' to keep wildcards within one component.
+    let n = path.len()
+    let count = policy.pieces.len()
+    if n > 8192 || (n+1)*(count+1) > 4000000 { return DecodedPath {} }
+    let miss = n+1
+    let grid: Vec<u64> = []
+    for _ in 0..(count+1)*(n+1) { grid.push(miss) }
+    grid[count*(n+1)+n] = n
+    for rev in 0..count {
+        let index = count-rev-1
+        let piece = policy.pieces[index]
+        let row = index*(n+1)
+        let next = row+n+1
+        let best = miss
+        for delta in 0..n+1 {
+            let i = n-delta
+            if !path.is_char_boundary(i) { continue }
+            if piece.key.is_empty() {
+                let j = i+piece.literal.len()
+                if j <= n && grid[next+j] != miss && path[i..n].starts_with(piece.literal) { grid[row+i] = j }
+            } else if !piece.format.is_empty() {
+                let j = i+piece.format.len()
+                if j <= n && grid[next+j] != miss && format_matches(piece.format,path,i) { grid[row+i] = j }
+            } else {
+                if at(path,i) == '/' { best = miss }
+                grid[row+i] = best
+                if grid[next+i] != miss { best = i }
+            }
+        }
+    }
+    if grid[0] == miss { return DecodedPath {} }
+    let decoded = DecodedPath { matched:true }
+    let dates = obj()
+    let bad: Vec<str> = []
+    let start = 0u64
+    for i in 0..count {
+        let end = grid[i*(n+1)+start]
+        decoded.ends.push(end)
+        let p = policy.pieces[i]
+        if policy.fields.contains(p.key) {
+            let k = p.key
+            if p.format.is_empty() {
+                let v = part(path,start,end)
+                if decoded.values.has(k) && decoded.values.field(k) != v { add_unique(mut bad,k) }
+                decoded.values.put(k,string(v))
+            } else {
+                let parts = dates.get(k).or_empty()
+                if !capture_date(mut parts,p.format,path,start) { add_unique(mut bad,k) }
+                dates.put(k,move parts)
+            }
+        }
+        start = end
+    }
+    for i in 0..dates.keys.len() {
+        let date = dates.items[i]
+        let y = date.field("YYYY")
+        let m = date.field("MM")
+        let d = date.field("DD")
+        if is_date("$y-$m-$d") { decoded.values.put(dates.keys[i],string("$y-$m-$d")) }
+        else { add_unique(mut bad,dates.keys[i]) }
+    }
+    bad.sort()
+    for key in bad { decoded.issues.items.push(field_issue("path_value_inconsistent",key)) }
+    decoded.values = decoded.values.except(bad)
+    decoded
+}
+
+pub fn DecodedPath.result(d: DecodedPath) -> Value {
+    let out = single("matched",boolean(d.matched))
+    out.put("values",d.values.clone())
+    out.put("issues",d.issues.clone())
+    out
+}
+
+
+priv fn encode_piece(piece: PathPiece, values: Value) -> Value {
+    let key = piece.key
+    if key.is_empty() { return string(piece.literal) }
+    let v = values.get(key)
+    if v.kind is .Missing | .Null { return field_error("path_value_missing",key) }
+    let text = v.text
+    if text.is_empty() || text.starts_with(".") || text.contains("/") || text.contains("\\") || text.contains("\u{0}") {
+        return field_error("path_value_invalid",key)
+    }
+    if piece.format.is_empty() { return string(text) }
+    if !is_date(text) { return field_error("path_value_invalid",key) }
+    string(piece.format.replace("YYYY",part(text,0,4)).replace("MM",part(text,5,7)).replace("DD",tail(text,8)))
+}
+
+pub fn PathPolicy.render(policy: PathPolicy, values: Value, original: str) -> Value {
+    let old = if original.is_empty() { DecodedPath {} } else { policy.decode(original) }
+    let out = ""
+    let pos = 0u64
+    let changed: Vec<str> = []
+    for k in policy.fields {
+        if values.has(k) && !old.values.get(k).equal(values.get(k)) { changed.push(k.clone()) }
+    }
+    if !original.is_empty() && changed.is_empty() { return single("path",string(original)) }
+    for i in 0..policy.pieces.len() {
+        let p = policy.pieces[i]
+        if old.matched && !changed.contains(p.key) { out.push(original[pos..old.ends[i]]) }
+        else {
+            let encoded = encode_piece(p,values)
+            if encoded.kind != .Text { return encoded }
+            out.push(encoded.text)
+        }
+        if old.matched { pos = old.ends[i] }
+    }
+    if !changed.is_empty() {
+        let check = policy.decode(out)
+        for k in changed {
+            if !check.values.get(k).equal(values.get(k)) { return field_error("path_value_invalid",k) }
+        }
+        if check_path(out) != "ok" { return field_error("path_value_invalid",changed[0]) }
+    }
+    single("path",string(out))
+}
+
+pub fn path_operation(arg: Value) -> Value {
+    let policy = parse_policy(arg.field("pattern"),arg.get("fields").strings()) ?? { return problem("invalid_type") }
+    if arg.field("op") == "decode_path" { return policy.decode(arg.field("path")).result() }
+    let normal = policy.normalize(arg.get("frontmatter").or_empty())
+    if normal.has("error") { return normal }
+    let values = normal.get("values")
+    let out = policy.render(values,"")
+    if arg.has("fields") && !out.has("error") { out.put("values",values.only(policy.fields)) }
+    out
+}
+
+test "decode repeats and change only path-stored segments" {
+    let policy = parse_policy("{day:YYYY}/{day:MM}-{day:DD}/{slug} - {title}.md",["title","day"]) ?? { assert false; return }
+    let original = "2024/02-29/MØ - Old title.md"
+    let decoded = policy.decode(original)
+    assert decoded.values.field("day") == "2024-02-29"
+    assert decoded.values.field("title") == "Old title"
+    let updated = decoded.values.with("title",string("New"))
+    assert policy.render(updated,original).field("path") == "2024/02-29/MØ - New.md"
+    assert policy.decode("2023/02-29/X - Old.md").issues.items.len() == 1
+    assert normalize_filename("..a \t\u{200b} b[]<?>.* ") == "a b"
+}

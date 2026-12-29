@@ -37,7 +37,7 @@ pub fn groups(paths: Vec<str>) -> Value {
     result
 }
 
-priv fn ignorable(c: u32) -> bool {
+pub fn ignorable(c: u32) -> bool {
     match c {
         0xad | 0x34f | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x3164 | 0xfeff | 0xffa0 => true
         _ => (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f)
@@ -127,36 +127,13 @@ pub fn is_date(s: str) -> bool {
 }
 
 pub fn derive_path(pattern: str, fields: Value) -> Value {
-    let result = ""
-    let i = 0u64
-    let malformed = pattern_error("invalid_type",nil())
-    let err = missing()
-    while i < pattern.len() {
-        let start = pattern.find_from("{",i) ?? pattern.len()
-        let literal = part(pattern,i,start)
-        if literal.contains("}") { return malformed }
-        result.push(literal)
-        if start == pattern.len() { break }
-        let end = pattern.find_from("}",start+1) ?? { return malformed }
-        let placeholder = part(pattern,start+1,end)
-        let colon = placeholder.find(":") ?? placeholder.len()
-        let key = part(placeholder,0,colon)
-        if key.is_empty() || placeholder.contains("{") || placeholder.contains("/") || placeholder.contains("\\") { return malformed }
-        let fmt = if colon < placeholder.len() { tail(placeholder,colon+1) } else { "" }
-        if colon < placeholder.len() && !fmt.contains("YYYY") && !fmt.contains("MM") && !fmt.contains("DD") { return malformed }
-        i = end + 1
-        if err.kind != .Missing { continue }
-        let val = fields.get(key)
-        if val.kind is .Missing | .Null { err = pattern_error("path_value_missing",string(key)); continue }
-        let v = val.text.clone()
-        if v.is_empty() || v.starts_with(".") || v.contains("/") || v.contains("\\") || v.contains("\u{0}") || (!fmt.is_empty() && !is_date(v)) {
-            err = pattern_error("path_value_invalid",string(key))
-            continue
-        }
-        if fmt.is_empty() { result.push(v) }
-        else { result.push(fmt.replace("YYYY",part(v,0,4)).replace("MM",part(v,5,7)).replace("DD",tail(v,8))) }
+    let policy = parse_policy(pattern,[]) ?? { return pattern_error("invalid_type",nil()) }
+    let result = policy.render(fields,"")
+    if result.has("error") {
+        let info = result.get("error")
+        return pattern_error(info.field("code"),info.get("field"))
     }
-    if err.kind is .Missing { single("path",string(result)) } else { err }
+    result
 }
 
 test "collision, policy and path pattern" {
