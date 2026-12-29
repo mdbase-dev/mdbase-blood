@@ -54,10 +54,10 @@ for(const [backend,start] of Object.entries(sessions)) {
     const added='Tasks/extra.md';
     files[added]=files['Tasks/travel.md'];
     await db.sync({[added]:files[added]});
-    await check(engine,db,files,'build');
+    await check(engine,db,files,'refresh');
     delete files[added];
     await db.sync({[added]:null});
-    await check(engine,db,files,'build');
+    await check(engine,db,files,'refresh');
   });
 
   test(backend+' inventories, flags, observations and source replacements cannot alias a saved order',async t=>{
@@ -175,5 +175,67 @@ for(const [backend,start] of Object.entries(sessions)) {
       await check(engine,db,files,'build',{observations});
       await check(engine,db,files,'build',{observations});
     }
+  });
+}
+
+for(const [backend,start] of Object.entries(sessions)) {
+  const engine=engines[backend];
+
+  test(backend+' resolves unchanged link groups again when a nearer target appears, disappears or moves',async t=>{
+    const files=load(engine);
+    const db=await start(files);
+    t.after(()=>db.close());
+    const page=mode=>check(engine,db,files,mode,{window:{offset:0,limit:10}});
+    const sync=async(delta)=>{
+      assert.ok((await db.sync(delta)).valid);
+      for(const [p,data] of Object.entries(delta))if(data===null)delete files[p];else files[p]=data;
+    };
+    const before=await page('build');
+    assert.equal(before.groups.length,2);
+    await sync({'Tasks/Workshop.md':'A second target\n'});
+    const local=await page('refresh');
+    assert.equal(local.groups.length,3);
+    await sync({'Tasks/Workshop.md':null,'Other/Workshop.md':'A second target\n'});
+    await sync({'Other/Workshop.md':null});
+    assert.deepEqual(await page('refresh'),before);
+    await sync({'Projects/Workshop.md':null});
+    await page('refresh');
+    await sync({'Projects/Workshop.md':'Workshop'});
+    assert.deepEqual(await page('refresh'),before);
+    await sync(Object.fromEntries(Array.from({length:65},(_,i)=>['Tasks/t'+i+'.md',files['Tasks/travel.md']])));
+    await page('build');
+    await sync({'Another.md':'Target'});
+    await page('build');
+  });
+
+  test(backend+' reindexes summaries over multiple pending file changes and invalidates explicit inventories',async t=>{
+    const files=load(engine);
+    const db=await start(files);
+    t.after(()=>db.close());
+    const page=(mode,options={})=>check(engine,db,files,mode,{window:{offset:0,limit:10},...options},estimates);
+    async function sync(changes){
+      assert.ok((await db.sync(changes)).valid);
+      for(const [path,source] of Object.entries(changes)){
+        if(source===null)delete files[path];else files[path]=source;
+      }
+    }
+    const original=await page('build');
+    const a='Tasks/venue.md',b='Tasks/other.md',c='Tasks/first.md';
+    await sync({[b]:files[a].replace('hours: 1.5','hours: 12')});
+    await sync({[c]:files[a].replace('2027-02-05','2026-10-12'),[a]:null});
+    await sync({[b]:null});
+    const revised=await page('refresh');
+    assert.notDeepEqual(revised.summaries,original.summaries);
+    const inventory_order=(await db.query({select:['file.path']})).paths.reverse();
+    await page('build',{inventory_order});
+    await sync({'Unrelated.md':'Text'});
+    await assert.rejects(()=>db.executeBase(estimates,{...opts,inventory_order}),/tie_order/);
+    await page('build',{inventory_order:[...inventory_order,'Unrelated.md']});
+    const observations={[c]:{created_ms:0,created_origin:'import_birth'}};
+    await page('build',{observations});
+    await sync({'Unrelated.md':null});
+    await page('build',{observations});
+    await sync({[estimates]:null});
+    await assert.rejects(()=>db.executeBase(estimates,opts));
   });
 }

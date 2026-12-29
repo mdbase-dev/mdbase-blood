@@ -126,6 +126,7 @@ pub fn Collection.bind_source(c: Collection,source: BaseSource,fields: Value,ind
     ctx.captured = true
     ctx.record = fields.clone()
     ctx.links = obj()
+    ctx.used_link = false
     ctx.cache = obj()
     c.bind_base_links(mut ctx,path,fields,index,1)?
 }
@@ -154,7 +155,7 @@ priv fn Collection.project_sources(c: Collection,idx: RecordIndex,sources: Vec<B
         let before = ctx.meter
         let projected = c.base_key(source,source.fields(idx),i,plan,index,mut ctx)?
         if projected is .Some(row) { rows.push(move row) }
-        edits.note(source,before.used_before(ctx.meter))
+        edits.note(source,before.used_before(ctx.meter),ctx.used_link)
     }
     rows
 }
@@ -206,7 +207,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let key = if indexed { base_order_key(args,clock.timezone) } else { missing() }
     let observations = args.get("observations")
     if indexed && !pages.entries.is_empty() && pages.entries[0].matches(key,ctx.now) {
-        if pages.entries[0].edits.changed.is_empty() {
+        if !pages.entries[0].edits.pending() {
             if args.get("x-blood-index").yes() { header.put("x-blood-index",string("reuse")) }
             return pages.entries[0].show(c,idx,window,observations,move header,mut ctx)?
         }
@@ -269,7 +270,7 @@ pub fn Collection.indexed_base(c: Collection,args: Value,idx: RecordIndex,mut pa
     }
     // A conservative sort allowance is safe for successful pages. If it
     // could cause a refusal, run the ordinary scan and measure exact costs.
-    let bounded = !pages.entries.is_empty() && (pages.entries[0].estimated || !pages.entries[0].edits.changed.is_empty())
+    let bounded = !pages.entries.is_empty() && (pages.entries[0].estimated || pages.entries[0].edits.pending())
     match try c.execute_base(args,idx,mut pages) {
         .Ok(result) => { return result }
         .Err(e) => if !bounded || e.code != "query_budget_exceeded" { return invalid(base_issue(e)) }

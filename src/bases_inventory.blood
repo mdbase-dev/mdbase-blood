@@ -1,0 +1,87 @@
+namespace mdbase
+
+// A Base has two coordinate systems: the record table used by the
+// collection, and the path-sorted inventory used to break order ties.
+// Deleting a file can move the two slots in different directions.
+priv fn relocated(slots: Vec<u64>,pos: u64) -> u64 {
+    if pos == std.u64.MAX || slots.is_empty() { pos } else { slots[pos] }
+}
+
+pub fn BasePageIndex.resize(mut pages: BasePageIndex,slots: Vec<u64>,idx: RecordIndex,added: u64) {
+    let .Some(entry) = pages.entries.try_remove(0) else { return }
+    let saved = move entry
+    let count = idx.records.len()
+    if !saved.edits.enabled || count > 65536 || added > 64 || saved.key.has("inventory_order") ||
+        !saved.key.get("observations").keys.is_empty() { return }
+    if (try idx.refs.paths.get(saved.key.field("path"))) is .Err { return }
+    if (try saved.edits.reindex(slots,idx,added)) is .Err { return }
+    if !slots.is_empty() {
+        // Prior group positions still point into this array. Skip deleted
+        // records in both the order merge and the group membership pass.
+        for pos in mut saved.positions { pos = relocated(slots,pos) }
+    }
+    pages.entries.push(move saved)
+}
+priv fn BaseEdits.mark(mut edits: BaseEdits,pos: u64) fails { BaseError } {
+    if pos == std.u64.MAX || edits.changed.contains(pos) { return }
+    if edits.changed.len() >= 64 { fail exhausted("incremental_source") }
+    edits.changed.push(pos)
+}
+
+priv fn BaseEdits.reindex(mut edits: BaseEdits,slots: Vec<u64>,idx: RecordIndex,added: u64) fails { BaseError } {
+    let count = idx.records.len()
+    let names: Vec<str> = []
+    for i in count-added..count { names.push(idx.records[i].path.clone()) }
+    names.sort()
+    let pending = std.mem.take(mut edits.changed)
+    for pos in pending { edits.mark(relocated(slots,pos))? }
+
+    let old_records = std.mem.take(mut edits.records)
+    let old_costs = std.mem.take(mut edits.costs)
+    edits.records = Vec.with_capacity<u64>(count)
+    edits.costs = Vec.with_capacity<BaseContribution>(count)
+    let translated = Vec.with_capacity<u64>(old_records.len())
+    let cursor = 0u64
+    for i in 0..old_records.len() {
+        let pos = relocated(slots,old_records[i])
+        let cost = old_costs[i]
+        if pos == std.u64.MAX {
+            // Include the inventory charge from base_sources, paid once
+            // per source in addition to its parse and projection costs.
+            edits.meter.work += 1+cost.steps
+            edits.meter.allocation += 128+cost.bytes
+            translated.push(std.u64.MAX)
+            continue
+        }
+        while cursor < names.len() && names[cursor] < idx.records[pos].path {
+            edits.new_source(idx,names[cursor])?
+            cursor += 1
+        }
+        if cost.used_link { edits.mark(pos)? }
+        translated.push(edits.records.len())
+        edits.records.push(pos)
+        edits.costs.push(cost)
+    }
+    while cursor < names.len() {
+        edits.new_source(idx,names[cursor])?
+        cursor += 1
+    }
+    let out = 0u64
+    for i in 0..edits.rows.len() {
+        let new_index = translated[edits.rows[i].index]
+        if new_index == std.u64.MAX { continue }
+        if out != i { edits.rows.swap(out,i) }
+        edits.rows[out].index = new_index
+        out += 1
+    }
+    while edits.rows.len() > out { let _ = edits.rows.try_pop() }
+    edits.resized = true
+}
+
+priv fn BaseEdits.new_source(mut edits: BaseEdits,idx: RecordIndex,name: str) fails { BaseError } {
+    let pos = idx.refs.paths.get(name) ?? { fail unavailable("view_projection_unavailable") }
+    edits.meter.charge(1,128)?
+    edits.mark(pos)?
+    edits.records.push(pos)
+    edits.costs.push(BaseContribution {})
+}

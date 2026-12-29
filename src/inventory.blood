@@ -108,6 +108,7 @@ pub fn Session.apply_inventory(mut s: Session,delta: Value,watch: Value) -> Valu
         if s.current.files.items[pos].text == delta.items[i].text { continue }
         let record = s.current.record(path,delta.items[i].text)
         s.current.files.items[pos] = delta.items[i].clone()
+        s.boards.edited(s.index.refs.id,pos,s.index.records[pos],record)
         s.pages.changed(pos)
         s.index.replace_record(pos,move record)
     }
@@ -125,10 +126,10 @@ pub fn Session.apply_inventory(mut s: Session,delta: Value,watch: Value) -> Valu
         s.index.records.push(move record)
     }
     // A new file may redirect a previously unresolved or ambiguous link
-    // from any source. Only a plain-page predicate is record-local.
+    // from any source. Boards track key dependencies explicitly.
     s.index.graph = LinkGraph {}
     s.pages.resize(slots,s.index.records.len(),additions.len())
-    s.boards = BasePageIndex {}
+    s.boards.resize(slots,s.index,additions.len())
     s.version += 1
     let result = valid_result(true).with("catalog",s.current.describe())
     if observe {

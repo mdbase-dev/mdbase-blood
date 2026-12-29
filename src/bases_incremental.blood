@@ -76,6 +76,7 @@ pub fn BasePageOrder.incremental(saved: BasePageOrder,dirty: Vec<u64>,o: BaseOrd
     }
     let positions = Vec.with_capacity<u64>(n)
     for record in saved.positions {
+        if record == std.u64.MAX { continue }
         let next = current[record]
         if next != n { positions.push(next) }
     }

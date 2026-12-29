@@ -12,6 +12,7 @@ pub struct BaseEval {
     captured: bool = false
     file: Value = missing()
     links: Value = missing()
+    used_link: bool = false
     cache: Value = obj()
     depth: u64 = 0
     strict: bool = false

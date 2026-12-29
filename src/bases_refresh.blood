@@ -7,6 +7,7 @@ namespace mdbase
 pub struct BaseContribution {
     steps: u64 = 0
     bytes: u64 = 0
+    used_link: bool = false
 }
 pub fn BaseMeter.used_before(m: BaseMeter,after: BaseMeter) -> BaseContribution {
     BaseContribution {steps:m.work-after.work,bytes:m.allocation-after.allocation}
@@ -19,15 +20,17 @@ pub struct BaseEdits {
     meter: BaseMeter = BaseMeter {}
     changed: Vec<u64> = []
     reordered: bool = false
+    resized: bool = false
 }
+pub fn BaseEdits.pending(edits: BaseEdits) -> bool { edits.resized || !edits.changed.is_empty() }
 pub fn BaseEdits.prepare(mut edits: BaseEdits,key: Value,caps: BaseCapabilities,n: u64) {
     edits.enabled = key.kind is .Object && n <= 65536 && caps.tags &&
         !key.has("max_steps") && !key.has("max_allocation")
 }
-pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribution) {
+pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribution,used_link: bool) {
     if !edits.enabled { return }
     edits.records.push(source.index)
-    edits.costs.push(BaseContribution {steps:cost.steps+source.cost.steps,bytes:cost.bytes+source.cost.bytes})
+    edits.costs.push(BaseContribution {steps:cost.steps+source.cost.steps,bytes:cost.bytes+source.cost.bytes,used_link})
 }
 priv fn edit_capacity(meter: BaseMeter) -> bool {
     meter.windowed && meter.work >= 2000000 && meter.allocation >= 67108864
@@ -76,8 +79,9 @@ priv fn BaseEdits.replace(mut edits: BaseEdits,slot: u64,move projected: Option<
 }
 priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordIndex,plan: BaseView,
                                observations: Value,mut ctx: BaseEval) -> bool fails { BaseError } {
-    if !edits.enabled || edits.changed.is_empty() { return false }
-    edits.reordered = false
+    if !edits.enabled || !edits.pending() { return false }
+    edits.reordered = edits.resized
+    edits.resized = false
     let pending = std.mem.take(mut edits.changed)
     ctx.meter = edits.meter
     for pos in pending {
@@ -100,6 +104,7 @@ priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordInd
         let projected = c.base_key(source,record.doc.fields,slot,plan,idx.refs,mut ctx)?
         if !edit_capacity(ctx.meter) { return false }
         edits.costs[slot] = before.used_before(ctx.meter)
+        edits.costs[slot].used_link = ctx.used_link
         edits.replace(slot,move projected)?
     }
     edits.meter = ctx.meter
@@ -107,7 +112,7 @@ priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordInd
 }
 pub fn BasePageOrder.refresh(mut saved: BasePageOrder,c: Collection,idx: RecordIndex,observations: Value,
                               clock: EvalClock,mut ctx: BaseEval) -> bool fails { BaseError } {
-    let settled = saved.edits.meter.used_before(saved.meter)
+    let settled = if saved.edits.resized { BaseContribution {} } else { saved.edits.meter.used_before(saved.meter) }
     let dirty = saved.edits.changed.clone()
     if !saved.edits.refresh_keys(c,idx,saved.plan,observations,mut ctx)? { return false }
     // The display and revision come from the live record. If its key,

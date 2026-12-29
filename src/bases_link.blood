@@ -139,6 +139,7 @@ pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,valu
 }
 pub fn BaseEval.link_value(mut ctx: BaseEval,text: str) -> Value fails { BaseError } {
     if !(ctx.links.kind is .Object) || !ctx.links.has(text) { fail unsupported("link_property") }
+    ctx.used_link = true
     let args = single("target",string(text)).with("resolved",ctx.links.get(text))
     let link = ctx.meter.capture_link(args)?
     let result = single("target",string(link.target)).with("display",link.display.clone()).with("resolved",link.resolved.clone())

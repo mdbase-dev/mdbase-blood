@@ -69,7 +69,10 @@ pub fn BasePageOrder.regroup(saved: BasePageOrder,permutation: Vec<u64>,dirty: V
     let mapped = Vec.with_capacity<u64>(saved.groups.len())
     for i in 0..saved.groups.len() {
         mapped.push(none)
-        for pos in saved.groups[i].rows { prior[saved.positions[pos]] = i }
+        for pos in saved.groups[i].rows {
+            let record = saved.positions[pos]
+            if record != std.u64.MAX { prior[record] = i }
+        }
     }
     for record in dirty { prior[record] = none }
     let groups = BaseGroups {}

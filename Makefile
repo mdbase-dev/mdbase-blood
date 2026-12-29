@@ -70,7 +70,8 @@ conformance: offline embedding journal-model
 	node scripts/bench-inventory.mjs --size 1024 --rounds 4
 	node scripts/bases-windows.mjs
 	node scripts/bases-session.mjs
-	node scripts/bench-board.mjs --size 1024 --rounds 4
+	node scripts/bases-session.mjs --files
+	node scripts/bench-board.mjs --size 1024 --rounds 4 --files
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	node scripts/migrations.mjs

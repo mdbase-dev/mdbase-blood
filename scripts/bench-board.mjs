@@ -11,7 +11,7 @@ import {path} from './bench-data.mjs';
 
 const {values}=parseArgs({options:{
   size:{type:'string',default:'10000'},rounds:{type:'string',default:'5'},
-  dev:{type:'boolean'},binary:{type:'string'},backend:{type:'string',default:'both'}
+  dev:{type:'boolean'},files:{type:'boolean'},binary:{type:'string'},backend:{type:'string',default:'both'}
 }});
 const n=Number(values.size),rounds=Number(values.rounds);
 assert.ok(Number.isInteger(n)&&n>=100&&n<=60000);
@@ -40,20 +40,22 @@ async function benchmark(name,open) {
   const a=performance.now();
   const db=await open(files);
   times.open.push(performance.now()-a);
-  async function check(action,dirty=[],focus=0) {
+  async function check(action,dirty=[],focus=0,removed=[]) {
     const delta=Object.fromEntries(dirty.map(r=>[path(r.i),render(r)]));
+    for(const i of removed)delta[path(i)]=null;
+    const changed=dirty.length||removed.length;
     const wanted=tasks.filter(r=>r.active).sort((a,b)=>(a.due<b.due?-1:a.due>b.due?1:b.rank-a.rank)||a.i-b.i);
     const offset=Math.max(0,Math.min(wanted.length-25,wanted.findIndex(x=>x.i===focus)-9));
     const started=performance.now();
-    if(dirty.length)assert.ok((await db.sync(delta)).valid);
+    if(changed)assert.ok((await db.sync(delta)).valid);
     const call=performance.now();
     const actual=await db.executeBase(view,{...options,window:{offset,limit:25}});
     const end=performance.now();
     (times[action]??=[]).push(end-started);
-    if(dirty.length)(times.sync??=[]).push(call-started);
+    if(changed)(times.sync??=[]).push(call-started);
     const mode=actual['x-blood-index'];
     modes[mode]=(modes[mode]||0)+1;
-    if(!values.binary)assert.equal(mode,dirty.length?'refresh':action==='first'?'build':'reuse',action);
+    if(!values.binary)assert.equal(mode,changed?'refresh':action==='first'?'build':'reuse',action);
     assert.equal(actual.matched,wanted.length);
     assert.equal(actual.window.total_rows,wanted.length);
     const page=wanted.slice(offset,offset+25);
@@ -108,6 +110,16 @@ async function benchmark(name,open) {
         batch.push(r);
       }
       await check('sixteen',batch,batch.find(r=>r.active)?.i);
+      if(values.files){
+        const added={i:n+2*j,title:'New '+j,active:true,due:day(j+4),rank:j%7,priority:j%5+1};
+        tasks.push(added);
+        await check('create',[added],added.i);
+        const old=added.i;
+        added.i++;
+        await check('rename',[added],added.i,[old]);
+        tasks.pop();
+        await check('delete',[],t.i,[added.i]);
+      }
     }
   }finally{await db.close();}
   const ms=Object.fromEntries(Object.entries(times).map(([k,v])=>[k,median(v)]));

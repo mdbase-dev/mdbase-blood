@@ -48,6 +48,7 @@ function board(lane) {
 }
 const property_types={due:'date'};
 const sample=process.argv.includes('--sample');
+const changingFiles=process.argv.includes('--files');
 const count=sample?8:48;
 const totals={versions:0,pages:0,changed:0,visible:0,placements:0,build:0,reuse:0,refresh:0};
 function reference(inputs) {
@@ -87,23 +88,38 @@ function verify(page,full,request,byId) {
 for(let lane=0;lane<(sample?2:8);lane++) {
   const source=board(lane);
   const records=Array.from({length:47},(_,i)=>record(i,0));
-  const order=lane%2?shuffle(records.map((_,i)=>i)):records.map((_,i)=>i);
+  const captured=!changingFiles && lane%2;
+  const order=captured?shuffle(records.map((_,i)=>i)):records.map((_,i)=>i);
   const inventory=order.map(name);
   inventory.splice(random(inventory.length+1),0,sourceName);
   const files={'mdbase.yaml':config,[sourceName]:source,...Object.fromEntries(resources.map(r=>[r.path,r.source]))};
   const snapshots=[];
   for(let v=0;v<count;v++) {
-    const ids=v?Array.from({length:1+random(4)},()=>random(records.length)):shuffle(records.map((_,i)=>i));
     const delta={};
+    let ids=v?Array.from({length:1+random(4)},()=>random(records.length)):shuffle(records.map((_,i)=>i));
+    if(v && changingFiles) {
+      const add=v%4===1?0:v%4===2?3:1+random(4);
+      const remove=v%4===2?0:v%4===1?3:add;
+      for(let k=0;k<remove;k++) {
+        const [old]=order.splice(random(order.length),1);
+        delta[name(old)]=null;
+      }
+      ids=v%4===1?[]:ids.map(k=>order[k%order.length]);
+      const unused=shuffle(Array.from({length:128},(_,i)=>i).filter(i=>!order.includes(i)&&!(name(i) in delta)));
+      for(const i of unused.slice(0,add)){order.push(i);ids.push(i);}
+      order.sort((a,b)=>a-b);
+    }
     for(const i of ids) {
       if(v) records[i]=record(i,v);
       delta[name(i)]=records[i].source;
     }
     if(v) totals.changed+=Object.keys(delta).length;
-    Object.assign(files,delta);
+    for(const [key,text] of Object.entries(delta)) {
+      if(text===null)delete files[key];else files[key]=text;
+    }
     const ops=[{offset:random(20),limit:1+random(12)},{offset:random(46),limit:1+random(5)}].map(window=>({
       op:'execute_base',path:sourceName,window,property_types,index:0,now_ms:1781075828070,timezone:'UTC',
-      clock:'2026-06-10T00:00:00Z',row_properties:['title','rank','project'],...(lane%2?{inventory_order:inventory}:{})
+      clock:'2026-06-10T00:00:00Z',row_properties:['title','rank','project'],...(captured?{inventory_order:inventory}:{})
     }));
     const referenceInput={op:'bases_view',source,path:sourceName,index:0,property_types,
       resources,records:order.map(i=>records[i])};
@@ -124,7 +140,10 @@ for(let lane=0;lane<(sample?2:8);lane++) {
         totals.pages++;
       }
       for(const db of [native,wasm]) {
-        if(i) assert.equal((await db.sync(s.delta)).valid,true);
+        if(i && changingFiles && i%2) {
+          // Queue several snapshots without an intervening read.
+          for(const [key,text] of Object.entries(s.delta))assert.ok((await db.sync({[key]:text})).valid);
+        } else if(i) assert.equal((await db.sync(s.delta)).valid,true);
         const response=await db.run(s.ops.map(op=>({...op,[stat]:true})));
         assert.equal(response.valid,true,JSON.stringify(response.results[0].error));
         for(const [j,page] of response.results.entries()) {
@@ -140,4 +159,4 @@ for(let lane=0;lane<(sample?2:8);lane++) {
   } finally {await native.close();await wasm.close();}
 }
 assert.equal(totals.placements,totals.visible);
-console.log('Saved views in both sessions vs fresh reads and Rust',JSON.stringify(totals));
+console.log('Saved views in both sessions vs fresh reads and Rust',changingFiles?'changing inventory':'fixed inventory',JSON.stringify(totals));
