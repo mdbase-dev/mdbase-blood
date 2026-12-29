@@ -1,0 +1,55 @@
+namespace mdbase
+
+// Interpret TaskNotes field roles independently of local field names. Extend
+// the local schema from the supplied portable contract, recording additions.
+pub fn Migration.tasknotes(mut m: Migration, mut root: Value, fields: Value, contract: Value) -> Value fails { WriteError } {
+    if contract.field("id") != "tasknotes.task" || contract.field("contract_type") != "record" { fail rejection("invalid_data_contract") }
+    let schema = contract.get("record_schema")
+    let external = schema.get("properties")
+    let local = root.get("properties")
+    let links = obj()
+    for i in 0..external.keys.len() {
+        let role = external.keys[i]
+        let field = m.roles.get(role).or_text(role)
+        if !m.roles.has(role) {
+            if fields.has(role) { m.unsupported_field(role,"A local field has no explicit TaskNotes role"); continue }
+            if schema.get("required").strings().contains(role) { m.unsupported_field(role,"Required TaskNotes role is absent"); continue }
+            m.roles.put(role,string(field))
+            local.put(field,external.items[i].clone())
+            m.extra.push(field.clone())
+        }
+        if role == "occurrenceTemplate" && !m.links.has(field) { m.add_link(field,obj()) }
+        if role == "title" && !local.get(field).has("minLength") {
+            let value = local.get(field).with("minLength",integer(1))
+            local.put(field,move value)
+        }
+        for j in 0..m.links.keys.len() {
+            let key = m.links.keys[j]
+            if key == field || key.starts_with("$field[") || key.starts_with("$field.") { links.put(key,m.links.items[j].clone()) }
+        }
+    }
+    m.links = links.overlay(m.links)
+    if !m.extra.is_empty() { m.warnings.items.push(issue("contract_fields_added").with("fields",texts(m.extra))) }
+    root.put("properties",move local)
+    let status = m.roles.field("status")
+    let x = fields.get(status)
+    let binding = obj()
+    let options = single("completed_values",x.get("tn_completed_values")).with("default",x.get("default"))
+    binding.put("status",move options)
+    m.map_field("fields.$status.tn_completed_values",["implements.0.binding.status.completed_values"])
+    let priority = fields.get(m.roles.field("priority"))
+    if priority.has("default") { binding.put("priority",single("default",priority.get("default"))) }
+    let implementation = single("contract",contract.get("id")).with("version",contract.get("version"))
+    implementation.put("fields",m.roles.clone())
+    implementation.put("binding",move binding)
+    implementation
+}
+pub fn migration_path(pattern: str, tasknotes: bool) -> Value {
+    if !tasknotes { return single("pattern",string(pattern)) }
+    let folder = directory(pattern)
+    let name = if folder.is_empty() { pattern.clone() } else { tail(pattern,folder.len()+1) }
+    if name.ends_with(".md") { name = part(name,0,name.len()-3) }
+    let template = name.replace("{","{{").replace("}","}}")
+    single("runtime",string("tasknotes")).with("template",string(template)).with("folder",string(folder)).with("generated_by",string("tasknotes.filename.create"))
+}
+

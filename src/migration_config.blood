@@ -1,0 +1,42 @@
+namespace mdbase
+
+pub fn migrate_config(old: Value) -> Value {
+    let config = single("spec_version",string("0.3.0")).overlay(old.only(["name","description"]))
+    let src = old.get("settings").or_empty()
+    let carry: Vec<str> = ["types_folder","contracts_folder","timezone","validation","explicit_type_keys","id_field"]
+    let opts = src.only(carry)
+    if !opts.has("id_field") { opts.put("id_field",string(old.get("id_field").or_text("id"))) }
+    if !opts.has("validation") {
+        opts.put("validation",string(src.get("default_validation").or_text(old.get("default_validation").or_text("warn"))))
+    }
+    let ext: Vec<str> = ["md"]
+    for e in src.get("extensions").strings() {
+        let x = if e.starts_with(".") { tail(e,1) } else { e.clone() }
+        if !x.is_empty() { add_unique(mut ext,x) }
+    }
+    opts.put("record_extensions",texts(ext))
+    let excludes: Vec<str> = []
+    for p in src.get("exclude").strings() {
+        if p.contains("/") { add_unique(mut excludes,p) }
+        else if p.contains("*") || p.contains("?") || p.contains("[") { add_unique(mut excludes,"**/$p") }
+        else { add_unique(mut excludes,"$p/**") }
+    }
+    if !src.get("include_subfolders").or_bool(true) { add_unique(mut excludes,"*/**") }
+    if !excludes.is_empty() { opts.put("exclude",texts(excludes)) }
+    config.put("settings",move opts)
+    let legacy = old.except(["name","description","spec_version","default_validation","id_field","settings"])
+    let options = src.except(carry).except(["extensions","default_validation","include_subfolders","exclude"])
+    if !options.keys.is_empty() { legacy.put("settings",move options) }
+    if !legacy.keys.is_empty() { config.put("x-legacy-v0.2",move legacy) }
+    config
+}
+
+test "config migration preserves discovery and legacy settings" {
+    let config = migrate_config(flow("{settings: {extensions: [.md,.mdx], exclude: [old,'*.tmp'], default_strict: true, include_subfolders: false}}")?)
+    let settings = config.get("settings")
+    assert settings.get("record_extensions").equal(flow("[md,mdx]")?)
+    assert settings.get("exclude").equal(flow("['old/**','**/*.tmp','*/**']")?)
+    assert settings.field("validation") == "warn" && settings.field("id_field") == "id"
+    assert config.get("x-legacy-v0.2").get("settings").get("default_strict").yes()
+}
+

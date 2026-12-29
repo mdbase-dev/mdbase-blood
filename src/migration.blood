@@ -1,0 +1,129 @@
+namespace mdbase
+
+priv fn Migration.propose_type(mut m: Migration, old: Value, contract: Value) -> Value fails { WriteError } {
+    let fields = old.get("fields")
+    let name = old.field("name")
+    if old.has("kind") || name.is_empty() || fields.kind != .Object { fail rejection("ambiguous_source_version") }
+    for key in old.keys {
+        match key {
+            "fields" | "name" | "description" | "match" | "strict" | "path_pattern" | "display_name_key" => {}
+            _ => m.unsupported_field(key,"Type option requires manual migration")
+        }
+    }
+    for x in fields.items {
+        if !x.field("tn_role").is_empty() { m.generator = "tasknotes"; break }
+    }
+    let tasknotes = m.generator == "tasknotes"
+    let t = single("kind",string("mdbase.type")).with("name",string(name)).with("version",integer(1))
+    t = t.overlay(old.only(["description","match"]))
+    let schema = m.convert_fields(fields)
+    let collection = obj()
+    let implementations = list()
+    if tasknotes {
+        let implementation = m.tasknotes(mut schema,fields,contract)?
+        implementations.items.push(move implementation)
+        if !m.strict { m.warnings.items.push(issue("additional_properties_true")) }
+    }
+    let props = schema.get("properties")
+    if !props.has("type") { schema.put("properties",single("type",single("const",string(name))).overlay(props)) }
+    if !schema_shape(schema) { fail rejection("invalid_schema") }
+    t.put("schema",single("dialect",string("json-schema-2020-12")).with("value",move schema))
+    if old.has("display_name_key") {
+        collection.put("display",single("name_field",old.get("display_name_key")))
+        m.map_field("display_name_key",["collection.display.name_field"])
+    }
+    if !m.defaults.keys.is_empty() { collection.put("read_defaults",m.defaults.clone()) }
+    if !m.links.keys.is_empty() { collection.put("links",m.links.clone()) }
+    if !m.unique.items.is_empty() { collection.put("unique",m.unique.clone()) }
+    if old.has("path_pattern") {
+        collection.put("path",migration_path(old.field("path_pattern"),tasknotes))
+        if tasknotes { m.warnings.items.push(issue("path_policy_runtime_owned")) }
+        m.map_field("path_pattern",["collection.path"])
+    }
+    if !collection.keys.is_empty() { t.put("collection",move collection) }
+    if !m.create.items.is_empty() {
+        let lifecycle = single("on_create",m.create.clone())
+        if !m.update.items.is_empty() { lifecycle.put("on_update",m.update.clone()) }
+        t.put("lifecycle",move lifecycle)
+    }
+    if tasknotes { t.put("implements",move implementations) }
+    t
+}
+
+priv fn Migration.report(m: Migration, source: str, version: str, count: u64, t: Value) -> Value {
+    let summary = single("fields_converted",integer(count.to_i64()))
+    summary.put("required_fields",t.get("schema").get("value").get("required").or_list())
+    summary.put("defaults_moved_to_read_defaults",texts(m.defaults.keys))
+    summary.put("generated_fields_moved_to_lifecycle",texts(m.generated))
+    summary.put("link_fields_moved_to_collection_links",texts(m.links.keys))
+    summary.put("tasknotes_annotations_moved",boolean(m.generator == "tasknotes"))
+    summary.put("contract_fields_added",texts(m.extra))
+    let report = single("source",string(source)).with("source_version",string(version)).with("target_version",string("0.3.0"))
+    report.put("summary",move summary)
+    report.put("mappings",m.mappings.clone())
+    report.put("warnings",m.warnings.clone())
+    report.put("unsupported",m.unsupported.clone())
+    report
+}
+
+pub fn Collection.migrate_type(c: Collection, args: Value) -> Value fails { WriteError } {
+    if args.get("mode").or_text("dry_run") != "dry_run" { fail rejection("unsupported_operation") }
+    let source = args.field("source")
+    if !c.resources.has(source) { fail rejection("not_found") }
+    let config = c.config
+    let version = args.get("source_version").or_text(config.field("spec_version"))
+    if !version.starts_with("0.2.") || parse_version(version) is .None { fail rejection("ambiguous_source_version") }
+    let doc = parse_document(source,c.resources.field(source))
+    if !doc.problem.is_empty() { fail rejection("invalid_frontmatter") }
+    let m = Migration {strict:doc.fields.get("strict").or_bool(c.settings.get("default_strict").yes())}
+    let contract = missing()
+    let cf = c.contracts_folder
+    let contract_path = "$cf/tasknotes.task.md"
+    if args.has("task_contract") {
+        let raw = args.field("task_contract")
+        contract = contract_definition(obj(),contract_path,parse_document(contract_path,raw).fields)?
+    }
+    let t = m.propose_type(doc.fields,contract)?
+    let target = migrate_config(config)
+    let yaml = emit_mapping(t,doc.eol,false)
+    let output = doc.assemble(doc.bom,yaml,doc.body)
+    if !parse_document(source,output).fields.strict(t) { fail rejection("invalid_frontmatter") }
+    let proposal = single("mdbase.yaml",string(emit_mapping(target,"\n",false))).with(source,string(output))
+    if m.generator == "tasknotes" {
+        if c.resources.has(contract_path) && c.resources.field(contract_path) != args.field("task_contract") { fail rejection("data_contract_conflict") }
+        proposal.put(contract_path,args.get("task_contract"))
+    }
+    let staged = open_collection(single("files",c.files.overlay(c.resources).overlay(proposal)))
+    let incompatible = list()
+    for i in 0..staged.files.keys.len() {
+        let path = staged.files.keys[i]
+        let r = staged.record(path,staged.files.items[i].text)
+        let issues = staged.single_issues(r)
+        let links = obj()
+        issues.extend(staged.cross_issues(r,mut links))
+        if has_errors(issues) { incompatible.items.push(single("path",string(path)).with("issues",move issues)) }
+    }
+    let ok = !has_errors(staged.diagnostics) && incompatible.items.is_empty() && m.unsupported.items.is_empty()
+    let report = m.report(source,version,doc.fields.get("fields").keys.len(),t)
+    report.put("incompatible_records",move incompatible)
+    report.put("records_checked",integer(staged.files.keys.len().to_i64()))
+    report.put("diagnostics",staged.diagnostics.clone())
+    let out = valid_result(ok).with("detected_source_version",string(version)).with("detected_generator",string(m.generator))
+    out.put("report",move report)
+    out.put("proposal",move proposal)
+    out
+}
+
+test "migration previews never write records or silently accept unsupported generators" {
+    let old = "---\nname: note\nfields:\n  title: {type: string, required: true}\n---\nLocal docs\n"
+    let files = single("mdbase.yaml",string("spec_version: 0.2.1\n")).with("_types/note.md",string(old)).with("a.md",string("---\ntype: note\n---\n"))
+    let args = single("source",string("_types/note.md")).with("op",string("migrate_type"))
+    let c = open_collection(single("files",files.clone()))
+    let reply = c.execute(args)
+    assert !reply.get("valid").yes() && reply.get("report").get("incompatible_records").items.len() == 1
+    assert reply.get("proposal").field("_types/note.md").ends_with("Local docs\n")
+    assert c.changes.keys.is_empty() && !reply.get("proposal").has("a.md")
+    c = open_collection(single("files",files.with("_types/note.md",string(old.replace("required: true","generated: sequence")))))
+    assert c.execute(args).get("report").get("unsupported").items.len() == 1
+}
+

@@ -88,6 +88,14 @@ def artifact_inputs(data):
 def request(case):
     data = dict(case.data)
     setup = dict(case.setup)
+    if case.op == 'migrate_type':
+        # Supply the legacy collection and public contract. Do not read the
+        # fixture's proposed v0.3 type, config, or expected migration report.
+        folder = SPEC / setup['source_collection']
+        data['source'] = Path(data['source']).relative_to(folder.name).as_posix()
+        data['task_contract'] = (ROOT / 'profiles/tasknotes.task.md').read_text()
+        setup = {'files': {f.relative_to(folder).as_posix(): f.read_bytes().decode()
+                           for f in sorted(folder.rglob('*')) if f.is_file()}}
     if case.op.startswith('data_contract_') or case.op in (
             'inspect_yaml', 'json_document_valid', 'json_schema_meta_validate',
             'json_document_schema_validate', 'yaml_document_schema_validate',
@@ -139,6 +147,17 @@ def matches(expected, actual):
                 if not docs or not actual["valid"] or not all(has_pointer(x, ptr) == (k == "has")
                                                               for x in docs for ptr in e):
                     return False
+                continue
+            if k == "report_contains":
+                if not actual.get("valid") or "report" not in actual:
+                    return False
+                for part, subset in e.items():
+                    found = actual['report'].get(part)
+                    if part == "mappings":
+                        if not isinstance(found, list) or not unordered(subset, found):
+                            return False
+                    elif not matches(subset, found):
+                        return False
                 continue
             if k == "error_contains":
                 if e not in str(actual.get('error','')):
