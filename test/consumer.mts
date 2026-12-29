@@ -2,6 +2,20 @@
 import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
 import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { openHistoryStore, type Commit } from 'mdbase-blood/store';
+
+const store=await openHistoryStore('durable.sqlite',{initial:{files:{'A.md':'entry\n'},body_cache:{max_entries:8,max_bytes:4096}}});
+const op={op:'update' as const,id:'A.md',body:'changed\n'};
+const one:Commit=await store.submit(op,{key:'update',ifVersion:0});
+if(one.replayed||one.version!==1)throw Error('initial write');
+await store.saveCheckpoint();
+await store.close();
+const durable=await openHistoryStore('durable.sqlite',{backend:'native'});
+try {
+  if(!(await durable.submit(op,{key:'update',ifVersion:0})).replayed)throw Error('retry');
+  if((await durable.verify()).version!==1)throw Error('replay');
+  if((await durable.checkpoint()).body_cache?.oldest_first?.[0]?.text!=='entry\n')throw Error('retention');
+} finally { await durable.close(); }
 
 const engine = await loadEngine();
 const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
@@ -176,6 +190,8 @@ async function typesOnly(module: WebAssembly.Module) {
   session.sync({'a.md':true});
   // @ts-expect-error allowed direction is asc or desc
   cold.query({order_by:[{field:'priority',direction:'down'}]});
+  // @ts-expect-error durable submissions need an explicit retry key
+  await store.submit(op,{ifVersion:0});
   // @ts-expect-error SQLite transactions cannot suspend
   runtime.atomic({},async apply => apply({op:'claim'}));
   // @ts-expect-error native executables cannot be selected for WASM

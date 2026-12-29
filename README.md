@@ -103,6 +103,8 @@ printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"
 
 For repeated typed writes and reads, [keep a planner open](docs/history.md#keep-the-planner-open) with `openHistory` in Node or `openWasmHistory` in a browser. A preview or failed batch rolls back to the previous state. An accepted edit updates the query indexes and returns the changes to persist.
 
+For durable edits, [open a local SQLite history](docs/store.md) through `mdbase-blood/store`. A retry key survives process restarts. You can recover a previous body, review conflicts, resume on the other backend and verify the entire log.
+
 Use [record history](docs/history.md) to plan application edits and replay observed changes across renames, conflicts and deletions. The [submission and capture methods](docs/history.md#limit-new-writes) check new documents and generated rewrites against Connect’s size and frontmatter limits. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
 
 ```sh

@@ -117,6 +117,12 @@ On the shared machine, native medians were 18.2 ms to build, 0.68 ms to reuse an
 
 These are single-operation updates that preserve the path, configured link ID and type membership. They reuse the query’s record and uniqueness indexes. The measurements exclude WASM compilation, disk commits, checkpoint serialization and reference rewrites. A move, resource change or multi-operation submission may require a full scan or an index rebuild.
 
+## Local durable writes
+
+The [SQLite store](store.md) has an independent [interruption suite](../test/store-interrupt.mjs). It kills a process during creation, typed publication, conflict acknowledgement or checkpoint installation, then opens the file with the other Blood backend. All 40 interruption checks recovered the expected version, retried a keyed batch and verified the result by replay. A separate test uses an SQLite trigger that aborts the conflict index update after the corresponding receipts have been staged.
+
+For a local memory-backed filesystem run, `node scripts/bench-store.mjs --size 50000 --rounds 32` started from an 11,010,048-byte database on each target. Adding the 32 edits grew each file by 32,768 bytes before saving a new checkpoint. Median commit time was 1.20 ms natively and 0.99 ms with WASM. An identical retry took 0.22 and 0.17 ms respectively. Both tests saved a checkpoint, added one more change, reopened with the other backend and checked all 33 changes. The benchmark ran under load. These figures exclude physical storage latency. A disk with durable synchronization has different costs.
+
 ## Backlink timings
 
 ```sh

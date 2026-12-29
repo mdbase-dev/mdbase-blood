@@ -74,6 +74,8 @@ For browser use, import `openWasmHistory(bytes, state, options)` or call `await 
 - `read`, `query`, `executeBase` and `plan` use a live collection view. A path-based edit inside `plan` produces a preview. Commit with a typed mutation so the stable IDs and aliases stay consistent.
 - The low-level `--session`, C and WASM session interfaces accept `history_open` with `state` and `policy`, then `history_holder` with `id` or `path`, `history_plan` or `history_append` with `mutations`, `plan` with `operations` and `history_checkpoint`. Each response includes `version`. Send `if_version` to condition the next command. Only the history method can modify this snapshot.
 
+To keep edits and retry keys across process restarts, see [durable history for Node](store.md). It stores a local log and can reopen checkpoints with either backend.
+
 ## Limit new writes
 
 Use `submit` for application edits and `capture` for new external observations. Both fix the source and stage, check new documents before planning and check every generated record before installing the batch. A failed check leaves the version, files, tombstones and receipts unchanged.
