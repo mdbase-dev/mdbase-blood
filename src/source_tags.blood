@@ -1,0 +1,267 @@
+namespace mdbase
+
+// Preserve body order first and frontmatter order second. A bounded result
+// may contain extra spellings. It can prove absence but not membership.
+pub struct SourceTags {
+    tags: Value = list()
+    bytes: u64 = 0
+    occurrences: u64 = 0
+    exact: bool = true
+}
+priv fn SourceTags.add(mut result: SourceTags,tag: str,mut meter: BaseMeter) fails { BaseError } {
+    result.occurrences += 1
+    if result.occurrences > 4096 { fail exhausted("file_tag_count") }
+    if tag.len() > 4095 { fail exhausted("file_tag_bytes") }
+    let text = "#$tag"
+    for seen in result.tags.items {
+        meter.charge(text.len()+seen.text.len(),0)?
+        if seen.text == text { return }
+    }
+    result.bytes += text.len()
+    if result.bytes > 65536 { fail exhausted("file_tag_bytes") }
+    meter.charge(text.len(),24+text.len())?
+    result.tags.items.push(string(text))
+}
+priv fn SourceTags.raw_tags(mut result: SourceTags,record: Value,mut meter: BaseMeter) -> Vec<str> fails { BaseError } {
+    let raw: Vec<str> = []
+    for i in 0..record.keys.len() {
+        if std.text.ascii_lower_str(record.keys[i]) != "tags" { continue }
+        if record.keys[i] != "tags" { result.exact = false }
+        let tags = record.items[i]
+        if tags.kind is .Null { continue }
+        if !(tags.kind is .List | .Text) { result.exact = false; continue }
+        let values = tags.array()
+        if raw.len()+values.items.len() > 4096 { fail exhausted("file_tag_count") }
+        for value in values.items {
+            if !(value.kind is .Text) { result.exact = false; continue }
+            meter.charge(1+2*value.text.len(),0)?
+            if !base_frontmatter_tag(value.text) { result.exact = false }
+            let plain = tail(value.text,tag_run(value.text,0,'#'))
+            if plain != "" { raw.push(move plain) }
+        }
+    }
+    raw
+}
+priv fn tag_space(c: std.text.Char) -> bool { c == 65279 || (c != 133 && std.text.is_whitespace(c)) }
+priv fn tag_break(c: std.text.Char) -> bool {
+    if tag_space(c) || (c >= 8192 && c <= 8303) || (c >= 11776 && c <= 11903) { return true }
+    match c {
+        '\'' | '!' | '"' | '#' | '$' | '%' | '&' | '(' | ')' | '*' | '+' | ',' |
+        '.' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '^' | 96 | '{' | '|' |
+        '}' | '~' | '[' | ']' | '\\' => true
+        _ => false
+    }
+}
+priv fn tag_previous(s: str,pos: u64) -> std.text.Char {
+    if pos == 0 { return 32 }
+    let i = pos-1
+    while i > 0 && s.byte(i) >= 128 && s.byte(i) < 192 { i -= 1 }
+    std.text.decode_char(s,i).c
+}
+priv fn tag_code_end(s: str,start: u64,n: u64,mut meter: BaseMeter) -> u64 fails { BaseError } {
+    let i = start+n
+    while i < s.len() {
+        let found = s.find_from("`",i) ?? s.len()
+        let run = tag_run(s,found,96)
+        meter.charge(found+1-i+run,0)?
+        i = found+run
+        if run == n { return i }
+    }
+    0
+}
+priv fn tag_escaped(s: str,pos: u64) -> bool {
+    let i = pos
+    while i > 0 && s.byte(i-1) == '\\' { i -= 1 }
+    (pos-i)%2 != 0
+}
+priv fn tag_spaces(s: str,start: u64) -> u64 {
+    let i = start
+    while at(s,i) == ' ' || at(s,i) == '\t' { i += 1 }
+    i
+}
+priv fn tag_link_end(s: str,start: u64) -> u64 {
+    let i = tag_spaces(s,start+1)
+    if at(s,i) == '<' {
+        i += 1
+        while i < s.len() && s.byte(i) != '>' {
+            if s.byte(i) == '\\' { i += 1 }
+            i += 1
+        }
+        i += 1
+    } else {
+        let depth = 0u64
+        while i < s.len() {
+            let c = s.byte(i)
+            if c == '\\' { i += 1 }
+            else if c == '(' { depth += 1 }
+            else if c == ')' {
+                if depth == 0 { break }
+                depth -= 1
+            } else if c == ' ' || c == '\t' { break }
+            i += 1
+        }
+    }
+    let next = tag_spaces(s,i)
+    let open = at(s,next)
+    if next > i && (open == '"' || open == '\'' || open == '(') {
+        let close: u8 = if open == '(' { ')' } else { open }
+        next += 1
+        while next < s.len() && s.byte(next) != close {
+            if s.byte(next) == '\\' { next += 1 }
+            next += 1
+        }
+        next = tag_spaces(s,next+1)
+    }
+    if at(s,next) == ')' { return next+1 }
+    0
+}
+
+priv struct TagScan {
+    uncertain: u64 = 0
+    paragraph: u64 = 0
+    comment: u64 = 0
+    blocks: TagBlocks = TagBlocks {}
+}
+priv fn TagScan.extend(mut scan: TagScan,end: u64) {
+    if end > scan.uncertain { scan.uncertain = end }
+}
+priv fn TagScan.to_paragraph(mut scan: TagScan,body: str,end: u64) {
+    if end >= scan.paragraph {
+        let i = end
+        if i < body.len() { i += 1 }
+        while i < body.len() {
+            let eol = body.find_from("\n",i) ?? body.len()
+            if part(body,i,eol).trim().is_empty() { break }
+            i = eol
+            if i < body.len() { i += 1 }
+        }
+        scan.paragraph = i
+    }
+    scan.extend(scan.paragraph)
+}
+priv fn TagScan.html(mut scan: TagScan,body: str,idx: u64,end: u64) {
+    let first = at(body,idx+1)
+    if first == '!' && at(body,idx+2) == '-' && at(body,idx+3) == '-' {
+        if scan.comment <= idx {
+            scan.comment = if (try body.find_from("-->",idx)) is .Ok(i) { i+3 } else { body.len() }
+        }
+        scan.extend(scan.comment)
+        return
+    }
+    let i = idx+1
+    while base_letter(at(body,i)) || digit(at(body,i)) { i += 1 }
+    let tag = std.text.ascii_lower_str(part(body,idx+1,i))
+    if tag == "pre" || tag == "script" || tag == "style" || tag == "textarea" || first == '!' || first == '?' {
+        scan.uncertain = body.len()
+    } else if first == '/' || base_letter(first) { scan.to_paragraph(body,end) }
+}
+
+priv fn TagScan.read_line(mut scan: TagScan,body: str,offset: u64,end: u64,mut out: SourceTags,mut meter: BaseMeter) fails { BaseError } {
+    let s = part(body,offset,end)
+    let line = if s.ends_with("\r") { part(s,0,s.len()-1) } else { s.clone() }
+    match scan.blocks.line(line) {
+        .Code => { meter.charge(s.len(),0)?; return }
+        .Rest => scan.extend(body.len())
+        .Line => scan.extend(end)
+        .Paragraph => scan.to_paragraph(body,end)
+        _ => {}
+    }
+    let i = 0u64
+    let last = std.u64.MAX
+    let certain = false
+    while i < s.len() {
+        let b = s.byte(i)
+        let idx = offset+i
+        let settled = idx >= scan.uncertain
+        if b == 96 {
+            let count = tag_run(s,i,96)
+            if settled && !tag_escaped(s,i) {
+                let next = tag_code_end(s,i,count,mut meter)?
+                if next > 0 { i = next; continue }
+            }
+            scan.to_paragraph(body,end)
+            i += count
+            continue
+        }
+        if settled && b == '[' && at(s,i+1) == '[' {
+            if (try s.find_from("]]",i+2)) is .Ok(pos) {
+                let inside = part(s,i+2,pos)
+                if !inside.contains("[") && !inside.contains("\r") { i = pos+2; continue }
+            }
+            scan.extend(end)
+            i += 2
+            continue
+        }
+        if b == ']' && at(s,i+1) == '(' {
+            let next = if settled { tag_link_end(s,i+1) } else { 0u64 }
+            if next > 0 { scan.extend(offset+next) } else { scan.to_paragraph(body,end) }
+        }
+        if b == '<' { scan.html(body,idx,end) }
+        if b == '$' {
+            if at(s,i+1) == '$' { scan.extend(body.len()) }
+            else if idx+1 == body.len() || !std.text.is_whitespace(std.text.decode_char(body,idx+1).c) {
+                scan.to_paragraph(body,end)
+            }
+        }
+        if b != '#' { i += std.text.decode_char(s,i).len; continue }
+        let joined = i == last
+        let before = tag_previous(s,i)
+        let start = i+1
+        i = start
+        let numeric = true
+        while i < s.len() {
+            let cp = std.text.decode_char(s,i)
+            if tag_break(cp.c) { break }
+            if !digit(s.byte(i)) { numeric = false }
+            i += cp.len
+        }
+        if numeric || (!joined && (std.text.is_alphanumeric(before) || before == '/' || before == '#' || before == '(')) { continue }
+        certain = settled && (if joined { certain } else { tag_space(before) })
+        let prefix = false
+        for j in start..i {
+            if s.byte(j) == '_' && (j+1 == i || !std.text.is_alphanumeric(std.text.decode_char(s,j+1).c)) {
+                certain = false
+                if prefix { out.add(part(s,start,j),mut meter)? }
+            }
+            if !digit(s.byte(j)) { prefix = true }
+        }
+        out.add(part(s,start,i),mut meter)?
+        out.exact = out.exact && certain
+        last = i
+    }
+}
+pub fn source_tags(record: Value,body: str,mut meter: BaseMeter) -> SourceTags fails { BaseError } {
+    meter.charge(body.len()*2,0)?
+    let out = SourceTags {}
+    let raw = out.raw_tags(record,mut meter)?
+    let scan = TagScan {}
+    if body.contains("#") {
+        let i = 0u64
+        while i < body.len() {
+            let end = body.find_from("\n",i) ?? body.len()
+            scan.read_line(body,i,end,mut out,mut meter)?
+            i = end+1
+        }
+    }
+    for item in raw { out.add(item,mut meter)? }
+    out
+}
+pub fn capture_source_tags(args: Value) -> Value fails { BaseError } {
+    let m = base_meter(args)
+    m.check()?
+    let source = args.field("source")
+    if source.len() > 1048576 { fail exhausted("raw_record_bytes") }
+    let d = parse_document("note.md",source)
+    if d.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
+    let out = source_tags(d.fields,d.body,mut m)?
+    single("tags",out.tags.clone()).with("exact",boolean(out.exact))
+}
+
+test "source tag extraction skips code and retains uncertain spellings" {
+    let text = "---\ntags: [x, y]\n---\n#z `#inline` [[A#section]]\n~~~ts\n#code\n~~~\n#y\n"
+    let result = capture_source_tags(single("source",string(text)))?
+    assert result.get("tags").equal(texts(["#z","#y","#x"]))
+    assert result.get("exact").yes()
+    let uncertain = capture_source_tags(single("source",string("**#task**")))?
+    assert !uncertain.get("exact").yes() && uncertain.get("tags").equal(texts(["#task"]))
+}

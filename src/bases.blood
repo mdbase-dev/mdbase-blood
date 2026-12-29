@@ -22,6 +22,7 @@ pub fn bases_dispatch(args: Value) -> Value fails { BaseError } {
         "bases_discovery" => base_discovery(args)?
         "bases_view" => base_view_replay(args)?
         "bases_filter" => base_filter(args)?
+        "bases_source_tags" => capture_source_tags(args)?
         "bases_capture" => base_capture(args)?
         "bases_raw" => base_raw(args)?
         "bases_properties" => base_properties(args)?
