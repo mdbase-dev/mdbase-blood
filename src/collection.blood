@@ -3,6 +3,7 @@ namespace mdbase
 // A collection contains source bytes. The catalog is computed from resources,
 // then each operation observes all successfully staged writes before it.
 pub struct Collection {
+    mtimes: Map<str,i64> = Map.new()
     files: Value = obj()
     ordinary: Value = obj()
     nested: Set<str> = Set.new()
@@ -123,6 +124,7 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
             c.ordinary.items.push(files.items[i].clone())
         }
     }
+    if input.peek("mtimes") is .Some(times) { c.load_times(times) }
     c
 }
 
@@ -230,6 +232,11 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     }
 }
 pub fn run_collection(input: Value) -> Value {
+    if input.peek("mtimes") is .Some(times) && !valid_mtimes(times) {
+        let results = list()
+        for _ in input.get("operations").items { results.items.push(reject("invalid_mtimes")) }
+        return single("results",move results).with("changes",obj())
+    }
     let c = open_collection(input)
     let results = list()
     for args in input.get("operations").items { results.items.push(c.execute(args)) }

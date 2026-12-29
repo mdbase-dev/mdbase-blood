@@ -201,3 +201,66 @@ pub fn profile(setup: &Value, op: &Value) -> Value {
         Err(e) => json!({"valid":false,"location":e.location}),
     }
 }
+
+// The fixture convenience executor always uses mtime=None. Exercise the
+// provider-facing entry points directly with the record's capture time.
+pub fn timed(setup: &Value, op: &Value) -> Value {
+    let state = collection::build(setup);
+    let catalog = state.catalog();
+    let mut input = op.clone();
+    input.as_object_mut().unwrap().remove("op");
+    let parsed = q::Query::from_value(&ops::to_core(&input)).unwrap();
+    let plan = q::compile(&parsed, &catalog).unwrap();
+    let env = q::QueryEnv::capture(
+        1_767_225_600_000,
+        parsed.timezone.as_deref(),
+        &catalog,
+        None,
+        || "UTC".into(),
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    let mut warnings = Vec::new();
+    for id in state.record_ids() {
+        let record = state.record(&id).unwrap();
+        let doc = mdbn_core::doc::Document::parse_at(&record.path, &*record.source);
+        let types = catalog
+            .membership_at(&record.path, doc.frontmatter(), Some(&env.op_clock()))
+            .types;
+        let ev = plan.evaluate(
+            &q::QueryRecord {
+                path: &record.path,
+                types: &types,
+                frontmatter: doc.frontmatter(),
+                body: Some(doc.body()),
+                mtime: setup["mtimes"][&record.path].as_i64(),
+            },
+            &env,
+            None,
+        );
+        warnings.extend(ev.diagnostics.iter().map(crate::ops_b::issue_json));
+        match &ev.verdict {
+            q::Verdict::Match => rows.push((record.path, ev)),
+            q::Verdict::NoMatch => {}
+            q::Verdict::Error(err) => warnings.push(crate::ops_b::issue_json(err)),
+        }
+    }
+    rows.sort_by(|a, b| plan.compare_evaluated((&a.0, &a.1), (&b.0, &b.1)));
+    let group_rows: Vec<_> = rows.iter().map(|r| &r.1.reduction).collect();
+    let mut diagnostics = Vec::new();
+    let groups = q::groups::reduce(
+        &plan.query.group_by,
+        &plan.summaries,
+        &group_rows,
+        &env,
+        &mut diagnostics,
+    )
+    .unwrap();
+    warnings.extend(diagnostics.iter().map(crate::ops_b::issue_json));
+    let mut result = json!({"valid":true,"diagnostics":warnings,
+        "results":rows.iter().map(|(path,ev)|json!({"path":path,"values":ops::from_core(&mdbn_core::value::Value::Map(ev.values.clone()))})).collect::<Vec<_>>()});
+    if let Some(groups) = groups {
+        result["groups"]=json!(groups.iter().map(|g|json!({"values":ops::from_core(&mdbn_core::value::Value::Map(g.values.clone())),"count":g.count,"summaries":ops::from_core(&mdbn_core::value::Value::Map(g.summaries.clone()))})).collect::<Vec<_>>());
+    }
+    result
+}

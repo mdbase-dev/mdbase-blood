@@ -105,3 +105,34 @@ This is a Blood extension. The order uses the same scalar comparisons, direction
 The first page hashes the inventory, evaluates candidates and sorts all matches. One order is cached per resident collection. Later pages binary-search the preceding position and project just the requested rows. Eviction makes a subsequent request rebuild the order. Separate CLI invocations always reopen. Set `'x-blood-page': true` to report `mode` (`build` or `reuse`) and `evaluated` (candidate count for ordering, excluding projection). Default page size is 100. Requests allow 1–1,024 rows, zero offset, at most 64 sort terms and at most 65,536 source records. Key bytes are capped at 1 MiB per row, with a 32 MiB estimated order budget. Grouped queries also have the regular 1,000-row metadata bound.
 
 `node scripts/query-pages.mjs` interleaves both targets over 306 queries and checks all 9,827 rows on 1,342 pages against the independent unpaged Rust results. It edits records between runs and checks both engines refuse 32 stale resumes. `node scripts/bench-pages.mjs --size 50000 --limit 100` verifies every projected value and path in a separate deterministic order. On one shared Linux x86-64 run after session open, the first page took 321 ms native and 589 ms in WebAssembly. Median subsequent pages took 0.72 ms and 0.79 ms. All 500 calls together took 719 ms and 997 ms. These are end-to-end times including transport, excluding the verification loop. Opening the sessions took an additional 405 ms and 538 ms respectively.
+
+## Capture modification times
+
+`file.mtime` is a CEL timestamp. A field selection returns an RFC 3339 string under `mtime` or null. Use `has(file.mtime)` in expressions. An absent value or an instant outside years 0001 through 9999 supplies no CEL member. As in Core, ordering by `file.mtime` works directly. Direct grouping or summarizing on this field requires a qualified metadata profile. An explicitly named computed selection can supply the timestamp to a group or summary.
+
+```sh
+build/mdbase -C examples/tasks query --file-times --select title,file.mtime --sort=-file.mtime
+build/mdbase -C examples/tasks watch query --file-times --sort=-file.mtime --limit 10
+```
+
+Both CLIs accept `--file-times` for `query`, `page`, `view`, `base` and watched queries and Bases. Native `session` can also capture these times at open. `openDirectory` and `watchDirectory` use `{fileTimes:true}`. This reads the local filesystem's modification time, rounded down to milliseconds. A copy or a touch can change it. During a live watch, a timestamp-only update can advance the session version and refresh the result with an empty `events` list. The default is off.
+
+For an in-memory collection, pass `mtimes` in the open options or in the raw collection request. Use exact record paths with signed Unix milliseconds. In a resident session pass a partial map to `sync` or `observe`, even with an empty file delta. A null entry clears a time. Replacing or deleting bytes without supplying a new time clears the previous observation. Unchanged records retain theirs. The JavaScript `snapshotWithTimes()` and Python `snapshot_with_times()` API return both maps together. A timestamp change invalidates a page cursor. A saved Bases view uses these times unless its `observations[path].modified_ms` explicitly overrides one.
+
+```js
+const files = { 'a.md': 'one', 'b.md': 'two' };
+const db = await openSession(files, { mtimes: { 'a.md': 0 } });
+try {
+  await db.sync({}, { mtimes: { 'b.md': 1767225600123 } });
+  console.log((await db.query({
+    where: 'has(file.mtime)', select: ['file.mtime'],
+    order_by: [{ field: 'file.mtime', direction: 'desc' }]
+  })).results);
+} finally {
+  await db.close();
+}
+```
+
+For [history](history.md), include `mtimes: {}` in the initial state to track future confirmed writes or supply the existing times. On a change of bytes each record takes the mutation's `clock_ms`. A missing clock leaves a changed record without an observation. Renames and identical writes preserve the previous time, even with a different mutation clock. Rewritten references get their own updates. Previews and failed batches roll back. The times survive checkpoints, verified log replay and SQLite restarts. A history without this optional map retains its original wire shape. Attachment descriptors have separate semantics.
+
+`node scripts/modified.mjs` calls Rust's provider-facing `QueryPlan::evaluate` and `compare_evaluated` with real `QueryRecord.mtime` inputs. The fixture convenience runner always supplies `None`. The comparison checks 440 queries over ten changing inventories, including diagnostics, computed summaries, offset boundaries, missing values and both signed 64-bit endpoints.

@@ -14,6 +14,8 @@ The watcher is read-only and rejects `--apply`. Use `--interval MS` to change th
 
 To use the Node CLI, substitute `node bin/mdbase-blood.mjs` for `build/mdbase`. That route defaults to WASM and accepts `--native` to run Blood in a subprocess.
 
+Pass `--file-times` to `watch query` or `watch base` to include [local timestamps](query.md#capture-modification-times). A timestamp-only change can then produce a new version and view result with an empty `events` array. In Node, set `fileTimes: true`.
+
 ## Node
 
 ```js

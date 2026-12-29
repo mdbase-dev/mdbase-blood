@@ -135,6 +135,25 @@ priv fn directory_snapshot(root: str,locked: bool,extra: Vec<str>) -> Value need
     let cut = scan_with_extensions(root,locked,false,Map.new<str,FileStamp>(),extra)?
     move cut.files
 }
+// File system modification times are a local observation only. The default
+// path never substitutes the read clock for missing writer metadata.
+priv fn observed_times(files: Value,stamps: Map<str,FileStamp>) -> Value {
+    let times = obj()
+    for path in files.keys {
+        let stamp = stamps.get(path) ?? { continue }
+        if !stamp.regular { continue }
+        times.keys.push(path.clone())
+        times.items.push(integer(floor_div(stamp.modified,1000000)))
+    }
+    times
+}
+priv fn directory_input(root: str,extra: Vec<str>,timed: bool) -> Value needs { std.sys.Fs } fails { CliError } {
+    let cut = scan_with_extensions(root,false,timed,Map.new<str,FileStamp>(),extra)?
+    let input = obj()
+    if timed { input.put("mtimes",observed_times(cut.files,cut.stamps)) }
+    input.put("files",move cut.files)
+    input
+}
 priv fn scan_directory(root: str,locked: bool,watching: bool,cache: Map<str,FileStamp>) -> DirectoryCut needs { std.sys.Fs } fails { CliError } {
     scan_with_extensions(root,locked,watching,cache,[])?
 }

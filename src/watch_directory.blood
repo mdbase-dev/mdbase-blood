@@ -4,6 +4,7 @@ namespace mdbase
 // session owns the bytes. On a cache hit the scanner sends no new text.
 priv struct LiveDirectory {
     db: Session = Session {}
+    timed: bool = false
     stamps: Map<str,FileStamp> = Map.new()
     verified: u64 = 0
     pending: Option<u64> = .None
@@ -27,9 +28,11 @@ priv fn observation_error(result: Value) -> CliError {
     cli_error("Observation rejected: $detail")
 }
 
-priv fn open_live(move cut: DirectoryCut,now: u64) -> LiveDirectory fails { CliError } {
-    let live = LiveDirectory {stamps:move cut.stamps,verified:now}
-    let result = live.db.command(single("action",string("open")).with("files",move cut.files))
+priv fn open_live(move cut: DirectoryCut,now: u64,timed: bool = false) -> LiveDirectory fails { CliError } {
+    let live = LiveDirectory {stamps:move cut.stamps,verified:now,timed}
+    let input = single("action",string("open"))
+    if timed { input.put("mtimes",observed_times(cut.files,live.stamps)) }
+    let result = live.db.command(input.with("files",move cut.files))
     if !result.get("valid").yes() { fail observation_error(result) }
     live
 }
@@ -71,7 +74,9 @@ priv fn LiveDirectory.observe(mut live: LiveDirectory,move cut: DirectoryCut,now
         let watch = single("id",string("watch_$origin-$version")).with("observed_at",string(when))
         watch.put("previous_ids",move previous)
         watch.put("file_ids",move current)
-        let request = single("action",string("sync")).with("changes",move cut.files)
+        let request = single("action",string("sync"))
+        if live.timed { request.put("mtimes",observed_times(cut.files,cut.stamps)) }
+        request.put("changes",move cut.files)
         let result = live.db.command(request.with("watch",move watch))
         if !result.get("valid").yes() { fail observation_error(result) }
         events = result.get("events")
@@ -138,13 +143,14 @@ priv fn watch_directory(root: str,operation: Value,flags: Value) needs { std.sys
     let interval = watch_number(flags,"interval",1000)?
     let limit = watch_number(flags,"count",0)?
     let start = scan_directory(root,false,true,Map.new<str,FileStamp>())?
-    let live = open_live(move start,std.sys.Clock.now())?
+    let live = open_live(move start,std.sys.Clock.now(),flags.has("file-times"))?
     let origin = cli_seed()?
     live.report(operation,list(),true)?
     let emitted = 0u64
     let error = ""
     loop {
         std.sys.Clock.sleep(std.time.millis(interval.to_i64()))
+        let previous = live.db.version
         match try live.poll(root,origin) {
             .Err(e) => {
                 if error != e.message {
@@ -154,7 +160,7 @@ priv fn watch_directory(root: str,operation: Value,flags: Value) needs { std.sys
             }
             .Ok(events) => {
                 error = ""
-                if events.items.is_empty() { continue }
+                if events.items.is_empty() && (!live.timed || live.db.version == previous) { continue }
                 live.report(operation,move events,false)?
                 emitted += 1
                 if emitted == limit { return }

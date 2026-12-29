@@ -74,7 +74,10 @@ priv fn RecordHistory.at_holder(h: RecordHistory,request: Value) -> Value {
     if row.file_kind != "" {
         holder.put("kind",string(row.file_kind))
         holder.put("content",row.content.clone())
-    } else { holder.put("document",string(row.document)) }
+    } else {
+        holder.put("document",string(row.document))
+        if row.live && row.mtime is .Some(ms) { holder.put("mtime",integer(ms)) }
+    }
     out.put(if row.live { "current" } else { "deleted" },move holder)
     out
 }
@@ -102,6 +105,7 @@ priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
         return
     }
     let changes = obj()
+    let times = obj()
     for saved in h.undo.saved {
         let next = h.records[saved.slot]
         let old = saved.previous
@@ -111,9 +115,13 @@ priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
         }
         changes.keys.push(next.path.clone())
         changes.items.push(string(next.document))
+        if h.track_times {
+            times.keys.push(next.path.clone())
+            times.items.push(if next.mtime is .Some(ms) { integer(ms) } else { nil() })
+        }
     }
     let version = s.version
-    if !s.patch(changes,missing()).get("valid").yes() { s.invalidate_plan_reads() }
+    if !s.patch_timed(changes,missing(),times).get("valid").yes() { s.invalidate_plan_reads() }
     s.version = version
 }
 

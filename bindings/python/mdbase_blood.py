@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import ctypes as ffi
 import datetime as dt
 import json
@@ -9,10 +10,10 @@ from pathlib import Path
 import secrets
 import sys
 import threading
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence, TypeVar
 import uuid
 
-__all__ = ["Library", "Session", "MdbaseError"]
+__all__ = ["Library", "Session", "HistorySession", "MdbaseError"]
 
 _LIMIT = 128 << 20
 _WRITES = {"create", "update", "save", "rename", "delete", "batch", "create_contract_record", "update_contract_record"}
@@ -21,6 +22,8 @@ _threads = threading.local()
 Json = dict[str, Any]
 Operation = Mapping[str, Any]
 Operations = Operation | Sequence[Operation]
+ModificationTimes = Mapping[str, int | None]
+_Handle = TypeVar('_Handle', bound='_Resident')
 
 
 def _utc() -> str:
@@ -154,14 +157,19 @@ class Library:
             self._leave()
 
     def session(self, files: Mapping[str, str], *, now: Callable[[], str] = _utc,
-                seed: Callable[[], str] = lambda: secrets.token_hex(32)) -> Session:
-        return Session(self, files, now=now, seed=seed)
+                seed: Callable[[], str] = lambda: secrets.token_hex(32),
+                mtimes: ModificationTimes | None = None) -> Session:
+        return Session(self, files, now=now, seed=seed, mtimes=mtimes)
+
+    def open_history(self, state: Mapping[str, Any], *, admission: str = "synced",
+                     now: Callable[[], str] = _utc) -> HistorySession:
+        return HistorySession(self, state, admission=admission, now=now)
 
 
-class Session:
-    """Resident in-memory Blood session. Use as a context manager on the creating thread."""
+class _Resident:
+    """One checked-out Blood handle owned by the creating thread."""
 
-    def __init__(self, library: Library, files: Mapping[str, str], *,
+    def __init__(self, library: Library, opening: Json, *,
                  now: Callable[[], str], seed: Callable[[], str]):
         self._library = library
         self._owner = threading.current_thread()
@@ -177,7 +185,7 @@ class Session:
             library._leave()
             raise
         try:
-            self._accepted(self._send({"action": "open", "files": dict(files)}))
+            self._accepted(self._send(opening))
         except BaseException:
             self.close()
             raise
@@ -202,7 +210,7 @@ class Session:
         finally:
             self._library._leave()
 
-    def __enter__(self) -> Session:
+    def __enter__(self: _Handle) -> _Handle:
         self._require_owner()
         return self
 
@@ -250,7 +258,8 @@ class Session:
                 raise TypeError("Expected a collection operation")
             item = dict(op)
             starter = item["op"] == "assess_collection_setup" and item.get("records")
-            if (starter or item["op"] in _TIMED) and "clock" not in item and "now" not in item:
+            first_page = item["op"] == "query_page" and "after" not in item
+            if (starter or first_page or item["op"] in _TIMED) and "clock" not in item and "now" not in item:
                 if instant is None:
                     instant = self._now()
                 item["clock"] = instant
@@ -262,6 +271,56 @@ class Session:
     def plan(self, operations: Operations, *, if_version: int | None = None) -> Json:
         return self._send({"action": "plan", "operations": self._prepare(operations)}, if_version)
 
+    def _inspect(self, request: Json) -> Json:
+        return self._accepted(self.plan(request))["results"][0]
+
+    def query(self, **query: Any) -> Json:
+        return self._inspect({**query, "op": "query"})
+
+    def read(self, path: str) -> Json:
+        return self._inspect({"op": "read", "path": path})
+
+    def explain(self, **query: Any) -> Json:
+        return self._inspect({**query, "op": "explain_query"})
+
+    def profile(self, **query: Any) -> Json:
+        return self._inspect({**query, "op": "query_profile"})
+
+    def index_keys(self, entries: Sequence[Operation], *, max_bytes: int | None = None) -> Json:
+        request = {"op": "index_keys", "entries": list(entries)}
+        if max_bytes is not None:
+            request["max_bytes"] = max_bytes
+        return self._inspect(request)
+
+    def page(self, *, after: Operation | None = None, **query: Any) -> Json:
+        if after is not None:
+            query["after"] = after
+        return self._inspect({**query, "op": "query_page"})
+
+    def pages(self, **query: Any) -> Iterator[Json]:
+        query = deepcopy(query)
+        while True:
+            result = self.page(**query)
+            after = deepcopy(result["meta"]["next_cursor"])
+            yield result
+            if after is None:
+                return
+            query["after"] = after
+
+    def execute_base(self, path: str, **options: Any) -> Json:
+        return self._inspect({"property_types": {}, **options, "op": "execute_base", "path": path})
+
+
+class Session(_Resident):
+    """Resident in-memory Blood session. Use as a context manager on the creating thread."""
+
+    def __init__(self, library: Library, files: Mapping[str, str], *,
+                 now: Callable[[], str], seed: Callable[[], str], mtimes: ModificationTimes | None = None):
+        args: Json = {"action": "open", "files": dict(files)}
+        if mtimes is not None:
+            args["mtimes"] = dict(mtimes)
+        super().__init__(library, args, now=now, seed=seed)
+
     def run(self, operations: Operations, *, if_version: int | None = None) -> Json:
         return self._send({"action": "run", "operations": self._prepare(operations)}, if_version)
 
@@ -271,21 +330,26 @@ class Session:
     def snapshot(self) -> dict[str, str]:
         return self._accepted(self._send({"action": "snapshot"}))["files"]
 
-    def sync(self, changes: Mapping[str, str | None], *, if_version: int | None = None) -> Json:
-        return self._send({"action": "sync", "changes": dict(changes)}, if_version)
+    def snapshot_with_times(self) -> Json:
+        reply = self._accepted(self._send({"action": "snapshot", "include_mtimes": True}))
+        return {"files": reply["files"], "mtimes": reply["mtimes"]}
+
+    def sync(self, changes: Mapping[str, str | None], *, if_version: int | None = None,
+             mtimes: ModificationTimes | None = None) -> Json:
+        request: Json = {"action": "sync", "changes": dict(changes)}
+        if mtimes is not None:
+            request["mtimes"] = dict(mtimes)
+        return self._send(request, if_version)
 
     def observe(self, changes: Mapping[str, str | None], *, if_version: int | None = None,
-                previous_ids: Mapping[str, str] | None = None,
-                file_ids: Mapping[str, str] | None = None) -> Json:
+                previous_ids: Mapping[str, str] | None = None, file_ids: Mapping[str, str] | None = None,
+                mtimes: ModificationTimes | None = None) -> Json:
         watch = {"id": "watch_" + str(uuid.uuid4()), "observed_at": self._now(),
                  "previous_ids": dict(previous_ids or {}), "file_ids": dict(file_ids or {})}
-        return self._send({"action": "sync", "changes": dict(changes), "watch": watch}, if_version)
-
-    def query(self, **query: Any) -> Json:
-        return self.execute({**query, "op": "query"})
-
-    def read(self, path: str) -> Json:
-        return self.execute({"op": "read", "path": path})
+        request: Json = {"action": "sync", "changes": dict(changes), "watch": watch}
+        if mtimes is not None:
+            request["mtimes"] = dict(mtimes)
+        return self._send(request, if_version)
 
     def get_contract(self, path: str, selection: Mapping[str, str]) -> Json:
         return self.execute({**selection, "op": "get_contract", "path": path})
@@ -391,3 +455,51 @@ class Session:
 
     def delete(self, path: str, **options: Any) -> Json:
         return self.execute({**options, "op": "delete", "path": path})
+
+
+class HistorySession(_Resident):
+    """Planner and read indexes in one Blood handle. No disk writes or implicit mutation clock."""
+
+    def __init__(self, library: Library, state: Mapping[str, Any], *,
+                 admission: str = "synced", now: Callable[[], str] = _utc):
+        super().__init__(library, {"action": "history_open", "state": dict(state), "policy": admission},
+                         now=now, seed=lambda: secrets.token_hex(32))
+
+    def checkpoint(self, *, if_version: int | None = None) -> Json:
+        return self._accepted(self._send({"action": "history_checkpoint"}, if_version))["state"]
+
+    def holder(self, identity: str) -> Json | None:
+        return self._accepted(self._send({"action": "history_holder", "id": identity})).get("current")
+
+    def lookup(self, path: str) -> Json | None:
+        return self._accepted(self._send({"action": "history_holder", "path": path})).get("current")
+
+    def deleted(self, identity: str) -> Json | None:
+        return self._accepted(self._send({"action": "history_holder", "id": identity})).get("deleted")
+
+    def extend(self, mutations: Sequence[Operation], *, if_version: int | None = None,
+               preview: bool = False) -> list[Json]:
+        action = "history_plan" if preview else "history_append"
+        request = {"action": action, "mutations": list(mutations)}
+        return self._accepted(self._send(request, if_version))["entries"]
+
+    def append(self, ops: Operations, *, if_version: int | None = None,
+               preview: bool = False, **options: Any) -> Json:
+        allowed = {"source", "stage", "clock_ms", "timezone", "local_date", "seed",
+                   "conflict_mode", "details", "validation"}
+        if extra := options.keys() - allowed:
+            raise TypeError("Unknown mutation options " + str(sorted(extra)))
+        mutation = {**options, "ops": [dict(ops)] if isinstance(ops, Mapping) else list(ops)}
+        return self.extend([mutation], if_version=if_version, preview=preview)[0]
+
+    def preview(self, ops: Operations, **options: Any) -> Json:
+        args = {"source": "api", "stage": "submit", "details": True, **options, "preview": True}
+        return self.append(ops, **args)
+
+    def submit(self, ops: Operations, **options: Any) -> Json:
+        args = {"details": True, **options, "source": "api", "stage": "submit", "preview": False}
+        return self.append(ops, **args)
+
+    def capture(self, ops: Operations, **options: Any) -> Json:
+        args = {"details": True, **options, "source": "external", "stage": "submit", "preview": False}
+        return self.append(ops, **args)

@@ -298,5 +298,79 @@ class EmbeddingTests(unittest.TestCase):
                 self.assertEqual(db.query()["paths"], [f"{i}.md"])
 
 
+    def test_pages_resume_in_a_new_session_and_capture_one_clock(self):
+        files = {str(i)+".md": f"---\nn: {i%3}\n---\n" for i in range(42)}
+        times = {path: i for i, path in enumerate(files)}
+        clock = iter([OBSERVED])
+        order = [{"field": "n", "direction": "desc"}]
+        options = {"order_by": order, "select": ["n", "file.mtime"], "limit": 5}
+        with LIB.session(files, mtimes=times, now=lambda: next(clock)) as db:
+            pages = db.pages(**options)
+            first = next(pages)
+            saved = json.loads(json.dumps(first["meta"]["next_cursor"]))
+            first["meta"]["next_cursor"]["path"] = "altered"
+            rest = list(pages)
+            self.assertEqual(first["paths"]+[path for page in rest for path in page["paths"]],
+                             db.query(order_by=order, clock=OBSERVED)["paths"])
+            self.assertEqual(db.snapshot_with_times(), {"files": files, "mtimes": times})
+            self.assertEqual(db.index_keys([{"mtime": -1}])["keys"][0]["key"], "7fffffffffffffff3b8b87c0")
+            self.assertTrue(db.profile(where="has(file.mtime)")["supported"])
+            self.assertTrue(db.explain(where="has(file.mtime)")["requirements"]["mtime"])
+        with LIB.session(files, mtimes=times, now=lambda: next(clock)) as db:
+            self.assertEqual(db.page(after=saved, **options), rest[0])
+            self.assertTrue(db.sync({}, mtimes={"0.md": None})["valid"])
+            self.assertNotIn("0.md", db.snapshot_with_times()["mtimes"])
+            with self.assertRaisesRegex(MdbaseError, "stale_cursor"):
+                db.page(after=saved, **options)
+
+    def test_resident_planner_preview_and_replay(self):
+        fixture = json.loads((ROOT / "examples/planner.json").read_text())
+        expected = LIB.history(fixture)
+        with LIB.open_history(fixture["state"]) as db:
+            seed = db.checkpoint()
+            self.assertEqual(db.extend(fixture["mutations"], preview=True), expected["entries"])
+            self.assertEqual(db.checkpoint(), seed)
+            self.assertEqual(db.version, 0)
+            self.assertEqual(db.extend(fixture["mutations"], if_version=0), expected["entries"])
+            self.assertEqual(db.checkpoint(), expected["state"])
+            self.assertEqual(db.version, len(fixture["mutations"]))
+            with self.assertRaisesRegex(MdbaseError, "concurrent_modification"):
+                db.checkpoint(if_version=0)
+        with LIB.open_history(expected["state"]) as fresh:
+            self.assertEqual(fresh.checkpoint(), expected["state"])
+            self.assertEqual(fresh.version, 0)
+
+    def test_resident_metadata_and_atomic_rollback(self):
+        initial = {"files": {"first.md": "one\n"}, "mtimes": {}}
+        clock = 1767225600123
+        create = {"op": "create", "path": "second.md", "body": "another\n", "id": "b"}
+        edit = {"op": "update", "id": "b", "patch": {"status": "done"}}
+        with LIB.open_history(initial, now=lambda: OBSERVED) as db:
+            self.assertEqual(db.query(where="has(file.mtime)")["paths"], [])
+            before = db.preview(create, clock_ms=clock)
+            self.assertIsNone(db.holder("b"))
+            self.assertEqual(db.submit(create, clock_ms=clock), before)
+            self.assertEqual(db.lookup("second.md"), db.holder("b"))
+            self.assertEqual(db.holder("b")["mtime"], clock)
+            self.assertEqual(db.page(where="has(file.mtime)")["paths"], ["second.md"])
+            checkpoint = db.checkpoint()
+            with self.assertRaises(MdbaseError):
+                db.submit([edit, dict(create, id="collision")], clock_ms=clock+1)
+            self.assertEqual(db.checkpoint(), checkpoint)
+            self.assertEqual(db.version, 1)
+            base = {"path": "second.md", "document": db.holder("b")["document"]}
+            db.capture({"id": "b", "op": "document", "base": base,
+                        "new": {**base, "document": "from disk\n"}}, clock_ms=clock+2)
+            self.assertEqual(db.read("second.md")["document"], "from disk\n")
+            self.assertEqual(db.holder("b")["mtime"], clock+2)
+            db.submit({"op": "delete", "id": "b"}, clock_ms=clock+3)
+            self.assertEqual(db.deleted("b")["document"], "from disk\n")
+            self.assertEqual(db.checkpoint()["mtimes"], {})
+            with self.assertRaises(TypeError):
+                db.submit(edit, clock=1)
+        with self.assertRaises(RuntimeError):
+            db.checkpoint()
+
+
 if __name__ == "__main__":
     unittest.main()

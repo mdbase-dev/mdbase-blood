@@ -38,6 +38,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   profile [QUERY OPTIONS]            Check index eligibility for filtering and sorting
   explain [QUERY OPTIONS]            Show the candidate filter and data requirements
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
+  --file-times                      Include local file.mtime for query, page, base and view
   watch [query | base PATH [INDEX]]  Stream ready and change batches as NDJSON
     --interval MS --count N         Poll interval and optional batch count
   views                             List named collection views
@@ -96,6 +97,7 @@ function operation(argv, options, engine) {
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
   };
   for (const key of Object.keys(options)) {
+    if (key==='file-times'&&['query','page','base','view'].includes(name)) continue;
     if (['directory','apply','compact','native'].includes(key) || accepts[name]?.includes?.(key)) continue;
     throw Error('Option --' + key + ' is not used by ' + name);
   }
@@ -266,7 +268,7 @@ async function watch(argv, values) {
   const stop = ()=>done.resolve();
   const emit = row=>process.stdout.write(formatReply(row)+'\n');
   let emitted = 0;
-  const live = await watchDirectory(values.directory,{backend:values.native?'native':'wasm',intervalMs});
+  const live = await watchDirectory(values.directory,{backend:values.native?'native':'wasm',intervalMs,fileTimes:values['file-times']});
   process.once('SIGINT',stop);
   process.once('SIGTERM',stop);
   try {
@@ -297,7 +299,7 @@ async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
-    limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
+    limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'file-times':boolean, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,'replace-random':string,diff:boolean,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,
@@ -353,7 +355,7 @@ async function main() {
     return process.stdout.write(engine.replay(readFileSync(0)));
   }
   const commands = operation(positionals,values,engine);
-  const {apply,...report} = openDirectory(engine,values.directory).plan(commands);
+  const {apply,...report} = openDirectory(engine,values.directory,{fileTimes:values['file-times']}).plan(commands);
   if (values.apply && report.valid) report.applied = apply();
   else if (Object.keys(report.changes).length) report.applied = [];
   const output = !Array.isArray(commands) && report.catalog.valid && !report.applied ? report.results[0] : report;

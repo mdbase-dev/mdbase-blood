@@ -84,6 +84,7 @@ conformance: offline embedding journal-model store-race
 	node scripts/evolving-planner.mjs
 	node scripts/bench-history.mjs --size 1024 --rounds 4
 	node scripts/temporal.mjs
+	node scripts/modified.mjs
 	node scripts/session-differential.mjs
 	node scripts/inventory.mjs
 	node scripts/bench-inventory.mjs --size 1024 --rounds 4

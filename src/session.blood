@@ -49,8 +49,10 @@ pub fn Collection.snapshot(c: Collection,changes: Value) -> Value {
     out
 }
 
-priv fn Session.replace(mut s: Session,files: Value,watch: Value) -> Value {
+priv fn Session.replace(mut s: Session,files: Value,watch: Value,times: Value) -> Value {
+    if !valid_mtimes(times) { return reject("invalid_mtimes") }
     let next = catalog_files(obj(),files)
+    next.load_times(times)
     let catalog = next.describe()
     if !catalog.get("valid").yes() { return reject("collection_invalid").with("catalog",move catalog) }
     if s.version == std.i64.MAX { return reject("version_exhausted") }
@@ -69,7 +71,7 @@ priv fn Session.replace(mut s: Session,files: Value,watch: Value) -> Value {
 // link stems and normalized path groups are stable. Check the whole patch
 // before the first replacement. Invalid notes still belong in an external
 // file snapshot and carry the same diagnostics as a cold load.
-pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
+pub fn Session.patch_sources(mut s: Session,delta: Value,watch: Value) -> Value {
     if s.version == std.i64.MAX { return reject("version_exhausted") }
     let edits: Vec<u64> = []
     let positions: Vec<u64> = []
@@ -87,7 +89,7 @@ pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
             }
             if s.record_delta(delta) { return s.apply_inventory(delta,watch) }
             let next = s.current.snapshot(delta)
-            return s.replace(next,watch)
+            return s.replace(next,watch,s.current.capture_times())
         }
     }
     let events = list()
@@ -187,11 +189,15 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
     if action == "open" {
         let .Some(files) = args.peek("files") else { return reject("invalid_files") }
         if !check_files(files,false) { return reject("invalid_files") }
-        return s.replace(files,missing())
+        return s.replace(files,missing(),args.get("mtimes"))
     }
     if s.version == 0 { return reject("collection_not_open") }
     match action {
-        "snapshot" => valid_result(true).with("files",s.current.snapshot(obj()))
+        "snapshot" => {
+            let out = valid_result(true).with("files",s.current.snapshot(obj()))
+            if args.get("include_mtimes").yes() { out.put("mtimes",s.current.capture_times()) }
+            out
+        }
         "sync" => {
             let .Some(delta) = args.peek("changes") else { return reject("invalid_files") }
             if !check_files(delta,true) { return reject("invalid_files") }
@@ -199,7 +205,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
             if watch.kind != .Missing && (watch.field("id").is_empty() || watch.field("observed_at").is_empty()) {
                 return reject("invalid_request")
             }
-            s.patch(delta,watch)
+            s.patch_timed(delta,watch,args.get("mtimes"))
         }
         "run" | "plan" => s.execute(args.get("operations"),action == "run")
         _ => reject("invalid_request")

@@ -98,7 +98,7 @@ priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordInd
         if size > 1048576 { return false }
         ctx.meter.charge(1+size,size)?
         ctx.meter.begin_item()
-        let source = record.doc.base_source(path,pos,observations.get(path),mut ctx.meter)?
+        let source = record.doc.base_source(path,pos,c.base_observations(observations,path),mut ctx.meter)?
         ctx.meter.end_item()
         if !source.tags.exact { return false }
         let projected = c.base_key(source,record.doc.fields,slot,plan,idx.refs,mut ctx)?

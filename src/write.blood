@@ -3,6 +3,7 @@ namespace mdbase
 // A successful deletion stages a tombstone. Subsequent operations in the
 // same request read the new snapshot, including any path moves.
 pub fn Collection.stage(mut c: Collection, path: str, content: Value) {
+    if c.mtimes.len() != 0 && !c.files.get(path).strict(content) { let _ = c.mtimes.remove(path) }
     if content.kind is .Null { c.files = c.files.without(path) }
     else { c.files.put(path,content.clone()) }
     c.changes.put(path,content.clone())

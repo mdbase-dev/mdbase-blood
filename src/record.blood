@@ -17,6 +17,7 @@ pub struct Record {
     path: str
     source: str
     doc: RecordContents
+    mtime: Option<i64> = .None
     names: Vec<str> = []
     explicit: bool = false
     path_fields: Value = missing()
@@ -149,7 +150,7 @@ pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
         err.put("details",single("reason",string(doc.problem)))
         issues = err.array()
     }
-    Record {path:path.clone(),source:source.clone(),doc:doc.contents(),names:move names,explicit,
+    Record {path:path.clone(),mtime:c.modified(path),source:source.clone(),doc:doc.contents(),names:move names,explicit,
         path_fields:move persisted,read_fields:move effective,issues:move issues}
 }
 pub fn Collection.get_types(c: Collection, args: Value) -> Value {

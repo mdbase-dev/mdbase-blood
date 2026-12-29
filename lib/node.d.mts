@@ -4,6 +4,8 @@ export * from './index.mjs';
 export function loadTypePack(engine: Engine, path: string | URL): TypePack;
 export type Backend = 'wasm' | 'native';
 export interface DirectoryOptions extends Options {
+  /** Capture stable local file modification times when scanning. */
+  fileTimes?: boolean;
   maxFiles?: number;
   maxBytes?: number;
 }
@@ -14,6 +16,7 @@ export type SessionOptions = (Options & { backend?: 'wasm' }) | (NativeOptions &
 export interface Directory {
   readonly root: string;
   readonly files: Readonly<Files>;
+  readonly mtimes?: Readonly<import('./index.mjs').ModificationTimes>;
   migration(options?:MigrationOptions):MigrationPlan & {apply():string[]};
   plan<const O extends Operations>(operations: O): Plan<O> & {
     /** Commits the privately held changes once, checking the full snapshot. */

@@ -83,6 +83,12 @@ pub fn RecordContents.base_source(doc: RecordContents,path: str,i: u64,move fact
     let tags = source_tags(doc.fields,doc.body,mut meter)?
     BaseSource {path:path.clone(),index:i,tags:move tags,observations:move facts}
 }
+pub fn Collection.base_observations(c: Collection,observations: Value,path: str) -> Value {
+    let facts = observations.get(path)
+    if facts.has("modified_ms") { return facts }
+    let ms = c.mtimes.get(path) ?? { return facts }
+    facts.or_empty().with("modified_ms",integer(ms))
+}
 priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Value,inventory: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
     if meter.windowed && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
@@ -95,10 +101,10 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
         meter.charge(1+text.len(),text.len())?
         meter.begin_item()
         let source = if idx.refs.active {
-            idx.records[i].doc.base_source(path,i,observations.get(path),mut meter)?
+            idx.records[i].doc.base_source(path,i,c.base_observations(observations,path),mut meter)?
         } else {
             let doc = parse_document(path,text).contents()
-            let entry = doc.base_source(path,i,observations.get(path),mut meter)?
+            let entry = doc.base_source(path,i,c.base_observations(observations,path),mut meter)?
             entry.record = move doc.fields
             entry
         }

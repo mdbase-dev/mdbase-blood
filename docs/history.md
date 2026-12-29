@@ -45,6 +45,8 @@ Browser callers can import `RecordHistory` and `wasmEngine` from `mdbase-blood`.
 - Each receipt reports `applied`, `merged` or `conflicted` plus ordered effects, aliases and all conflict sides. `kept` is the retained side, `lost` is the concurrent alternative and `base` is their common version when available. Missing fields, deleted documents, null values and empty text are distinct.
 - `checkpoint()` returns the live files, ID map, tombstones and alias map. Opening that checkpoint with `new RecordHistory(engine, checkpoint)` starts a fresh local version count. `serialize()` includes the initial checkpoint, observations and all receipts for replay. Both can contain deleted or superseded data. Store them with the same care as the collection.
 
+The optional [modification time map](query.md#capture-modification-times) in the initial state uses each mutation’s explicit clock on changes to record bytes. The same behavior is available through [Python](embedding.md#keeping-a-planner-open).
+
 ## Keep the planner open
 
 `openHistory` keeps the catalog, ID map, path lookup, text and file holders inside a Blood session. Only the changes and receipts cross the interface for a write. Use `RecordHistory` when you need a complete in-memory log with synchronous methods. The resident planner keeps the current state and returns each receipt to the caller.

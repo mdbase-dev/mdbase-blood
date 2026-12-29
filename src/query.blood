@@ -36,6 +36,7 @@ pub fn QueryPlan.accepts(plan: QueryPlan, names: Vec<str>) -> bool {
 pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: EvalClock, this: Value, mut diagnostics: Value,idx: RecordIndex) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
     let ctx = c.activation(r,clock)
+    r.with_time(mut ctx.file)
     ctx.file.put("body",string(r.doc.body))
     ctx.bindings.put("this",this.clone())
     let projections = obj()

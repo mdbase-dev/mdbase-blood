@@ -11,6 +11,7 @@ priv struct Invocation {
 }
 priv fn usage() -> str {
     let out = "mdbase [-C DIRECTORY] COMMAND [OPTIONS]\n\n"
+    out.push("Add --file-times to query, page, base, view or session for local file.mtime.\n")
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | catalog | types | type NAME | read PATH | validate [PATH]\n")
     out.push("  type-path FILE_OR_DASH | create-type FILE_OR_DASH [--apply]\n")
@@ -95,7 +96,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
+            let flag = key == "file-times" || key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -124,6 +125,8 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         }
     }
     let options = cli_options(cmd.name)
+    let timed: Vec<str> = ["query","page","base","view","session"]
+    if timed.contains(cmd.name) { options.push("file-times") }
     if cmd.watching { options.push("interval"); options.push("count") }
     for key in cmd.options.keys {
         if !options.contains(key) { fail cli_error("Unexpected option --$key") }
@@ -361,7 +364,9 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
     }
     if cmd.name == "session" {
         let session = Session {}
-        let opened = session.command(single("action",string("open")).with("files",directory_files(cmd.root)?))
+        let source = if cmd.options.has("file-times") { directory_input(directory_root(cmd.root)?,[],true)? }
+            else { single("files",directory_files(cmd.root)?) }
+        let opened = session.command(source.with("action",string("open")))
         cli_output(opened)?
         if !opened.get("valid").yes() { return 1 }
         serve(move session) ?? { fail cli_error("Session transport error") }
@@ -370,10 +375,10 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
     let operation = cmd.prepare()?
     let root = directory_root(cmd.root)?
     let extra = setup_extensions(operation)
-    let files = directory_snapshot(root,false,extra)?
+    let input = directory_input(root,extra,cmd.options.has("file-times"))?
     let apply = cmd.options.has("apply")
-    let prior = if apply { files.clone() } else { missing() }
-    let collection = open_collection(single("files",move files))
+    let prior = if apply { input.get("files") } else { missing() }
+    let collection = open_collection(input)
     let catalog = collection.describe()
     let results = list()
     let valid = catalog.get("valid").yes()

@@ -6,7 +6,11 @@ export type Changes = Record<string, string | null>;
 export type Version = number | bigint;
 export type Source = WebAssembly.Module | ArrayBuffer | ArrayBufferView;
 export type Replay = (ndjson: string | Uint8Array) => Uint8Array;
+export type ModificationTimes = Record<string,number | bigint | null>;
+export interface TimedSnapshot { files: Files; mtimes: ModificationTimes }
 export interface Options {
+  /** Last observed byte change per path, in Unix milliseconds. */
+  mtimes?: ModificationTimes;
   now?: () => string;
   seed?: () => string;
 }
@@ -525,6 +529,7 @@ export type WatchEvent = { id: string; observed_at: string; path: string } & (
   | { kind: 'record_deleted' | 'config_changed' | 'type_changed' | 'contract_changed' | 'schema_changed' | 'lock_changed' }
 );
 export interface ObservationOptions extends CheckVersion {
+  mtimes?: ModificationTimes;
   previousIds?: Record<string, string>;
   fileIds?: Record<string, string>;
 }
@@ -585,6 +590,7 @@ export function nextFiles(files: Files, reply: Pick<Plan, 'valid' | 'changes'>):
 export class Collection {
   constructor(engine: Engine, files?: Files, options?: Options);
   snapshot(): Files;
+  snapshotWithTimes(): TimedSnapshot;
   plan<const O extends Operations>(operations: O): Plan<O>;
   run<const O extends Operations>(operations: O): Plan<O>;
   execute<const O extends Operation>(operation: O): ResultFor<O>;
@@ -627,7 +633,8 @@ export interface Session {
   readonly version: Version;
   readonly catalog: Catalog;
   snapshot(): Promise<Files>;
-  sync(changes: Changes, options?: CheckVersion): Promise<SyncResult>;
+  snapshotWithTimes(): Promise<TimedSnapshot>;
+  sync(changes: Changes, options?: CheckVersion & {mtimes?: ModificationTimes}): Promise<SyncResult>;
   observe(changes: Changes, options?: ObservationOptions): Promise<Observation>;
   plan<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
   run<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
@@ -672,7 +679,7 @@ export type SessionFactory = (files?: Files, options?: Options) => Promise<Sessi
 export function wasmSessions(bytes: Source): Promise<SessionFactory>;
 export function openWasmSession(bytes: Source, files?: Files, options?: Options): Promise<Session>;
 
-export interface ObservedRecord extends EditorBase { id: string }
+export interface ObservedRecord extends EditorBase { id: string; mtime?: number | bigint }
 export type MediaClass = 'image' | 'audio' | 'video' | 'pdf' | 'other';
 export interface FileInclusion {
   include: MediaClass[];
@@ -704,6 +711,8 @@ export interface FileHolder {
 }
 export interface ObservedFile extends FileHolder { id:string }
 export interface HistoryState {
+  /** Supply an empty map to start tracking modification clocks at the next write. */
+  mtimes?: ModificationTimes;
   /** Exact prior Markdown bodies keyed by sha256: of the body bytes alone. */
   retained_bodies?: Record<string,string>;
   /** Opt in to bounded, ordered retention of superseded Markdown bodies. */

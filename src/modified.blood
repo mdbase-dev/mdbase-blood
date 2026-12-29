@@ -1,0 +1,115 @@
+namespace mdbase
+
+// The host supplies milliseconds for the last observed byte change. File
+// times never participate in membership inference or persisted frontmatter.
+pub fn valid_mtimes(times: Value) -> bool {
+    if times.kind is .Missing { return true }
+    if times.kind != .Object { return false }
+    for item in times.items {
+        if item.kind != .Null && !signed_millis(item) { return false }
+    }
+    true
+}
+pub fn Collection.load_times(mut c: Collection,times: Value) {
+    if times.kind != .Object || times.keys.is_empty() { return }
+    let keys: Set<str> = Set.new()
+    for path in c.files.keys { let _ = keys.insert(path.clone()) }
+    for i in 0..times.items.len() {
+        let path = times.keys[i]
+        let item = times.items[i]
+        if item.kind is .Int && keys.contains(path) { c.mtimes.insert(path.clone(),item.i()) }
+    }
+}
+pub fn Collection.capture_times(c: Collection) -> Value {
+    let times = obj()
+    if c.mtimes.len() == 0 { return times }
+    for path in c.files.keys {
+        if (try c.mtimes.get(path)) is .Ok(ms) {
+            times.keys.push(path.clone())
+            times.items.push(integer(ms))
+        }
+    }
+    times
+}
+pub fn Collection.modified(c: Collection,path: str) -> Option<i64> {
+    let time = c.mtimes.get(path) ?? { return .None }
+    .Some(time)
+}
+pub fn Record.with_time(r: Record,mut file: Value) {
+    let .Some(ms) = r.mtime else { return }
+    let ts = time_value(.Timestamp,floor_div(ms,1000),modulo(ms,1000)*1000000)
+    if ts.kind is .Timestamp { file.put("mtime",move ts) }
+}
+
+// Apply metadata after the file delta succeeds, including timestamp-only
+// notifications. Do not increment the visible version twice for one batch.
+priv fn Session.set_modified(mut s: Session,path: str,v: Value) -> bool {
+    let pos = s.index.refs.paths.get(path) ?? {
+        let _ = s.current.mtimes.remove(path)
+        return false
+    }
+    if v.kind is .Int {
+        let ms = v.i()
+        if s.index.records[pos].mtime is .Some(old) && old == ms { return false }
+        s.current.mtimes.insert(path.clone(),ms)
+        s.index.records[pos].mtime = .Some(ms)
+    } else {
+        if s.index.records[pos].mtime is .None { return false }
+        let _ = s.current.mtimes.remove(path)
+        s.index.records[pos].mtime = .None
+    }
+    true
+}
+pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
+    s.patch_timed(delta,watch,missing())
+}
+pub fn Session.patch_timed(mut s: Session,delta: Value,watch: Value,times: Value) -> Value {
+    if !valid_mtimes(times) { return reject("invalid_mtimes") }
+    let clear: Vec<str> = []
+    if s.current.mtimes.len() != 0 {
+        for i in 0..delta.keys.len() {
+            let path = delta.keys[i]
+            let pos = s.index.refs.paths.get(path) ?? { continue }
+            if s.index.records[pos].mtime is .Some &&
+                (delta.items[i].kind != .Text || delta.items[i].text != s.current.files.items[pos].text) {
+                clear.push(path.clone())
+            }
+        }
+    }
+    let old = s.version
+    let result = s.patch_sources(delta,watch)
+    if !result.get("valid").yes() { return result }
+    let dirty = false
+    for path in clear { if s.set_modified(path,nil()) { dirty = true } }
+    for i in 0..times.items.len() {
+        if s.set_modified(times.keys[i],times.items[i]) { dirty = true }
+    }
+    if dirty {
+        if s.version == old { s.version += 1 }
+        s.boards = BasePageIndex {}
+    }
+    result
+}
+
+test "capture times sort at the epoch and metadata edits invalidate a cursor" {
+    let s = Session {}
+    let init = flow("{action:open,files:{a.md:x,b.md:y,c.md:z},mtimes:{a.md:12,b.md:-1}}")?
+    assert s.command(init).get("valid").yes()
+    let op = flow("{op:query_page,order_by:[{field:file.mtime}],select:[file.mtime],limit:1}")?
+    let first = s.pages.next_page(s.current,op,mut s.index,s.version)
+    assert first.get("paths").strings() == ["b.md"]
+    assert first.get("results").items[0].get("values").field("mtime") == "1969-12-31T23:59:59.999Z"
+    let unchanged = s.command(flow("{action:sync,changes:{a.md:x},mtimes:{a.md:12}}")?)
+    assert unchanged.get("version").i() == 1
+    let next = op.with("after",first.get("meta").get("next_cursor"))
+    assert s.pages.next_page(s.current,next,mut s.index,s.version).get("paths").strings() == ["a.md"]
+    let times = s.command(flow("{action:sync,changes:{},mtimes:{c.md:-2,b.md:null}}")?)
+    assert times.get("version").i() == 2
+    assert s.pages.next_page(s.current,next,mut s.index,s.version).get("error").field("code") == "stale_cursor"
+    assert s.pages.next_page(s.current,op,mut s.index,s.version).get("paths").strings() == ["c.md"]
+    assert s.command(flow("{action:sync,changes:{a.md:other},mtimes:{a.md:nope}}")?).get("error").field("code") == "invalid_mtimes"
+    assert s.current.files.field("a.md") == "x"
+    let edit = s.command(flow("{action:sync,changes:{a.md:other}}")?)
+    assert edit.get("version").i() == 3
+    assert s.current.capture_times().strict(single("c.md",integer(-2)))
+}

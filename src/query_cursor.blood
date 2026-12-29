@@ -91,10 +91,19 @@ pub fn Collection.page_identity(c: Collection,idx: RecordIndex,head: i64) -> Val
     feed_stamp(mut h,"mdbase-blood:cursor:1")
     feed_stamp(mut h,c.config.json())
     feed_source(mut h,c.resources)
-    let catalog = h.clone()
+    let catalog = h
     let catalog_hash = std.enc.hex_32(catalog.finish())
     feed_source(mut h,c.files)
     feed_source(mut h,c.ordinary)
+    if c.mtimes.len() != 0 {
+        feed_stamp(mut h,"modified")
+        for path in c.files.keys {
+            if (try c.mtimes.get(path)) is .Ok(ms) {
+                feed_stamp(mut h,path)
+                feed_stamp(mut h,std.text.show(ms))
+            }
+        }
+    }
     // The history host can also resolve links to files with no text.
     let paths = idx.refs.objects.keys()
     paths.sort()

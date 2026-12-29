@@ -121,6 +121,7 @@ pub fn Collection.order_row(c: Collection,plan: QueryPlan,r: Record,position: u6
 
 pub fn page_values(plan: QueryPlan,r: Record) -> Value {
     let fields = Activation {record:r.effective().to_owned(),raw:r.persisted().to_owned(),file:r.file()}
+    r.with_time(mut fields.file)
     fields.file.put("body",string(r.doc.body))
     let values = obj()
     for col in plan.select {

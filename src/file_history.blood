@@ -50,7 +50,13 @@ pub fn RecordHistory.file_target(h: RecordHistory,path: str,id: str,mode: Histor
 
 pub fn RecordHistory.install(mut h: RecordHistory,move holder: ObservedRecord) fails { WriteError } {
     if !h.free(holder.path,holder.id) { fail file_conflict_error("path_taken") }
+    if !holder.file() { holder.mtime = h.capture_ms }
     let slot = h.by_id.get(holder.id) ?? { h.adopt(move holder)?; return }
+    // A path-only move or an identical write does not change the latest
+    // confirmed bytes, even when the writer supplied a newer clock.
+    if !holder.file() && h.records[slot].live && !h.records[slot].file() && h.records[slot].document == holder.document {
+        holder.mtime = h.records[slot].mtime
+    }
     h.remember(slot)
     if holder.file() { h.cache.replacing(h.records[slot],"","") }
     else { h.cache.replacing(h.records[slot],holder.path,holder.document) }

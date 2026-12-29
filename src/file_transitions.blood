@@ -83,6 +83,7 @@ pub fn RecordHistory.text_snapshot(h: RecordHistory) -> Collection {
         if !row.live || row.file() { continue }
         c.files.keys.push(row.path.clone())
         c.files.items.push(string(row.document))
+        if row.mtime is .Some(ms) { c.mtimes.insert(row.path.clone(),ms) }
     }
     c
 }

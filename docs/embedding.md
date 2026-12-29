@@ -34,6 +34,30 @@ Outside this tree use `Library("/absolute/path/to/libmdbase.so")`. A fixed clock
 
 Use a `with` block or explicitly `close()` every session on the thread that created it. The adapter counts active clients of the same library per thread, including nested sessions. A thread can open its own session. Avoid sharing a session between threads or carrying open handles across a process fork.
 
+### Keeping a planner open
+
+Use `open_history` for a live [typed write planner](history.md). Its `preview`, `submit`, `capture` and `extend` methods run against one Blood state. Only successful mutations advance the version. An application can persist the checkpoint and reopen it. Keep the ordered mutations and receipts separately if you need a verifiable log.
+
+```python
+from mdbase_blood import Library
+
+lib = Library()
+with lib.open_history({"files": {}, "mtimes": {}}) as history:
+    create = {"op": "create", "id": "n", "path": "n.md", "body": "Hello\n"}
+    draft = history.preview(create, clock_ms=1767225600123)
+    assert history.version == 0
+    receipt = history.submit(create, clock_ms=1767225600123, if_version=0)
+    assert receipt == draft
+    saved = history.checkpoint()
+
+with lib.open_history(saved) as history:
+    print(history.holder("n"))
+    for page in history.pages(select=["file.mtime"], limit=25):
+        print(page["results"])
+```
+
+Both session types expose `query`, `explain`, `profile`, `index_keys`, `page`, `pages` and `execute_base`. For an ordinary session, `session(files, mtimes=times)`, `sync(changes, mtimes=delta)`, `observe` and `snapshot_with_times` preserve [modification observations](query.md#capture-modification-times). Use `page(after=cursor, **query)` to continue from a saved bookmark. `pages` pulls sequentially and captures the clock only for the first request.
+
 ## C and other native callers
 
 Include the header produced alongside the exact library you link. [The C test](../test/embedding.c) is a complete caller. These are the ownership rules for this build.

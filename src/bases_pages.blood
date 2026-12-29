@@ -77,7 +77,7 @@ pub fn BasePageOrder.show(saved: BasePageOrder,c: Collection,idx: RecordIndex,wi
         let record = idx.records[pos]
         // The first pass admitted the same tags under the request meter.
         let scratch = BaseMeter {}
-        let source = record.doc.base_source(record.path,pos,observations.get(record.path),mut scratch)?
+        let source = record.doc.base_source(record.path,pos,c.base_observations(observations,record.path),mut scratch)?
         result.append(c,source,record.doc.fields,window,saved.plan,missing(),idx.refs,mut ctx)?
     }
     result.finish(move header,window,saved.plan,saved.positions.len(),saved.groups,saved.summaries,mut ctx)?
