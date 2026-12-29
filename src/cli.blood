@@ -305,6 +305,7 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
         results.items.push(move answer)
     }
     let edits = !collection.changes.keys.is_empty()
+    if edits && has_errors(collection.diagnostics) { valid = false }
     if operation.kind != .List && catalog.get("valid").yes() && !edits { cli_output(results.items[0])? }
     else {
         let report = valid_result(valid)

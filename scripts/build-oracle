@@ -22,6 +22,7 @@ serde_json.workspace = true
 CARGO
 cp ../../scripts/oracle.rs oracle/src/main.rs
 cp ../../scripts/oracle-history.rs oracle/src/history.rs
+cp ../../scripts/oracle-packs.rs oracle/src/packs.rs
 if command -v rcargo >/dev/null; then
     rcargo --pull release/mdbase-oracle build --release -p mdbase-oracle
 else

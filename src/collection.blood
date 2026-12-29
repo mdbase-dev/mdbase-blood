@@ -10,6 +10,7 @@ pub struct Collection {
     config: Value = obj()
     config_valid: bool = true
     types: Value = obj()
+    type_sources: Value = obj()
     schemas: Value = obj()
     roots: Value = obj()
     schema_entries: Value = obj()
@@ -104,7 +105,7 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
     }
     let names = c.types.keys.clone()
     names.sort()
-    c.types = c.types.only(names)
+    c.resolve_type_conflicts(names)
     c.resolve_implementations()
     for i in 0..files.keys.len() {
         let path = files.keys[i]

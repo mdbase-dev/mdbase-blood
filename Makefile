@@ -51,6 +51,7 @@ conformance: offline embedding journal-model
 	node scripts/yaml-corpus.mjs
 	node scripts/schema-differential.mjs
 	node scripts/resources.mjs
+	node scripts/packs.mjs
 	node scripts/moves.mjs
 	node scripts/collections.mjs
 	node scripts/backlink-differential.mjs

@@ -55,7 +55,20 @@ priv struct Plan {
     receipts: Value = list()
     conflict: bool = false
 }
-priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, retired: bool) {
+priv fn Collection.type_in_use(c: Collection,target: str) -> bool {
+    let name = for i in 0..c.type_sources.keys.len() {
+        if c.type_sources.items[i].items[0].text == target {
+            break c.types.get(c.type_sources.keys[i]).field("name")
+        }
+    } else { "" }
+    if name.is_empty() { return false }
+    for i in 0..c.files.keys.len() {
+        if c.record(c.files.keys[i],c.files.items[i].text).names.contains(name) { return true }
+    }
+    false
+}
+
+priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, retired: bool,c: Collection) {
     let target = r.field("target")
     let rev = if live.kind is .Text { string(revision(live.text)) } else { nil() }
     plan.revisions.put(target,rev.clone())
@@ -63,7 +76,15 @@ priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, reti
     if item.action == "conflict" { plan.conflict = true }
     plan.actions.items.push(string(item.action))
     let info = r.only(["kind","mode","source","target"])
+    if retired { info.put("source",string("")) }
     info.put("action",string(item.action))
+    let unresolved = item.action == "conflict" || (item.action == "preserve" && !item.message.is_empty())
+    let seed = r.field("mode") == "seed"
+    let in_use = seed && unresolved && c.type_in_use(target)
+    info.put("in_use",boolean(in_use))
+    info.put("reviewed_merge",boolean(false))
+    info.put("requires_manual_resolution",boolean(false))
+    info.put("replaceable",boolean(if seed { unresolved && !in_use } else { !retired && item.action == "conflict" }))
     info.put("live",rev.clone())
     info.put("result",if item.content.kind is .Text { string(revision(item.content.text)) } else if item.content.kind is .Null { nil() } else { rev.clone() })
     info.put("reason",boolean(!item.message.is_empty()))
@@ -96,14 +117,19 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
         let item = if r.field("mode") == "seed" {
             c.plan_seed(scope,r,live,entry,adopt,opts.preserve.contains(target))
         } else { plan_managed(r,live,entry,adopt) }
-        plan.add(item,r,live,false)
+        if item.action == "conflict" && r.field("mode") == "seed" {
+            item.origin = entry.get("origin_digest")
+        }
+        plan.add(item,r,live,false,c)
     }
     for entry in old.items {
         let target = entry.field("target")
         if targets.has(target) { continue }
         c.check_target(target,entry.field("kind"))?
         let live = c.resources.get(target)
-        plan.add(plan_retirement(entry,live),entry,live,true)
+        let item = plan_retirement(entry,live)
+        item.origin = entry.get("origin_digest")
+        plan.add(item,entry,live,true,c)
     }
     plan
 }
@@ -139,7 +165,18 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
         else { resources.put(target,plan.updates.items[i].clone()) }
     }
     let staged = c.with_resources(resources)
-    let ok = status != "conflict" && !has_errors(staged.diagnostics)
+    // Connect's assessment includes errors on touched resources and invalid
+    // configuration. Also expose the full post-apply catalog so directory
+    // writers can reject a cross-file conflict without hiding it.
+    let problems = list()
+    for d in staged.diagnostics.items {
+        if d.field("severity") != "error" { continue }
+        if !staged.config_valid || plan.revisions.has(d.field("path")) ||
+            (d.field("code") != "type_conflict" && !d.has("path")) {
+            problems.items.push(d.clone())
+        }
+    }
+    let ok = status != "conflict" && problems.items.is_empty()
     let out = valid_result(true)
     out.put("pack",pack.identity())
     out.put("assessment_digest",string(hash))
@@ -149,7 +186,8 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
     out.put("actions",plan.actions.clone())
     out.put("lock_action",string(lock_action))
     out.put("lock_digest",string(revision(lock_text)))
-    out.put("issues",staged.diagnostics.clone())
+    out.put("issues",move problems)
+    out.put("staged_catalog",staged.describe())
     if args.field("op") == "apply_type_pack" {
         if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
         if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }

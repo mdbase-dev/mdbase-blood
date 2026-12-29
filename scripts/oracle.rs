@@ -12,6 +12,7 @@ mod ops;
 mod ops_artifacts;
 #[path = "../../crates/conformance/src/ops_b.rs"]
 mod ops_b;
+mod packs;
 
 fn repo_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -188,6 +189,9 @@ fn resources(setup: &Value, request: &Value) -> Value {
 
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if matches!(op, "assess_type_pack" | "apply_type_pack") {
+        return packs::execute(setup, operation);
+    }
     if op == "resource_batch" {
         return resources(setup, operation);
     }

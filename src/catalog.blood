@@ -146,15 +146,33 @@ priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
     d.put("path",string(path))
     d
 }
+// Only successfully loaded types take part in name resolution. Reject all
+// contenders together so a path sort can never choose a winning definition.
+pub fn Collection.resolve_type_conflicts(mut c: Collection,names: Vec<str>) {
+    let kept: Vec<str> = []
+    let removed: Vec<str> = []
+    for name in names {
+        let paths = c.type_sources.get(name)
+        if paths.items.len() < 2 { kept.push(name.clone()); continue }
+        let d = diagnostic("type_conflict","error","Several type files define $name")
+        d.put("type",string(name))
+        d.put("details",single("paths",move paths))
+        c.diagnostics.items.push(move d)
+        removed.push(name.clone())
+    }
+    c.types = c.types.only(kept)
+    if removed.is_empty() { return }
+    c.schemas = c.schemas.except(removed)
+    c.roots = c.roots.except(removed)
+    c.schema_entries = c.schema_entries.except(removed)
+    c.type_sources = c.type_sources.except(removed)
+}
+
 pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: Value) {
     let name = t.field("name")
     let key = std.text.ascii_lower_str(name)
     if name.is_empty() || t.field("kind") != "mdbase.type" {
         c.diagnostics.items.push(type_problem("invalid_type",path,name,"Expected a named mdbase.type"))
-        return
-    }
-    if c.types.has(key) {
-        c.diagnostics.items.push(type_problem("duplicate_type",path,name,"Duplicate type name"))
         return
     }
     let expr = t.get("match").get("expr")
@@ -228,9 +246,23 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         c.diagnostics.items.push(type_problem("invalid_type",path,name,"Invalid path pattern or stored field declaration"))
         return
     }
+    let paths = c.type_sources.get(key).array()
+    paths.items.push(string(path))
+    c.type_sources.put(key,move paths)
     c.types.put(key,t.clone())
     if !c.local_times && contains_local_format(root) { c.local_times = true }
     if !entry.is_empty() { c.schema_entries.put(key,string(entry)) }
     c.schemas.put(key,move schema)
     c.roots.put(key,move root)
+}
+
+test "case collisions remove every definition and retain all source paths" {
+    let body = "---\nkind: mdbase.type\nname: note\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"
+    let paths: Vec<str> = ["_types/a.md","_types/b.md","_types/c.md"]
+    let files = single(paths[1],string(body)).with(paths[0],string(body.replace("note","Note"))).with(paths[2],string(body))
+    let c = open_collection(single("files",move files))
+    assert c.types.keys.is_empty() && c.schemas.keys.is_empty() && c.type_sources.keys.is_empty()
+    assert c.diagnostics.items.len() == 1
+    assert c.diagnostics.items[0].field("code") == "type_conflict"
+    assert c.diagnostics.items[0].get("details").get("paths").strict(texts(paths))
 }
