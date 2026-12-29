@@ -152,6 +152,65 @@ priv fn current_fingerprint(directory: str) -> str needs { std.sys.Fs } fails { 
     directory_fingerprint(directory_snapshot(root,true,[])?)
 }
 
+// The hosted API needs the creation time to disambiguate inode reuse.
+// Linux statx provides that extra fact. Match the Node implementation's
+// exact dev:ino:size:ctimeNs:mtimeNs stamp before reusing any observation.
+// An unsupported filesystem or a blocked input delegates to the Node scan.
+priv fn host_ns(sec: i64,nsec: u32) -> i64 fails { CliError } {
+    if sec < -9223372036 || sec > 9223372035 || nsec >= 1000000000u32 {
+        fail cli_error("Timestamp outside the hosted observation range")
+    }
+    sec*1000000000+nsec.to_i64()
+}
+priv fn host_entry(dir: std.os.DirFd,name: str,stamp: FileStamp) -> str needs { std.os.Libc } fails { CliError } {
+    let mask = std.os.STATX_INO | std.os.STATX_SIZE | std.os.STATX_MTIME | std.os.STATX_BTIME | 128u32
+    let st = std.os.zero_statx()
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(name)
+    buf.push_byte(0u8)
+    dir.statx_in(buf,0,name.len(),std.os.AT_SYMLINK_NOFOLLOW,mask,mut st) ?? {
+        fail cli_error("Cannot get birth time")
+    }
+    if (st.mask & mask) != mask || st.ino != stamp.lo || st.dev() != stamp.dev || st.size != stamp.bytes ||
+        host_ns(st.ctime_sec,st.ctime_nsec)? != stamp.changed || host_ns(st.mtime_sec,st.mtime_nsec)? != stamp.modified {
+        fail cli_error("Entry changed during observation")
+    }
+    let birth = host_ns(st.btime_sec,st.btime_nsec)?
+    let id = "${stamp.dev}:${stamp.lo}"
+    let signature = "$id:${stamp.bytes}:${stamp.changed}:${stamp.modified}"
+    let ms = floor_div(stamp.modified,1000000)
+    "\"${signature}\",\"$id\",\"$birth\",$ms"
+}
+priv fn host_snapshot(directory: str) -> str needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    if !std.os.linux() { fail cli_error("statx unavailable") }
+    let root = directory_root(directory)?
+    let cut = scan_directory(root,false,true,Map.new<str,FileStamp>())?
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot open root") }
+    defer dir.close_quiet()
+    let out = "["
+    out.push(texts(cut.extensions).json())
+    out.push(",")
+    out.push(texts(cut.definitions).json())
+    out.push(",[")
+    for i in 0..cut.files.keys.len() {
+        if i != 0 { out.push(",") }
+        let path = cut.files.keys[i]
+        let stamp = cut.stamps.get(path) ?? { fail cli_error("No file observation") }
+        out.push("[")
+        out.push(std.json.encode(path))
+        if stamp.regular {
+            if stamp.bytes > 1048576 { fail cli_error("Check accepted large files") }
+            out.push(",")
+            out.push(std.json.encode(cut.files.items[i].text))
+            out.push(",")
+            out.push(host_entry(dir,path,stamp)?)
+        }
+        out.push("]")
+    }
+    out.push("]]")
+    out
+}
+
 // File system modification times are a local observation only. The default
 // path never substitutes the read clock for missing writer metadata.
 priv fn observed_times(files: Value,stamps: Map<str,FileStamp>) -> Value {
