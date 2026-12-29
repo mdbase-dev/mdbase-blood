@@ -2,7 +2,7 @@
 
 Use `RecordHistory` to combine observations of complete Markdown records from different editors in a known order. It handles moves, edits, deletions and stale versions by record ID. It records conflicts and can replay the same sequence on another build.
 
-The same history also accepts [file and attachment metadata](files.md), including record transitions. For complete record observations it implements the external document subset of the Connect head planner. Local [editor saves](editor.md) enforce lifecycle actions, schema admission and the reject policy. External observations represent files that have already changed, so they can include broken YAML, conflicting field values and duplicate unique values. They do not trigger lifecycle actions or rewrite links.
+The same history also accepts [file and attachment metadata](files.md), including record transitions. Use [typed application edits](#plan-application-edits) in the same ordered log. Local [editor saves](editor.md) enforce lifecycle actions, schema admission and the reject policy. External observations represent files that have already changed, so they can include broken YAML, conflicting field values and duplicate unique values. They do not trigger lifecycle actions or rewrite links.
 
 ## Try the included example
 
@@ -44,6 +44,54 @@ Browser callers can import `RecordHistory` and `wasmEngine` from `mdbase-blood`.
 - Each document observation has `id`, optional `base` and a required `new`. Versions have `path` and `document`. Supply `new: null` with a base to observe a deletion. A deletion from a stale base records a delete conflict. For a replacement without a base the incoming bytes take precedence. `if_revision` is an optional guard on a live document.
 - Each receipt reports `applied`, `merged` or `conflicted` plus ordered effects, aliases and all conflict sides. `kept` is the retained side, `lost` is the concurrent alternative and `base` is their common version when available. Missing fields, deleted documents, null values and empty text are distinct.
 - `checkpoint()` returns the live files, ID map, tombstones and alias map. Opening that checkpoint with `new RecordHistory(engine, checkpoint)` starts a fresh local version count. `serialize()` includes the initial checkpoint, observations and all receipts for replay. Both can contain deleted or superseded data. Store them with the same care as the collection.
+
+## Plan application edits
+
+[The planner example](../examples/planner.json) creates a task from the bundled type, changes a tag and an emoji, moves the task and rewrites a link. The last edit came from an older view of the task. It marks the task complete while keeping the earlier priority of 1. The conflict records the incoming 4 and the fact that the base had no stored priority.
+
+```sh
+build/mdbase history examples/planner.json --archive | build/mdbase history -
+```
+
+```js
+const log = new RecordHistory(engine, {
+  files: { 'Creek.md': 'Follow the creek.\n', 'Day.md': '[[Creek]]\n' },
+  ids: { walk: 'Creek.md', diary: 'Day.md' }
+});
+const change = {
+  op: 'rename', id: 'walk', from: 'Creek.md', to: 'Ridge.md', update_refs: true
+};
+const options = {
+  source: 'api', stage: 'submit', details: true,
+  clock_ms: Date.now(), ifVersion: log.version
+};
+const plan = log.preview(change, options);
+console.log(plan.details.link_rewrites);  // the diary will point to [[Ridge]]
+log.append(change, options);
+console.log(log.current('diary').document);
+```
+
+`preview` defaults to `source: 'api'`, `stage: 'submit'` and `details: true` and discards the new state. `append` and raw mutations default to `external`, `head` and compact receipts for compatibility with observation logs. Pass the same options to preview and append to get the same decision. Use `ifVersion` on the JS calls to guard the local version. Every `extend` request is atomic from the caller's perspective.
+
+### Record operations
+
+| Operation | Required fields | Behavior |
+| --- | --- | --- |
+| `create` | `id` and usually `path` | Provide a complete `document` or a `frontmatter` map and `body`. An optional `type` selects a catalog type. A path pattern can supply the path. |
+| `update` | `id` | Combine `patch`, `unset`, list `add` and `remove`, and either `body` or `body_edits`. To forbid restoration of a deleted record use `require_live: true`. |
+| `rename` | `id`, `from`, `to` | Use `update_refs: true` to rewrite resolved links including self-links. Changes to fields stored in a filename during `update` rewrite references by default. |
+| `delete` | `id` | A mismatched `base_revision` records a conflict and keeps the current document. |
+| `document` | `id` and `new` | Supply a full version and optional `base`, or a base and `new: null`. The same operation works for API writes and observations of external changes. |
+
+`if_revision` guards the live revision on changes to an existing record. Use a `sha256:` prefix and 64 lowercase hexadecimal digits over the UTF-8 source. For field-level merge, `update.base` is an array of `{key, observed}` entries. Omitting `observed` means that the key was absent. An explicit `null` means it was present and null. `body_edits` use ordered, non-overlapping `{start, end, insert}` ranges in Unicode scalar positions. `end` is exclusive. Supply `body_base` over the original body alone. If that body has changed, include `body_base_text` to let the planner rebase against it.
+
+Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `local_date`. Pass a fresh 32-byte `seed` encoded as 64 hex digits to generate IDs. All operations in the mutation share a stream. A retry of the same mutation must carry the original inputs. The pure engine never samples the machine clock or random device.
+
+### Decisions
+
+- `submit` can reject a new API change for a record error at validation level `error`. Use `warn` or `off` to change schema admission. Enforced uniqueness still applies. Detailed receipts include [affected paths, IDs, issues and link changes](files.md#preview-metadata).
+- `head` evaluates an ordered operation against the current state. Record validation issues can be reported here even when an equivalent submission would fail. Set `conflict_mode: 'reject'` to refuse a batch containing a recorded conflict.
+- `resurrect` handles an acknowledged change replayed against a different head. It can recover a deleted record, allocate a free name or retain competing values and record the decision in `notes`. Invalid shapes fail before this recovery logic runs.
 
 ## Scope
 

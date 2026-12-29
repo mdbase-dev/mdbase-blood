@@ -59,7 +59,7 @@ Use `{source: 'api', stage: 'submit', details: true}` to include `receipt.detail
 
 An append defaults to `source: 'external'`, `stage: 'head'` and `conflict_mode: 'record'`. Use `source: 'api'` for application file writes. The inclusion policy applies to API uploads. An occupied destination can trigger allocation of a numbered path for external ordinary files. An API move instead fails at the current head. Supplying `if_revision` guards an existing file for a put, move or delete. On a competing replacement or deletion, a stale `base` plaintext revision records both sides. Use `conflict_mode: 'reject'` with API head writes to reject a conflicted mutation.
 
-`stage: 'resurrect'` models replay of previously acknowledged file operations. It can retain both sides, allocate another path or report a skipped operation in `notes`. Kind transitions need a new capture or setup and are never silently replayed. Invalid request shapes still fail. External document observations currently run at head only. A rejected append or extend leaves the caller's history unchanged.
+`stage: 'resurrect'` models replay of previously acknowledged file operations. It can retain both sides, allocate another path or report a skipped operation in `notes`. Kind transitions need a new capture or setup and are never silently replayed. Invalid request shapes still fail. A rejected append or extend leaves the caller's history unchanged.
 
 ## Verification
 

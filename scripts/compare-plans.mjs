@@ -17,13 +17,20 @@ export const empty={files:config,ids:{}};
 export const head={stage:'head'}, submit={stage:'submit'}, recover={stage:'resurrect'};
 export const stages=[head,submit,recover];
 export const mutate=(op,opts={})=>({ops:Array.isArray(op)?op:[op],source:'api',details:true,clock_ms,seed:'00'.repeat(32),...opts});
+// The pinned serde_json adapter visits map keys in lexicographic order.
+// Feed the same ordered values to both engines before either serializes YAML.
+function ordered(x){
+  if (Array.isArray(x)) return x.map(ordered);
+  if (x && typeof x === 'object') return Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])]));
+  return x;
+}
 const compact=reply=>reply.valid?reply:{valid:false,index:reply.index,
   error:{code:reply.error.code,reason:reply.error.details?.reason??null}};
 const count=(o,k)=>o[k]=(o[k]??0)+1;
 export function comparison(name){
   const pending=[], diffs=[], errors={}, effects={}, labels={}, cases={};
   const stats={traces:0,accepted:0,rejected:0,steps:0,operations:0,restored:0,conflicts:0,rewrites:0,broken:0,issues:0};
-  const add=(label,state,...mutations)=>pending.push([label,{op:'record_history',state,mutations}]);
+  const add=(label,state,...mutations)=>pending.push([label,ordered({op:'record_history',state,mutations})]);
   function compare(){
     while(pending.length){
       const tests=pending.splice(0,32);

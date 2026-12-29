@@ -11,7 +11,7 @@ pub struct ProposedDocument {
 // Encode stored keys into the proposed path *before* the merge. Two concurrent
 // changes to such a key must conflict as moves even if stripping it leaves
 // identical documents. Lifecycle may still repair a bad assignment.
-priv fn Collection.project_save(c: Collection,path: str,doc: Document,names: Vec<str>) -> ProposedDocument fails { WriteError } {
+pub fn Collection.project_save(c: Collection,path: str,doc: Document,names: Vec<str>) -> ProposedDocument fails { WriteError } {
     let stored = c.stored_fields(names)
     let draft = c.path_draft(path,names,doc.fields)
     let warnings = list()
@@ -90,27 +90,14 @@ pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStre
         let record = c.record(proposal.path,proposal.source)
         fail WriteError {error:issue("invalid_record"),issues:record.issues.clone()}
     }
-    let names = c.names_for(proposal.path,d.fields)
-    let values = c.path_draft(proposal.path,names,d.fields)
-    let changed = c.lifecycle("on_update",names,proposal.path,values,r.persisted(),clock,mut ids)?
-    let stored = c.stored_fields(names)
-    c.retain_membership(names,proposal.path,changed.except(stored),true)?
-    let warnings = list()
-    let written = d.fields.overlay(document_delta(values,changed))
-    let fields = c.normalize_assigned(names,changed,written,mut warnings)?
-    for warning in proposal.warnings.items {
-        let key = warning.field("field")
-        if fields.get(key).strict(warning.get("details").get("stored")) && !written.has(key) {
-            warnings.items.push(warning.clone())
-        }
+    c.document_lifecycle("on_update",d,r.persisted(),clock,mut proposal,mut ids)?
+    c.write_path(proposal.path,r.path)?
+    if proposal.path != r.path {
+        let raw = parse_document(proposal.path,proposal.source).fields
+        c.retain_membership(assigned,proposal.path,raw,false)?
     }
-    let target = c.stored_target(names,proposal.path,fields)?
-    c.write_path(target,r.path)?
-    let raw = fields.except(stored)
-    if target != r.path { c.retain_membership(assigned,target,raw,false)? }
-    let content = reassemble(d,raw,d.body)?
-    Draft {from_path:r.path.clone(),to_path:move target,source:move content,previous:r.persisted().to_owned(),
-        update_refs:args.get("update_refs").yes(),diagnostics:move warnings,conflict:move conflict}
+    Draft {from_path:r.path.clone(),to_path:proposal.path.clone(),source:proposal.source.clone(),previous:r.persisted().to_owned(),
+        update_refs:args.get("update_refs").yes(),diagnostics:proposal.warnings.clone(),conflict:move conflict}
 }
 
 test "editor saves merge disjoint lines, reject losing changes and keep the current snapshot" {

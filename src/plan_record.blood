@@ -1,0 +1,161 @@
+namespace mdbase
+
+// Application writes use stable IDs. A path alone can already have a new
+// occupant, especially when replaying an earlier deletion or rename.
+pub fn Receipt.compare_revision(mut r: Receipt,id: str,source: str,op: Value,mode: HistoryMode)
+    -> bool fails { WriteError } {
+    if op.get("if_revision").kind != .Text || op.field("if_revision") == revision(source) { return false }
+    if !mode.recover { fail file_conflict_error("revision") }
+    r.note(id,"concurrent_modification")
+    true
+}
+pub fn Receipt.record_merges(mut r: Receipt,id: str,result: Value) {
+    for item in result.get("conflicts").items {
+        let clash = item.only(["kind","field","base"]).with("id",string(id))
+        clash.put("kept",item.get("first"))
+        clash.put("lost",item.get("second"))
+        r.conflicts.items.push(move clash)
+    }
+}
+pub fn Receipt.plan_warnings(mut r: Receipt,mode: HistoryMode,id: str,diagnostics: Value) {
+    if mode.submit { for item in diagnostics.items { r.warn(id,item.field("code")) } }
+}
+
+// Collection APIs surface individual write errors. Connect's mutation
+// vocabulary groups request errors under invalid_request with a reason.
+pub fn plan_error(err: WriteError) -> WriteError {
+    let code = err.error.field("code")
+    let reason = err.error.get("details").field("reason")
+    match code {
+        "path_value_invalid" | "path_value_missing" | "unknown_type" | "invalid_frontmatter" |
+        "type_membership_changed" | "type_conflict" | "path_value_too_long" => file_metadata_error(code)
+        "invalid_request" => {
+            if reason == "path_value_mismatch" || reason == "" { file_metadata_error("invalid_request") }
+            else { err.clone() }
+        }
+        _ => err.clone()
+    }
+}
+pub fn RecordHistory.put_record(mut h: RecordHistory,move next: ObservedRecord,alias: bool,mut r: Receipt)
+    fails { WriteError } {
+    let prior = h.holder(next.id)
+    let effect = single("kind",string("put_record")).with("id",string(next.id)).with("path",string(next.path))
+    if alias && prior.live && prior.path != next.path {
+        if path_key(prior.path) != path_key(next.path) {
+            h.aliases.put(path_key(prior.path),string(next.id))
+            r.aliases.items.push(single("id",string(next.id)).with("path",string(prior.path)))
+        }
+    }
+    effect.put("document",string(next.document))
+    h.install(move next)?
+    r.effects.items.push(move effect)
+}
+
+// Prepare the moved source and every dependent rewrite before installing
+// any of them. Self-links are folded into the first put_record.
+pub fn RecordHistory.record_move(mut h: RecordHistory,old: ObservedRecord,move draft: Draft,validate: bool,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let from = draft.from_path
+    let to = draft.to_path
+    if !h.catalog.record_path(to) { fail file_metadata_error("not_a_record_path") }
+    if !h.free(to,old.id) || h.asset_keys.contains(path_key(to)) { fail file_conflict_error("path_taken") }
+    let changes = References {}
+    let others: Vec<ObservedRecord> = []
+    if from != to && draft.update_refs && old.live {
+        let pre = h.text_snapshot()
+        let post = pre.clone()
+        post.stage(from,nil())
+        post.stage(to,string(draft.source))
+        changes = post.references_in(pre,draft,h.history_index(pre),h.history_index(post))?
+        let reserved: Set<str> = Set.new()
+        let _ = reserved.insert(path_key(to))
+        for change in changes.drafts {
+            if change.from_path == to {
+                if change.to_path != to { fail file_metadata_error("type_conflict") }
+                draft.source = change.source.clone()
+                continue
+            }
+            let slot = h.by_path.get(path_key(change.from_path)) ?? { fail rejection("not_found") }
+            let row = h.records[slot]
+            let destination = change.to_path
+            if (!h.free(destination,row.id) && path_key(destination) != path_key(from)) ||
+                !reserved.insert(path_key(destination)) { fail file_conflict_error("path_taken") }
+            others.push(ObservedRecord {id:row.id.clone(),path:destination.clone(),document:change.source.clone(),live:true})
+        }
+    }
+    if validate { h.admit_record(old.id,to,draft.source,draft.previous,mode,mut r)? }
+    if from != to { r.touch_path(from) }
+    r.rewritten(h,changes,from,to)
+    h.put_record(ObservedRecord {id:old.id.clone(),path:to.clone(),document:draft.source.clone(),live:true},true,mut r)?
+    for other in move others { h.put_record(move other,true,mut r)? }
+}
+
+priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mutation: Value,mode: HistoryMode,
+    mut ids: IdStream,mut r: Receipt) fails { WriteError } {
+    if !old.path.is_empty() { fail file_metadata_error("id_exists") }
+    if op.has("path") && !h.catalog.record_path(op.field("path")) { fail file_metadata_error("not_a_record_path") }
+    let clock = history_clock(mutation)?
+    let draft = h.catalog.write_draft(op.overlay(clock),mut ids)?
+    r.plan_warnings(mode,old.id,draft.diagnostics)
+    let path = draft.to_path.clone()
+    let record = h.catalog.record(path,draft.source)
+    let stored = !h.catalog.stored_fields(record.names).is_empty()
+    if !h.free(path,old.id) {
+        if !mode.recover && (op.has("path") || stored) {
+            fail file_conflict_error(if stored { "path_conflict" } else { "path_taken" })
+        }
+        path = h.available(path,h.records.len())
+        if mode.recover { r.note(old.id,"record_renamed") }
+    }
+    if h.asset_keys.contains(path_key(path)) { fail file_conflict_error("path_taken") }
+    history_path(path)?
+    h.admit_record(old.id,path,draft.source,missing(),mode,mut r)?
+    h.put_record(ObservedRecord {id:old.id.clone(),path:move path,document:draft.source.clone(),live:true},false,mut r)?
+}
+priv fn RecordHistory.delete_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !old.live || old.file() { return }
+    let stale = r.compare_revision(old.id,old.document,op,mode)?
+    if stale || (op.get("base_revision").kind is .Text && op.field("base_revision") != revision(old.document)) {
+        r.file_dispute("delete",old,single("deleted",boolean(true)),nil())
+        return
+    }
+    let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
+    h.remove(slot,missing(),mut r)
+}
+priv fn RecordHistory.rename_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !old.live || old.file() { fail rejection("not_found") }
+    let _ = r.compare_revision(old.id,old.document,op,mode)?
+    let to = op.field("to")
+    let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
+    if mode.recover {
+        if !h.free(to,old.id) { to = h.available(to,slot); r.note(old.id,"record_renamed") }
+        if old.path != op.field("from") { r.merged = true }
+        if to == old.path { return }
+    }
+    if old.path != op.field("from") && !mode.recover { fail file_conflict_error("renamed") }
+    if !h.catalog.record_path(to) { fail file_metadata_error("not_a_record_path") }
+    let original = parse_document(old.path,old.document)
+    if original.yaml_file != frame(to,"").yaml_file { fail file_metadata_error("invalid_request") }
+    let types = h.catalog.names_for(to,original.fields)
+    if !mode.recover { h.catalog.check_stored(types,to,obj())? }
+    let stored = h.catalog.stored_fields(types)
+    if !h.free(to,old.id) { fail file_conflict_error(if !stored.is_empty() { "path_conflict" } else { "path_taken" }) }
+    let raw = original.fields.except(stored)
+    let source = reassemble(original,raw,original.body)?
+    let draft = Draft {from_path:old.path.clone(),to_path:move to,source:move source,update_refs:op.get("update_refs").yes()}
+    h.record_move(old,move draft,false,mode,mut r)?
+}
+
+pub fn RecordHistory.application_op(mut h: RecordHistory,op: Value,mutation: Value,mode: HistoryMode,
+    mut ids: IdStream,mut r: Receipt) fails { WriteError } {
+    let old = h.holder(op.field("id"))
+    match op.field("op") {
+        "create" => h.create_record(old,op,mutation,mode,mut ids,mut r)?
+        "delete" => h.delete_record(old,op,mode,mut r)?
+        "rename" => h.rename_record(old,op,mode,mut r)?
+        "update" => h.update_record(old,op,mutation,mode,mut ids,mut r)?
+        _ => fail rejection("invalid_request")
+    }
+}

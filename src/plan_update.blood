@@ -1,0 +1,153 @@
+namespace mdbase
+
+// Build the versions that the submitter observed and proposed. Merge just
+// those top-level fields first. List deltas, body changes and lifecycle must
+// be applied afterwards to the surviving source.
+priv fn patch_versions(c: Collection,id: str,path: str,doc: Document,current: Value,op: Value,mut r: Receipt) -> str fails { WriteError } {
+    let source = reassemble(doc,current,doc.body)?
+    if !op.has("patch") && op.get("unset").items.is_empty() { return source }
+    let base = current.clone()
+    for field in op.get("base").items {
+        let key = field.field("key")
+        let observed = field.get("observed")
+        if !current.get(key).equal(observed) { r.merged = true }
+        if observed.kind is .Missing { base = base.without(key) }
+        else { base.put(key,move observed) }
+    }
+    let proposal = edit_fields(base,op.only(["patch","unset"]))?
+    let before = reassemble(parse_document(path,source),base,doc.body)?
+    let after = reassemble(parse_document(path,before),proposal,doc.body)?
+    let request = single("path",string(path)).with("base",string(before)).with("first",string(source)).with("second",string(after))
+    let merge = c.merge_for_save(request)
+    r.record_merges(id,merge)
+    merge.field("document")
+}
+priv fn apply_lists(doc: Document,op: Value) -> str fails { WriteError } {
+    let fields = doc.fields.clone()
+    let add = op.get("add").or_empty()
+    let remove = op.get("remove").or_empty()
+    for key in add.overlay(remove).keys {
+        let value = doc.fields.get(key)
+        let before = if value.kind is .Missing | .Null { list() }
+            else if value.kind is .List || (key == "tags" && value.kind is .Text) { value.array() }
+            else { fail file_metadata_error("invalid_request") }
+        let next = before.clone()
+        for item in add.get(key).items { if !next.includes(item) { next.items.push(item.clone()) } }
+        let final = list()
+        let removed = remove.get(key)
+        for item in next.items { if !removed.includes(item) { final.items.push(item.clone()) } }
+        if !final.equal(before) { fields.put(key,move final) }
+    }
+    reassemble(doc,fields,doc.body)?
+}
+priv fn update_text(doc: Document,op: Value,mut r: Receipt) -> str fails { WriteError } {
+    if doc.yaml_file { fail file_metadata_error("invalid_request") }
+    let incoming = op.field("body")
+    if !op.has("body_base") { return incoming }
+    let token = op.field("body_base")
+    let base = if token == revision(doc.body) { doc.body.clone() }
+        else if op.has("body_base_text") { op.field("body_base_text") }
+        else { fail file_conflict_error("body_base_unavailable") }
+    if base != doc.body { r.merged = true }
+    let edits = op.get("body_edits")
+    if edits.items.is_empty() { return merge_body(base,doc.body,incoming) ?? { fail file_conflict_error("body") } }
+    let rows = list()
+    for edit in edits.items {
+        let row = list()
+        row.items.push(edit.get("start"))
+        row.items.push(edit.get("end"))
+        row.items.push(edit.get("insert"))
+        rows.items.push(move row)
+    }
+    let result = body_edits(single("base",string(base)).with("current",string(doc.body)).with("edits",move rows))
+    if result.field("error") == "invalid_request" { fail file_metadata_error(result.field("reason")) }
+    if !result.has("body") { fail file_conflict_error("body") }
+    result.field("body")
+}
+priv fn history_body(id: str,doc: Document,op: Value,mode: HistoryMode,mut r: Receipt) -> str fails { WriteError } {
+    match try update_text(doc,op,mut r) {
+        .Ok(body) => reassemble(doc,doc.fields,body)?
+        .Err(err) => {
+            if !mode.recover || err.error.field("code") != "conflict" { fail err }
+            let conflict = single("kind",string("body")).with("id",string(id)).with("field",nil())
+            conflict.put("base",if op.has("body_base_text") { single("text",op.get("body_base_text")) } else { nil() })
+            conflict.put("kept",single("text",string(doc.body)))
+            conflict.put("lost",if op.has("body") { single("text",op.get("body")) } else { single("missing",boolean(true)) })
+            r.conflicts.items.push(move conflict)
+            reassemble(doc,doc.fields,doc.body)?
+        }
+    }
+}
+
+pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mutation: Value,mode: HistoryMode,
+    mut ids: IdStream,mut r: Receipt) fails { WriteError } {
+    if old.path.is_empty() || !old.file_kind.is_empty() {
+        if mode.recover { r.warn(old.id,"record_missing"); return }
+        fail rejection("not_found")
+    }
+    let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
+    let path = old.path.clone()
+    if !old.live {
+        if op.get("require_live").yes() { fail rejection_reason("not_found","deleted") }
+        path = h.available(path,slot)
+        r.merged = true
+        if mode.recover {
+            let clash = single("kind",string("delete")).with("id",string(old.id)).with("field",nil())
+            clash.put("base",nil())
+            clash.put("kept",single("text",string(old.document)))
+            clash.put("lost",single("deleted",boolean(true)))
+            r.conflicts.items.push(move clash)
+        }
+    }
+    let _ = r.compare_revision(old.id,old.document,op,mode)?
+    let before = h.catalog.record(path,old.document)
+    let structured = !op.get("patch").keys.is_empty() || !op.get("unset").items.is_empty() ||
+        !op.get("add").keys.is_empty() || !op.get("remove").keys.is_empty()
+    if structured && before.doc.problem != "" { fail file_metadata_error("invalid_frontmatter") }
+    let current = before.persisted().to_owned()
+    let stored = h.catalog.stored_fields(before.names)
+    for field in stored {
+        let unset = op.get("unset").strings()
+        if unset.contains(field) || unset.contains("/$field") { fail file_metadata_error("path_value_missing") }
+        for base in op.get("base").items {
+            if field == base.field("key") && op.get("patch").has(field) && !base.get("observed").equal(current.get(field)) {
+                if !mode.recover { fail file_conflict_error("renamed") }
+                r.note(old.id,"concurrent_modification")
+            }
+        }
+    }
+    let source = patch_versions(h.catalog,old.id,path,before.editable(),current,op,mut r)?
+    if !op.get("add").keys.is_empty() || !op.get("remove").keys.is_empty() {
+        source = apply_lists(parse_document(path,source),op)?
+    }
+    if op.has("body") || !op.get("body_edits").items.is_empty() {
+        source = history_body(old.id,parse_document(path,source),op,mode,mut r)?
+    }
+    let doc = parse_document(path,source)
+    let types = before.names.clone()
+    if doc.problem.is_empty() {
+        types = h.catalog.names_for(path,doc.fields.except(stored))
+        let full = h.catalog.path_draft(path,types,doc.fields)
+        let clock = h.catalog.operation_clock(history_clock(mutation)?)?
+        let fields = h.catalog.lifecycle("on_update",types,path,full,current,clock,mut ids)?
+        h.catalog.retain_membership(types,path,fields.except(h.catalog.stored_fields(types)),true)?
+        source = reassemble(doc,fields,doc.body)?
+    }
+    let changed = parse_document(path,source)
+    let written = op.get("patch").or_empty().overlay(document_delta(current,changed.fields))
+    let warnings = list()
+    let normalized = h.catalog.normalize_assigned(types,changed.fields,written,mut warnings)?
+    r.plan_warnings(mode,old.id,warnings)
+    let to = h.catalog.stored_target(types,path,normalized)?
+    let raw = normalized.except(h.catalog.stored_fields(types))
+    if to != path { h.catalog.retain_membership(types,to,raw,false)? }
+    source = reassemble(changed,raw,changed.body)?
+    if old.live && source == old.document && to == path { return }
+    if !h.free(to,old.id) {
+        if !mode.recover { fail file_conflict_error("path_conflict") }
+        to = h.available(to,slot)
+        r.note(old.id,"record_renamed")
+    }
+    let draft = Draft {from_path:move path,to_path:move to,source:move source,previous:move current,update_refs:op.get("update_refs").or_bool(true)}
+    h.record_move(old,move draft,true,mode,mut r)?
+}

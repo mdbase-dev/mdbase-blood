@@ -65,6 +65,7 @@ conformance: offline embedding journal-model
 	node scripts/saves.mjs
 	node scripts/history-differential.mjs
 	node scripts/files.mjs
+	node scripts/plans.mjs
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/inventory.mjs

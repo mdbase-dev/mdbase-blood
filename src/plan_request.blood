@@ -1,0 +1,124 @@
+namespace mdbase
+
+// Check the whole request first, including recovery. A skipped operation
+// during recovery must never mask an invalid operation in the same batch.
+pub fn application_edit(op: str) -> bool {
+    op == "create" || op == "update" || op == "rename" || op == "delete"
+}
+priv fn record_domain(v: Value,depth: u64) fails { WriteError } {
+    if v.kind is .UInt { fail file_metadata_error("invalid_request") }
+    if depth > 64 { fail rejection_reason("too_large","nesting") }
+    for item in v.items { record_domain(item,depth+1)? }
+}
+priv fn plan_update_check(op: Value) fails { WriteError } {
+    history_fields(op,["op","id","patch","unset","add","remove","base","body","body_edits",
+        "body_base","body_base_text","if_revision","update_refs","require_live"])?
+    for key in ["patch","add","remove"] { checked_arg(op.get(key).kind is .Missing | .Object)? }
+    for key in ["unset","base","body_edits"] { checked_arg(op.get(key).kind is .Missing | .List)? }
+    for key in ["body","body_base_text"] { checked_arg(op.get(key).kind is .Missing | .Text)? }
+    for key in ["require_live","update_refs"] { checked_arg(op.get(key).kind is .Missing | .Bool)? }
+    let patch = op.get("patch")
+    let unset = op.get("unset")
+    let remove = op.get("remove")
+    let add = op.get("add")
+    for selector in unset.items {
+        checked_arg(selector.kind is .Text)?
+        let parts = reference_keys(selector.text,false) ?? { fail file_metadata_error("invalid_request") }
+        if patch.has(parts[0]) { fail file_metadata_error("invalid_request") }
+    }
+    for group in [add.clone(),remove.clone()] {
+        for i in 0..group.keys.len() {
+            let key = group.keys[i]
+            let parts = reference_keys(key,false) ?? { fail file_metadata_error("invalid_request") }
+            if parts.len() != 1 || group.items[i].kind != .List || patch.has(key) { fail file_metadata_error("invalid_request") }
+            for s in unset.items {
+                if s.text == key || s.text.starts_with("$key.") { fail file_metadata_error("invalid_request") }
+            }
+        }
+    }
+    for i in 0..add.keys.len() {
+        let removed = remove.get(add.keys[i])
+        for item in add.items[i].items { if removed.includes(item) { fail file_metadata_error("invalid_request") } }
+    }
+    let edits = op.get("body_edits")
+    let token = op.get("body_base")
+    let text = op.get("body_base_text")
+    if token.kind != .Missing && !history_hash(token) { fail file_metadata_error("invalid_request") }
+    if !edits.items.is_empty() && (op.has("body") || !op.has("body_base")) { fail file_metadata_error("invalid_request") }
+    if text.kind is .Text && token.kind is .Text && revision(text.text) != token.text { fail file_metadata_error("invalid_request") }
+    let previous = 0u64
+    let inserted = false
+    for edit in edits.items {
+        history_fields(edit,["start","end","insert"])?
+        checked_arg(file_count(edit.get("start")) && file_count(edit.get("end")) && edit.get("insert").kind is .Text)?
+        let first = edit.get("start").u()
+        let last = edit.get("end").u()
+        if first > last || first < previous || (inserted && first == last && first == previous) {
+            fail file_metadata_error("invalid_request")
+        }
+        previous = last
+        inserted = first == last
+    }
+    for entry in op.get("base").items {
+        history_fields(entry,["key","observed"])?
+        let key = entry.field("key")
+        let touched = patch.has(key)
+        for item in unset.items {
+            if item.text == key || item.text.starts_with("$key.") { touched = true }
+        }
+        if !touched || entry.get("key").kind != .Text { fail file_metadata_error("invalid_request") }
+    }
+    for field in ["patch","add","remove","base"] { record_domain(op.get(field),0)? }
+}
+
+pub fn claim_record(mut paths: Set<str>,path: str) fails { WriteError } {
+    let issue = check_path(path)
+    if issue != "hidden_path" && issue != "dependency_path" { history_path(path)? }
+    if !paths.insert(path_key(path)) { fail file_metadata_error("duplicate_batch_path") }
+}
+
+pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut ids: Set<str>) fails { WriteError } {
+    if !mode.api { fail file_metadata_error("external_op") }
+    let id = op.field("id")
+    checked_arg(!id.is_empty())?
+    if !ids.insert(move id) { fail file_metadata_error("duplicate_batch_path") }
+    for key in ["if_revision","base_revision"] {
+        let token = op.get(key)
+        checked_arg(token.kind is .Missing | .Null || history_hash(token))?
+    }
+    match op.field("op") {
+        "create" => {
+            history_fields(op,["op","id","path","type","frontmatter","body","document"])?
+            for field in ["path","type","body","document"] { checked_arg(op.get(field).kind is .Missing | .Text)? }
+            checked_arg(op.get("frontmatter").kind is .Missing | .Object)?
+            if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail file_metadata_error("invalid_request") }
+            if op.has("path") { claim_record(mut paths,op.field("path"))? }
+            record_domain(op.get("frontmatter"),0)?
+        }
+        "rename" => {
+            history_fields(op,["op","id","from","to","update_refs","if_revision"])?
+            checked_arg(op.get("update_refs").kind is .Missing | .Bool)?
+            let from = op.field("from")
+            let to = op.field("to")
+            claim_record(mut paths,from)?
+            if path_key(from) != path_key(to) { claim_record(mut paths,to)? } else { history_path(to)? }
+            if from == to { fail file_metadata_error("invalid_request") }
+        }
+        "delete" => history_fields(op,["op","id","if_revision","base_revision"])?
+        "update" => plan_update_check(op)?
+        _ => fail rejection("invalid_request")
+    }
+}
+
+pub fn history_clock(mutation: Value) -> Value fails { WriteError } {
+    let out = mutation.only(["seed","timezone"])
+    if !mutation.has("clock_ms") { return out }
+    let ms = mutation.get("clock_ms").i()
+    if ms < -62135596800000 || ms > 253402300799999 { fail rejection("invalid_clock") }
+    let seconds = floor_div(ms,1000)
+    let time = format_timestamp(seconds,(ms-seconds*1000)*1000000)
+    let clock = single("instant",string(time))
+    if mutation.has("local_date") { clock.put("local_date",mutation.get("local_date")) }
+    out.put("clock",move clock)
+    out
+}

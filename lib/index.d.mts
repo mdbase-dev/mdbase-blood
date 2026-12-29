@@ -638,7 +638,7 @@ export interface HistoryState {
   tombstones: Record<string,EditorBase>;
 }
 export type HistorySeed = Pick<HistoryState,'files'> & Partial<Omit<HistoryState,'files'>>;
-export type DocumentObservation = Conditional & {id: string} & (
+export type DocumentObservation = Conditional & {op?: 'document'; id: string} & (
   {base?: EditorBase | null; new: EditorBase} | {base: EditorBase; new: null}
 );
 export type FileObservation =
@@ -650,7 +650,28 @@ export type FileObservation =
   | {op:'unindexed_markdown_put'; id:string; path:string; content:FileDescriptor; expected?:FileDescriptor | null}
   | {op:'record_to_unindexed_markdown'; id:string; path:string; content:FileDescriptor; prior_revision:string}
   | {op:'ordinary_file_to_record' | 'unindexed_markdown_to_record'; id:string; path:string; document:string; prior:FileDescriptor};
-export type HistoryOperation = DocumentObservation | FileObservation
+export type PlanCreate = {op:'create'; id:string; path?:string; type?:string} & (
+  {frontmatter?:Fields; body?:string; document?:never} | {document:string; frontmatter?:never; body?:never}
+);
+export interface PlanUpdate extends Conditional {
+  op:'update';
+  id:string;
+  patch?:Fields;
+  unset?: readonly string[];
+  add?: Record<string,readonly Value[]>;
+  remove?: Record<string,readonly Value[]>;
+  base?: readonly {key:string; observed?:Value}[];
+  body?:string;
+  body_base?:string;
+  body_base_text?:string;
+  body_edits?: readonly {start:number; end:number; insert:string}[];
+  require_live?:boolean;
+  update_refs?:boolean;
+}
+export type PlanRecord = PlanCreate | PlanUpdate
+  | (Conditional & {op:'rename'; id:string; from:string; to:string; update_refs?:boolean})
+  | (Conditional & {op:'delete'; id:string; base_revision?:string});
+export type HistoryOperation = DocumentObservation | PlanRecord | FileObservation
   | {op:'sync_settings'; settings:FileInclusion}
   | {op:'conflict_dismiss'; id:string; mutation:string};
 export interface HistoryOptions {
@@ -660,6 +681,9 @@ export interface HistoryOptions {
   details?:boolean;
   conflict_mode?:'record' | 'reject';
   clock_ms?:number | bigint;
+  seed?:string;
+  timezone?:string;
+  local_date?:string;
 }
 export interface HistoryMutation extends HistoryOptions { ops: readonly HistoryOperation[] }
 export type FileEffect =
@@ -714,6 +738,7 @@ export class RecordHistory {
   file(id: string): ObservedFile | undefined;
   fileAt(path: string): ObservedFile | undefined;
   deletedFile(id: string): ObservedFile | undefined;
+  preview(ops: HistoryOperation | readonly HistoryOperation[], options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
   append(ops: HistoryOperation | readonly HistoryOperation[], options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
   extend(mutations: readonly HistoryMutation[], options?: {ifVersion?: number}): HistoryReceipt[];
   archive(): HistoryArchive;

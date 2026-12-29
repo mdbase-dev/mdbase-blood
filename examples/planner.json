@@ -1,0 +1,109 @@
+{
+  "state": {
+    "files": {
+      "mdbase.yaml": "spec_version: \"0.3.0\"\n",
+      "_types/task.md": "---\nkind: mdbase.type\nname: task\nversion: 1\nmatch:\n  where:\n    type: task\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\n    required: [type, title, status]\n    properties:\n      type: {const: task}\n      title: {type: string, minLength: 1}\n      status: {enum: [open, done]}\n      priority: {type: integer, minimum: 1, maximum: 5}\n      due: {type: string, format: date}\n      tags: {type: array, items: {type: string}}\n      created: {type: string, format: date-time}\n      modified: {type: string, format: date-time}\ncollection:\n  read_defaults: {priority: 3}\n  unique:\n    - {field: title, enforce: write}\nlifecycle:\n  on_create:\n    set:\n      created: {now: true}\n  on_update:\n    set:\n      modified: {now: true}\n---\n\nA task's priority runs from one to five, with one the most urgent.\n\n",
+      "Weekend.md": "# Weekend\n\n[[Trips/Walk|Sunday plan]]\n"
+    },
+    "ids": {
+      "agenda": "Weekend.md"
+    }
+  },
+  "mutations": [
+    {
+      "source": "api",
+      "stage": "submit",
+      "details": true,
+      "clock_ms": 1767225600000,
+      "ops": [
+        {
+          "op": "create",
+          "id": "walk",
+          "type": "task",
+          "path": "Trips/Walk.md",
+          "frontmatter": {
+            "title": "Walk",
+            "status": "open",
+            "tags": [
+              "day"
+            ]
+          },
+          "body": "Walk to the creek.\n🪶 Check birds.\n"
+        }
+      ]
+    },
+    {
+      "source": "api",
+      "stage": "submit",
+      "details": true,
+      "clock_ms": 1767229200000,
+      "ops": [
+        {
+          "op": "update",
+          "id": "walk",
+          "patch": {
+            "priority": 1
+          },
+          "base": [
+            {
+              "key": "priority"
+            }
+          ],
+          "add": {
+            "tags": [
+              "creek"
+            ]
+          },
+          "body_base": "sha256:a2d8a082ac40b324d004726a9abf93125e7193bc12d566d5c3e38e9df92d0fb3",
+          "body_edits": [
+            {
+              "start": 19,
+              "end": 20,
+              "insert": "🦆"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "api",
+      "stage": "submit",
+      "details": true,
+      "clock_ms": 1767236400000,
+      "ops": [
+        {
+          "op": "rename",
+          "id": "walk",
+          "from": "Trips/Walk.md",
+          "to": "Trips/Creek.md",
+          "update_refs": true
+        }
+      ]
+    },
+    {
+      "source": "api",
+      "stage": "head",
+      "details": true,
+      "clock_ms": 1767240000000,
+      "ops": [
+        {
+          "op": "update",
+          "id": "walk",
+          "patch": {
+            "priority": 4,
+            "status": "done"
+          },
+          "base": [
+            {
+              "key": "priority"
+            },
+            {
+              "key": "status",
+              "observed": "open"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

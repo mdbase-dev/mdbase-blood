@@ -1,0 +1,130 @@
+namespace mdbase
+
+// Preserve the compact API used by early external-only histories. Typed
+// operations use the planner's error code and reason throughout.
+priv fn external_shortcut(op: Value,mode: HistoryMode) -> bool { !op.has("op") && !mode.api && !mode.recover }
+
+pub fn RecordHistory.check_document_op(h: RecordHistory,op: Value,mode: HistoryMode,mut paths: Set<str>,mut ids: Set<str>)
+    fails { WriteError } {
+    history_fields(op,["op","id","base","new","if_revision"])?
+    let id = op.field("id")
+    let legacy = external_shortcut(op,mode)
+    let token = op.get("if_revision")
+    checked_arg(!id.is_empty() && op.has("new") && (token.kind is .Missing || history_hash(token) || legacy && token.kind is .Text))?
+    if !ids.insert(move id) {
+        if legacy { fail rejection("duplicate_batch_path") }
+        fail file_metadata_error("duplicate_batch_path")
+    }
+    let base = op.get("base")
+    let next = op.get("new")
+    if !(base.kind is .Missing | .Null) { h.check_observed(base)? }
+    else if next.kind != .Object { fail file_metadata_error("invalid_request") }
+    if next.kind is .Null { return }
+    if !legacy { claim_record(mut paths,next.field("path"))? }
+    h.check_observed(next)?
+    if legacy && !paths.insert(path_key(next.field("path"))) { fail rejection("duplicate_batch_path") }
+}
+
+priv fn RecordHistory.merge_document(h: RecordHistory,id: str,base: Value,cur_path: str,current: str,mode: HistoryMode,
+    mut proposal: ProposedDocument,mut r: Receipt) fails { WriteError } {
+    if base.kind != .Object || base.field("path") == cur_path && base.field("document") == current { return }
+    let paths = single("base",base.get("path")).with("first",string(cur_path)).with("second",string(proposal.path))
+    let request = single("paths",move paths).with("base",base.get("document")).with("first",string(current)).with("second",string(proposal.source))
+    let result = h.catalog.merge_for_save(request)
+    if mode.api && !mode.recover {
+        for item in result.get("conflicts").items {
+            if item.field("kind") == "body" { fail file_conflict_error("body") }
+        }
+    }
+    if result.field("path") != proposal.path || result.field("document") != proposal.source { r.merged = true }
+    r.record_merges(id,result)
+    proposal.path = result.field("path")
+    proposal.source = result.field("document")
+}
+
+pub fn Collection.document_lifecycle(c: Collection,event: str,d: Document,previous: Value,clock: EvalClock,mut proposal: ProposedDocument,
+    mut ids: IdStream) fails { WriteError } {
+    let path = proposal.path
+    if !d.problem.is_empty() { return }
+    let names = c.names_for(path,d.fields)
+    let values = c.path_draft(path,names,d.fields)
+    let changed = c.lifecycle(event,names,path,values,previous,clock,mut ids)?
+    let stored = c.stored_fields(names)
+    c.retain_membership(names,path,changed.except(stored),true)?
+    let warnings = list()
+    let written = d.fields.overlay(document_delta(values,changed))
+    let fields = c.normalize_assigned(names,changed,written,mut warnings)?
+    for warning in proposal.warnings.items {
+        let key = warning.field("field")
+        if fields.get(key).strict(warning.get("details").get("stored")) && !written.has(key) {
+            warnings.items.push(warning.clone())
+        }
+    }
+    proposal.path = c.stored_target(names,path,fields)?
+    proposal.source = reassemble(d,fields.except(stored),d.body)?
+    proposal.warnings = move warnings
+}
+
+pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,mode: HistoryMode,mut ids: IdStream,
+    mut r: Receipt) fails { WriteError } {
+    let id = op.field("id")
+    let base = op.get("base")
+    let next = op.get("new")
+    let old = h.holder(id)
+    let slot = h.by_id.get(id) ?? h.records.len()
+    if !old.file_kind.is_empty() { fail file_metadata_error("id_is_file") }
+    if old.live {
+        if external_shortcut(op,mode) { check_revision(old.document,op)? }
+        else { let _ = r.compare_revision(id,old.document,op,mode)? }
+    }
+    if next.kind is .Null {
+        if old.live { h.remove(slot,base,mut r) }
+        return
+    }
+    let proposal = ProposedDocument {path:next.field("path"),source:next.field("document")}
+    let current = if old.live || (slot < h.records.len() && base.kind is .Object) {
+        if !old.live { r.merged = true }
+        old.clone()
+    } else { ObservedRecord {id:id.clone(),path:proposal.path.clone(),live:false} }
+    let assigned: Vec<str> = []
+    if mode.api {
+        let doc = parse_document(proposal.path,proposal.source)
+        assigned = h.catalog.names_for(proposal.path,doc.fields)
+        if doc.problem.is_empty() && !h.catalog.stored_fields(assigned).is_empty() {
+            if (try h.catalog.project_save(proposal.path,doc,assigned)) is .Ok(projected) { proposal = projected.clone() }
+        }
+    }
+    h.merge_document(id,base,current.path,current.document,mode,mut proposal,mut r)?
+    let previous = missing()
+    if mode.api {
+        history_path(proposal.path)?
+        let persisted = obj()
+        if old.live {
+            let prior = h.catalog.record(old.path,old.document)
+            persisted = prior.persisted().to_owned()
+            previous = prior.doc.fields.clone()
+        }
+        let event = if old.live { "on_update" } else { "on_create" }
+        let clock = h.catalog.operation_clock(history_clock(mutation)?)?
+        let d = parse_document(proposal.path,proposal.source)
+        h.catalog.document_lifecycle(event,d,persisted,clock,mut proposal,mut ids)?
+        r.plan_warnings(mode,id,proposal.warnings)
+    }
+    let path = proposal.path.clone()
+    if !h.free(path,id) {
+        if mode.api && !mode.recover { fail file_conflict_error("path_conflict") }
+        path = h.available(path,slot)
+        if mode.recover { r.note(id,"record_renamed") }
+    }
+    if check_path(path) != "ok" || !h.catalog.record_path(path) { fail rejection("invalid_path") }
+    if mode.api && path != current.path {
+        let raw = parse_document(path,proposal.source).fields
+        if (try h.catalog.retain_membership(assigned,path,raw,false)) is .Err(e) {
+            if !mode.recover { fail e }
+            r.warn("","type_membership_changed")
+        }
+    }
+    if old.live && old.path == path && old.document == proposal.source { return }
+    h.admit_record(id,path,proposal.source,previous,mode,mut r)?
+    h.put_record(ObservedRecord {id:move id,path:move path,document:proposal.source.clone(),live:true},true,mut r)?
+}
