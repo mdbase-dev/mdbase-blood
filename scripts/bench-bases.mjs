@@ -70,7 +70,7 @@ for(const [backend,open] of Object.entries(engines)) {
         const t=performance.now();
         const result=await db.executeBase(base,options);
         times[mode].push(performance.now()-t);
-        const index=mode==='scroll'?'reuse':mode==='edit' && n<16384?'refresh':'build';
+        const index=mode==='scroll'?'reuse':mode==='edit'?'refresh':'build';
         if(!values.binary) assert.equal(result['x-blood-index'],index);
         verify(result,mode==='edit'?after:before,start);
       }

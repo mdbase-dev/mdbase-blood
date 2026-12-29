@@ -8,7 +8,7 @@ pub struct BaseRow {
     group: Value = missing()
     inputs: Value = list()
 }
-pub struct BaseSelection { order: Vec<u64>, groups: Value = list() }
+pub struct BaseSelection { order: Vec<u64>, groups: Vec<BaseGroup> = [] }
 
 priv fn BaseEval.display_issue(mut ctx: BaseEval,v: Value,property: bool,depth: u64) -> str fails { BaseError } {
     if depth > 32 { fail exhausted("value_depth") }
@@ -83,24 +83,7 @@ pub fn BaseView.select(plan: BaseView,rows: Vec<BaseRow>,order: BaseOrder,mut m:
         keys.items.push(row.sort.clone())
     }
     let selected = BaseSelection {order:order.permutation(mut m,keys,plan.directions)?}
-    if plan.group == "" { return selected }
-    let values = Value {kind:.List,items:Vec.with_capacity<Value>(rows.len())}
-    for index in selected.order {
-        if values.items.len() >= limit { break }
-        values.items.push(rows[index].group.clone())
-    }
-    let groups = order.groups(mut m,values)?
-    let group_keys = list()
-    for g in groups.items {
-        let first = g.items[0].u()
-        group_keys.items.push(Value {kind:.List,items:[values.items[first].clone()]})
-    }
-    let indices = order.permutation(mut m,group_keys,[plan.group.clone()])?
-    for i in indices {
-        let members = groups.items[i]
-        let value = values.items[members.items[0].u()].base_plain()
-        selected.groups.items.push(single("key",move value).with("rows",members.clone()))
-    }
+    selected.groups = plan.group_rows(rows,selected.order,order,mut m,limit)?
     selected
 }
 pub fn base_view_result(rows: Vec<BaseRow>,selection: BaseSelection,limit: u64) -> Value {
@@ -113,7 +96,7 @@ pub fn base_view_result(rows: Vec<BaseRow>,selection: BaseSelection,limit: u64) 
         item.put("sort",row.sort.base_plain())
         output.items.push(move item)
     }
-    single("rows",move output).with("groups",selection.groups.clone())
+    single("rows",move output).with("groups",base_group_values(selection.groups))
 }
 pub fn BaseMeter.admit_tags(mut meter: BaseMeter,tags: Value) fails { BaseError } {
     if tags.items.len() > 4096 { fail exhausted("file_tag_count") }

@@ -1,0 +1,119 @@
+namespace mdbase
+
+// A stable sort over homogeneous scalar columns gives a total order after
+// adding the inventory slot as the final tie breaker. Remove the dirty
+// records from the old order, then binary-insert just their new matches.
+// Lists and links have wider comparison rules and use the general sorter.
+priv struct ScalarColumns {
+    kinds: Vec<Kind> = []
+    widths: Vec<u64> = []
+}
+priv fn ScalarColumns.observe(mut shape: ScalarColumns,sort: Value,mut m: BaseMeter) -> bool fails { BaseError } {
+    if sort.items.len() != shape.kinds.len() { return false }
+    for i in 0..sort.items.len() {
+        let value = sort.items[i]
+        m.order_cell(value,1)?
+        let kind: Kind = if value.numeric() { .Int } else { value.kind }
+        if kind is .Null { continue }
+        if !(kind is .Int | .Bool | .BaseDate | .Text) { return false }
+        if shape.kinds[i] is .Missing { shape.kinds[i] = kind }
+        if shape.kinds[i] != kind { return false }
+        if kind is .Text && value.text.len() > shape.widths[i] { shape.widths[i] = value.text.len() }
+    }
+    true
+}
+
+// Charge an upper bound on the reference mergesort, including the cost
+// of comparing all text even when a previous key would have broken a tie.
+// If this allowance or final page rendering runs out, replay the measured
+// path before reporting a budget refusal.
+priv fn ScalarColumns.reserve(shape: ScalarColumns,n: u64,mut m: BaseMeter) fails { BaseError } {
+    let rounds = 0u64
+    let width = 1u64
+    while width < n { width *= 2; rounds += 1 }
+    let step = 1u64
+    for bytes in shape.widths { step += 2+2*bytes }
+    m.charge(n+1+n*rounds*step,n*16)?
+}
+
+priv fn BaseOrder.reinsert(o: BaseOrder,mut out: Vec<u64>,rows: Vec<BaseRow>,candidate: u64,
+                          directions: Vec<str>,mut scratch: BaseMeter) fails { BaseError } {
+    let low = 0u64
+    let high = out.len()
+    while low < high {
+        let mid = low+(high-low)/2
+        let a = rows[candidate]
+        let b = rows[out[mid]]
+        let first = if a.index < b.index { !o.after(mut scratch,a.sort,b.sort,directions)? }
+            else { o.after(mut scratch,b.sort,a.sort,directions)? }
+        if first { high = mid } else { low = mid+1 }
+    }
+    out.insert(low,candidate) ?? { fail unavailable("view_projection_unavailable") }
+}
+
+pub fn BasePageOrder.incremental(saved: BasePageOrder,dirty: Vec<u64>,o: BaseOrder,mut m: BaseMeter)
+    -> Option<BaseSelection> fails { BaseError } {
+    let rows = saved.edits.rows
+    let n = rows.len()
+    let dirs = saved.plan.directions
+    if n > m.max_rows() || dirs.len() > 32 { return .None }
+    let shape = ScalarColumns {}
+    for _ in 0..dirs.len() { shape.kinds.push(.Missing); shape.widths.push(0) }
+    let current = Vec.with_capacity<u64>(saved.edits.records.len())
+    for _ in 0..saved.edits.records.len() { current.push(n) }
+    for i in 0..n {
+        let row = rows[i]
+        if !shape.observe(row.sort,mut m)? { return .None }
+        current[saved.edits.records[row.index]] = i
+    }
+    shape.reserve(n,mut m)?
+    let updates: Vec<u64> = []
+    for record in dirty {
+        if current[record] != n { updates.push(current[record]) }
+        current[record] = n
+    }
+    let positions = Vec.with_capacity<u64>(n)
+    for record in saved.positions {
+        let next = current[record]
+        if next != n { positions.push(next) }
+    }
+    let scratch = BaseMeter {work:64000000}
+    for candidate in updates { o.reinsert(mut positions,rows,candidate,dirs,mut scratch)? }
+    if positions.len() != n { return .None }
+    let groups = saved.plan.group_rows(rows,positions,o,mut m,saved.plan.limit)?
+    .Some(BaseSelection {order:move positions,groups:move groups})
+}
+
+test "binary placement of changed cards uses inventory slots for ties and accounts for cold sort work" {
+    let meter = base_collection_meter(single("window",obj()))
+    let view = flow("{type: table, order: [title], sort: [{column: rank, direction: ASC}], groupBy: {property: tag, direction: DESC}, limit: 4}")?
+    let plan = compile_base_view(obj(),view,BaseCapabilities {},mut meter)?
+    let edits = BaseEdits {records:[3,0,4,2,1]}
+    let values = flow("[1,1,1,null,2]")?
+    for i in 0..values.items.len() {
+        let key = values.items[i].array()
+        edits.rows.push(BaseRow {index:i,id:"",sort:move key,group:integer((i%2).to_i64())})
+    }
+    let saved = BasePageOrder {key:obj(),plan:move plan,positions:[4,1,3,0],edits:move edits,
+        groups:[],summaries:obj(),meter,at:0}
+    let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
+    let reference = meter
+    let exact = saved.plan.select(saved.edits.rows,order,mut reference,saved.plan.limit)?
+    let .Some(placed) = saved.incremental([4,2,1],order,mut meter)? else { assert false; return }
+    assert placed.order == exact.order && placed.order == [0,1,2,4,3]
+    assert base_group_values(placed.groups).strict(base_group_values(exact.groups))
+    assert meter.work <= reference.work && meter.allocation == reference.allocation
+    saved.edits.rows[1].sort = flow("[x]")?
+    assert saved.incremental([0],order,mut meter)?.is_none()
+    saved.edits.rows[1].sort = flow("[[2]]")?
+    assert saved.incremental([0],order,mut meter)?.is_none()
+}
+
+test "the conservative allowance falls back before falsely exhausting a tied-prefix order" {
+    let m = BaseMeter {work:1000}
+    let shape = ScalarColumns {kinds:[.Text,.Text],widths:[4,1024]}
+    assert (try shape.reserve(4,mut m)) is .Err
+    let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
+    let rows = flow("[[a, title],[b, title],[c, title],[d, title]]")?
+    assert order.permutation(mut m,rows,["ASC","ASC"])? == [0,1,2,3]
+}

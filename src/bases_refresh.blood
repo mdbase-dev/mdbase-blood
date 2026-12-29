@@ -1,7 +1,7 @@
 namespace mdbase
 
 // A warm board can reuse the semantic keys of untouched records. Retain
-// them only for modest inventories and rules with an ample work margin.
+// them only for bounded inventories and rules with an ample work margin.
 // The reference path is always available for a full scan.
 @derive(Copy)
 pub struct BaseContribution {
@@ -20,7 +20,7 @@ pub struct BaseEdits {
     changed: Vec<u64> = []
 }
 pub fn BaseEdits.prepare(mut edits: BaseEdits,key: Value,caps: BaseCapabilities,n: u64) {
-    edits.enabled = key.kind is .Object && n <= 16384 && caps.tags &&
+    edits.enabled = key.kind is .Object && n <= 65536 && caps.tags &&
         !key.has("max_steps") && !key.has("max_allocation")
 }
 pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribution) {
@@ -29,7 +29,7 @@ pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribu
     edits.costs.push(BaseContribution {steps:cost.steps+source.cost.steps,bytes:cost.bytes+source.cost.bytes})
 }
 priv fn edit_capacity(meter: BaseMeter) -> bool {
-    meter.windowed && meter.work >= 2000000 && meter.allocation >= 100663296
+    meter.windowed && meter.work >= 2000000 && meter.allocation >= 67108864
 }
 pub fn BaseEdits.finish(mut edits: BaseEdits,move rows: Vec<BaseRow>,meter: BaseMeter) {
     edits.enabled = edits.enabled && edit_capacity(meter)
@@ -100,10 +100,16 @@ priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordInd
 }
 pub fn BasePageOrder.refresh(mut saved: BasePageOrder,c: Collection,idx: RecordIndex,observations: Value,
                               clock: EvalClock,mut ctx: BaseEval) -> bool fails { BaseError } {
+    let dirty = saved.edits.changed.clone()
     if !saved.edits.refresh_keys(c,idx,saved.plan,observations,mut ctx)? { return false }
     let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
     let rows = saved.edits.rows
-    let selected = saved.plan.select(rows,order,mut ctx.meter,saved.plan.limit)?
+    let probe = ctx.meter
+    saved.estimated = false
+    let selected = match try saved.incremental(dirty,order,mut probe) {
+        .Ok(.Some(result)) => { ctx.meter = probe; saved.estimated = true; move result }
+        _ => saved.plan.select(rows,order,mut ctx.meter,saved.plan.limit)?
+    }
     let summaries = saved.plan.summarize(rows,selected,clock,mut ctx.meter)?
     let positions: Vec<u64> = []
     for i in selected.order { positions.push(saved.edits.records[rows[i].index]) }

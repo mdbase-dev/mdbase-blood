@@ -76,11 +76,13 @@ const page = await session.executeBase('Views/Projects.base', {
 console.log(page['x-blood-index']); // build, reuse or refresh
 ```
 
-`build` indicates a new scan. `reuse` means the existing order was sufficient. `refresh` means the engine evaluated the changed records, then sorted and grouped the combined keys and recomputed the summaries. The diagnostic is optional. It appears only for windowed session reads. A stateless read always evaluates the snapshot from scratch.
+`build` indicates a new scan. `reuse` means the existing order was sufficient. `refresh` means the engine evaluated the changed records, then updated the saved order, groups and summaries. The diagnostic is optional. It appears only for windowed session reads. A stateless read always evaluates the snapshot from scratch.
 
 The view path and index, property hints, captured inventory, observations, zone and any budget overrides must match. Clock-dependent expressions and summaries also require the same instant. Use an explicit `clock` or `now_ms` across pages if that instant matters. Cancellation, view revision and page arguments are checked on every call. Reuse charges the same work and allocation estimates as the original scan, followed by display costs for the requested page.
 
-A key larger than 256 KiB encoded as JSON, or a request with over 256 observation entries, skips retention. An [edit refresh](../src/bases_refresh.blood) requires at most 16,384 records, exact tag extraction, default budgets, at least 2 million steps remaining and at most 32 MiB charged before ordering. It handles up to 64 pending positions. A changed view definition, record identity, set of paths or catalog forces a rebuild. If a refresh encounters an error or loses its budget margin the engine performs a fresh scan to determine the result.
+A key larger than 256 KiB encoded as JSON, or a request with over 256 observation entries, skips retention. An [edit refresh](../src/bases_refresh.blood) requires at most 65,536 records, exact tag extraction, default budgets, at least 2 million steps remaining and at most 64 MiB charged before ordering. It handles up to 64 pending positions. A changed view definition, record identity, set of paths or catalog forces a rebuild. If a refresh encounters an error or loses its budget margin the engine performs a fresh scan to determine the result.
+
+When each sort column contains one compatible scalar type plus optional nulls, the [incremental sorter](../src/bases_incremental.blood) removes edited records and inserts changed matches by binary search. The original inventory slot breaks ties even when edits arrive in another order. A conservative work estimate covers the comparisons a complete stable sort could need. If that estimate could cause a refusal, the engine measures the full path before returning an error. Lists, links and mixed keys use the full comparator. [Group positions](../src/bases_groups.blood) remain integers until the engine serializes visible rows.
 
 ### Limits
 

@@ -125,7 +125,7 @@ node scripts/bench-bases.mjs --size 50000 --runs 1
 
 A saved Kanban view filters on status and tag, sorts on due date and title, groups by priority, evaluates a formula and displays 25 rows. The benchmark checks order, cells, effective properties and positions within each group against expectations computed separately in JavaScript. It measures session opens after WASM compilation, a first page, another page, then the first page after importing one edit. Import and verification time are excluded. The test uses in-memory notes plus resources. A directory's 50,000-file limit counts resources too.
 
-These release samples on a shared Linux x86-64 host with Node 22.22.0 show wall time in milliseconds. The 10,000-note rows are five-run medians. Larger rows are single observations. Linear memory is the size of the WASM addressable buffer at the end, including unused capacity. It excludes JS heap and runtime overhead.
+These earlier release samples before the incremental sorter on a shared Linux x86-64 host with Node 22.22.0 show wall time in milliseconds. The 10,000-note rows are five-run medians. Larger rows are single observations. Linear memory is the size of the WASM addressable buffer at the end, including unused capacity. It excludes JS heap and runtime overhead.
 
 | Notes | Backend | Open | First page | Other page | After edit | Linear MiB |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -137,6 +137,10 @@ These release samples on a shared Linux x86-64 host with Node 22.22.0 show wall 
 | 50,000 | WASM | 1287.12 | 1357.51 | 2.26 | 1775.12 | 297.00 |
 
 Before compacting indexed records and reserving pages, one 50,000-note run took 58.1 s to open and 15.4 s for the first page in V8. In a separate 32,000-note profile the garbage collector took 13,142 of 15,034 sampled ticks. With compact records alone the 32,000-note WASM session reached 166.44 MiB of linear memory and took 13.7 s to open. The [reservation](architecture.md#webassembly) trades a little extra space for fewer growth events. The 100-note sample used 2.25 MiB. Use a worker for expensive operations and measure on the actual target device.
+
+After adding incremental ordering, a fresh three-run comparison on the same host kept both builds and used the same inputs. For 50,000 notes the median page time after the edit went from 660.40 to 19.28 ms natively and from 886.12 to 24.66 ms in WASM. For 10,000 notes the medians went from 37.01 to 8.21 ms and from 49.61 to 8.29 ms. The WASM addressable buffer remained 297 MiB at 50,000. This compares the saved order after one edit. Load, first-page time and the cost of scanning a directory are separate.
+
+`node scripts/bench-board.mjs --size 50000 --rounds 6` also times a changing board including synchronization. It reconstructs an independent expected order from JS objects after each change and checks paths, revisions, cells, projected properties, group positions and ordinals. It covers edits to display fields, sort keys, grouping keys, membership and batches of 16 changes.
 
 ## Type inference on open
 

@@ -1,0 +1,54 @@
+namespace mdbase
+
+// Group membership stays numeric until a caller actually asks to see it.
+// A session with many thousands of rows should not allocate or parse a
+// decimal JSON string for every row just to page through the result.
+pub struct BaseGroup {
+    key: Value
+    rows: Vec<u64> = []
+}
+pub struct BaseGroups {
+    slots: Map<str,u64> = Map.new()
+    data: Vec<BaseGroup> = []
+}
+pub fn BaseGroups.admit(mut groups: BaseGroups,order: BaseOrder,value: Value,position: u64,mut m: BaseMeter) fails { BaseError } {
+    m.order_cell(value,1)?
+    let key = order.group_id(mut m,value)?
+    let pos = groups.slots.get(key) ?? groups.data.len()
+    if pos == groups.data.len() {
+        if pos >= 4096 { fail exhausted("typed_groups") }
+        m.charge(1,128)?
+        groups.slots.insert(move key,pos)
+        groups.data.push(BaseGroup {key:value.clone()})
+    }
+    m.charge(1,16)?
+    groups.data[pos].rows.push(position)
+}
+pub fn BaseGroup.json_rows(group: BaseGroup) -> Value {
+    let positions = Value {kind:.List,items:Vec.with_capacity<Value>(group.rows.len())}
+    for row in group.rows { positions.items.push(integer(row.to_i64())) }
+    positions
+}
+pub fn base_group_values(groups: Vec<BaseGroup>) -> Value {
+    let out = list()
+    for group in groups { out.items.push(single("key",group.key.clone()).with("rows",group.json_rows())) }
+    out
+}
+pub fn BaseView.group_rows(plan: BaseView,rows: Vec<BaseRow>,permutation: Vec<u64>,order: BaseOrder,mut m: BaseMeter,limit: u64)
+    -> Vec<BaseGroup> fails { BaseError } {
+    if plan.group == "" { return [] }
+    let groups = BaseGroups {}
+    for i in 0..permutation.len() {
+        if i >= limit { break }
+        groups.admit(order,rows[permutation[i]].group,i,mut m)?
+    }
+    let keys = list()
+    for group in groups.data { keys.items.push(Value {kind:.List,items:[group.key.clone()]}) }
+    let indices = order.permutation(mut m,keys,[plan.group.clone()])?
+    let out = Vec.with_capacity<BaseGroup>(indices.len())
+    for i in indices {
+        let members = std.mem.take(mut groups.data[i].rows)
+        out.push(BaseGroup {key:groups.data[i].key.base_plain(),rows:move members})
+    }
+    out
+}

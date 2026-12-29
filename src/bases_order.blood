@@ -64,7 +64,7 @@ pub fn BaseOrder.compare(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value) -> std
         _ => fail unsupported("typed_ordering_value")
     }
 }
-priv fn BaseOrder.after(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value,dirs: Vec<str>) -> bool fails { BaseError } {
+pub fn BaseOrder.after(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value,dirs: Vec<str>) -> bool fails { BaseError } {
     for i in 0..dirs.len() {
         let ord = o.compare(mut m,a.items[i],b.items[i])?
         if !(ord is .Equal) { return (ord is .Greater) != (dirs[i] == "DESC") }
@@ -109,7 +109,7 @@ pub fn BaseOrder.permutation(o: BaseOrder,mut m: BaseMeter,rows: Value,dirs: Vec
     }
     order
 }
-priv fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails { BaseError } {
+pub fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails { BaseError } {
     m.charge(1,0)?
     match v.kind {
         .Null => "null"
@@ -144,21 +144,10 @@ priv fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails 
 }
 pub fn BaseOrder.groups(o: BaseOrder,mut m: BaseMeter,values: Value) -> Value fails { BaseError } {
     if values.items.len() > m.max_rows() { fail exhausted("group_rows") }
+    let groups = BaseGroups {}
+    for i in 0..values.items.len() { groups.admit(o,values.items[i],i,mut m)? }
     let out = list()
-    let slots: Map<str,u64> = Map.new()
-    for i in 0..values.items.len() {
-        m.order_cell(values.items[i],1)?
-        let key = o.group_id(mut m,values.items[i])?
-        let pos = slots.get(key) ?? out.items.len()
-        if pos == out.items.len() {
-            if pos >= 4096 { fail exhausted("typed_groups") }
-            m.charge(1,128)?
-            slots.insert(key.clone(),pos)
-            out.items.push(list())
-        }
-        m.charge(1,16)?
-        out.items[pos].items.push(integer(i.to_i64()))
-    }
+    for g in groups.data { out.items.push(g.json_rows()) }
     out
 }
 priv fn BaseEval.decode_key(mut ctx: BaseEval,v: Value,tz: Value,depth: u64) -> Value fails { BaseError } {

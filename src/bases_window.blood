@@ -48,41 +48,41 @@ pub fn BaseWindow.range(w: BaseWindow,matched: u64,source_limit: u64) -> (u64,u6
 }
 // Row positions are appended to each group in ascending global order.
 // On a narrow page, skip the prefix in each group by binary search.
-priv fn base_group_start(rows: Value,target: u64) -> u64 {
+priv fn base_group_start(rows: Vec<u64>,target: u64) -> u64 {
     if target == 0 { return 0 }
     let lo = 0u64
-    let hi = rows.items.len()
+    let hi = rows.len()
     while lo < hi {
         let mid = lo+(hi-lo)/2
-        if rows.items[mid].u() < target { lo = mid+1 }
+        if rows[mid] < target { lo = mid+1 }
         else { hi = mid }
     }
     lo
 }
-pub fn BaseWindow.place(w: BaseWindow,groups: Value,start: u64,end: u64,total: u64,
+pub fn BaseWindow.place(w: BaseWindow,groups: Vec<BaseGroup>,start: u64,end: u64,total: u64,
                        mut report: Value,mut m: BaseMeter) fails { BaseError } {
     if !w.enabled {
-        report.put("groups",groups.clone())
+        report.put("groups",base_group_values(groups))
         return
     }
-    m.charge(1+total+groups.items.len(),128+(end-start)*128)?
+    m.charge(1+total+groups.len(),128+(end-start)*128)?
     let visible = list()
     let placements = list()
-    for i in 0..groups.items.len() {
-        let group = groups.items[i]
+    for i in 0..groups.len() {
+        let group = groups[i]
         let selected = list()
         let ordinals = list()
-        let .Some(rows) = group.peek("rows") else { fail bad_window() }
-        for j in base_group_start(rows,start)..rows.items.len() {
-            let global = rows.items[j].u()
+        let rows = group.rows
+        for j in base_group_start(rows,start)..rows.len() {
+            let global = rows[j]
             if global >= end { break }
             selected.items.push(integer((global-start).to_i64()))
             ordinals.items.push(integer(j.to_i64()))
         }
         if selected.items.is_empty() { continue }
         m.charge(1,384)?
-        visible.items.push(single("key",group.get("key")).with("rows",move selected))
-        let placement = single("ordinal",integer(i.to_i64())).with("total_rows",integer(rows.items.len().to_i64()))
+        visible.items.push(single("key",group.key.clone()).with("rows",move selected))
+        let placement = single("ordinal",integer(i.to_i64())).with("total_rows",integer(rows.len().to_i64()))
         placements.items.push(placement.with("row_ordinals",move ordinals))
     }
     let request = single("offset",integer(w.offset.to_i64())).with("limit",integer(w.limit.to_i64()))
@@ -104,7 +104,7 @@ test "window offsets are echoed beyond the limit, group ordinals remain global" 
     let w = base_window(flow("{window: {offset: 1, limit: 3}}")?)?
     let (start,end,total) = w.range(8,3)
     assert start == 1 && end == 3 && total == 3
-    let groups = flow("[{key: a, rows: [0]}, {key: b, rows: [1,2]}]")?
+    let groups: Vec<BaseGroup> = [BaseGroup {key:string("a"),rows:[0]}, BaseGroup {key:string("b"),rows:[1,2]}]
     let report = obj()
     let meter = BaseMeter {}
     w.place(groups,start,end,total,mut report,mut meter)?

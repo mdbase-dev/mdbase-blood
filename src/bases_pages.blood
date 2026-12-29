@@ -10,11 +10,12 @@ pub struct BasePageOrder {
     key: Value
     plan: BaseView
     positions: Vec<u64>
-    groups: Value
+    groups: Vec<BaseGroup>
     summaries: Value
     meter: BaseMeter
     at: i64
     edits: BaseEdits = BaseEdits {}
+    estimated: bool = false
 }
 pub fn BasePageOrder.matches(saved: BasePageOrder,key: Value,instant: i64) -> bool {
     if key.kind is .Missing || !saved.key.strict(key) { return false }
@@ -54,7 +55,7 @@ pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,fi
     out.rows.items.push(move item)
 }
 pub fn BaseOutput.finish(move out: BaseOutput,move header: Value,window: BaseWindow,plan: BaseView,matched: u64,
-                         groups: Value,summaries: Value,mut ctx: BaseEval) -> Value fails { BaseError } {
+                         groups: Vec<BaseGroup>,summaries: Value,mut ctx: BaseEval) -> Value fails { BaseError } {
     let (start,end,total) = window.range(matched,plan.limit)
     header.put("columns",plan.columns.clone())
     header.put("rows",move out.rows)
