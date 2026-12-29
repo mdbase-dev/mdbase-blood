@@ -22,6 +22,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 ## What each comparison establishes
 
+- [Resource changes](../scripts/resources.mjs) submit 1,684 mutations to the Connect submit planner and both Blood engines. The 516 accepted plans include 113 no-ops. The checks cover changed source bytes, final type names, error codes, reasons and failing operation indices. Separate [integration tests](../test/resources.test.mjs) cover the local file ownership rules, sessions, directory journals and watch updates.
 - [Schema checks](schema.md) compare 4,986 direct schema and instance pairs with Connect and a further 365 typed Markdown cases. They compare issue order and JSON Pointers, including root errors, empty keys, recursive references and decimal steps.
 - [Deterministic replays](../scripts/replays.mjs) compare native, WASM, the freshly compiled Rust core and 17 pinned expected files. All 2,394 operation results and the enclosing UTF-8 bytes must agree, including object order, number spelling and trace digest. The 88 operations in the standalone `core` log are included in this count.
 - [Recovery state exploration](recovery.md#process-exit-checks) replays filesystem states after writer and recovery mutations. Both local hosts recover the 1,940 captured active states. Run `make journal-model` separately or as part of `make conformance`. The [cross-host interruption tests](../test/journal-native.mjs) use real processes as part of `make offline`.

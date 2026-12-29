@@ -38,6 +38,7 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 
 ### Other entry points
 
+- [Catalog edits](resources.md) stage complete resource documents. The engine checks revisions, loads the final registry and classifies paths against the old and new catalogs. Registered contract references and managed schemas have separate status from ordinary JSON files.
 - `collection` handles validation, reads and writes, query and view execution, type packs, setup assessment and apply, contract projections, dry-run type migration, and document validation. The dispatch list lives in [collection.blood](../src/collection.blood).
 - [`record_history`](history.md) applies an ordered stream of external document observations to a checkpoint. It tracks record IDs, tombstones, old path keys and conflict sides. The separate [editor API](editor.md) validates local saves and rejects unresolved conflicts.
 - `runtime` runs workflow transitions with state and contextual inputs. [lib/runtime.mjs](../lib/runtime.mjs) uses a SQLite transaction per state change. A handler can perform external I/O only after the dispatch decision is committed. Recovered non-idempotent dispatches can remain indeterminate. This host does not supply a worker service or an external provider.
@@ -46,7 +47,7 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 
 ## Current limits
 
-- Use a trusted, local, UTF-8 collection. The directory host skips symlinks, hidden paths and dependency directories. It scans known extensions including Markdown, JSON, Bases, configured record extensions and root configuration and lock files. The default caps are 50,000 files and 64 MiB of source. Native stdin accepts up to 128 MiB of encoded requests. Serialized requests can be larger than the files they contain.
+- Use a trusted, local, UTF-8 collection. The directory host skips symlinks, hidden paths and dependency directories. It scans Markdown, JSON, Bases, configured record extensions, root configuration and lock files and UTF-8 files in the type and contract folders. The default caps are 50,000 files and 64 MiB of source. Native stdin accepts up to 128 MiB of encoded requests. Serialized requests can be larger than the files they contain.
 - Each local writer uses a directory lock, byte comparisons, backups and exclusive installation of files. A non-cooperating editor can race a commit. Multiple file changes are visible incrementally. After a crash, use the [recovery procedure](recovery.md) on the same machine. Preserve the journal until the contents have been reconciled.
 - Parsing, matching, CEL evaluation, schema validation and Bases execution implement the mdbase profiles. There are explicit limits on recursion, expression work and result size in individual paths. The implementation has no global CPU or memory quota. Run hostile workloads in an isolated host with appropriate limits.
 - A successful fixture run covers the inputs and assertions in that corpus. It does not establish equivalence for all inputs, general YAML or JSON Schema compliance, memory safety, formal correctness or production readiness. See [verification](verification.md).

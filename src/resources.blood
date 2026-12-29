@@ -1,0 +1,227 @@
+namespace mdbase
+
+// JSON files in the host snapshot supply schema resolution. Only references
+// of registered contracts and managed schema receipts grant resource status
+// outside the two definition folders. A type's own ref is insufficient.
+priv fn Collection.resource_schemas(c: Collection) -> Set<str> {
+    let paths: Set<str> = Set.new()
+    if (try pack_lock(c.resources.get("mdbase.lock.yaml"))) is .Ok(receipts) {
+        for receipt in receipts.items {
+            for item in receipt.get("resources").items {
+                if item.field("kind") == "schema" && item.field("mode") == "managed" {
+                    let _ = paths.insert(item.field("target"))
+                }
+            }
+        }
+    }
+    for i in 0..c.contract_sources.keys.len() {
+        let contract = c.contracts.get(c.contract_sources.keys[i])
+        if contract.kind != .Object { continue }
+        let path = c.contract_sources.items[i].text
+        let source = parse_document(path,c.resources.field(path))
+        for key in contract_members(contract.field("contract_type")) {
+            let reference = source.fields.get(key).field("ref")
+            if reference == "" || !contract.has(key) { continue }
+            let end = reference.find("#") ?? reference.len()
+            if schema_file_target(directory(path),part(reference,0,end)) is .Some(target) {
+                let _ = paths.insert(move target)
+            }
+        }
+    }
+    paths
+}
+
+priv fn Collection.resource_kind(c: Collection,path: str,schemas: Set<str>) -> str {
+    if c.outside(path) || path.ends_with("/mdbase.yaml") { return "" }
+    if path == "mdbase.yaml" { return "config" }
+    if path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" { return "receipt" }
+    if schemas.contains(path) { return "schema" }
+    let types = c.types_folder
+    let contracts = c.contracts_folder
+    if path.starts_with("$types/") { return if path.ends_with(".md") { "type" } else { "asset" } }
+    if path.starts_with("$contracts/") { return if path.ends_with(".md") { "contract" } else { "asset" } }
+    ""
+}
+
+priv fn resource_path_issue(path: str) -> str {
+    let issue = check_path(path)
+    if issue == "ok" { return "" }
+    if issue == "path_too_long" { return issue }
+    if path.is_empty() { return "invalid_path" }
+    for seg in path.split("/") { if seg == ".." { return "path_traversal" } }
+    "unsafe_path"
+}
+priv fn resource_header(path: str,kind: str,source: str) -> Value {
+    let out = single("path",string(path)).with("kind",string(kind))
+    out.put("revision",string(revision(source)))
+    out.put("bytes",integer(source.len().to_i64()))
+    out
+}
+pub fn Collection.inspect_resources(c: Collection,args: Value) -> Value {
+    let schemas = c.resource_schemas()
+    if args.field("op") == "read_resource" {
+        let path = args.field("path")
+        let kind = c.resource_kind(path,schemas)
+        if resource_path_issue(path) != "" || kind == "" {
+            return invalid(issue("invalid_request").with("reason",string("not_a_resource_path")))
+        }
+        let doc = c.resources.get(path)
+        if doc.kind != .Text { return reject("not_found") }
+        let out = resource_header(path,kind,doc.text)
+        out.put("document",move doc)
+        return out.with("valid",boolean(true))
+    }
+    let paths = c.resources.keys.clone()
+    paths.sort()
+    let rows = list()
+    for path in paths {
+        let kind = c.resource_kind(path,schemas)
+        if kind == "" || resource_path_issue(path) != "" { continue }
+        rows.items.push(resource_header(path,kind,c.resources.field(path)))
+    }
+    valid_result(true).with("resources",move rows)
+}
+
+priv fn resource_error(code: str,reason: str,i: u64,path: str) -> WriteError {
+    let err = issue(code)
+    if reason != "" { err.put("reason",string(reason)) }
+    err.put("op_index",integer(i.to_i64()))
+    err.put("path",string(path))
+    WriteError {error:move err}
+}
+priv fn resource_token(token: str) -> bool {
+    let value = std.text.ascii_lower_str(token)
+    if value.len() == 64 { return hash_string("sha256:$value") }
+    hash_string(value)
+}
+priv fn resource_request(ops: Value) -> Value fails { WriteError } {
+    if ops.kind != .List || ops.items.is_empty() {
+        fail WriteError {error:issue("invalid_request").with("reason",string("empty_mutation"))}
+    }
+    if ops.items.len() > 1000 { fail rejection("too_large") }
+    let targets: Set<str> = Set.new()
+    let updates = obj()
+    for i in 0..ops.items.len() {
+        let op = ops.items[i]
+        let path = op.field("path")
+        let problem = resource_path_issue(path)
+        if problem == "path_too_long" { fail resource_error("too_large",problem,i,path) }
+        if problem != "" { fail resource_error("invalid_request",problem,i,path) }
+        if !targets.insert(path_key(path)) { fail resource_error("invalid_request","duplicate_batch_path",i,path) }
+        let put = op.field("op") == "resource_put"
+        for key in op.keys {
+            if key != "op" && key != "path" && key != "doc" && key != "base_revision" && key != "must_not_exist" && !key.starts_with("x-") {
+                fail resource_error("invalid_request","invalid_request",i,path)
+            }
+        }
+        if (!put && op.field("op") != "resource_delete") ||
+            (put && op.get("doc").kind != .Text) ||
+            (!put && (op.has("doc") || op.has("must_not_exist"))) ||
+            (op.has("must_not_exist") && op.get("must_not_exist").kind != .Bool) ||
+            (op.has("base_revision") && (!resource_token(op.field("base_revision")) || op.get("must_not_exist").yes())) {
+            fail resource_error("invalid_request","invalid_request",i,path)
+        }
+        updates.put(path,if put { op.get("doc") } else { nil() })
+    }
+    updates
+}
+
+priv fn resource_conflict(reason: str,i: u64,path: str,current: Value) -> WriteError {
+    let err = resource_error("conflict",reason,i,path)
+    if current.kind is .Text { err.error.put("current_revision",string(revision(current.text))) }
+    err
+}
+
+priv fn Collection.staged_catalog(c: Collection,updates: Value) -> Collection {
+    // Reclassify every path from the complete staged snapshot. In particular
+    // changing record extensions or a definition folder can change membership.
+    let input = single("files",c.snapshot(updates))
+    if !c.resources.has("mdbase.yaml") && !updates.has("mdbase.yaml") && !c.config.keys.is_empty() {
+        input.put("config",c.config.clone())
+    }
+    let staged = open_collection(input)
+    staged.bindings = c.bindings.clone()
+    staged.changes = c.changes.clone()
+    staged
+}
+
+priv fn Collection.resource_batch(mut c: Collection,ops: Value,dry: bool) -> Value fails { WriteError } {
+    let updates = resource_request(ops)?
+    if !c.config_valid { fail WriteError {error:issue("collection_invalid"),issues:c.diagnostics.clone()} }
+    let next = c.staged_catalog(updates)
+    let before = c.resource_schemas()
+    let after = if ops.items.len() > 1 { next.resource_schemas() } else { Set.new() }
+    let results = list()
+    for i in 0..ops.items.len() {
+        let op = ops.items[i]
+        let path = op.field("path")
+        let kind = c.resource_kind(path,before)
+        if kind.is_empty() && (ops.items.len() == 1 || next.resource_kind(path,after) == "") {
+            fail resource_error("invalid_request","not_a_resource_path",i,path)
+        }
+        let current = c.resources.get(path)
+        if (current.kind is .Missing && (c.files.has(path) || c.ordinary.has(path))) ||
+            (kind == "" && current.kind is .Text && !op.has("base_revision") && !current.strict(updates.items[i])) {
+            // A folder change does not give this operation permission to
+            // clobber an existing note or an ordinary host file.
+            fail resource_error("conflict","path_taken",i,path)
+        }
+        if op.has("base_revision") && (current.kind != .Text || !revision_matches(op.field("base_revision"),current.text)) {
+            fail resource_conflict("revision",i,path,current)
+        }
+        if op.get("must_not_exist").yes() && current.kind is .Text {
+            fail resource_conflict("path_taken",i,path,current)
+        }
+        let proposed = updates.items[i]
+        let changed = if proposed.kind is .Null { current.kind is .Text } else { !proposed.strict(current) }
+        if changed { next.changes.put(path,proposed.clone()) }
+        let row = op.only(["op","path"])
+        row.put("changed",boolean(changed))
+        if current.kind is .Text { row.put("previous_revision",string(revision(current.text))) }
+        if proposed.kind is .Text { row.put("revision",string(revision(proposed.text))) }
+        results.items.push(move row)
+    }
+    if has_errors(next.diagnostics) {
+        let err = resource_error("invalid_record","",0,ops.items[0].field("path"))
+        err.issues = next.diagnostics.clone()
+        fail move err
+    }
+    let out = valid_result(true).with("results",move results).with("catalog",next.describe())
+    if dry { out.put("dry_run",boolean(true)) }
+    else { c = move next }
+    out
+}
+
+pub fn Collection.edit_resources(mut c: Collection,args: Value) -> Value {
+    if args.has("dry_run") && args.get("dry_run").kind != .Bool { return reject("invalid_request") }
+    let batch = args.field("op") == "resource_batch"
+    if batch {
+        for key in args.keys {
+            if key != "op" && key != "operations" && key != "dry_run" && !key.starts_with("x-") { return reject("invalid_request") }
+        }
+    }
+    let ops = if batch { args.get("operations") }
+        else { Value {kind:.List,items:[args.without("dry_run")]} }
+    match try c.resource_batch(ops,args.get("dry_run").yes()) {
+        .Ok(value) => value
+        .Err(err) => err.result()
+    }
+}
+
+test "resource preconditions, no-op edits and malformed definitions leave the live catalog intact" {
+    let c = open_collection(obj())
+    let put = flow("{op:resource_put,path:'_types/asset.txt',doc:notes}")?
+    assert c.execute(put).get("valid").yes()
+    let revision_value = c.execute(flow("{op:read_resource,path:'_types/asset.txt'}")?).field("revision")
+    assert revision_value == revision("notes")
+    c.changes = obj()
+    assert c.execute(put).get("valid").yes() && c.changes.keys.is_empty()
+    let newer = put.with("doc",string("new")).with("base_revision",string(revision("other")))
+    let failure = c.execute(newer)
+    assert failure.get("error").field("reason") == "revision"
+    assert failure.get("error").field("current_revision") == revision_value
+    let batch = single("op",string("resource_batch")).with("operations",Value {kind:.List,items:[
+        put.with("doc",string("new")),put.with("path",string("_types/invalid.md"))]})
+    assert c.execute(batch).get("error").field("code") == "invalid_record"
+    assert c.changes.keys.is_empty() && c.resources.field("_types/asset.txt") == "notes"
+}

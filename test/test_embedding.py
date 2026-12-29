@@ -23,6 +23,23 @@ class EmbeddingTests(unittest.TestCase):
             LIB.replay_bytes(b"\xff")
         self.assertEqual(LIB.replay("")["entries"], 0)
 
+    def test_resources(self):
+        path = "_types/task.md"
+        text = (ROOT / "examples/tasks" / path).read_text()
+        with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
+            create = {"op": "resource_put", "path": path, "doc": text, "must_not_exist": True}
+            self.assertTrue(db.edit_resources([create], dry_run=True)["dry_run"])
+            self.assertEqual(db.list_resources()["resources"], [])
+            self.assertEqual(db.edit_resources([create])["catalog"]["types"], ["task"])
+            prior = db.read_resource(path)
+            self.assertEqual(prior["document"], text)
+            change = db.put_resource(path, text + "\n", base_revision=prior["revision"])
+            self.assertTrue(change["results"][0]["changed"])
+            with self.assertRaises(MdbaseError):
+                db.delete_resource(path, base_revision=prior["revision"])
+            db.delete_resource(path, base_revision=db.read_resource(path)["revision"])
+            self.assertEqual(db.snapshot(), FIXTURE)
+
     def test_editor_save(self):
         with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
             base = db.read("a.md")

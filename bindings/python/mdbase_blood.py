@@ -258,6 +258,21 @@ class Session:
     def read(self, path: str) -> Json:
         return self.execute({"op": "read", "path": path})
 
+    def list_resources(self) -> Json:
+        return self.execute({"op": "list_resources"})
+
+    def read_resource(self, path: str) -> Json:
+        return self.execute({"op": "read_resource", "path": path})
+
+    def put_resource(self, path: str, doc: str, **options: Any) -> Json:
+        return self.execute({**options, "op": "resource_put", "path": path, "doc": doc})
+
+    def delete_resource(self, path: str, **options: Any) -> Json:
+        return self.execute({**options, "op": "resource_delete", "path": path})
+
+    def edit_resources(self, operations: Sequence[Operation], *, dry_run: bool = False) -> Json:
+        return self.execute({"op": "resource_batch", "operations": list(operations), "dry_run": dry_run})
+
     def create(self, path: str, frontmatter: Mapping[str, Any], body: str = "") -> Json:
         return self.execute({"op": "create", "path": path, "frontmatter": dict(frontmatter), "body": body})
 

@@ -108,8 +108,89 @@ fn schema_check(input: &Value) -> Value {
     }
 }
 
+// Submit resource intents whole. The planner decides whether each path belongs
+// to the staged registry and whether the final catalog still loads.
+fn resources(setup: &Value, request: &Value) -> Value {
+    use mdbn_core::ids::{Hash, Uuid};
+    use mdbn_core::intent::{
+        ConflictMode, Mutation, Op, OpClock, ResourceDelete, ResourcePut, Source,
+    };
+    use mdbn_core::plan::{Effect, PlanOptions, Stage};
+    use mdbn_core::state::StateView;
+    let mut state = collection::build(setup);
+    if let Some(map) = setup["resources"].as_object() {
+        for (path, doc) in map {
+            state.insert_resource(path, doc.as_str().unwrap());
+        }
+    }
+    let mut ops = vec![];
+    for row in request["operations"].as_array().unwrap() {
+        let path = row["path"].as_str().unwrap().to_owned();
+        let base_revision = row["base_revision"]
+            .as_str()
+            .map(|s| Hash::parse(s).unwrap());
+        ops.push(match row["op"].as_str().unwrap() {
+            "resource_put" => Op::ResourcePut(ResourcePut {
+                path,
+                doc: row["doc"].as_str().unwrap().to_owned(),
+                base_revision,
+                must_not_exist: row["must_not_exist"].as_bool().unwrap_or(false),
+            }),
+            "resource_delete" => Op::ResourceDelete(ResourceDelete {
+                path,
+                base_revision,
+            }),
+            other => panic!("unknown resource operation {other}"),
+        });
+    }
+    let change = Mutation {
+        id: Uuid::NIL,
+        origin: Uuid::NIL,
+        base_seq: 0,
+        clock: OpClock {
+            instant_ms: 1_767_225_600_000,
+            tz: "UTC".into(),
+            local_date: "2026-01-01".into(),
+        },
+        seed: [0; 32],
+        source: Source::Api,
+        ops,
+        on_behalf: None,
+        conflict_mode: ConflictMode::Reject,
+        validated_at: None,
+        room: None,
+    };
+    let options = PlanOptions {
+        stage: Stage::Submit {
+            level: state.catalog().settings().validation,
+        },
+    };
+    match mdbn_core::plan(&change, &state, &options) {
+        Ok(p) => {
+            let mut changes = json!({});
+            for effect in &p.effects {
+                match effect {
+                    Effect::PutResource { path, doc } => changes[path] = json!(doc),
+                    Effect::RemoveResource { path } => changes[path] = Value::Null,
+                    other => panic!("unexpected resource effect {other:?}"),
+                }
+            }
+            state.apply(&p);
+            let catalog = state.catalog();
+            let types: Vec<_> = catalog.types().iter().map(|t| t.name.clone()).collect();
+            json!({"valid":true,"changes":changes,"types":types})
+        }
+        Err(e) => {
+            json!({"valid":false,"error":{"code":e.code.as_str(),"reason":e.reason,"op_index":e.op_index}})
+        }
+    }
+}
+
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if op == "resource_batch" {
+        return resources(setup, operation);
+    }
     if op == "catalog_issues" {
         use mdbn_core::state::StateView;
         let state = collection::build(setup);

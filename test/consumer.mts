@@ -25,6 +25,13 @@ for (const backend of ['native','wasm'] as const) {
     if ((await session.sync({[path]:null},{ifVersion})).valid) throw Error('stale');
     const original = cold.read(path);
     const saved = await session.save(path,original,original.document+' text');
+    const config = 'spec_version: "0.3.0"\n';
+    const resource = 'mdbase.yaml';
+    const result = await session.putResource(resource,config,{must_not_exist:true});
+    const prior = await session.readResource(resource);
+    if (result.results[0]?.revision !== prior.revision || prior.document !== config) throw Error('config');
+    const del = await session.editResources([{op:'resource_delete',path:resource,base_revision:prior.revision}]);
+    if (!del.results[0]?.changed || (await session.listResources()).resources.length) throw Error('delete resource');
     if (saved.frontmatter.priority !== 12 || saved.body !== 'body text') throw Error('stale document save');
   } finally {
     await session.close();
@@ -71,6 +78,10 @@ async function typesOnly(module: WebAssembly.Module) {
     p.results[0].frontmatter;
     return paths;
   }
+  // @ts-expect-error create-only and a specific revision are mutually exclusive
+  cold.putResource('mdbase.yaml','x',{must_not_exist:true,base_revision:'y'});
+  // @ts-expect-error delete does not accept document bytes
+  await session.editResources([{op:'resource_delete',path:'_types/a.md',doc:'x'}]);
   const board = await session.executeBase('Board.base',{
     window:{offset:0,limit:20},row_properties:['status'],inventory_order:['Board.base','task.md']
   });

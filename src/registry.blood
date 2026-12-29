@@ -20,6 +20,7 @@ pub fn Collection.register_contract(mut c: Collection, path: str, source: Value)
         }
         return
     }
+    c.contract_sources.put(key,string(path))
     c.contracts.put(key,move def)
 }
 pub fn Collection.lookup_contract(c: Collection, id: str, version: str) -> Value {

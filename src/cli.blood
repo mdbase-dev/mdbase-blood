@@ -12,6 +12,8 @@ priv fn usage() -> str {
     let out = "mdbase [-C DIRECTORY] COMMAND [OPTIONS]\n\n"
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | types | read PATH | validate [PATH]\n")
+    out.push("  resources | resource PATH | delete-resource PATH [--if-revision HASH]\n")
+    out.push("  put-resource PATH FILE [--create-only | --if-revision HASH]\n")
     out.push("  query [--where CEL] [--type LIST] [--select LIST] [--sort LIST]\n")
     out.push("        [--offset N] [--limit N] [--body-in-results]\n")
     out.push("  eval PATH CEL | views | view PATH NAME | bases\n")
@@ -35,7 +37,8 @@ priv fn cli_options(name: str) -> Vec<str> {
         "recover" | "run" => ["apply"]
         "create" => ["body","apply"]
         "update" => ["body","if-revision","apply"]
-        "delete" => ["if-revision","apply"]
+        "delete" | "delete-resource" => ["if-revision","apply"]
+        "put-resource" => ["create-only","if-revision","apply"]
         "rename" => ["update-refs","if-revision","apply"]
         "save" => ["base","base-path","to","update-refs","if-revision","apply"]
         _ => []
@@ -55,7 +58,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact"
+            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -83,11 +86,11 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "types" | "query" | "views" | "bases" | "session" | "recover" => n == 0
+        "help" | "describe" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" => n == 0
         "validate" => n <= 1
-        "read" | "delete" | "run" => n == 1
+        "read" | "delete" | "run" | "resource" | "delete-resource" => n == 1
         "base" => n == 1 || n == 2
-        "eval" | "view" | "create" | "update" | "rename" | "save" => n == 2
+        "eval" | "view" | "create" | "update" | "rename" | "save" | "put-resource" => n == 2
         _ => { fail cli_error("Unknown command '$name'. Use --help for usage.") }
     }
     if !ok { fail cli_error("Wrong number of arguments for '$name'. Use --help for usage.") }
@@ -147,6 +150,10 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     let b = if args.len() < 2 { "" } else { args[1].clone() }
     let op = match cmd.name {
         "types" => "load_types"
+        "resources" => "list_resources"
+        "resource" => "read_resource"
+        "put-resource" => "resource_put"
+        "delete-resource" => "resource_delete"
         "views" => "list_views"
         "bases" => "list_bases"
         "view" => "execute_view"
@@ -175,6 +182,13 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
             }
             if flags.has("timezone") { request.put("timezone",flags.get("timezone")) }
         }
+        "resource_put" => {
+            if flags.has("create-only") {
+                if flags.has("if-revision") { fail cli_error("--create-only and --if-revision cannot be combined") }
+                request.put("must_not_exist",boolean(true))
+            }
+            request.put("doc",string(cli_source(b)?))
+        }
         "create" => request.put("frontmatter",cli_object(b)?)
         "update" => request.put("patch",cli_object(b)?)
         "rename" => {
@@ -194,7 +208,10 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         _ => {}
     }
     if flags.has("update-refs") { request.put("update_refs",boolean(true)) }
-    if flags.has("if-revision") { request.put("if_revision",flags.get("if-revision")) }
+    if flags.has("if-revision") {
+        let field = if op == "resource_put" || op == "resource_delete" { "base_revision" } else { "if_revision" }
+        request.put(field,flags.get("if-revision"))
+    }
     for key in ["body","clock"] { if flags.has(key) { request.put(key,flags.get(key)) } }
     request
 }

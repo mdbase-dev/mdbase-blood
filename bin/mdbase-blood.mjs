@@ -8,6 +8,11 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   describe                          Catalog, settings and record counts
   types                             Load and check type definitions
   read PATH                         Record, effective fields and revisions
+  resources                         List definition files and revisions
+  resource PATH                     Read one raw definition and revision
+  put-resource PATH FILE            Replace UTF-8 source from FILE or stdin (-)
+    --create-only | --if-revision HASH
+  delete-resource PATH              Remove a resource, optional --if-revision HASH
   validate [PATH]                   Check one record or the whole collection
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
   watch [query]                     Stream ready and change batches as NDJSON
@@ -42,10 +47,12 @@ function operation(argv, options) {
     if (argv.length-1 < min || argv.length-1 > max) throw Error('Invalid arguments for ' + name);
   };
   const json = arg => parse(arg === '-' ? readFileSync(0,'utf8') : arg);
+  const text = path => new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(readFileSync(path === '-' ? 0 : path));
   const csv = source => source.split(',').map(s=>s.trim());
   const rev = {if_revision:options['if-revision']};
   const body = options.body === undefined ? {} : {body:options.body};
   const accepts = {
+    'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
     query:['type','where','select','sort','limit','offset','body-in-results'],
     base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
     save:['base','to','base-path','if-revision','update-refs'],
@@ -58,6 +65,16 @@ function operation(argv, options) {
   switch(name) {
     case 'describe': check(0); return {op:'describe'};
     case 'types': check(0); return {op:'load_types'};
+    case 'resources': check(0); return {op:'list_resources'};
+    case 'resource': check(1); return {op:'read_resource',path:a};
+    case 'put-resource':
+      check(2);
+      if (options['create-only'] && options['if-revision']!==undefined)
+        throw Error('--create-only and --if-revision cannot be combined');
+      return {op:'resource_put',path:a,doc:text(b),base_revision:options['if-revision'],must_not_exist:options['create-only']};
+    case 'delete-resource':
+      check(1);
+      return {op:'resource_delete',path:a,base_revision:options['if-revision']};
     case 'read': check(1); return {op:'read',path:a};
     case 'validate': check(0,1); return a ? {op:'validate',path:a} : {op:'validate_all'};
     case 'views': check(0); return {op:'list_views'};
@@ -96,7 +113,6 @@ function operation(argv, options) {
       check(2);
       if (!options.base || (options.base === '-' && b === '-'))
         throw Error('save needs --base ORIGINAL and a separate edited file');
-      const text = path => new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(readFileSync(path === '-' ? 0 : path));
       const base = {path:options['base-path'] ?? a, document:text(options.base)};
       return {op:'save', path:a, base, document:text(b), to:options.to, update_refs:!!options['update-refs'], ...rev};
     }
@@ -153,7 +169,7 @@ async function watch(argv, values) {
 async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
-    native:boolean, apply:boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
+    native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     base:string, 'base-path':string, to:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});

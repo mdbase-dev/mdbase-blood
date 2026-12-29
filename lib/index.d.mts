@@ -62,6 +62,35 @@ export interface Deleted {
   references_updated: LinkEdit[];
   broken_links: Fields[];
 }
+export interface ResourceHeader {
+  path: string;
+  kind: 'config' | 'type' | 'contract' | 'schema' | 'receipt' | 'asset';
+  bytes: number;
+  revision: string;
+}
+export interface Resource extends ResourceHeader { valid: true; document: string }
+export interface ResourceList { valid: true; resources: ResourceHeader[] }
+export interface ResourceOptions { dry_run?: boolean }
+export interface ResourceDeleteOptions extends ResourceOptions { base_revision?: string }
+export type ResourceCondition =
+  { must_not_exist: true; base_revision?: never } | { must_not_exist?: false; base_revision?: string };
+export type ResourcePutOptions = ResourceOptions & ResourceCondition;
+export type ResourceEdit =
+  | ({ op: 'resource_put'; path: string; doc: string } & ResourceCondition)
+  | { op: 'resource_delete'; path: string; base_revision?: string };
+export interface ResourceChange {
+  op: 'resource_put' | 'resource_delete';
+  path: string;
+  changed: boolean;
+  previous_revision?: string;
+  revision?: string;
+}
+export interface ResourceResult {
+  valid: true;
+  dry_run?: true;
+  results: ResourceChange[];
+  catalog: Catalog;
+}
 export interface Conditional { if_revision?: string }
 export interface UpdateOptions extends Conditional {
   body?: string;
@@ -182,6 +211,11 @@ export interface ResultsByOp {
   rename: Written;
   delete: Deleted;
   query: QueryResult;
+  list_resources: ResourceList;
+  read_resource: Resource;
+  resource_put: ResourceResult;
+  resource_delete: ResourceResult;
+  resource_batch: ResourceResult;
   list_bases: BaseList;
   execute_base: BaseResult;
 }
@@ -236,6 +270,11 @@ export class Collection {
   execute<const O extends Operation>(operation: O): ResultFor<O>;
   read(path: string): Note;
   query(query?: Query): QueryResult;
+  listResources(): ResourceList;
+  readResource(path: string): Resource;
+  putResource(path: string, doc: string, options?: ResourcePutOptions): ResourceResult;
+  deleteResource(path: string, options?: ResourceDeleteOptions): ResourceResult;
+  editResources(operations: readonly ResourceEdit[], options?: ResourceOptions): ResourceResult;
   listBases(options?: Fields): BaseList;
   executeBase(path: string, options?: BaseOptions): BaseResult;
   create(path: string, frontmatter: Fields, body?: string): Written;
@@ -256,6 +295,11 @@ export interface Session {
   execute<const O extends Operation>(operation: O, options?: CheckVersion): Promise<ResultFor<O>>;
   read(path: string): Promise<Note>;
   query(query?: Query): Promise<QueryResult>;
+  listResources(): Promise<ResourceList>;
+  readResource(path: string): Promise<Resource>;
+  putResource(path: string, doc: string, options?: ResourcePutOptions): Promise<ResourceResult>;
+  deleteResource(path: string, options?: ResourceDeleteOptions): Promise<ResourceResult>;
+  editResources(operations: readonly ResourceEdit[], options?: ResourceOptions): Promise<ResourceResult>;
   listBases(options?: Fields): Promise<BaseList>;
   executeBase(path: string, options?: BaseOptions): Promise<BaseResult>;
   create(path: string, frontmatter: Fields, body?: string): Promise<Written>;

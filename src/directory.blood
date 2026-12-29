@@ -8,6 +8,7 @@ priv struct DirectoryCut {
     files: Value = obj()
     remaining: u64 = 67108864
     extensions: Vec<str> = ["md","json","base"]
+    definitions: Vec<str> = ["_types/","_contracts/"]
 }
 
 priv fn dir_entry_order(a: std.sys.DirEntry,b: std.sys.DirEntry) -> std.Ordering {
@@ -54,6 +55,7 @@ priv fn DirectoryCut.read_file(mut cut: DirectoryCut,root: str,relative: str) ne
 }
 priv fn DirectoryCut.matches(cut: DirectoryCut,name: str) -> bool {
     if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
+    for prefix in cut.definitions { if name.starts_with(prefix) { return true } }
     let dot = name.rfind(".") ?? { return false }
     cut.extensions.contains(std.text.ascii_lower_str(tail(name,dot+1)))
 }
@@ -98,6 +100,9 @@ priv fn directory_snapshot(root: str,locked: bool) -> Value needs { std.sys.Fs }
             cut.read_file(root,e.name)?
             let catalog = open_collection(single("files",cut.files.clone()))
             for ext in catalog.extensions { add_unique(mut cut.extensions,ext) }
+            let types = catalog.types_folder
+            let contracts = catalog.contracts_folder
+            cut.definitions = ["$types/","$contracts/"]
         }
     }
     let pending: Vec<str> = []

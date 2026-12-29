@@ -14,6 +14,7 @@ pub struct Collection {
     roots: Value = obj()
     schema_entries: Value = obj()
     contracts: Value = obj()
+    contract_sources: Value = obj()
     implementors: Value = list()
     resources: Value = obj()
     diagnostics: Value = list()
@@ -129,6 +130,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     match op {
         "schema_check" => schema_check(args)
         "describe" => c.describe()
+        "list_resources" | "read_resource" => c.inspect_resources(args)
+        "resource_put" | "resource_delete" | "resource_batch" => c.edit_resources(args)
         "validate_all" => c.validate_all()
         "path_equivalence" => single("groups",groups(args.get("paths").strings()))
         "allocate_path" => single("path",string(allocate_path(args.field("requested"),args.get("existing").strings())))
