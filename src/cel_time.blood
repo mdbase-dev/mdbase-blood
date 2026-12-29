@@ -1,0 +1,115 @@
+namespace mdbase
+
+priv fn timestamp_part(name: str, args: Vec<Value>) -> Value {
+    let t = args[0]
+    let sec = t.items[0].i()
+    let offset = 0i64
+    if args.len() == 2 {
+        if args[1].kind != .Text { return missing() }
+        let name_zone = args[1].text
+        let z = zone(name_zone) ?? {
+            if name_zone.is_empty() { return fault("unsupported_timezone: \"\" (tzdb 2026e)") }
+            return zone_error(name_zone)
+        }
+        offset = z.offset_at(sec)
+    } else if args.len() != 1 { return missing() }
+    let days = floor_div(sec+offset,86400)
+    let tod = modulo(sec+offset,86400)
+    let d = civil_from_days(days)
+    let n = match name {
+        "getFullYear" => d.year
+        "getMonth" => d.month-1
+        "getDayOfMonth" => d.day-1
+        "getDate" => d.day
+        "getDayOfWeek" => modulo(days+4,7)
+        "getDayOfYear" => days-days_from_civil(d.year,1,1)
+        "getHours" => tod/3600
+        "getMinutes" => tod/60%60
+        "getSeconds" => tod%60
+        "getMilliseconds" => t.items[1].i()/1000000
+        _ => return missing()
+    }
+    integer(n)
+}
+
+priv fn duration_part(name: str, t: Value) -> Value {
+    let sec = t.items[0].i()
+    let ns = t.items[1].i()
+    if sec < 0 && ns > 0 { sec += 1; ns -= SECOND }
+    match name {
+        "getHours" => integer(sec/3600)
+        "getMinutes" => integer(sec/60)
+        "getSeconds" => integer(sec)
+        "getMilliseconds" => integer(sec*1000+ns/1000000)
+        _ => missing()
+    }
+}
+
+pub fn temporal_call(name: str, method: bool, args: Vec<Value>, clock: EvalClock) -> Value {
+    if args.is_empty() { return missing() }
+    let a = args[0]
+    if !method && args.len() == 1 {
+        if name == "timestamp" {
+            if a.kind is .Timestamp { return a.clone() }
+            if a.kind is .Text { return parse_timestamp(a.text) }
+        }
+        if name == "duration" {
+            if a.kind is .Duration { return a.clone() }
+            if a.kind is .Text { return parse_duration(a.text) }
+        }
+        if name == "date" && a.kind is .Timestamp {
+            let z = zone(clock.timezone) ?? { return zone_error(clock.timezone) }
+            let seconds = a.items[0].i()
+            return date_value(floor_div(seconds+z.offset_at(seconds),86400))
+        }
+        if (name == "date" || name == "startOfDay") && a.kind is .Text {
+            let days = date_days(a.text) ?? { return bad_date(a.text) }
+            if name == "date" { return a.clone() }
+            let z = zone(clock.timezone) ?? { return zone_error(clock.timezone) }
+            return time_value(.Timestamp,z.start_of_day(days),0)
+        }
+    }
+    if !method { return missing() }
+    if a.kind is .Timestamp && name.starts_with("get") { return timestamp_part(name,args) }
+    if a.kind is .Duration && args.len() == 1 { return duration_part(name,a) }
+    if a.kind != .Text { return missing() }
+    if args.len() == 1 && (name == "year" || name == "month" || name == "day" || name == "dayOfWeek") {
+        let days = date_days(a.text) ?? { return bad_date(a.text) }
+        let date = civil_from_days(days)
+        return integer(match name {
+            "year" => date.year
+            "month" => date.month
+            "day" => date.day
+            _ => modulo(days+3,7)+1
+        })
+    }
+    if args.len() == 2 {
+        let b = args[1]
+        if b.kind is .Int {
+            if name == "addMonths" { return add_months(a.text,b.i()) }
+            if name == "addYears" {
+                let months = b.i().checked_mul(12) ?? { return fault("date overflow") }
+                return add_months(a.text,months)
+            }
+            if name == "addDays" {
+                let days = date_days(a.text) ?? { return bad_date(a.text) }
+                return date_value(days.checked_add(b.i()) ?? { return fault("date overflow") })
+            }
+        }
+        if name == "daysUntil" && b.kind is .Text {
+            let left = date_days(a.text) ?? { return bad_date(a.text) }
+            let right = date_days(b.text) ?? { return bad_date(b.text) }
+            return integer(right-left)
+        }
+    }
+    missing()
+}
+
+test "CEL clock-dependent calls respect midnight and date arithmetic" {
+    let mel = EvalClock {timezone:"Australia/Melbourne"}
+    let stamp = temporal_call("startOfDay",false,[string("2026-10-05")],mel)
+    assert stamp.text == "2026-10-04T13:00:00Z"
+    assert temporal_call("date",false,[stamp.clone()],mel).text == "2026-10-05"
+    assert temporal_call("getDayOfWeek",true,[stamp.clone()],mel).text == "0"
+    assert temporal_call("getMilliseconds",true,[parse_duration("-1.234999s")],mel).text == "-1234"
+}

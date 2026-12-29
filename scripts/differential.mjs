@@ -114,3 +114,39 @@ check('regex',[
     pick(['','^','\\A','\\b','\\B'])+array(random(4),()=>atom()+pick(['','*','?','+','{1,4}','{2,}','??','*?'])).join('')+
     pick(['','$','\\b','\\z','|foo']),text:word()})),
 ]);
+
+const cel = (expression, record = {}) => ({op:'cel',expression,record});
+const operand = () => pick(['a','b','0','1','2','-1','0.0','1.2','4.0','1u','9u','false','true','null','[]','{}',
+  "'ok'", "b'abc'", '9223372036854775807', '18446744073709551615u', 'optional.none()', 'optional.of(1)']);
+const integer = () => random(801)-400;
+const binop = () => pick(['==', '!=','<','>','<=','>=','+','-','*','/','%', 'in','&&','||']);
+check('cel-binary', array(2048, () => cel([operand(),binop(),operand()].join(' '), {a:integer(),b:integer()})));
+check('cel-queries',array(1024, () => {
+  const expression = pick(['xs.all(x, x<=b)','xs.exists(x, x==b)','xs.exists_one(x, x<b)',
+    'xs.filter(x,x>b).map(x, x*2)', 'xs.map(x,x<0, x*-1)','xs.map(x,xs.exists(y,y<x))','xs[b]',
+    'xs[?b].orValue(-1)', 'has(record.name)', 'raw.?missing.orValue(name)', 'name.upper().lower()',
+    'string(bytes(name))','name.size()', 'name.contains(s)', 'name.startsWith(s)', "name.matches('[a-z]')",
+    "'missing' in raw", 'raw.?b.hasValue()', 'b+1 == 0 ? 1 : 8/(b+1)','xs.filter(x, x>0).size()']);
+  return cel(expression, {b:random(12)-3,xs:array(random(9),()=>random(10)-4),name:word(),s:pick(regexAlphabet)});
+}));
+check('cel-conversions',array(1024, () => {
+  const name = pick(['int','double','uint','type','bool','string','dyn','bytes','size','optional.ofNonZeroValue']);
+  const s = pick(['-1','123','001','true','False','hello','é','1.25','NaN','Infinity','0xFF','','18446744073709551615']);
+  return cel(name+'('+pick([operand(),'raw.a'])+')',{a:s});
+}));
+const stamp = () => new Date(Date.UTC(1700+random(840),random(12),random(31)+1,random(24),random(60),random(60),random(1000))).toISOString();
+const span = () => pick(['','-'])+random(10000)+'.'+random(1e8)+pick(['h','m','s','ms','ns','μs','us']);
+check('cel-time',array(1024, () => {
+  const d = stamp(), a = "timestamp('"+d+"')", b = "duration('"+span()+"')", c = "'"+d.slice(0,10)+"'";
+  return cel(pick([a+' + '+b, a+' - '+b, a+" - timestamp('"+stamp()+"')", b+" + duration('"+span()+"')",
+    b+'.'+pick(['getHours','getMinutes','getSeconds','getMilliseconds'])+'()', 'int('+a+')',
+    c+'.'+pick(['addYears','addMonths','addDays'])+'('+integer()+')',c+'.'+pick(['dayOfWeek','year','month','day'])+'()',
+    c+".daysUntil('"+stamp().slice(0,10)+"')"]));
+}));
+const {readFileSync} = await import('node:fs');
+const names = [...readFileSync('src/tzdb_data.blood','utf8').matchAll(/\|([^|=]+)=/g)].map(m=>m[1]);
+check('cel-timezones',names.flatMap(name=>[1880,1970,2026,2400].map(year=>{
+  const t = 'timestamp("'+year+stamp().slice(4)+'")';
+  return cel('['+['getFullYear','getDayOfYear','getHours','getMinutes','getSeconds'].map(f=>t+'.'+f+'("'+name+'")').join(',')+']');
+})));
+

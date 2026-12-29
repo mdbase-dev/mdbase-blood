@@ -23,7 +23,7 @@ priv fn bad_conversion(v: Value, kind: str) -> Value {
 priv fn convert_cel(name: str, x: Value) -> Value {
     if name == "dyn" { return x.clone() }
     if name == "type" { return string(x.typename()) }
-    if name == x.typename() { return x.clone() }
+    if name == x.typename() && (x.kind is .Int | .Float | .Bool | .UInt | .Text) { return x.clone() }
     let t = if x.text.starts_with("+") { tail(x.text,1) } else { x.text.clone() }
     match name {
         "string" => {
@@ -173,6 +173,8 @@ pub fn cel_call(name: str, method: bool, args: Vec<Value>, clock: EvalClock) -> 
             }
         }
     }
+    let temporal = temporal_call(name,method,args,clock)
+    if temporal.kind != .Missing { return temporal }
     overload(name,args)
 }
 

@@ -1,0 +1,194 @@
+namespace mdbase
+
+// Seconds plus a nonnegative nanosecond remainder cover the full protobuf
+// range without i128, including durations earlier than -2^63 nanoseconds.
+priv const SECOND: i64 = 1000000000
+priv const MAX_SPAN: i64 = 315576000000
+pub fn modulo(n: i64, d: i64) -> i64 { let rem = n%d; if rem < 0 { rem+d } else { rem } }
+
+pub struct Civil { year: i64, month: i64, day: i64 }
+pub fn civil_from_days(days: i64) -> Civil {
+    let z = days+719468
+    let era = floor_div(z,146097)
+    let d = z-era*146097
+    let y = (d-d/1460+d/36524-d/146096)/365
+    let ordinal = d-(365*y+y/4-y/100)
+    let march = (5*ordinal+2)/153
+    let day = ordinal-(153*march+2)/5+1
+    let month = if march < 10 { march+3 } else { march-9 }
+    let year = y+era*400
+    if month <= 2 { year += 1 }
+    Civil {year,month,day}
+}
+pub fn date_days(text: str) -> Option<i64> {
+    if !is_date(text) || text.starts_with("0000") { return .None }
+    .Some(days_from_civil(read_digits(text,0,4),read_digits(text,5,2),read_digits(text,8,2)))
+}
+pub fn padded(n: i64, width: u64) -> str {
+    let digits = std.text.show(n)
+    if digits.len() >= width { return digits }
+    let result = std.text.repeat("0",width-digits.len())
+    result.push(digits)
+    result
+}
+pub fn format_date(y: i64, m: i64, d: i64) -> str {
+    let out = padded(y,4)
+    out.push("-")
+    out.push(padded(m,2))
+    out.push("-")
+    out.push(padded(d,2))
+    out
+}
+pub fn date_value(days: i64) -> Value {
+    if days < -719162 || days > 2932896 { return fault("date out of range") }
+    let day = civil_from_days(days)
+    string(format_date(day.year,day.month,day.day))
+}
+pub fn bad_date(s: str) -> Value {
+    let quoted = std.json.encode(s)
+    fault("$quoted is not a valid date (YYYY-MM-DD)")
+}
+pub fn add_months(s: str, months: i64) -> Value {
+    let days = date_days(s) ?? { return bad_date(s) }
+    let old = civil_from_days(days)
+    let total = (old.year*12+old.month-1).checked_add(months) ?? { return fault("date out of range") }
+    if total < 12 || total >= 120000 { return fault("date out of range") }
+    let y = total/12
+    let m = total%12+1
+    let last = days_in_month(y,m)
+    string(format_date(y,m,if old.day > last { last } else { old.day }))
+}
+
+priv fn append_frac(mut out: str, nanos: i64) {
+    if nanos == 0 { return }
+    let digits = padded(nanos,9)
+    let end = digits.len()
+    while end > 0 && digits.byte(end-1) == '0' { end -= 1 }
+    out.push(".")
+    out.push(digits[0..end])
+}
+
+pub fn format_timestamp(seconds: i64, nanos: i64) -> str {
+    let day = civil_from_days(floor_div(seconds,86400))
+    let time = modulo(seconds,86400)
+    let out = format_date(day.year,day.month,day.day)
+    out.push("T")
+    out.push(padded(time/3600,2))
+    out.push(":")
+    out.push(padded(time/60%60,2))
+    out.push(":")
+    out.push(padded(time%60,2))
+    append_frac(mut out,nanos)
+    out.push("Z")
+    out
+}
+
+pub fn time_value(kind: Kind, seconds: i64, nanos: i64) -> Value {
+    let sec = seconds.checked_add(floor_div(nanos,SECOND)) ?? { return fault("timestamp out of range") }
+    let ns = modulo(nanos,SECOND)
+    let text = ""
+    if kind is .Timestamp {
+        if sec < -62135596800 || sec > 253402300799 { return fault("timestamp out of range") }
+        text = format_timestamp(sec,ns)
+    } else {
+        if sec < -MAX_SPAN || sec > MAX_SPAN || (sec == MAX_SPAN && ns != 0) { return fault("duration out of range") }
+        if sec < 0 { text.push("-") }
+        let borrow = sec < 0 && ns > 0
+        std.text.push_i64(mut text,if borrow { -sec-1 } else if sec < 0 { -sec } else { sec })
+        append_frac(mut text,if borrow { SECOND-ns } else { ns })
+        text.push("s")
+    }
+    Value {kind,text:move text,items:[integer(sec),integer(ns)]}
+}
+
+priv fn digits_right(s: str, start: u64, end: u64, width: u64) -> i64 {
+    let v = 0i64
+    for j in 0..width {
+        v *= 10
+        if start+j < end { v += (s.byte(start+j)-'0').to_i64() }
+    }
+    v
+}
+pub fn parse_timestamp(s: str) -> Value {
+    let quoted = std.json.encode(s)
+    let invalid = fault("invalid timestamp $quoted")
+    let moment = rfc3339(s) ?? { return invalid }
+    if s.starts_with("0000") || read_digits(s,17,2) >= 60 || (at(s,19) == '.' && digit(at(s,29))) { return invalid }
+    let ns = digits_right(moment.fraction,0,moment.fraction.len(),9)
+    time_value(.Timestamp,moment.seconds,ns)
+}
+
+pub fn parse_duration(s: str) -> Value {
+    let quoted = std.json.encode(s)
+    let invalid = fault("invalid duration $quoted")
+    let neg = s.starts_with("-")
+    let pos = if neg || s.starts_with("+") { 1u64 } else { 0u64 }
+    if pos == s.len() { return invalid }
+    if tail(s,pos) == "0" { return time_value(.Duration,0,0) }
+    let sec = 0i64
+    let ns = 0i64
+    while pos < s.len() {
+        let start = pos
+        while digit(at(s,pos)) { pos += 1 }
+        let stop = pos
+        if at(s,pos) == '.' { pos += 1 }
+        let frac = pos
+        while digit(at(s,pos)) { pos += 1 }
+        if stop == start && pos == frac { return invalid }
+        let end = pos
+        while pos < s.len() && !digit(at(s,pos)) && at(s,pos) != '.' { pos += 1 }
+        let unit = part(s,end,pos)
+        let shift = match unit {
+            "h" | "m" | "s" => 0u64
+            "ms" => 3u64
+            "us" | "µs" | "μs" => 6u64
+            "ns" => 9u64
+            _ => return invalid
+        }
+        let scale = if unit == "h" { 3600i64 } else if unit == "m" { 60i64 } else { 1i64 }
+        let split = if stop-start < shift { start } else { stop-shift }
+        let whole = 0i64
+        for j in start..split {
+            whole = whole*10+(s.byte(j)-'0').to_i64()
+            if whole > MAX_SPAN { return invalid }
+        }
+        sec += whole*scale
+        let part_ns = 0i64
+        for j in split..stop { part_ns = part_ns*10+(s.byte(j)-'0').to_i64() }
+        for _ in shift..9u64 { part_ns *= 10 }
+        ns += part_ns
+        // Split decimal digits to avoid rounding through a floating point number.
+        ns += digits_right(s,frac,end,9-shift)*scale
+        if scale > 1 { ns += digits_right(s,frac+9,end,9)*scale/SECOND }
+        sec += ns/SECOND
+        ns %= SECOND
+        if sec > MAX_SPAN || (sec == MAX_SPAN && ns > 0) { return invalid }
+    }
+    if neg { time_value(.Duration,-sec,-ns) } else { time_value(.Duration,sec,ns) }
+}
+
+pub fn time_binary(op: str, x: Value, y: Value) -> Value {
+    if !(x.kind is .Timestamp | .Duration) || !(y.kind is .Timestamp | .Duration) { return missing() }
+    let a = x.items[0].i()
+    let b = y.items[0].i()
+    let na = x.items[1].i()
+    let nb = y.items[1].i()
+    if op == "+" && (x.kind is .Duration || y.kind is .Duration) {
+        return time_value(if x.kind == y.kind { .Duration } else { .Timestamp },a+b,na+nb)
+    }
+    if op == "-" && (x.kind is .Timestamp || y.kind is .Duration) {
+        return time_value(if x.kind == y.kind { .Duration } else { .Timestamp },a-b,na-nb)
+    }
+    missing()
+}
+
+test "Gregorian arithmetic and nanosecond-exact protobuf timestamps and durations" {
+    assert date_value(-719162).text == "0001-01-01"
+    assert add_months("2024-02-29",12).text == "2025-02-28"
+    assert parse_timestamp("2026-10-02T09:00:00.5+10:00").text == "2026-10-01T23:00:00.5Z"
+    assert parse_duration("-1h30m").text == "-5400s"
+    assert parse_duration("1.5ms").text == "0.0015s"
+    assert parse_duration("315576000000000000000ns").text == "315576000000s"
+    assert parse_duration("-1ns").text == "-0.000000001s"
+    assert time_binary("+",parse_timestamp("1970-01-01T00:00:00Z"),parse_duration("-1ns")).text == "1969-12-31T23:59:59.999999999Z"
+}

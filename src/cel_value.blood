@@ -195,6 +195,10 @@ pub fn cel_binary(op: str, x: Value, y: Value) -> Value {
         } else { return overload(op_name,[x.clone(),y.clone()]) }
         return boolean(ordered_test(order,op))
     }
+    if op == "+" || op == "-" {
+        let result = time_binary(op,x,y)
+        if result.kind != .Missing { return result }
+    }
     if x.kind == y.kind {
         if x.kind is .Int { return int_op(op,x.i(),y.i()) }
         if x.kind is .UInt { return uint_op(op,x.u(),y.u()) }

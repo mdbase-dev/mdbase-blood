@@ -1,0 +1,122 @@
+namespace mdbase
+
+// Immutable IANA 2026e zone tables, packed by scripts/tzdb.py. Offsets are
+// seconds east of UTC. The tail after the last transition is a POSIX rule.
+pub struct Zone {
+    initial: i64
+    first: u64 = 0
+    count: u64 = 0
+    future: u64 = 0
+}
+pub fn zone(name: str) -> Option<Zone> {
+    if name == "UTC" || name == "Z" { return .Some(Zone {initial:0}) }
+    if name.len() == 6 && at(name,3) == ':' && (at(name,0) == '-' || at(name,0) == '+') {
+        let h = read_digits(name,1,2)
+        let m = read_digits(name,4,2)
+        if h >= 0 && h < 24 && m >= 0 && m < 60 {
+            let off = h*3600+m*60
+            return .Some(Zone {initial:if at(name,0) == '-' { -off } else { off }})
+        }
+    }
+    if name.is_empty() || name.contains("|") || name.contains("=") { return .None }
+    let key = "|$name="
+    let index = TZ_NAMES.find(key) ?? { return .None }
+    let begin = scalar(TZ_NAMES,index+key.len()).to_u64()
+    let count = scalar(TZ_TABLE,begin).to_u64()
+    let initial = scalar(TZ_TABLE,begin+6).to_i64()-86400
+    let future = scalar(TZ_TABLE,begin+12).to_u64()
+    .Some(Zone {initial,first:begin+18,count,future})
+}
+pub fn zone_error(name: str) -> Value {
+    if name.is_empty() { return fault("unsupported_timezone: no time zone rules in this context") }
+    let raw = std.json.encode(name)
+    fault("unsupported_timezone: $raw (tzdb 2026e)")
+}
+
+priv fn zone_transition(z: Zone, index: u64) -> (i64,i64) {
+    let start = z.first+index*10
+    let packed = 0u64
+    for i in start..start+10 {
+        let b = TZ_TABLE.byte(i)
+        let n = if digit(b) { b-'0' } else if b >= 'a' { b-'a'+36u8 }
+            else if b == '_' { 63u8 } else if b == '-' { 62u8 } else { b-'A'+10u8 }
+        packed = (packed<<6) | n.to_u64()
+    }
+    ((packed>>20).to_i64()-549755813888,(packed & 1048575).to_i64()-524288)
+}
+
+priv fn zone_param(offset: u64) -> i64 { scalar(TZ_FUTURE,offset).to_i64()-8388608 }
+priv fn rule_instant(offset: u64, year: i64, before: i64) -> i64 {
+    let m = zone_param(offset)
+    let w = zone_param(offset+6)
+    let weekday = zone_param(offset+12)
+    let time = zone_param(offset+18)
+    let first = days_from_civil(year,m,1)
+    let day = first+modulo(weekday-modulo(first+4,7),7)+(w-1)*7
+    if day >= first+days_in_month(year,m) { day -= 7 }
+    day*86400+time-before
+}
+
+priv fn future_offset(index: u64, seconds: i64) -> i64 {
+    let start = (index-1)*60
+    let standard = zone_param(start)
+    let daylight = zone_param(start+6)
+    if standard == daylight { return standard }
+    let year = civil_from_days(floor_div(seconds+standard,86400)).year
+    for delta in 0..3i64 {
+        let y = year+delta-1
+        let a = rule_instant(start+12,y,standard)
+        let b = rule_instant(start+36,y,daylight)
+        if b <= a { b = rule_instant(start+36,y+1,daylight) }
+        if a <= seconds && seconds < b { return daylight }
+    }
+    standard
+}
+pub fn Zone.offset_at(z: Zone, seconds: i64) -> i64 {
+    if z.future != 0 && (z.count == 0 || seconds > zone_transition(z,z.count-1).0) {
+        return future_offset(z.future,seconds)
+    }
+    let lo = 0u64
+    let hi = z.count
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if zone_transition(z,mid).0 <= seconds { lo = mid+1 } else { hi = mid }
+    }
+    if lo == 0 { z.initial } else { zone_transition(z,lo-1).1 }
+}
+
+pub fn Zone.wall_to_utc(z: Zone, local: i64) -> i64 {
+    let before = z.offset_at(local-86400)
+    let after = z.offset_at(local+86400)
+    if before == after || z.offset_at(local-before) == before { return local-before }
+    if z.offset_at(local-after) == after { return local-after }
+    local-before
+}
+pub fn Zone.start_of_day(z: Zone, days: i64) -> i64 {
+    let local = days*86400
+    let best = std.i64.MAX
+    for i in 0..5i64 {
+        let guess = local-z.offset_at(local+(i-2)*86400)
+        if guess < best && guess+z.offset_at(guess) == local { best = guess }
+    }
+    if best < std.i64.MAX { return best }
+    // A nonexistent midnight starts at the transition itself.
+    let lo = local-172800
+    let hi = local+172800
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if mid+z.offset_at(mid) >= local { hi = mid } else { lo = mid+1 }
+    }
+    lo
+}
+
+test "tzdb historical offsets, exact transition and future POSIX tail" {
+    let mel = zone("Australia/Melbourne") ?? { assert false; return }
+    let transition = days_from_civil(2026,10,3)*86400+16*3600
+    assert mel.offset_at(transition-1) == 36000
+    assert mel.offset_at(transition) == 39600
+    let eastern = zone("US/Eastern") ?? { assert false; return }
+    assert eastern.offset_at(days_from_civil(2400,7,1)*86400) == -14400
+    assert eastern.offset_at(days_from_civil(2400,1,1)*86400) == -18000
+    assert zone("Mars/Olympus").is_none()
+}
