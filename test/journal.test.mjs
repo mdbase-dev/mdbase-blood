@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -104,3 +106,36 @@ test('recovery checks every path before undoing any edit',t=>{
     assert.deepEqual(readFileSync(file),how==='external'?Buffer.from('Another editor'):original,how);
   }
 });
+
+for (const method of ['openSync','linkSync']) {
+  test('a delayed recovery never claims a replacement journal at '+method,t=>{
+    const {root,prior} = fixture(t);
+    stop(root,'install-1');
+    const first = recoverDirectory(engine,root);
+    let second;
+    let paused = false;
+    const original = fs[method];
+    // Pause a recovering process at each side of writing its pending owner.
+    // Let a rival finish the first recovery, then interrupt a *new* writer.
+    fs[method] = (file,...args)=>{
+      if (!paused && typeof file==='string' && file.startsWith(join(root,active,'pending-'))) {
+        paused = true;
+        recoverDirectory(engine,root,{apply:true});
+        stop(root,'backup-0');
+        second = recoverDirectory(engine,root);
+      }
+      return original(file,...args);
+    };
+    syncBuiltinESMExports();
+    try { assert.throws(()=>recoverDirectory(engine,root,{apply:true})); }
+    finally {
+      fs[method]=original;
+      syncBuiltinESMExports();
+    }
+    assert.ok(second);
+    assert.notEqual(second.id,first.id);
+    assert.deepEqual(recoverDirectory(engine,root),second);
+    assert.deepEqual(recoverDirectory(engine,root,{apply:true}),{...second,applied:true});
+    assert.deepEqual(openDirectory(engine,root).files,prior);
+  });
+}
