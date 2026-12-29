@@ -1,0 +1,94 @@
+namespace mdbase
+
+// @mdbase-dev/mdbase, ABI 1. The host owns the resource snapshot. Even the
+// two apply helpers return a plan without ever writing a file.
+priv fn helper_ops() -> Vec<str> {
+    ["info","contract_digest","implementation_digest","load_catalog","validate_record",
+     "validate_schema","check_query","load_pack","parse_lock","assess_type_pack",
+     "apply_type_pack","assess_collection_resources","apply_collection_resources"]
+}
+priv fn helper_info() -> Value {
+    let sem = list()
+    sem.items.push(integer(1))
+    sem.items.push(integer(3))
+    let out = single("abi",integer(1)).with("ops",texts(helper_ops()))
+    out.put("sem",move sem)
+    out.put("spec_versions",texts(["0.3.0"]))
+    // The ABI identifies the compatible mdbase-wasm crate, not the port.
+    out.put("version",string("0.0.0"))
+    out
+}
+
+// The package walks JSON object keys in UTF-8 byte order, including schema
+// declaration order. This is distinct from the UTF-16 order used by JCS.
+priv fn helper_order(input: Value,decode: bool) -> Value {
+    if decode && input.kind is .Float { return helper_decimal(input) }
+    if input.kind is .Object {
+        let sorted = obj()
+        let index: Map<str,u64> = Map.new()
+        for i in 0..input.keys.len() { index.insert(input.keys[i].clone(),i) }
+        sorted.keys = input.keys.clone()
+        sorted.keys.sort()
+        for name in sorted.keys { sorted.items.push(helper_order(input.items[index.get(name) ?? 0],decode)) }
+        return sorted
+    }
+    if input.kind is .List {
+        let values = list()
+        for v in input.items { values.items.push(helper_order(v,decode)) }
+        return values
+    }
+    input.clone()
+}
+// The stock WASM decoder scales an integer mantissa by a binary power
+// of ten. This sometimes lands one ULP away from a direct decimal parse.
+priv fn helper_decimal(value: Value) -> Value {
+    let s = value.text
+    let start = if s.starts_with("-") { 1u64 } else { 0u64 }
+    let end = s.find("e") ?? s.len()
+    let exponent = if end < s.len() { std.num.parse_i64(tail(s,end+1).replace("+","")) ?? 0 } else { 0i64 }
+    let point = s.find(".") ?? end
+    let frac = if point < end { (end-point-1).to_i64() } else { 0i64 }
+    let scale = exponent-frac
+    let digits = std.num.parse_u64(part(s,start,end).replace(".","")) ?? { return value.clone() }
+    let mag = if scale < 0 { -scale } else { scale }
+    if mag == 0 || mag > 308 { return value.clone() }
+    let power = std.num.parse_f64("1e$mag") ?? { return value.clone() }
+    let mantissa = if start == 1 { -digits.to_f64() } else { digits.to_f64() }
+    number(if scale < 0 { mantissa / power } else { mantissa * power })
+}
+
+pub fn helper_input(message: str) -> WriteError { contract_failure("invalid_input",message) }
+
+priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
+    match name {
+        "info" => helper_info()
+        "validate_schema" => helper_schema(input)?
+        _ => {
+            let known = join_text(helper_ops(),", ")
+            fail contract_failure("unknown_op","unknown operation `$name`; this build knows: $known")
+        }
+    }
+}
+pub fn helper_call(name: str,input: Value) -> Value {
+    let reply = match try helper_run(name,helper_order(input,true)) {
+        .Ok(value) => single("ok",move value)
+        .Err(e) => single("error",e.error.clone())
+    }
+    helper_order(reply,false)
+}
+
+priv fn helper_json(op: [u8],input: [u8]) -> Value {
+    let bad = single("error",expr_error("invalid_utf8","the input is not UTF-8"))
+    let name = std.text.from_utf8_slice(op) ?? { return bad }
+    let json = std.text.from_utf8_slice(input) ?? { return bad }
+    let args = strict_json(json) ?? { return single("error",expr_error("invalid_json","the input is not JSON")) }
+    helper_call(name,args)
+}
+@export("mdbase_helper")
+pub fn helper_wire(op: [u8],input: [u8],mut dest: [u8]) -> u64 {
+    let result = helper_json(op,input).json()
+    if result.len() <= dest.len() {
+        for i in 0..result.len() { dest[i] = result.byte(i) }
+    }
+    result.len()
+}

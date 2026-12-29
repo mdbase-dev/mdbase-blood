@@ -1,0 +1,50 @@
+namespace mdbase
+
+priv fn helper_keyword(code: str) -> str {
+    match code {
+        "format_invalid" => "format"
+        "schema_ref" | "schema_ref_unresolved" => "$$ref"
+        "schema_additional_properties" => "additionalProperties"
+        "schema_pattern_properties" => "patternProperties"
+        "schema_min_properties" => "minProperties"
+        "schema_max_properties" => "maxProperties"
+        "schema_prefix_items" => "prefixItems"
+        "schema_min_items" => "minItems"
+        "schema_max_items" => "maxItems"
+        "schema_unique_items" => "uniqueItems"
+        "schema_min_length" => "minLength"
+        "schema_max_length" => "maxLength"
+        "schema_exclusive_minimum" => "exclusiveMinimum"
+        "schema_exclusive_maximum" => "exclusiveMaximum"
+        "schema_multiple_of" => "multipleOf"
+        "schema_all_of" => "allOf"
+        "schema_any_of" => "anyOf"
+        "schema_one_of" => "oneOf"
+        _ => tail(code,7)
+    }
+}
+
+pub fn helper_schema(input: Value) -> Value fails { WriteError } {
+    if !input.has("schema") { fail helper_input("`schema` (a JSON Schema document) is required") }
+    if !input.has("instance") { fail helper_input("`instance` (the value to validate) is required") }
+    let result = schema_check_mode(input,true)
+    let issues = result.get("issues")
+    if !result.get("compiled").yes() {
+        let errors = list()
+        let messages: Vec<str> = []
+        for issue in issues.items {
+            let location = issue.field("schema_path")
+            let name = issue.field("code")
+            let reason = issue.field("message")
+            messages.push("$name at $location: $reason")
+            errors.items.push(issue.only(["code","message"]).with("location",string(location)))
+        }
+        let err = expr_error("invalid_schema",join_text(messages,"; "))
+        err.put("location",issues.items[0].get("schema_path"))
+        err.put("details",move errors)
+        fail WriteError {error:move err}
+    }
+    let report = list()
+    for issue in issues.items { report.items.push(issue.with("keyword",string(helper_keyword(issue.field("code"))))) }
+    valid_result(report.items.is_empty()).with("issues",move report)
+}

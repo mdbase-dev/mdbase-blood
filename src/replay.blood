@@ -57,6 +57,7 @@ pub fn replay(input: str) -> str {
 pub fn dispatch(args: Value) -> Value {
     if args.field("op").starts_with("bases_") { return bases_replay(args) }
     match args.field("op") {
+        "helper" => helper_call(args.field("name"),args.get("input"))
         "history_log" => history_log(args.get("input"),args.get("archive").yes())
         "migration" => migration_request(args)
         "collection_setup" => setup_replay(args)

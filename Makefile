@@ -6,7 +6,7 @@ export BLOOD_CC ?= $(CURDIR)/scripts/clang-safe
 ifneq ($(wildcard .tools/blood),)
 export BLOOD_STD_STORE ?= $(CURDIR)/.tools/std-store
 endif
-SOURCES := $(wildcard src/*.blood) package.blood .blood-version scripts/clang-safe
+SOURCES := $(wildcard src/*.blood) bindings/wasm/helpers.c package.blood .blood-version scripts/clang-safe
 .PHONY: all setup native wasm dev test check oracle compare clean
 setup:
 	scripts/toolchain

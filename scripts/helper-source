@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Unpack the exact npm artifact tracked by the reference checkout. Neither
+# a registry install nor a build of the client or the reference WASM is needed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+connect="${CONNECT:-$PWD/../mdbase-connect}"
+out="$PWD/.reference/helpers"
+archive="$out/mdbase.tgz"
+mkdir -p "$out"
+git -C "$connect" show "$ref:runtime/npm/mdbase-dev-mdbase-0.5.0.tgz" >"$archive"
+printf '%s  %s\n' b9b61f7683736bb33f482c5346fd53b6dadb857fc2f5557871e17a5f9f735c19 "$archive" | shasum -a 256 -c -
+tar -xf "$archive" -C "$out"
+git -C "$connect" archive "$ref" runtime/crates/mdbase-wasm/src runtime/packages/mdbase/test | tar -xf - -C "$out"

@@ -43,6 +43,10 @@ pub fn schema_reference(reference: str) -> Option<str> {
 // Traverse schema positions, ignoring annotation data and unknown keywords.
 // Only edges evaluating the same instance participate in the cycle check.
 // A definition can recurse through an item or property of a smaller value.
+priv fn pattern_message(source: str,message: str) -> str {
+    let quoted = std.json.encode(message)
+    "invalid pattern `$source`: PatternError { message: $quoted }"
+}
 priv struct SchemaLoader {
     errors: Value = list()
     index: Map<str,u64> = Map.new()
@@ -67,7 +71,7 @@ priv fn SchemaLoader.mapping(mut loader: SchemaLoader,root: Value,node: Value,lo
         let token = pointer_encode(key)
         let child = "$loc/$k/$token"
         let _ = loader.visit(root,children.items[i],child,depth+1)
-        if k == "patternProperties" && (try compile_pattern(key)) is .Err(e) { loader.error("invalid_pattern",child,e.message) }
+        if k == "patternProperties" && (try compile_pattern(key)) is .Err(e) { loader.error("invalid_pattern",child,pattern_message(key,e.message)) }
     }
 }
 priv fn SchemaLoader.sequence(mut loader: SchemaLoader,root: Value,node: Value,loc: str,k: str,depth: u64,mut edges: Vec<u64>) {
@@ -159,7 +163,7 @@ priv fn SchemaLoader.visit(mut loader: SchemaLoader,root: Value,node: Value,loc:
     loader.counts(node,loc,["minLength","maxLength"])
     if node.has("pattern") {
         if node.get("pattern").kind != .Text { loader.error("invalid_schema","$loc/pattern","`pattern` is a string") }
-        else if (try compile_pattern(node.field("pattern"))) is .Err(e) { loader.error("invalid_pattern","$loc/pattern",e.message) }
+        else if (try compile_pattern(node.field("pattern"))) is .Err(e) { loader.error("invalid_pattern","$loc/pattern",pattern_message(node.field("pattern"),e.message)) }
     }
     loader.counts(node,loc,["minItems","maxItems"])
     if node.has("uniqueItems") && node.get("uniqueItems").kind != .Bool { loader.error("invalid_schema","$loc/uniqueItems","`uniqueItems` is a boolean") }

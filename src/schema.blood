@@ -39,6 +39,7 @@ pub fn schema_format(format: str, s: str) -> bool {
 }
 
 priv struct Validation {
+    package_050: bool = false
     extended: bool = false
     issues: Value = list()
     remaining: u64 = 100000
@@ -68,6 +69,7 @@ priv fn Validation.string_check(mut state: Validation, schema: Value, value: Val
         state.report("schema_pattern",field,"$loc/pattern","does not match `$pattern`")
     }
     let fmt = schema.field("format")
+    if state.package_050 && fmt == "local-date-time" { return }
     if (state.extended || (fmt != "uuid" && fmt != "date-time-local")) && !schema_format(fmt,value.text) {
         let label = if fmt == "local-date-time" || fmt == "uuid" { fmt.clone() } else { "RFC 3339 $fmt" }
         state.report("format_invalid",field,"$loc/format","not a valid $label")
@@ -186,7 +188,7 @@ priv fn Validation.array_check(mut state: Validation, root: Value, schema: Value
     }
 }
 priv fn Validation.accepts(mut state: Validation, root: Value, schema: Value, v: Value, depth: u64) -> bool {
-    let branch = Validation {extended:state.extended,remaining:state.remaining}
+    let branch = Validation {extended:state.extended,package_050:state.package_050,remaining:state.remaining}
     branch.visit(root,schema,v,"","",depth,"schema_false")
     state.remaining = branch.remaining
     branch.issues.items.is_empty()
@@ -293,8 +295,8 @@ priv fn IssueOrder.rank(order: IssueOrder,path: str) -> u64 {
     let name = pointer_key(part(token,0,token.find("/") ?? token.len()))
     order.keys.get(name) ?? order.next
 }
-priv fn schema_issues(root: Value,schema: Value,v: Value,entry: str,extended: bool) -> Value {
-    let state = Validation {extended:extended}
+priv fn schema_issues(root: Value,schema: Value,v: Value,entry: str,extended: bool,legacy: bool) -> Value {
+    let state = Validation {extended:extended,package_050:legacy}
     state.visit(root,schema,v,"",entry,0,"schema_false")
     if state.remaining == 0 { state.report("schema_limit","",entry,"schema evaluation limit reached") }
     if state.issues.items.len() < 2 { return state.issues }
@@ -311,7 +313,7 @@ priv fn schema_issues(root: Value,schema: Value,v: Value,entry: str,extended: bo
     issues
 }
 pub fn validate_schema_at(root: Value,schema: Value,v: Value,name: str,entry: str,extended: bool) -> Value {
-    let errors = schema_issues(root,schema,v,entry,extended)
+    let errors = schema_issues(root,schema,v,entry,extended,false)
     let out = list()
     for error in errors.items {
         let field = error.field("instance_path")
@@ -328,14 +330,15 @@ pub fn validate_schema_at(root: Value,schema: Value,v: Value,name: str,entry: st
 pub fn validate_schema(root: Value,schema: Value,v: Value,name: str) -> Value {
     validate_schema_at(root,schema,v,name,"",false)
 }
-pub fn schema_check(args: Value) -> Value {
+pub fn schema_check(args: Value) -> Value { schema_check_mode(args,false) }
+pub fn schema_check_mode(args: Value,legacy: bool) -> Value {
     let root = if args.has("schema") { args.get("schema") } else { nil() }
     let entry = args.field("entry")
     let schema = schema_pointer(root,entry)
     let errors = schema_errors(root,schema,entry)
     if !errors.items.is_empty() { return valid_result(false).with("compiled",boolean(false)).with("issues",move errors) }
     let v = if args.has("instance") { args.get("instance") } else { nil() }
-    let issues = schema_issues(root,schema,v,entry,false)
+    let issues = schema_issues(root,schema,v,entry,false,legacy)
     valid_result(issues.items.is_empty()).with("compiled",boolean(true)).with("issues",move issues)
 }
 test "schema check preserves declared order, paths and context of literal false" {
