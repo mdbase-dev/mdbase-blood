@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, date
 import json
 from pathlib import Path
 import re
@@ -76,6 +77,39 @@ def unordered(expected, actual):
 def matches(expected, actual):
     if isinstance(expected, dict) and isinstance(actual, dict):
         for k, e in expected.items():
+            if k == "body_contains":
+                if e not in actual.get('body', ''):
+                    return False
+                continue
+            if k == "frontmatter_not_contains":
+                if 'frontmatter' not in actual or any(f in actual['frontmatter'] for f in e):
+                    return False
+                continue
+            if k == 'frontmatter_contains':
+                for f, rule in e.items():
+                    if f not in actual.get('frontmatter', {}):
+                        return False
+                    value = actual['frontmatter'][f]
+                    if isinstance(rule, dict) and ('matches' in rule or 'format' in rule):
+                        if not isinstance(value, str):
+                            return False
+                        if 'matches' in rule and re.search(rule['matches'], value, re.ASCII) is None:
+                            return False
+                        if 'format' in rule:
+                            try:
+                                if rule['format'] == 'date-time':
+                                    if not datetime.fromisoformat(value.replace('Z','+00:00')).tzinfo or 'T' not in value:
+                                        return False
+                                elif rule['format'] == 'date':
+                                    if date.fromisoformat(value).isoformat() != value:
+                                        return False
+                                else:
+                                    raise AssertionError(rule)
+                            except ValueError:
+                                return False
+                    elif not matches(rule, value):
+                        return False
+                continue
             key = k.removesuffix('_contain') if k in ['issues_contain', 'diagnostics_contain'] else k
             if key not in actual:
                 return False

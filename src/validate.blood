@@ -1,0 +1,76 @@
+namespace mdbase
+
+pub fn level_issues(issues: Value, level: str, explicit: bool) -> Value {
+    if level == "error" { return issues.clone() }
+    let out = list()
+    if level == "off" && !explicit { return out }
+    for item in issues.items {
+        if level == "off" && item.field("code") == "timezone_required" { continue }
+        out.items.push(item.with("severity",string("warning")))
+    }
+    out
+}
+pub fn Collection.unique_issues(c: Collection, r: Record, enforce: str) -> Value {
+    let result = list()
+    for name in r.names {
+        for rule in c.type_named(name).get("collection").get("unique").items {
+            let mode = rule.get("enforce").or_text("report")
+            if !enforce.is_empty() && enforce != mode { continue }
+            let field = rule.field("field")
+            let scope = rule.get("scope").or_text("type")
+            let pattern = rule.field("path_glob")
+            if scope == "path_glob" && !glob(pattern,r.path) { continue }
+            let values = select_fields(r.persisted,field)
+            if values.items.is_empty() { continue }
+            let paths: Vec<str> = []
+            for i in 0..c.files.keys.len() {
+                let path = c.files.keys[i]
+                if path == r.path || (scope == "path_glob" && !glob(pattern,path)) { continue }
+                let other = c.record(path,c.files.items[i].text)
+                if scope == "type" && !other.names.contains(name) { continue }
+                for v in select_fields(other.persisted,field).items {
+                    if v.kind != .Null && values.includes(v) { paths.push(path.clone()); break }
+                }
+            }
+            if paths.is_empty() { continue }
+            paths.sort()
+            let field_path = if field.starts_with("/") { tail(field,1) } else { field.replace(".","/") }
+            let d = record_issue("duplicate_value","error",name,field_path,"Another record has the same $field")
+            d.put("details",single("paths",texts(paths)))
+            result.items.push(move d)
+        }
+    }
+    result
+}
+pub fn Collection.cross_issues(c: Collection, r: Record, mut links: Value) -> Value {
+    let issues = list()
+    let key = path_key(r.path)
+    let paths: Vec<str> = [r.path.clone()]
+    for p in c.files.keys { if p != r.path && path_key(p) == key { paths.push(p.clone()) } }
+    if paths.len() > 1 {
+        paths.sort()
+        let diag = diagnostic("path_collision","warning","Several records have the same normalized path")
+        diag.put("details",single("paths",texts(paths)))
+        issues.items.push(move diag)
+    }
+    links = obj()
+    issues.extend(c.unique_issues(r,""))
+    issues
+}
+
+pub fn Collection.single_issues(c: Collection, r: Record) -> Value {
+    let issues = r.issues.clone()
+    if !r.doc.problem.is_empty() { return issues }
+    for name in r.names {
+        let key = std.text.ascii_lower_str(name)
+        let schema = c.schemas.get(key)
+        let root = c.roots.get(key)
+        issues.extend(validate_schema(root,schema,r.persisted,name))
+    }
+    issues
+}
+pub fn Collection.validate(c: Collection, r: Record, mut links: Value, explicit: bool) -> Value {
+    let issues = c.single_issues(r)
+    issues.extend(c.cross_issues(r,mut links))
+    level_issues(issues,c.level,explicit)
+}

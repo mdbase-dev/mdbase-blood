@@ -1,0 +1,229 @@
+namespace mdbase
+
+// The mdbase schema profile and the additional keywords used in the
+// collection schema artifacts. References resolve only inside the supplied
+// schema document. No network or file access occurs during validation.
+pub fn pointer_encode(s: str) -> str { s.replace("~","~0").replace("/","~1") }
+pub fn schema_kind(kind: str, v: Value) -> bool {
+    match kind {
+        "object" => v.kind is .Object
+        "array" => v.kind is .List
+        "integer" => v.kind is .Int || (v.kind is .Float && v.f().fract() == 0.0)
+        "number" => v.numeric()
+        "boolean" => v.kind is .Bool
+        "string" => v.kind is .Text
+        "null" => v.kind is .Null
+        _ => false
+    }
+}
+pub fn schema_format(format: str, s: str) -> bool {
+    match format {
+        "date" => return is_date(s)
+        "date-time" | "time" => {
+            let full = if format == "time" { "2000-01-01T$s" } else { s.clone() }
+            let t = rfc3339(full) ?? { return false }
+            return read_digits(full,17,2) < 60 || modulo(t.seconds,86400) == 0
+        }
+        "local-date-time" | "date-time-local" => {
+            if s.len() < 16 || !std.text.is_ascii(s) { return false }
+            let candidate = if s.len() == 16 { "$s:00Z" } else { "${s}Z" }
+            return parse_timestamp(candidate).kind is .Timestamp
+        }
+        "uuid" => {
+            if s.len() != 36 { return false }
+            for i in 0..36u64 {
+                if i == 8 || i == 13 || i == 18 || i == 23 {
+                    if at(s,i) != '-' { return false }
+                } else if !std.text.is_ascii_hexdigit(at(s,i)) { return false }
+            }
+            return true
+        }
+        _ => return true
+    }
+}
+
+priv struct Validation {
+    name: str
+    issues: Value = list()
+    remaining: u64 = 100000
+}
+
+priv fn Validation.report(mut state: Validation, code: str, field: str, location: str) {
+    if state.issues.items.len() >= 1024 { return }
+    let key = if field.starts_with("/") { tail(field,1) } else { field.clone() }
+    let item = record_issue(code,"error",state.name,key,"Value at $field violates $location")
+    item.put("details",single("schema_location",string(location)))
+    state.issues.items.push(move item)
+}
+
+priv fn Validation.string_check(mut state: Validation, schema: Value, value: Value, field: str, loc: str) {
+    if schema.has("minLength") || schema.has("maxLength") {
+        let len = value.length()
+        if schema.has("minLength") && len < schema.get("minLength").u() { state.report("schema_min_length",field,"$loc/minLength") }
+        if schema.has("maxLength") && len > schema.get("maxLength").u() { state.report("schema_max_length",field,"$loc/maxLength") }
+    }
+    if schema.has("pattern") && !regex_match(schema.field("pattern"),value.text).yes() {
+        state.report("schema_pattern",field,"$loc/pattern")
+    }
+    if schema.has("format") && !schema_format(schema.field("format"),value.text) {
+        state.report("format_invalid",field,"$loc/format")
+    }
+}
+priv fn Validation.number_check(mut state: Validation, schema: Value, n: Value, field: str, loc: str) {
+    for key in ["minimum","exclusiveMinimum","maximum","exclusiveMaximum","multipleOf"] {
+        let bound = schema.get(key)
+        if !bound.numeric() { continue }
+        let order = compare_numbers(n,bound)
+        let error = match key {
+            "minimum" if order is .Less => "schema_minimum"
+            "exclusiveMinimum" if !(order is .Greater) => "schema_exclusive_minimum"
+            "maximum" if order is .Greater => "schema_maximum"
+            "exclusiveMaximum" if !(order is .Less) => "schema_exclusive_maximum"
+            "multipleOf" if bound.f() > 0.0 => {
+                if n.kind is .Int && bound.kind is .Int {
+                    if n.i()%bound.i() != 0 { "schema_multiple_of" } else { "" }
+                } else {
+                    let q = n.f()/bound.f()
+                    if (q-q.round()).abs() > 1.0e-12 { "schema_multiple_of" } else { "" }
+                }
+            }
+            _ => ""
+        }
+        if !error.is_empty() { state.report(error,field,"$loc/$key") }
+    }
+}
+priv fn Validation.object_check(mut state: Validation, root: Value, schema: Value, v: Value, field: str, loc: str, depth: u64) {
+    let props = schema.get("properties")
+    let patterns = schema.get("patternProperties")
+    let rest = schema.get("additionalProperties")
+    if schema.has("minProperties") && v.keys.len() < schema.get("minProperties").u() { state.report("schema_min_properties",field,"$loc/minProperties") }
+    if schema.has("maxProperties") && v.keys.len() > schema.get("maxProperties").u() { state.report("schema_max_properties",field,"$loc/maxProperties") }
+    for key in schema.get("required").strings() {
+        if !v.has(key) {
+            let ptr = pointer_encode(key)
+            state.report("schema_required","$field/$ptr","$loc/required")
+        }
+    }
+    for i in 0..v.keys.len() {
+        if state.remaining == 0 { break }
+        let key = v.keys[i]
+        let ptr = pointer_encode(key)
+        let at_key = "$field/$ptr"
+        let known = props.has(key)
+        if known { state.visit(root,props.get(key),v.items[i],at_key,"$loc/properties/$ptr",depth+1) }
+        for j in 0..patterns.keys.len() {
+            if regex_match(patterns.keys[j],key).yes() {
+                known = true
+                state.visit(root,patterns.items[j],v.items[i],at_key,"$loc/patternProperties",depth+1)
+            }
+        }
+        if !known {
+            if rest.kind is .Bool && !rest.yes() { state.report("schema_additional_properties",at_key,"$loc/additionalProperties") }
+            else if rest.kind is .Object { state.visit(root,rest,v.items[i],at_key,"$loc/additionalProperties",depth+1) }
+        }
+        if schema.has("propertyNames") { state.visit(root,schema.get("propertyNames"),string(key),at_key,"$loc/propertyNames",depth+1) }
+    }
+    let required = schema.get("dependentRequired")
+    for i in 0..required.keys.len() {
+        if !v.has(required.keys[i]) { continue }
+        for k in required.items[i].strings() { if !v.has(k) { state.report("schema_required","$field/$k","$loc/dependentRequired") } }
+    }
+    let deps = schema.get("dependentSchemas")
+    for i in 0..deps.keys.len() {
+        if v.has(deps.keys[i]) { state.visit(root,deps.items[i],v,field,"$loc/dependentSchemas",depth+1) }
+    }
+}
+priv fn Validation.array_check(mut state: Validation, root: Value, schema: Value, v: Value, field: str, loc: str, depth: u64) {
+    let n = v.items.len()
+    if schema.has("minItems") && n < schema.get("minItems").u() { state.report("schema_min_items",field,"$loc/minItems") }
+    if schema.has("maxItems") && n > schema.get("maxItems").u() { state.report("schema_max_items",field,"$loc/maxItems") }
+    if schema.get("uniqueItems").yes() {
+        let found = false
+        for i in 0..n {
+            for j in 0..i { if v.items[i].equal(v.items[j]) { found = true; break } }
+            if found { break }
+        }
+        if found { state.report("schema_unique_items",field,"$loc/uniqueItems") }
+    }
+    let prefix = schema.get("prefixItems")
+    let rest = schema.get("items")
+    let contains = schema.get("contains")
+    let matches = 0u64
+    for i in 0..n {
+        if state.remaining == 0 { break }
+        if i < prefix.items.len() {
+            state.visit(root,prefix.items[i],v.items[i],"$field/$i","$loc/prefixItems/$i",depth+1)
+        } else if rest.kind is .Bool && !rest.yes() { state.report("schema_items","$field/$i","$loc/items") }
+        else if rest.kind is .Object { state.visit(root,rest,v.items[i],"$field/$i","$loc/items",depth+1) }
+        if contains.kind != .Missing && state.accepts(root,contains,v.items[i],depth+1) { matches += 1 }
+    }
+    if contains.kind != .Missing {
+        let minimum = if schema.has("minContains") { schema.get("minContains").u() } else { 1u64 }
+        if matches < minimum || (schema.has("maxContains") && matches > schema.get("maxContains").u()) { state.report("schema_contains",field,"$loc/contains") }
+    }
+}
+priv fn Validation.accepts(mut state: Validation, root: Value, schema: Value, v: Value, depth: u64) -> bool {
+    let branch = Validation {name:state.name.clone(),remaining:state.remaining}
+    branch.visit(root,schema,v,"","#",depth)
+    state.remaining = branch.remaining
+    branch.issues.items.is_empty()
+}
+priv fn Validation.visit(mut state: Validation, root: Value, schema: Value, v: Value, field: str, loc: str, depth: u64) {
+    if depth > 64 || state.remaining == 0 { state.report("schema_limit",field,loc); return }
+    state.remaining -= 1
+    if schema.kind is .Bool {
+        if !schema.yes() { state.report("schema_false",field,loc) }
+        return
+    }
+    if schema.has("$$ref") {
+        let pointer = schema.field("$$ref")
+        let target = if pointer.starts_with("#") { schema_fragment(root,pointer) } else { missing() }
+        if target.kind is .Missing { state.report("schema_ref_unresolved",field,loc) }
+        else { state.visit(root,target,v,field,pointer,depth+1) }
+    }
+    if schema.has("type") {
+        let ok = false
+        for k in schema.get("type").array().strings() { if schema_kind(k,v) { ok = true; break } }
+        if !ok { state.report("schema_type",field,"$loc/type") }
+    }
+    if schema.has("const") && !v.equal(schema.get("const")) { state.report("schema_const",field,"$loc/const") }
+    if schema.has("enum") && !schema.get("enum").includes(v) { state.report("schema_enum",field,"$loc/enum") }
+    match v.kind {
+        .Object => state.object_check(root,schema,v,field,loc,depth)
+        .List => state.array_check(root,schema,v,field,loc,depth)
+        .Text => state.string_check(schema,v,field,loc)
+        .Int | .Float => state.number_check(schema,v,field,loc)
+        _ => {}
+    }
+    for k in ["allOf","anyOf","oneOf"] {
+        if !schema.has(k) { continue }
+        let count = 0u64
+        let branches = schema.get(k)
+        for i in 0..branches.items.len() {
+            let branch = branches.items[i]
+            if k == "allOf" { state.visit(root,branch,v,field,"$loc/$k/$i",depth+1) }
+            else if state.accepts(root,branch,v,depth+1) { count += 1 }
+        }
+        if k == "anyOf" && count == 0 { state.report("schema_any_of",field,"$loc/anyOf") }
+        if k == "oneOf" && count != 1 { state.report("schema_one_of",field,"$loc/oneOf") }
+    }
+    if schema.has("not") && state.accepts(root,schema.get("not"),v,depth+1) { state.report("schema_not",field,"$loc/not") }
+    if schema.has("if") {
+        let choice = if state.accepts(root,schema.get("if"),v,depth+1) { "then" } else { "else" }
+        if schema.has(choice) { state.visit(root,schema.get(choice),v,field,"$loc/$choice",depth+1) }
+    }
+}
+pub fn validate_schema(root: Value, schema: Value, v: Value, name: str) -> Value {
+    let state = Validation {name:name.clone()}
+    state.visit(root,schema,v,"","#",0)
+    if state.remaining == 0 { state.report("schema_limit","","#") }
+    state.issues
+}
+test "schema tracks JSON pointers and isolates alternatives and local references" {
+    let schema = flow("{'$$defs':{a:{type:integer}}, properties:{'a/b':{'$$ref':'#/$$defs/a'}, y:{oneOf:[{type:integer},{type:number}]}}}")?
+    let v = flow("{'a/b':bad,y:1}")?
+    let issues = validate_schema(schema,schema,v,"example")
+    assert issues.items.len() == 2
+    assert issues.items[0].field("field") == "a~1b"
+    assert issues.items[1].field("code") == "schema_one_of"
+}

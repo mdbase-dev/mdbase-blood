@@ -1,0 +1,241 @@
+namespace mdbase
+
+pub fn directory(path: str) -> str {
+    let slash = path.rfind("/") ?? { return "" }
+    part(path,0,slash)
+}
+pub fn join_path(folder: str, name: str) -> str {
+    if folder.is_empty() { name.clone() } else { "$folder/$name" }
+}
+pub fn relative_target(folder: str, relative: str) -> Option<str> {
+    if relative.starts_with("/") || relative.contains("\\") || relative.contains(":") { return .None }
+    let stack: Vec<str> = []
+    for part_name in join_path(folder,relative).split("/") {
+        if part_name == "." || part_name.is_empty() { continue }
+        if part_name == ".." {
+            if stack.is_empty() { return .None }
+            let _ = stack.pop() ?? ""
+        } else { stack.push(part_name.clone()) }
+    }
+    .Some(join_text(stack,"/"))
+}
+pub fn join_text(parts: Vec<str>, delim: str) -> str {
+    let out = ""
+    for i in 0..parts.len() { if i > 0 { out.push(delim) }; out.push(parts[i]) }
+    out
+}
+pub fn expression_text(expr: Value) -> str {
+    if expr.kind is .Text { expr.text.clone() } else { expr.field("$$expr") }
+}
+
+// Follow the source of timestamp and file arguments through CEL literals,
+// indexing, list macros and conditionals. Only immutable inputs may determine
+// membership. An invocation clock never changes the catalog.
+priv fn references(expr: Expr, bindings: Value, has_zone: bool, mut bad: Vec<str>) -> Value {
+    let k = expr.kind
+    let name = expr.name
+    if k is .Ident {
+        if bindings.has(name) { return bindings.get(name) }
+        if name == "file" { return string("file") }
+        return missing()
+    }
+    if k is .Literal { return missing() }
+    if k is .Macro {
+        let source = references(expr.args[0],bindings,has_zone,mut bad)
+        let merged = missing()
+        for v in source.items {
+            if v.kind != .Missing { merged = v.clone() }
+        }
+        let nested = bindings.with(expr.args[1].name,move merged)
+        let mapped = missing()
+        for i in 2..expr.args.len() { mapped = references(expr.args[i],nested,has_zone,mut bad) }
+        if name == "map" { return Value {kind:.List,items:[move mapped]} }
+        if name == "filter" { return source }
+        return missing()
+    }
+    let args = list()
+    for arg in expr.args { args.items.push(references(arg,bindings,has_zone,mut bad)) }
+    if k is .List { return args }
+    if k is .Map {
+        let map = obj()
+        let i = 0u64
+        while i+1 < args.items.len() {
+            map.put(expr.args[i].value.text,args.items[i+1].clone())
+            i += 2
+        }
+        return map
+    }
+    if k is .Call {
+        match name {
+            "now" | "today" | "asFile" => add_unique(mut bad,name)
+            "hasLink" => add_unique(mut bad,"file.hasLink")
+            "startOfDay" if !has_zone => add_unique(mut bad,name)
+            "date" if !has_zone && !args.items.is_empty() && args.items[0].text == "stamp" => add_unique(mut bad,"date")
+            _ => {}
+        }
+        if name == "timestamp" || name == "startOfDay" || name == "now" { return string("stamp") }
+        if name == "asFile" { return string("file") }
+        if (name == "dyn" || name == "optional.of" || name == "value" || name == "orValue") && !args.items.is_empty() {
+            return args.items[0].clone()
+        }
+    }
+    if k is .Field | .Presence | .Index {
+        let member = if k is .Index { expr.args[1].value.text.clone() } else { name.clone() }
+        let base = args.items[0]
+        if base.text == "file" {
+            if member.is_empty() { add_unique(mut bad,"dynamic file access") }
+            if member == "mtime" || member == "ctime" || member == "backlinks" { add_unique(mut bad,"file.$member") }
+        }
+        if base.kind is .Object { return base.get(member) }
+        if base.kind is .List {
+            if digits_base(member,10) is .Some(i) { if i < base.items.len() { return base.items[i].clone() } }
+            for v in base.items { if v.kind != .Missing { return v.clone() } }
+        }
+    }
+    if k is .Conditional || (k is .Binary && (name == "+" || name == "-")) {
+        if name == "-" && args.items[0].text == "stamp" && args.items[1].text == "stamp" { return missing() }
+        for i in 0..args.items.len() {
+            if i == 0 && k is .Conditional { continue }
+            if args.items[i].kind != .Missing { return args.items[i].clone() }
+        }
+    }
+    missing()
+}
+
+pub fn path_policy(t: Value) -> Option<PathPolicy> {
+    let cfg = t.get("collection").get("path")
+    if !cfg.has("pattern") { return .None }
+    parse_policy(cfg.field("pattern"),cfg.get("fields").strings())
+}
+priv fn path_definition_valid(t: Value, schema: Value) -> bool {
+    let cfg = t.get("collection").get("path")
+    if cfg.kind is .Missing { return true }
+    if cfg.kind != .Object { return false }
+    if cfg.has("pattern") && cfg.get("pattern").kind != .Text { return false }
+    let fields = cfg.get("fields")
+    if fields.kind != .Missing && fields.kind != .List { return false }
+    let properties = schema.get("properties")
+    let seen: Vec<str> = []
+    for field in fields.items {
+        if field.kind != .Text || field.text.is_empty() || seen.contains(field.text) { return false }
+        if properties.get(field.text).field("type") != "string" { return false }
+        seen.push(field.text.clone())
+    }
+    if !cfg.has("pattern") { return seen.is_empty() }
+    let policy = path_policy(t) ?? { return false }
+    for piece in policy.pieces {
+        if !piece.format.is_empty() && properties.get(piece.key).field("format") != "date" { return false }
+    }
+    true
+}
+pub fn schema_fragment(root: Value, pointer: str) -> Value {
+    if pointer.is_empty() || pointer == "#" { return root.clone() }
+    let ptr = if pointer.starts_with("#") { tail(pointer,1) } else { pointer.clone() }
+    if !ptr.starts_with("/") { return missing() }
+    select_one(root,ptr)
+}
+
+priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
+    let d = diagnostic(code,"error",message)
+    d.put("type",string(name))
+    d.put("path",string(path))
+    d
+}
+priv fn resolve_local_refs(root: Value, schema: Value) -> bool {
+    if schema.has("$$ref") && schema_fragment(root,schema.field("$$ref")).kind is .Missing { return false }
+    for item in schema.items { if !resolve_local_refs(root,item) { return false } }
+    true
+}
+
+priv fn invalid_schema_pattern(schema: Value) -> bool {
+    if schema.has("pattern") && (try compile_pattern(schema.field("pattern"))) is .Err { return true }
+    for k in ["properties","patternProperties","$$defs","dependentSchemas"] {
+        let children = schema.get(k)
+        for sub in children.items { if invalid_schema_pattern(sub) { return true } }
+    }
+    for k in ["allOf","oneOf","anyOf","items","not","if","then","else","additionalProperties","contains"] {
+        if !schema.has(k) { continue }
+        for sub in schema.get(k).array().items { if invalid_schema_pattern(sub) { return true } }
+    }
+    false
+}
+
+pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: Value) {
+    let name = t.field("name")
+    let key = std.text.ascii_lower_str(name)
+    if name.is_empty() || t.field("kind") != "mdbase.type" {
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Expected a named mdbase.type"))
+        return
+    }
+    if c.types.has(key) {
+        c.diagnostics.items.push(type_problem("duplicate_type",path,name,"Duplicate type name"))
+        return
+    }
+    let expr = t.get("match").get("expr")
+    if expr.kind != .Missing {
+        let src = expression_text(expr)
+        let program = match try compile_cel(src) {
+            .Ok(e) => e
+            .Err(e) => {
+                c.diagnostics.items.push(type_problem("expression_compile_error",path,name,e.describe(src)))
+                return
+            }
+        }
+        let bad: Vec<str> = []
+        let _ = references(program,obj(),!c.timezone.is_empty(),mut bad)
+        for binding in bad {
+            let diag = type_problem("nondeterministic_match",path,name,"Type membership depends on $binding")
+            diag.put("details",single("binding",string(binding)))
+            c.diagnostics.items.push(move diag)
+        }
+        if !bad.is_empty() { return }
+    }
+    for k in t.get("collection").get("path").keys {
+        if k == "pattern" || k == "fields" || k.starts_with("x-") { continue }
+        let d = diagnostic("unknown_path_key","warning","Unknown key $k in collection.path")
+        d.put("type",string(name))
+        d.put("path",string(path))
+        d.put("details",single("key",string(k)))
+        c.diagnostics.items.push(move d)
+    }
+    let source = t.get("schema")
+    let root = source.get("value")
+    let fragment = ""
+    if source.has("ref") {
+        let ref_path = source.field("ref")
+        let hash = ref_path.find("#") ?? ref_path.len()
+        let target = relative_target(directory(path),part(ref_path,0,hash)) ?? {
+            c.diagnostics.items.push(type_problem("schema_ref_forbidden",path,name,"Reference must resolve within this collection"))
+            return
+        }
+        let raw = if c.resources.has(target) { c.resources.get(target) } else { files.get(target) }
+        if raw.kind is .Text {
+            c.resources.put(target,raw.clone())
+            root = load_yaml(raw.text)
+        }
+        fragment = tail(ref_path,hash)
+    }
+    let schema = schema_fragment(root,fragment)
+    if !(schema.kind is .Object | .Bool) {
+        c.diagnostics.items.push(type_problem(if source.has("ref") { "schema_ref_unresolved" } else { "invalid_type" },path,name,"Missing or invalid schema"))
+        return
+    }
+    if !resolve_local_refs(root,schema) {
+        if !fragment.is_empty() && resolve_local_refs(schema,schema) { root = schema.clone() }
+        else {
+            c.diagnostics.items.push(type_problem("schema_ref_unresolved",path,name,"Unresolved local schema reference"))
+            return
+        }
+    }
+    if invalid_schema_pattern(schema) {
+        c.diagnostics.items.push(type_problem("invalid_pattern",path,name,"Invalid schema regular expression"))
+        return
+    }
+    if !path_definition_valid(t,schema) {
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Invalid path pattern or stored field declaration"))
+        return
+    }
+    c.types.put(key,t.clone())
+    c.schemas.put(key,move schema)
+    c.roots.put(key,move root)
+}

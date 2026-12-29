@@ -6,6 +6,8 @@ pub struct Collection {
     files: Value = obj()
     settings: Value = obj()
     types: Value = obj()
+    schemas: Value = obj()
+    roots: Value = obj()
     contracts: Value = obj()
     resources: Value = obj()
     diagnostics: Value = list()
@@ -73,7 +75,7 @@ pub fn open_collection(input: Value) -> Collection {
     c.types_folder = tf.clone()
     c.contracts_folder = cf.clone()
     c.timezone = settings.field("timezone")
-    c.level = settings.get("validation").or_text("error")
+    c.level = settings.get("validation").or_text(settings.get("default_validation").or_text("error"))
     if settings.has("explicit_type_keys") { c.explicit = settings.get("explicit_type_keys").strings() }
     c.exclude = settings.get("exclude").strings()
     if settings.has("record_extensions") {
@@ -97,10 +99,7 @@ pub fn open_collection(input: Value) -> Collection {
         if !path.ends_with(".md") { continue }
         let doc = parse_document(path,c.resources.field(path))
         if path.starts_with("$tf/") {
-            let name = doc.fields.field("name")
-            if doc.fields.field("kind") == "mdbase.type" && !name.is_empty() {
-                c.types.put(std.text.ascii_lower_str(name),doc.fields.clone())
-            }
+            c.register_type(path,doc.fields,files)
         } else if path.starts_with("$cf/") { c.contracts.put(path,doc.fields.clone()) }
     }
     let names = c.types.keys.clone()
@@ -140,6 +139,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         }
         "merge_strategies" => c.strategies(args)
         "merge_records" => c.merge(args)
+        "get_types" => c.get_types(args)
+        "read" | "validate" => c.read(args)
         "load_types" => {
             let result = valid_result(!has_errors(c.diagnostics))
             result.put("types",texts(c.type_names()))

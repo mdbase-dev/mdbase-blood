@@ -1,0 +1,173 @@
+namespace mdbase
+
+pub struct Record {
+    path: str
+    source: str
+    doc: Document
+    names: Vec<str> = []
+    explicit: bool = false
+    persisted: Value = obj()
+    effective: Value = obj()
+    issues: Value = list()
+}
+
+pub fn Record.result(r: Record) -> Value {
+    let result = single("path",string(r.path))
+    result.put("frontmatter",r.doc.fields.clone())
+    result.put("effective_frontmatter",r.effective.clone())
+    result.put("body",string(r.doc.body))
+    result.put("document",string(r.source))
+    result.put("types",texts(r.names))
+    result
+}
+
+pub fn record_issue(code: str, level: str, name: str, field: str, message: str) -> Value {
+    let d = diagnostic(code,level,message)
+    if !name.is_empty() { d.put("type",string(name)) }
+    if !field.is_empty() { d.put("field",string(field)) }
+    d
+}
+
+priv fn infer(c: Collection, t: Value, path: str, raw: Value, mut issues: Value) -> bool {
+    let spec = t.get("match")
+    if spec.kind != .Object { return false }
+    if !spec.has("expr") { return matches_type(spec,path,raw) }
+    if !matches_type(spec.without("expr"),path,raw) { return false }
+    let code = expression_text(spec.get("expr"))
+    let ast = compile_cel(code) ?? { return false }
+    let act = Activation {record:raw.clone(),raw:raw.clone(),file:single("path",string(path)),clock:EvalClock {timezone:c.timezone.clone()}}
+    let value = evaluate_cel(ast,act)
+    if value.kind is .Fault { issues.items.push(record_issue("expression_evaluation_error","warning",t.field("name"),"",value.text)) }
+    value.yes()
+}
+
+pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issues: Value) -> (Vec<str>,bool) {
+    let explicit = false
+    let names: Vec<str> = []
+    for key in c.explicit {
+        if !fields.has(key) { continue }
+        explicit = true
+        let value = fields.get(key)
+        let identifiers = value.array().strings()
+        if identifiers.is_empty() || (value.kind is .List && identifiers.len() != value.items.len()) {
+            issues.items.push(record_issue("invalid_type_declaration","error","",key,"Expected a type name or a nonempty list of names"))
+            continue
+        }
+        for id in identifiers {
+            let t = c.type_named(id)
+            if t.kind is .Missing {
+                issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id"))
+            } else { add_unique(mut names,t.field("name")) }
+        }
+    }
+    if !explicit {
+        for t in c.types.items { if infer(c,t,path,fields,mut issues) { names.push(t.field("name")) } }
+    }
+    (move names,explicit)
+}
+
+pub fn Collection.path_values(c: Collection, path: str, names: Vec<str>, raw: Value, mut issues: Value) -> Value {
+    let data = raw.clone()
+    let seen: Vec<str> = []
+    for name in names {
+        let t = c.type_named(name)
+        let policy = path_policy(t) ?? { continue }
+        if policy.fields.is_empty() { continue }
+        let decoded = policy.decode(path)
+        for key in policy.fields {
+            if raw.has(key) && !seen.contains(key) {
+                issues.items.push(record_issue("path_field_in_frontmatter","warning",name,key,"Path field $key is also stored in frontmatter"))
+            }
+            for d in decoded.issues.items {
+                if d.field("field") == key {
+                    issues.items.push(record_issue("path_value_inconsistent","warning",name,key,"Conflicting occurrences of $key in the path"))
+                }
+            }
+            let next = decoded.values.get(key)
+            if seen.contains(key) {
+                if !data.get(key).equal(next) {
+                    issues.items.push(record_issue("type_conflict","error",name,key,"Types disagree on the path value for $key"))
+                }
+                continue
+            }
+            seen.push(key.clone())
+            if next.kind is .Missing { data = data.without(key) }
+            else { data.put(key,move next) }
+        }
+    }
+    data
+}
+pub fn Collection.defaults(c: Collection, names: Vec<str>, data: Value) -> Value {
+    let out = data.clone()
+    for name in names {
+        let defaults = c.type_named(name).get("collection").get("read_defaults")
+        for i in 0..defaults.keys.len() {
+            let key = defaults.keys[i]
+            if !out.has(key) { out.put(key,defaults.items[i].clone()) }
+        }
+    }
+    out
+}
+pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
+    let doc = parse_document(path,source)
+    let issues = list()
+    let (names,explicit) = c.match_types(path,doc.fields,mut issues)
+    let persisted = c.path_values(path,names,doc.fields,mut issues)
+    let effective = c.defaults(names,persisted)
+    if !doc.problem.is_empty() {
+        let err = diagnostic("invalid_frontmatter","error","The frontmatter must be a YAML mapping")
+        err.put("details",single("reason",string(doc.problem)))
+        issues = err.array()
+    }
+    Record {path:path.clone(),source:source.clone(),doc:move doc,names:move names,explicit,
+        persisted:move persisted,effective:move effective,issues:move issues}
+}
+pub fn Collection.get_types(c: Collection, args: Value) -> Value {
+    let path = args.field("path")
+    let fm = if c.files.has(path) { parse_document(path,c.files.field(path)).fields } else { args.get("frontmatter").or_empty() }
+    let diagnostics = list()
+    let (names,_) = c.match_types(path,fm,mut diagnostics)
+    let out = valid_result(true)
+    out.put("types",texts(names))
+    out.put("diagnostics",move diagnostics)
+    out
+}
+
+pub fn Collection.read(c: Collection, args: Value) -> Value {
+    let path = args.field("path")
+    let validate = args.field("op") == "validate"
+    let source = c.files.get(path)
+    if source.kind is .Missing && validate {
+        if args.has("document") { source = args.get("document") }
+        else if args.has("frontmatter") {
+            let request = single("path",string(path))
+            request.put("set",args.get("frontmatter"))
+            request.put("body",args.get("body"))
+            source = write_record(request).get("document")
+        }
+    }
+    if source.kind != .Text { return reject("not_found") }
+    let r = c.record(path,source.text)
+    let links = obj()
+    let issues = c.validate(r,mut links,validate)
+    let out = r.result()
+    out.put("valid",boolean(!has_errors(issues)))
+    if validate {
+        out.put("issues",issues.clone())
+        out.put("resolved_links",move links)
+    }
+    out.put("diagnostics",move issues)
+    out
+}
+
+test "path overlay precedes defaults, explicit null and raw values remain visible" {
+    let type_src = "---\nkind: mdbase.type\nname: Note\nmatch: {path_glob: '*.md'}\nschema:\n  value:\n    properties:\n      title: {type: string}\ncollection:\n  path:\n    pattern: '{title}.md'\n    fields: [title]\n  read_defaults: {color: blue, title: unset, count: 2}\n---\n"
+    let c = open_collection(single("types",single("note.md",string(type_src))))
+    let r = c.record("Day.md","---\ncolor: null\ntitle: Old\n---\nBody")
+    assert r.doc.fields.field("title") == "Old"
+    assert r.effective.field("title") == "Day"
+    assert r.effective.get("color").kind is .Null
+    assert r.effective.get("count").i() == 2
+    assert !r.persisted.has("count")
+    assert r.issues.items[0].field("code") == "path_field_in_frontmatter"
+}
