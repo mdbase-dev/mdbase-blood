@@ -1,0 +1,100 @@
+namespace mdbase
+
+// These limits belong to local ingestion, not historical replay or the
+// generic data model. Count only sources in the effective registry. A
+// random JSON file or attachment outside the registry consumes no slot.
+priv fn resource_problem(code: str,path: str,message: str) -> Value {
+    let info = diagnostic(code,"error",message)
+    info.put("location",string(path))
+    let rows = list()
+    rows.items.push(local_diagnostic(info,false))
+    valid_result(true).with("accepted",boolean(false)).with("diagnostics",move rows)
+}
+priv fn local_operations_limit(path: str) -> Value {
+    resource_problem("resource_ingest_ops_limit",path,"The dependent definition changes cannot fit in a 1,000-operation batch.")
+}
+priv fn local_inventory_limit(path: str) -> Value {
+    resource_problem("resource_ingest_inventory_limit",path,"A collection can track up to 1,024 definitions and configuration files.")
+}
+
+// Splittable type additions can cross the 1,000 operation boundary.
+// Deletes, config, locks, contracts and referenced schemas must remain
+// together. Check the intermediate registry before admitting either batch.
+// The local host publishes the final accepted view in a single transaction.
+priv fn RecordHistory.local_batches(h: RecordHistory,resources: Vec<str>,old: Value) -> Value {
+    if resources.len()+old.keys.len() <= 1000 { return missing() }
+    let changed: Vec<str> = []
+    let coupled = 0u64
+    let free: Vec<str> = []
+    let active: Set<str> = Set.new()
+    let cf = h.catalog.contracts_folder
+    let previous = if old.has("mdbase.yaml") {
+        open_collection(single("config",old.get("mdbase.yaml"))).contracts_folder
+    } else { cf.clone() }
+    for path in resources {
+        let _ = active.insert(path.clone())
+        if h.catalog.resources.get(path).strict(old.get(path)) { continue }
+        changed.push(path.clone())
+        if path == "mdbase.yaml" || path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" ||
+            path.starts_with("$cf/") || path.starts_with("$previous/") || h.schemas.contains(path) {
+            coupled += 1
+        } else { free.push(path.clone()) }
+    }
+    for path in old.keys {
+        if active.contains(path) { continue }
+        changed.push(path.clone())
+        coupled += 1
+    }
+    if changed.len() <= 1000 { return missing() }
+    if changed.len() > 1024 { return local_inventory_limit(changed[1024]) }
+    if coupled > 1000 { return local_operations_limit(changed[0]) }
+    let later: Set<str> = Set.new()
+    for i in (1000-coupled)..free.len() { let _ = later.insert(free[i].clone()) }
+    let files = obj()
+    for path in resources {
+        let value = if later.contains(path) { old.get(path) } else { h.catalog.resources.get(path) }
+        if value.kind is .Text {
+            files.keys.push(path.clone())
+            files.items.push(move value)
+        }
+    }
+    let prefix = catalog_files(obj(),files)
+    if has_errors(prefix.diagnostics) { return local_operations_limit(changed[0]) }
+    missing()
+}
+
+pub fn RecordHistory.local_budget(h: RecordHistory,resources: Vec<str>,args: Value) -> Value {
+    if resources.len() > 1024 { return local_inventory_limit(resources[1024]) }
+    let size = 0u64
+    for path in resources {
+        let bytes = h.catalog.resources.field(path).len()
+        if bytes > 1048576 {
+            return resource_problem("resource_ingest_document_limit",path,"A definition or configuration file exceeds the 1 MiB limit.")
+        }
+        size += bytes
+        if size > 8388608 {
+            return resource_problem("resource_ingest_bytes_limit",path,"The collection definitions exceed the 8 MiB limit.")
+        }
+    }
+    h.local_batches(resources,args.get("previous_resources"))
+}
+
+test "a resource round checks dependent operations separately from inventory" {
+    let h = RecordHistory {catalog:open_collection(obj())}
+    let names: Vec<str> = []
+    let context = obj()
+    for i in 0..1001u64 {
+        let key = "_contracts/$i.json"
+        names.push(key.clone())
+        h.catalog.resources.keys.push(key)
+        h.catalog.resources.items.push(string("{}"))
+    }
+    let blocked = h.local_budget(names,context)
+    assert blocked.get("diagnostics").items[0].field("code") == "resource_ingest_ops_limit"
+    context.put("previous_resources",single(names[0],string("{}")))
+    assert h.local_budget(names,context).kind is .Missing
+    let prior = h.catalog.resources.clone()
+    assert h.local_budget([],single("previous_resources",move prior)).has("diagnostics")
+    for i in 1001..1025u64 { names.push("_contracts/$i.json") }
+    assert h.local_budget(names,context).get("diagnostics").items[0].field("code") == "resource_ingest_inventory_limit"
+}

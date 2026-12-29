@@ -449,7 +449,72 @@ async function outside({open,run,put,step}) {
   await run('validate');
 }
 
-const programs={basics,guarded,faults,editor,generated,portable,limits,outside};
+async function registry({open,run,put,filename,step}) {
+  // Connect's actual eight-file Reader bootstrap fixture. An absent or
+  // malformed dependency must not make partial contracts or other edits live.
+  const {resources}=JSON.parse(fs.readFileSync('.reference/node/runtime/crates/local-host/tests/fixtures/reader-semantic-digests/bundle.json'));
+  const schema=resources.find(r=>r.path.startsWith('schemas/'));
+  assert.equal(resources.length,8);
+  for(const {path,document} of resources)if(path!==schema.path)put(path,document);
+  await open();
+  const check=async expected=>{
+    await run('rescan');
+    assert.equal(await run('settle',5000),true);
+    const result=await run('catalog');
+    assert.equal(result.contracts.length,expected);
+    await run('types');
+    await run('validate');
+  };
+  await check(0);
+  put(schema.path,'{"type":"not-a-schema-type"}');
+  await check(0);
+  put(schema.path,schema.document);
+  await check(3);
+  const saved=await run('create',{path:'Title.md',body:'known\n'});
+  assert.ok(saved?.id);
+  put(schema.path,'{"type":"not-a-schema-type"}');
+  put(saved.path,'edited externally\n');
+  await check(3);
+  // After repair and reintroduction of the same bad bytes, the pinned
+  // store may re-admit other files under its prior registry. Preserve and
+  // compare both complete results. The hosted Blood port defers the round.
+  await step('reintroduced-before-close',db=>db.get(saved));
+  await open();
+  await check(3);
+  await step('reintroduced-after-open',db=>db.get(saved));
+  put(schema.path,schema.document);
+  await check(3);
+  assert.equal((await run('get',saved)).body,'edited externally\n');
+  // Fresh bad bytes must block the whole round on every backend.
+  put(schema.path,'{"type":"never-a-schema-type"}');
+  put(saved.path,'pending\n');
+  await check(3);
+  assert.equal((await run('get',saved)).body,'edited externally\n');
+  put(schema.path,schema.document);
+  await check(3);
+  assert.equal((await run('get',saved)).body,'pending\n');
+  for(const {path,document} of resources)assert.equal(fs.readFileSync(filename(path),'utf8'),document);
+}
+
+async function inventory({open,run,put,filename}) {
+  const key=n=>'type'+String(n).padStart(4,'0');
+  const file=n=>'_types/'+key(n)+'.md';
+  const content=n=>'---\nkind: mdbase.type\nname: '+key(n)+'\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n';
+  put('mdbase.yaml',"spec_version: '0.3.0'\n");
+  for(let n=0;n<1024;n++)put(file(n),content(n));
+  await open();
+  await run('rescan');
+  assert.equal(await run('settle',10000),true);
+  assert.deepEqual(await run('types'),[]);
+  fs.unlinkSync(filename(file(1023)));
+  await run('rescan');
+  assert.equal(await run('settle',30000),true);
+  assert.equal((await run('types')).length,1023);
+  await open();
+  assert.equal((await run('types')).length,1023);
+}
+
+const programs={basics,guarded,faults,editor,generated,portable,limits,outside,registry,inventory};
 if(suites.test('library'))programs.library=await provisioned(['examples/setup/reading.json']);
 if(values.apps.length && suites.test('apps'))programs.apps=await provisioned(values.apps);
 
@@ -463,14 +528,23 @@ for(const [name,run] of Object.entries(programs)) {
   for(const backend of targets){
     const actual=await trace(backend,name,run);
     assert.equal(actual.length,reference.length);
-    let failures=0;
+    let failures=0,documented=0;
     for(const [index,want] of reference.entries()){
       const got=actual[index];
       if(isDeepStrictEqual(got,want))continue;
+      if(/^registry\/reintroduced-(before-close|after-open)$/.test(want.label)) {
+        const body='known\n';
+        assert.equal(want.result.ok.body,'edited externally\n');
+        assert.equal(want.result.ok.revision,'sha256:'+hash(want.result.ok.body));
+        assert.deepEqual(got,{...want,result:{ok:{...want.result.ok,body,revision:'sha256:'+hash(body)}}});
+        documented++;
+        continue;
+      }
       failures++;
       different.push({index,backend,want,got});
     }
-    console.log(backend,name,reference.length-failures+'/'+reference.length,'matched');
+    console.log(backend,name,reference.length-failures-documented+'/'+reference.length,'matched',
+      documented?documented+' documented differences for reintroduced rejected schemas':'');
   }
 }
 if(different.length) {

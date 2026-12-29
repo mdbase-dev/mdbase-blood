@@ -9,14 +9,17 @@ pub fn RecordHistory.admit_local(mut h: RecordHistory,args: Value) -> Value {
         for d in h.catalog.diagnostics.items { diagnostics.items.push(local_diagnostic(d,false)) }
         return result.with("diagnostics",move diagnostics)
     }
-    let result = h.attach_local(args)
-    if !result.get("valid").yes() { return move result }
     // Do not cache arbitrary JSON, attachments or responses from a nested
     // collection. Retain just the resources that contribute to this view.
     let resources: Vec<str> = []
     for path in h.catalog.resources.keys {
         if !h.catalog.resource_kind(path,h.schemas).is_empty() { resources.push(path.clone()) }
     }
+    resources.sort()
+    let problem = h.local_budget(resources,args)
+    if problem.kind is .Object { return move problem }
+    let result = h.attach_local(args)
+    if !result.get("valid").yes() { return move result }
     result.put("accepted",boolean(true))
     result.put("resources",texts(resources))
     result
