@@ -204,6 +204,17 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
             s.refresh_plan_reads(h)
             s.local_read(h,args)
         }
+        "local_resolve" => {
+            let plan = h.local_resolution(args)
+            if !plan.get("valid").yes() { return move plan }
+            let ops = plan.get("ops")
+            if ops.items.is_empty() { return local_ok(nil()).with("effects",list()) }
+            let request = args.only(["seed","identity_seed","clock_ms","clock","timezone"])
+            request.put("input",single("ops",move ops))
+            let reply = s.local_write(mut h,request)
+            if reply.get("valid").yes() { reply.put("ok",nil()) }
+            reply
+        }
         "local_times" => {
             let observed = args.get("mtimes")
             if !valid_mtimes(observed) { return reject("invalid_mtimes") }

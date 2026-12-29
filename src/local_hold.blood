@@ -1,0 +1,61 @@
+namespace mdbase
+
+// "Mine" is the save from the outside editor. "Theirs" is the version
+// already accepted by the engine. Generate the same ordinary Core operations
+// as a direct edit, so a resolution cannot bypass record validation.
+priv fn local_conflict_path(path: str,label: str,date: str) -> str {
+    let suffix = " (conflict $label $date)"
+    if (try path.rfind(".")) is .Ok(dot) {
+        let ext = tail(path,dot)
+        if dot != 0 && !ext.contains("/") {
+            let stem = part(path,0,dot)
+            return "$stem$suffix$ext"
+        }
+    }
+    "$path$suffix"
+}
+
+pub fn RecordHistory.local_resolution(h: RecordHistory,args: Value) -> Value {
+    let input = args.get("input")
+    let id = parsed_uuid(input.field("id"))
+    if id.is_empty() { return invalid(local_error("invalid_input","`id` is not a hold ID","")) }
+    let how = input.field("how")
+    let text = input.get("text")
+    if !(how == "keep_mine" || how == "take_theirs" || how == "delete" ||
+         how == "keep_both" || (how == "use" && text.kind is .Text)) {
+        return invalid(local_error("invalid_input","`how` is keep_mine, take_theirs, use (with `text`), delete or keep_both",""))
+    }
+    let held = args.get("held")
+    let record = h.holder(id)
+    if !record.live || held.field("id") != id || held.field("path") != record.path { return invalid(local_missing("?")) }
+    let mine = held.get("outside")
+    let op = single("target",single("id",string(id)))
+    let ops = list()
+    if how == "keep_both" {
+        let stamp = args.field("clock")
+        if stamp.len() < 10 { return reject("invalid_request") }
+        let label = if held.field("label").is_empty() { part(id,0,8) } else { held.field("label") }
+        let path = local_conflict_path(record.path,label,part(stamp,0,10))
+        let copy = single("op",string("create")).with("path",string(path))
+        copy.put("document",string(mine.text))
+        ops.items.push(move copy)
+    } else if how == "delete" || (how == "keep_mine" && mine.kind is .Null) {
+        op.put("op",string("delete"))
+        ops.items.push(move op)
+    } else if how != "take_theirs" {
+        op.put("op",string("replace"))
+        op.put("document",if how == "use" { move text } else { move mine })
+        ops.items.push(move op)
+    }
+    valid_result(true).with("ops",move ops)
+}
+
+test "local conflict copies keep the extension and a resolution cannot invent an ID" {
+    assert local_conflict_path("a.b/c.md","dev","2031-07-30") == "a.b/c (conflict dev 2031-07-30).md"
+    assert local_conflict_path("a.b/c","dev","2031-07-30") == "a.b/c (conflict dev 2031-07-30)"
+    let h = open_history(single("files",obj()))?
+    let invalid_id = flow("{input:{id:no,how:delete}}")?
+    assert h.local_resolution(invalid_id).get("error").field("code") == "invalid_input"
+    let valid_id = flow("{input:{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',how:keep_mine}}")?
+    assert h.local_resolution(valid_id).get("error").field("code") == "not_found"
+}

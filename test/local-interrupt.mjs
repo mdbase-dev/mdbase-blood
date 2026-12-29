@@ -12,8 +12,8 @@ const before=['before-prepare','prepared','published','backup-0','backup-1','ins
 const after=['committed','release-new','retired','before-identity','identity'];
 const folder=()=>mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','local-crash-'));
 const open=(root,backend)=>LocalFolder.open(root,null,{backend});
-function kill(root,phase,backend) {
-  const result=spawnSync(process.execPath,['--no-warnings',child,root,phase,'local',backend],
+function kill(root,phase,backend,op='local') {
+  const result=spawnSync(process.execPath,['--no-warnings',child,root,phase,op,backend],
     {encoding:'utf8',timeout:30000});
   assert.equal(result.error,undefined);
   assert.equal(result.signal,'SIGKILL',phase+' '+result.stderr);
@@ -94,5 +94,40 @@ for(const backend of ['wasm','native']) {
     try { assert.equal((await c.call('get',{target:a})).ok.path,'C.md'); }
     finally { await c.close(); }
     assert.deepEqual(inspect(root),[]);
+  });
+}
+
+const resolveBefore=['prepared','published','backup-0','install-0'];
+const resolveAfter=['committed','release-new','retired','before-identity','identity'];
+for(const backend of ['native','wasm']) {
+  const other=backend==='wasm'?'native':'wasm';
+  test(backend+' interrupted hold resolution keeps or releases the hold with the file transaction',async t=>{
+    for(const phase of [...resolveBefore,...resolveAfter]) {
+      const root=folder(),resolved=resolveAfter.includes(phase);
+      const file=join(root,'A.md');
+      try {
+        const [r]=await initial(root,other);
+        const db=await open(root,backend);
+        try {
+          writeFileSync(file,'outside\n');
+          const saved=await db.call('apply',{ops:[{op:'replace',target:r,document:'inside\n'}]});
+          assert.equal(saved.ok[0].body,'inside\n');
+          assert.equal((await db.call('holds',{})).ok[0].id,r.id);
+        } finally { await db.close(); }
+        kill(root,phase,backend,'resolve');
+        const next=await open(root,other);
+        try {
+          assert.equal((await next.call('get',{target:r})).ok.body,'inside\n',phase);
+          assert.equal((await next.call('holds',{})).ok.length,resolved?0:1,phase);
+          assert.equal(readFileSync(file,'utf8'),resolved?'inside\n':'outside\n',phase);
+          if(!resolved){
+            assert.equal((await next.call('resolve_hold',{id:r.id,how:'keep_mine'})).ok,null);
+            assert.equal((await next.call('get',{target:r})).ok.body,'outside\n');
+          }
+        } finally { await next.close(); }
+        assert.deepEqual(inspect(root),[]);
+      } finally { rmSync(root,{recursive:true,force:true}); }
+    }
+    t.diagnostic((resolveBefore.length+resolveAfter.length)+' interruptions with a live hold');
   });
 }

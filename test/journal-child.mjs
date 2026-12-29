@@ -33,7 +33,7 @@ fs.unlinkSync = path=>{
 };
 syncBuiltinESMExports();
 
-if(phase==='local') {
+if(phase==='local'||phase==='resolve') {
   const {LocalFolder}=await import('../lib/local-folder.mjs');
   const {LocalState}=await import('../lib/local-state.mjs');
   const {prepare,finish}=LocalState.prototype;
@@ -49,11 +49,13 @@ if(phase==='local') {
   };
   const folder=await LocalFolder.open(root,null,{backend:process.argv[5]});
   try {
-    const result=await folder.call('batch',{ops:[
+    const result=phase==='resolve'
+      ?await folder.call('resolve_hold',{id:(await folder.call('holds',{})).ok[0].id,how:'take_theirs'})
+      :await folder.call('batch',{ops:[
       {op:'rename',target:'A.md',to:'C.md'},
       {op:'delete',target:'D.md'},
     ]});
-    if(!result.ok)throw Error(JSON.stringify(result.error));
+    if(result.error)throw Error(JSON.stringify(result.error));
     throw Error('Missing crash point '+cut);
   } finally { await folder.close(); }
 }

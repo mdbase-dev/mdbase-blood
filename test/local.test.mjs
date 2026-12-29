@@ -246,3 +246,79 @@ for(const backend of ['native','wasm']) {
     } finally { await c.close(); }
   });
 }
+
+for(const backend of ['native','wasm']) {
+  const other=backend==='native'?'wasm':'native';
+  test(backend+' all five hold resolutions preserve both sides through a restart',async t=>{
+    const root=folder(t);
+    for(const how of ['keep_mine','take_theirs','use','delete','keep_both']){
+      const path=how+'.md',dest=join(root,path);
+      const c=await start(root,backend);
+      let inside,entry;
+      try {
+        const r=await c.create({path,body:'base\n'});
+        fs.writeFileSync(dest,'outside\n');
+        inside=await c.replace(r,'inside\n',{ifRevision:r.revision});
+        assert.equal(inside.body,'inside\n');
+        assert.equal(file(root,path),'outside\n');
+        await c.rescan();
+        [entry]=await c.holds();
+        assert.deepEqual(entry,{id:r.id,path,reason:'unknownprovenance',since:entry.since});
+        assert.ok(Number.isSafeInteger(entry.since));
+        assert.deepEqual(await c.status(),{pending:0,holds:1,unresolved:0});
+      } finally { await c.close(); }
+      const next=await Collection.open(root,{backend:other});
+      try {
+        assert.deepEqual(await next.holds(),[entry]);
+        const record=await next.get(inside);
+        assert.deepEqual(record,inside);
+        await next.replace(inside,'inside 2\n',{ifRevision:inside.revision});
+        assert.equal(file(root,path),'outside\n');
+        fs.writeFileSync(dest,'outside 2\n');
+        await next.rescan();
+        assert.equal((await next.get(path)).body,'inside 2\n');
+        assert.deepEqual(await next.holds(),[entry]);
+        await assert.rejects(next.resolveHold(inside.id,{how:'use'}),problem('invalid_input'));
+        await next.resolveHold(inside.id,how==='use'?{how,text:'manual\n'}:{how});
+        assert.deepEqual(await next.holds(),[]);
+        await assert.rejects(next.resolveHold(inside.id,{how:'delete'}),problem('not_found'));
+        const expected=how==='delete'?null:how==='keep_mine'?'outside 2\n':how==='use'?'manual\n':'inside 2\n';
+        assert.equal(await next.document(path),expected);
+        if(expected===null)assert.equal(fs.existsSync(dest),false);
+        else {
+          assert.equal(file(root,path),expected);
+          assert.equal((await next.get(path)).id,inside.id);
+        }
+        if(how==='keep_both') {
+          const [copy]=fs.readdirSync(root).filter(p=>p.includes('(conflict '));
+          assert.match(copy,/^keep_both \(conflict [0-9a-f]{8} \d{4}-\d\d-\d\d\)\.md$/);
+          assert.equal(file(root,copy),'outside 2\n');
+          assert.notEqual((await next.get(copy)).id,inside.id);
+        }
+      } finally { await next.close(); }
+    }
+  });
+
+  test(backend+' hold resolution refuses unobserved changes or two different destinations',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    try {
+      const r=await c.create({path:'A.md',body:'base\n'});
+      fs.writeFileSync(join(root,r.path),'outside\n');
+      await c.update(r,{body:'inside\n'});
+      fs.writeFileSync(join(root,r.path),'further change\n');
+      await assert.rejects(c.resolveHold(r.id,{how:'take_theirs'}),problem('conflict'));
+      assert.equal(file(root,r.path),'further change\n');
+      assert.equal((await c.get(r)).body,'inside\n');
+      await assert.rejects(c.rename(r,'B.md'),problem('conflict'));
+      assert.equal(fs.existsSync(join(root,'B.md')),false);
+      await c.resolveHold(r.id,{how:'keep_mine'});
+      assert.equal((await c.get(r)).body,'further change\n');
+      fs.writeFileSync(join(root,r.path),'new outside\n');
+      await assert.rejects(c.batch([{op:'create',path:'New.md',body:'before\n'},
+        {op:'replace',target:r,document:'after\n'}]),problem('conflict'));
+      assert.equal(file(root,r.path),'new outside\n');
+      assert.equal(fs.existsSync(join(root,'New.md')),false);
+      assert.deepEqual(await c.holds(),[]);
+    } finally { await c.close(); }
+  });
+}
