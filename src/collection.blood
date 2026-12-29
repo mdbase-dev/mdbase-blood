@@ -140,6 +140,14 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "merge_strategies" => c.strategies(args)
         "merge_records" => c.merge(args)
         "evaluate_cel" | "evaluate_workflow_input" => c.expression(args)
+        "data_contract_implementation_validate" | "data_contract_implementation_digest" |
+        "data_contract_digest" | "data_contract_registry_validate" => match try data_contract(args) {
+            .Ok(result) => result
+            .Err(e) => e.result()
+        }
+        "inspect_yaml" | "json_document_valid" | "json_schema_meta_validate" |
+        "json_document_schema_validate" | "yaml_document_schema_validate" |
+        "markdown_frontmatter_schema_validate" | "embedded_json_schema_validate" => artifact_validate(args)
         "get_contract_view" | "get_data_contracts" => c.get_contract(args)
         "list_views" => c.list_views()
         "execute_view" => c.execute_view(args)

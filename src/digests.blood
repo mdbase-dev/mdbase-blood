@@ -1,0 +1,58 @@
+namespace mdbase
+
+// JSON Canonicalization Scheme sorts member names by UTF-16 code units.
+// UTF-8 and UTF-16 agree except for supplementary vs U+E000..U+FFFF.
+pub fn jcs_order(a: str, b: str) -> std.Ordering {
+    if std.text.is_ascii(a) || std.text.is_ascii(b) { return std.text.cmp(a,b) }
+    let left = std.utf16.utf8_to_utf16(a)
+    let right = std.utf16.utf8_to_utf16(b)
+    for i in 0..left.len() {
+        if i == right.len() { return .Greater }
+        if left[i] != right[i] { return left[i].cmp(right[i]) }
+    }
+    left.len().cmp(right.len())
+}
+priv fn write_canonical(mut out: str, value: Value) {
+    match value.kind {
+        .Object => {
+            out.push("{")
+            let keys = value.keys.clone()
+            keys.sort_by(jcs_order)
+            for i in 0..keys.len() {
+                if i != 0 { out.push(",") }
+                out.push(std.json.encode(keys[i]))
+                out.push(":")
+                write_canonical(mut out,value.get(keys[i]))
+            }
+            out.push("}")
+        }
+        .List => {
+            out.push("[")
+            for i in 0..value.items.len() {
+                if i != 0 { out.push(",") }
+                write_canonical(mut out,value.items[i])
+            }
+            out.push("]")
+        }
+        _ => out.push(value.json())
+    }
+}
+pub fn canonical(value: Value) -> str {
+    let out = ""
+    write_canonical(mut out,value)
+    out
+}
+pub fn digest(value: Value) -> str { revision(canonical(value)) }
+pub fn implementation_digest(contract_hash: str, t: Value, item: Value) -> str {
+    let input = single("contract_digest",string(contract_hash))
+    let target = t.only(["name","version","match","schema","lifecycle"])
+    if t.get("collection").kind is .Object { target.put("collection",t.get("collection").without("display")) }
+    input.put("type",move target)
+    input.put("implementation",item.clone())
+    digest(input)
+}
+test "canonical digests recurse through maps and compare UTF-16 keys" {
+    let x = flow("{'':[true,null,1.2], '🎉':{z:10,a:42}}")?
+    assert canonical(x) == "{\"🎉\":{\"a\":42,\"z\":10},\"\":[true,null,1.2]}"
+    assert digest(x) == digest(flow("{'🎉':{a:42,z:10},'':[true,null,1.2]}")?)
+}

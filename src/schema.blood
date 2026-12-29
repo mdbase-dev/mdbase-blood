@@ -62,7 +62,7 @@ priv fn Validation.string_check(mut state: Validation, schema: Value, value: Val
         if schema.has("minLength") && len < schema.get("minLength").u() { state.report("schema_min_length",field,"$loc/minLength") }
         if schema.has("maxLength") && len > schema.get("maxLength").u() { state.report("schema_max_length",field,"$loc/maxLength") }
     }
-    if schema.has("pattern") && !regex_match(schema.field("pattern"),value.text).yes() {
+    if schema.has("pattern") && !schema_match(schema.field("pattern"),value.text) {
         state.report("schema_pattern",field,"$loc/pattern")
     }
     if schema.has("format") && !schema_format(schema.field("format"),value.text) {
@@ -112,7 +112,7 @@ priv fn Validation.object_check(mut state: Validation, root: Value, schema: Valu
         let known = props.has(key)
         if known { state.visit(root,props.get(key),v.items[i],at_key,"$loc/properties/$ptr",depth+1) }
         for j in 0..patterns.keys.len() {
-            if regex_match(patterns.keys[j],key).yes() {
+            if schema_match(patterns.keys[j],key) {
                 known = true
                 state.visit(root,patterns.items[j],v.items[i],at_key,"$loc/patternProperties",depth+1)
             }

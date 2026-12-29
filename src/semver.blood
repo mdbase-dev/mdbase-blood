@@ -1,0 +1,99 @@
+namespace mdbase
+
+pub struct Version {
+    major: u64
+    minor: u64
+    patch: u64
+    pre: Vec<str> = []
+}
+pub fn version_id(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if !(digit(ch) || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-') { return false }
+    }
+    true
+}
+pub fn parse_version(s: str) -> Option<Version> {
+    let plus = s.find("+") ?? s.len()
+    if plus < s.len() {
+        for piece in tail(s,plus+1).split(".") { if !version_id(piece) { return .None } }
+    }
+    let value = part(s,0,plus)
+    let dash = value.find("-") ?? value.len()
+    let parts = part(value,0,dash).split(".")
+    if parts.len() != 3 { return .None }
+    let n: Vec<u64> = []
+    for p in parts {
+        if p.len() > 1 && p.starts_with("0") { return .None }
+        let a = digits_base(p,10) ?? { return .None }
+        n.push(a)
+    }
+    let pre: Vec<str> = []
+    if dash < value.len() {
+        pre = tail(value,dash+1).split(".")
+        for id in pre {
+            if !version_id(id) { return .None }
+            if id.len() > 1 && id.starts_with("0") && digits_base(id,10) is .Some { return .None }
+        }
+    }
+    .Some(Version {major:n[0],minor:n[1],patch:n[2],pre:move pre})
+}
+pub fn Version.normalized(v: Version) -> str {
+    let major = v.major
+    let minor = v.minor
+    let patch = v.patch
+    let text = "$major.$minor.$patch"
+    if !v.pre.is_empty() { text.push("-"); text.push(join_text(v.pre,".")) }
+    text
+}
+pub fn version_order(a: Version, b: Version) -> std.Ordering {
+    if a.major != b.major { return a.major.cmp(b.major) }
+    if a.minor != b.minor { return a.minor.cmp(b.minor) }
+    if a.patch != b.patch { return a.patch.cmp(b.patch) }
+    if a.pre.is_empty() != b.pre.is_empty() { return if a.pre.is_empty() { .Greater } else { .Less } }
+    for i in 0..a.pre.len() {
+        if i == b.pre.len() { return .Greater }
+        if a.pre[i] == b.pre[i] { continue }
+        let m = digits_base(a.pre[i],10)
+        let n = digits_base(b.pre[i],10)
+        if m is .Some(x) {
+            if n is .Some(y) { return x.cmp(y) }
+            return .Less
+        }
+        if n is .Some { return .Greater }
+        return std.text.cmp(a.pre[i],b.pre[i])
+    }
+    a.pre.len().cmp(b.pre.len())
+}
+pub fn version_matches(version: str, requirement: str) -> bool {
+    let actual = parse_version(version) ?? { return false }
+    let req = requirement.trim()
+    if req.is_empty() || req == "*" { return true }
+    if req.starts_with("^") || req.starts_with("~") {
+        let base = parse_version(tail(req,1)) ?? { return false }
+        if version_order(actual,base) is .Less || actual.major != base.major { return false }
+        if req.starts_with("~") { return actual.minor == base.minor }
+        if base.major > 0 { return true }
+        if actual.minor != base.minor { return false }
+        return base.minor > 0 || actual.patch == base.patch
+    }
+    for test_part in req.split(" ") {
+        if test_part.is_empty() { continue }
+        let offset = if test_part.starts_with(">=") || test_part.starts_with("<=") { 2u64 }
+            else if test_part.starts_with(">") || test_part.starts_with("<") || test_part.starts_with("=") { 1u64 }
+            else { 0u64 }
+        let wanted = parse_version(tail(test_part,offset)) ?? { return false }
+        let cmp = version_order(actual,wanted)
+        if offset == 0 || test_part.starts_with("=") {
+            if cmp != .Equal { return false }
+        } else if !ordered_test(cmp,part(test_part,0,offset)) { return false }
+    }
+    true
+}
+test "contract version resolution supports ranges and orders prereleases numerically" {
+    assert version_matches("1.2.3+local","^1.0.0")
+    assert !version_matches("0.3.0","^0.2.0")
+    assert version_matches("1.1.0-beta.10",">=1.1.0-beta.2 <1.1.0")
+    assert !version_matches("1.1.0-beta.1","~1.0.0")
+}

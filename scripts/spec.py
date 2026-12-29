@@ -57,9 +57,42 @@ def cases():
                            test.get('expect'), recorded[key])
 
 
+def artifact_inputs(data):
+    """Read files for the host boundary. All artifact parsing stays in Blood."""
+    resources = {}
+    paths = set()
+    patterns = list(data.get('paths', []))
+    patterns.extend(data[k] for k in ('path','type','contract','schema','record')
+                    if isinstance(data.get(k), str))
+    for pattern in patterns:
+        files = sorted(p for p in SPEC.glob(pattern) if p.is_file())
+        if not files:
+            raise FileNotFoundError(pattern)
+        for path in files:
+            paths.add(path)
+            if path.name == 'mdbase-pack.yaml':
+                paths.update(p for p in path.parent.rglob('*') if p.is_file())
+            for parent in path.parents:
+                if parent == SPEC:
+                    break
+                if parent.name in ('_types','_contracts'):
+                    paths.update((parent.parent/'schemas').rglob('*.json'))
+                    break
+    for path in sorted(paths):
+        name = path.resolve().relative_to(SPEC.resolve()).as_posix()
+        resources[name] = path.read_bytes().decode('utf-8')
+    return resources
+
+
 def request(case):
     data = dict(case.data)
     setup = dict(case.setup)
+    if case.op.startswith('data_contract_') or case.op in (
+            'inspect_yaml', 'json_document_valid', 'json_schema_meta_validate',
+            'json_document_schema_validate', 'yaml_document_schema_validate',
+            'markdown_frontmatter_schema_validate', 'embedded_json_schema_validate',
+            'type_pack_resources_validate'):
+        data['assets'] = artifact_inputs(data)
     # Fixture clocks are explicit and deterministic across both runtimes.
     if case.op in ['evaluate_cel', 'evaluate_workflow_input', 'query', 'execute_view']:
         data.setdefault('timezone', 'UTC')
@@ -77,9 +110,35 @@ def unordered(expected, actual):
                for i, a in enumerate(actual))
 
 
+def has_pointer(data, ptr):
+    if not ptr:
+        return True
+    if not ptr.startswith('/'):
+        return False
+    for key in ptr[1:].split('/'):
+        key = key.replace('~1', '/').replace('~0', '~')
+        if isinstance(data, list) and key.isdigit() and int(key) < len(data):
+            data = data[int(key)]
+        elif isinstance(data, dict) and key in data:
+            data = data[key]
+        else:
+            return False
+    return True
+
+
 def matches(expected, actual):
     if isinstance(expected, dict) and isinstance(actual, dict):
         for k, e in expected.items():
+            if k in ("has", "not_has") and "documents" in actual:
+                docs = actual["documents"]
+                if not docs or not actual["valid"] or not all(has_pointer(x, ptr) == (k == "has")
+                                                              for x in docs for ptr in e):
+                    return False
+                continue
+            if k == "error_contains":
+                if e not in str(actual.get('error','')):
+                    return False
+                continue
             if k == "frontmatter_changed":
                 if not all(key in actual.get('frontmatter_changed', []) for key in e):
                     return False
@@ -177,7 +236,7 @@ def main():
         if args.backend == 'both':
             other = evaluate(batch, 'wasm')
             for c, x, y in zip(batch, results, other):
-                if not matches(x, y) or not matches(y, x):
+                if json.dumps(x, ensure_ascii=False) != json.dumps(y, ensure_ascii=False):
                     raise AssertionError('native/WASM differ for '+c.id)
         for c, reply in zip(batch, results):
             actual = reply.get('results', [reply])[0]

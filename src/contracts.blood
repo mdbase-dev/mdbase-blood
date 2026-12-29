@@ -1,0 +1,150 @@
+namespace mdbase
+
+// Resource paths are resolved within the supplied snapshot. Neither target
+// follows a network reference or asks the host for an undeclared file.
+pub struct SchemaSource { root: Value, entry: Value }
+pub fn schema_source(assets: Value, path: str, wrapper: Value) -> Option<SchemaSource> {
+    if wrapper.field("dialect") != "json-schema-2020-12" || wrapper.has("ref") == wrapper.has("value") { return .None }
+    let root = wrapper.get("value")
+    let fragment = ""
+    if wrapper.has("ref") {
+        let reference = wrapper.field("ref")
+        let hash = reference.find("#") ?? reference.len()
+        let target = relative_target(directory(path),part(reference,0,hash)) ?? { return .None }
+        if !assets.has(target) { return .None }
+        root = load_yaml(assets.field(target))
+        fragment = tail(reference,hash)
+    }
+    let entry = schema_fragment(root,fragment)
+    if !(entry.kind is .Object | .Bool) || !resolve_local_refs(root,entry) || invalid_schema_pattern(entry) { return .None }
+    .Some(SchemaSource {root:move root,entry:move entry})
+}
+pub fn artifact_paths(assets: Value, patterns: Value) -> Vec<str> {
+    let paths: Vec<str> = []
+    for pattern in patterns.strings() {
+        for path in assets.keys {
+            if pattern == path || glob(pattern,path) { add_unique(mut paths,path) }
+        }
+    }
+    paths.sort()
+    paths
+}
+pub fn contract_members(kind: str) -> Vec<str> {
+    match kind {
+        "record" => ["record_schema","binding_schema"]
+        "event" => ["data_schema","source_schema"]
+        "action" => ["input_schema","output_schema","error_schema","provider_schema"]
+        _ => []
+    }
+}
+pub fn contract_definition(assets: Value, path: str, def: Value) -> Value fails { WriteError } {
+    let kind = def.field("contract_type")
+    let members = contract_members(kind)
+    let id = def.field("id")
+    if def.field("kind") != "mdbase.contract" || members.is_empty() || id.is_empty() || id != std.text.ascii_lower_str(id) {
+        fail rejection("invalid_data_contract")
+    }
+    for c in id.chars() { if std.text.is_whitespace(c) { fail rejection("invalid_data_contract") } }
+    let version = parse_version(def.field("version")) ?? { fail rejected_field("invalid_data_contract","version") }
+    let value = def.only(["kind","contract_type","id"])
+    value.put("version",string(version.normalized()))
+    for key in members {
+        if !def.has(key) { continue }
+        let schema = schema_source(assets,path,def.get(key)) ?? { fail rejected_field("invalid_schema",key) }
+        value.put(key,schema.entry.clone())
+    }
+    if kind == "record" && !value.has("record_schema") { fail rejected_field("invalid_data_contract","record_schema") }
+    if kind == "action" && def.has("behavior") { value.put("behavior",def.get("behavior")) }
+    value
+}
+pub fn contract_failure(code: str, message: str) -> WriteError {
+    WriteError {error:expr_error(code,message)}
+}
+priv fn check_fields(fields: Value, schema: Value, local: Value) fails { WriteError } {
+    let mapped: Vec<str> = []
+    let external = schema.get("properties")
+    let internal = local.get("properties")
+    for i in 0..fields.keys.len() {
+        let k = fields.keys[i]
+        let v = fields.items[i].text
+        let left = reference_keys(k,true)?
+        let right = reference_keys(v,true)?
+        if !external.has(left[0]) { fail contract_failure("data_contract_field_invalid","contract field is not declared: $k") }
+        if !internal.has(right[0]) { fail contract_failure("data_contract_field_invalid","record field is not declared: $v") }
+        if left.len() == 1 { mapped.push(left[0].clone()) }
+    }
+    for k in schema.get("required").strings() {
+        if !mapped.contains(k) { fail contract_failure("data_contract_field_invalid","required contract field $k is not mapped") }
+    }
+}
+pub fn check_implementation(def: Value, t: Value, local: Value) -> Value fails { WriteError } {
+    let id = def.field("id")
+    let matches = implementations(t,id,"")
+    if matches.items.is_empty() { fail contract_failure("contract_not_implemented","expected exactly one implementation") }
+    if matches.items.len() > 1 { fail contract_failure("duplicate_implementation","type implements $id more than once") }
+    let entry = matches.items[0].without("type")
+    if !version_matches(def.field("version"),entry.field("version")) {
+        fail contract_failure("data_contract_unresolved","incompatible data contract version")
+    }
+    let schema = def.get("record_schema")
+    check_fields(entry.get("fields"),schema,local)?
+    let binding = entry.get("binding")
+    let binding_schema = def.get("binding_schema")
+    if binding.kind != .Missing && binding.kind != .Object { fail contract_failure("data_contract_binding_invalid","binding must be a mapping") }
+    if binding_schema.kind != .Missing {
+        let issues = validate_schema(binding_schema,binding_schema,binding.or_empty(),id)
+        if has_errors(issues) { fail WriteError {error:expr_error("data_contract_binding_invalid","binding does not match its schema"),issues:move issues} }
+    } else if !binding.keys.is_empty() { fail contract_failure("data_contract_binding_invalid","contract has no binding schema") }
+    entry
+}
+pub fn data_contract(args: Value) -> Value fails { WriteError } {
+    let assets = args.get("assets")
+    let op = args.field("op")
+    if op == "data_contract_registry_validate" {
+        let registry = obj()
+        let paths = artifact_paths(assets,args.get("paths"))
+        if paths.is_empty() { fail rejection("not_found") }
+        for path in paths {
+            let doc = parse_document(path,assets.field(path))
+            let def = contract_definition(assets,path,doc.fields)?
+            let id = def.field("id")
+            let version = def.field("version")
+            let key = "$id@$version"
+            let hash = digest(def)
+            if registry.has(key) && registry.field(key) != hash {
+                fail contract_failure("data_contract_conflict","data contract conflict for $key")
+            }
+            registry.put(key,string(hash))
+        }
+        return valid_result(true).with("digests",move registry)
+    }
+    let path = args.field("contract")
+    let doc = parse_document(path,assets.field(path))
+    let def = contract_definition(assets,path,doc.fields)?
+    let hash = digest(def)
+    let result = valid_result(true)
+    result.put("contract",def.get("id"))
+    result.put("version",def.get("version"))
+    result.put("digest",string(hash))
+    if op == "data_contract_digest" { return result }
+    let source = args.field("type")
+    let t = parse_document(source,assets.field(source)).fields
+    if t.field("kind") != "mdbase.type" { fail rejection("invalid_type") }
+    let local = schema_source(assets,source,t.get("schema")) ?? { fail rejection("invalid_schema") }
+    let item = check_implementation(def,t,local.entry)?
+    if op == "data_contract_implementation_digest" {
+        result.put("digest",string(implementation_digest(hash,t,item)))
+    }
+    if args.has("record") {
+        let data = load_yaml(assets.field(args.field("record")))
+        let projected = mapped_record(item.get("fields"),data)
+        let schema = def.get("record_schema")
+        let issues = validate_schema(schema,schema,projected,def.field("id"))
+        if data.kind != .Object || has_errors(issues) {
+            fail WriteError {error:expr_error("invalid_record","record does not match its contract"),issues:move issues}
+        }
+        result.put("view",move projected)
+    }
+    result
+}
+

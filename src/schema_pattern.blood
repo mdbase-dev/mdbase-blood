@@ -1,0 +1,54 @@
+namespace mdbase
+
+// JSON Schema patterns may use lookahead. Support the common form with
+// assertions at the start of an anchored expression by compiling each
+// assertion to its own automaton. This extension is local to JSON Schema.
+priv fn assertion_end(s: str, start: u64) -> Option<u64> {
+    let depth = 1u64
+    let in_class = false
+    let escape = false
+    for i in start..s.len() {
+        let c = s.byte(i)
+        if escape { escape = false; continue }
+        if c == '\\' { escape = true; continue }
+        if in_class {
+            if c == ']' { in_class = false }
+        } else if c == '[' { in_class = true }
+        else if c == '(' { depth += 1 }
+        else if c == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+priv fn pattern_test(s: str, text: str) -> Option<bool> {
+    if s.len() > 8192 { return .None }
+    if !(s.starts_with("^(?!") || s.starts_with("^(?=")) {
+        let re = compile_pattern(s) ?? { return .None }
+        return .Some(re.matches(text))
+    }
+    let i = 1u64
+    let ok = true
+    while at(s,i) == '(' && at(s,i+1) == '?' && (at(s,i+2) == '!' || at(s,i+2) == '=') {
+        let end = assertion_end(s,i+3) ?? { return .None }
+        let sub = part(s,i+3,end)
+        let re = compile_pattern("^(?:$sub)") ?? { return .None }
+        if re.matches(text) != (s.byte(i+2) == '=') { ok = false }
+        i = end+1
+    }
+    let rest = tail(s,i)
+    let re = compile_pattern("^$rest") ?? { return .None }
+    .Some(ok && re.matches(text))
+}
+pub fn schema_pattern_valid(pattern: str) -> bool { pattern_test(pattern,"") is .Some }
+pub fn schema_match(pattern: str, text: str) -> bool { pattern_test(pattern,text) ?? false }
+test "leading JSON Schema assertions stay isolated from CEL regexes" {
+    let pattern = "^(?!.*(?:^|/)\\.\\.(?:/|$$))(?=abc).+$$"
+    assert schema_match(pattern,"abc/file")
+    assert !schema_match(pattern,"abc/../secret")
+    assert !schema_match(pattern,"def")
+    assert !schema_pattern_valid("^(?!(")
+    assert (try compile_pattern(pattern)) is .Err
+}
+

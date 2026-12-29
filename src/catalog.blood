@@ -141,13 +141,13 @@ priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
     d.put("path",string(path))
     d
 }
-priv fn resolve_local_refs(root: Value, schema: Value) -> bool {
+pub fn resolve_local_refs(root: Value, schema: Value) -> bool {
     if schema.has("$$ref") && schema_fragment(root,schema.field("$$ref")).kind is .Missing { return false }
     for item in schema.items { if !resolve_local_refs(root,item) { return false } }
     true
 }
 
-priv fn invalid_schema_pattern(schema: Value) -> bool {
+pub fn invalid_schema_pattern(schema: Value) -> bool {
     if schema.has("pattern") && (try compile_pattern(schema.field("pattern"))) is .Err { return true }
     for k in ["properties","patternProperties","$$defs","dependentSchemas"] {
         let children = schema.get(k)

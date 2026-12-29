@@ -1,0 +1,42 @@
+namespace mdbase
+
+// The replay language accepts YAML flow mappings. Resource files declared
+// as JSON use a strict JSON decoder, including UTF-16 surrogate pairs.
+priv fn json_value(v: std.json.Value) -> Value fails { YamlError } {
+    match v {
+        .Null => nil()
+        .Bool(x) => boolean(x)
+        .Str(s) => string(s)
+        .Number(n) => {
+            let value: Option<i64> = try std.num.parse_i64(n.text)
+            if value is .Some(i) { return integer(i) }
+            let f = std.num.parse_f64(n.text) ?? { fail YamlError {} }
+            if !f.is_finite() { fail YamlError {} }
+            number(f)
+        }
+        .List(items) => {
+            let out = list()
+            for x in items.view_of() { out.items.push(json_value(x)?) }
+            out
+        }
+        .Object {keys,values} => {
+            let out = obj()
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() {
+                if !seen.insert(keys.view_of()[i].clone()) { fail YamlError {reason:"duplicate_key"} }
+                out.keys.push(keys.view_of()[i].clone())
+                out.items.push(json_value(values.view_of()[i])?)
+            }
+            out
+        }
+    }
+}
+pub fn strict_json(text: str) -> Value fails { YamlError } {
+    let v = std.json.Value.parse(text) ?? { fail YamlError {reason:"json_syntax"} }
+    json_value(v)?
+}
+test "JSON resources reject YAML and duplicate fields and accept supplementary characters" {
+    assert strict_json("{\"a\":\"\\ud83d\\ude80\",\"b\":[1,true,null]}")?.field("a") == "🚀"
+    assert (try strict_json("{a:1}")) is .Err
+    assert (try strict_json("{\"a\": 1,\"a\":2}")) is .Err
+}

@@ -1,0 +1,134 @@
+namespace mdbase
+
+// A structural check for the 2020-12 vocabulary. Do not descend into
+// arbitrary instance data (an example may itself contain a key named "type").
+priv fn string_set(items: Value) -> bool {
+    if items.kind != .List { return false }
+    let seen: Set<str> = Set.new()
+    for item in items.items {
+        if item.kind != .Text || !seen.insert(item.text.clone()) { return false }
+    }
+    true
+}
+pub fn schema_shape(schema: Value) -> bool {
+    if schema.kind is .Bool { return true }
+    if schema.kind != .Object { return false }
+    for i in 0..schema.keys.len() {
+        let key = schema.keys[i]
+        let x = schema.items[i]
+        match key {
+            "$$id" | "$$anchor" | "$$dynamicAnchor" | "$$comment" | "$$ref" | "$$dynamicRef" | "$$schema" |
+            "title" | "description" | "format" | "pattern" | "contentEncoding" | "contentMediaType" => {
+                if x.kind != .Text { return false }
+                if key == "pattern" && !schema_pattern_valid(x.text) { return false }
+            }
+            "type" => {
+                let choices = x.array()
+                if choices.items.is_empty() || !string_set(choices) { return false }
+                for kind in choices.items {
+                    match kind.text {
+                        "null" | "boolean" | "integer" | "number" | "string" | "object" | "array" => {}
+                        _ => return false
+                    }
+                }
+            }
+            "maximum" | "exclusiveMaximum" | "minimum" | "exclusiveMinimum" => if !x.numeric() { return false }
+            "multipleOf" => if !x.numeric() || x.f() <= 0.0 { return false }
+            "maxLength" | "minLength" | "maxItems" | "minItems" | "maxContains" | "minContains" |
+            "minProperties" | "maxProperties" => if !schema_kind("integer",x) || x.f() < 0.0 { return false }
+            "uniqueItems" | "readOnly" | "writeOnly" | "deprecated" => if x.kind != .Bool { return false }
+            "examples" | "enum" => if x.kind != .List { return false }
+            "required" => if !string_set(x) { return false }
+            "$$vocabulary" | "dependentRequired" | "dependentSchemas" | "properties" | "patternProperties" | "$$defs" | "definitions" => {
+                if x.kind != .Object { return false }
+                for j in 0..x.keys.len() {
+                    if key == "$$vocabulary" {
+                        if x.items[j].kind != .Bool { return false }
+                    } else if key == "dependentRequired" {
+                        if !string_set(x.items[j]) { return false }
+                    } else {
+                        if key == "patternProperties" && !schema_pattern_valid(x.keys[j]) { return false }
+                        if !schema_shape(x.items[j]) { return false }
+                    }
+                }
+            }
+            "allOf" | "oneOf" | "anyOf" | "prefixItems" => {
+                if x.kind != .List || x.items.is_empty() { return false }
+                for sub in x.items { if !schema_shape(sub) { return false } }
+            }
+            "not" | "if" | "then" | "else" | "items" | "contains" | "additionalProperties" |
+            "unevaluatedProperties" | "unevaluatedItems" | "propertyNames" | "contentSchema" => {
+                if !schema_shape(x) { return false }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+pub fn asset_value(path: str, raw: Value) -> Value {
+    if raw.kind != .Text { return missing() }
+    if path.ends_with(".json") { return strict_json(raw.text) ?? missing() }
+    if path.ends_with(".md") {
+        let doc = parse_document(path,raw.text)
+        if !doc.problem.is_empty() { return missing() }
+        return doc.fields.clone()
+    }
+    load_yaml(raw.text)
+}
+
+pub fn artifact_validate(args: Value) -> Value {
+    let op = args.field("op")
+    let assets = args.get("assets")
+    let patterns = if args.has("path") { args.get("path").array() } else { args.get("paths") }
+    let paths = artifact_paths(assets,patterns)
+    for p in patterns.strings() {
+        let found = false
+        for path in paths { if path == p || glob(p,path) { found = true; break } }
+        if !found { return reject("not_found").with("path",string(p)) }
+    }
+    if paths.is_empty() { return reject("not_found") }
+    let pointers = if args.has("pointer") { args.get("pointer").array() } else { args.get("pointers") }
+    let schema = missing()
+    if args.has("schema") {
+        let name = args.field("schema")
+        schema = asset_value(name,assets.get(name))
+        if !schema_shape(schema) { return reject("invalid_schema").with("path",string(name)) }
+    }
+    let problems = list()
+    let documents = list()
+    for path in paths {
+        let document = asset_value(path,assets.get(path))
+        if document.kind is .Missing {
+            problems.items.push(issue("invalid_document").with("path",string(path)))
+            continue
+        }
+        if schema.kind != .Missing {
+            for d in validate_schema(schema,schema,document,path).items {
+                problems.items.push(d.with("path",string(path)))
+            }
+        }
+        if op == "json_schema_meta_validate" && !schema_shape(document) {
+            problems.items.push(issue("invalid_schema").with("path",string(path)))
+        }
+        if op == "embedded_json_schema_validate" {
+            if pointers.items.is_empty() { return reject("invalid_pointer") }
+            for p in pointers.strings() {
+                if !schema_shape(schema_fragment(document,p)) {
+                    problems.items.push(issue("invalid_schema").with("path",string(path)).with("pointer",string(p)))
+                }
+            }
+        }
+        if op == "inspect_yaml" { documents.items.push(move document) }
+    }
+    let result = valid_result(problems.items.is_empty()).with("diagnostics",move problems)
+    if op == "inspect_yaml" { result.put("documents",move documents) }
+    result
+}
+
+test "meta-validation follows schema positions, not example data" {
+    assert schema_shape(flow("{type: [integer, 'null'], examples: [{type: 1}], properties: {a: true}}")?)
+    assert !schema_shape(flow("{properties: {a: {required: [a,a]}}}")?)
+    assert !schema_shape(flow("{anyOf: [{type: nonesuch}]}")?)
+    assert !schema_shape(flow("{prefixItems: [], minItems: -1}")?)
+}
+
