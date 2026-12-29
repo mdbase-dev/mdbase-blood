@@ -28,9 +28,13 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         if r.field("mode") == "seed" { seeds.push(target.clone()) }
         let resolved = r.with("target",string(target))
         let folder = c.types_folder
-        if opts.setup && task_seed(pack.id,r) && target != "$folder/task.md" { resolved.put("redirect",boolean(true)) }
-        let previous = tasknotes_predecessor(pack.id,r)
-        if !previous.is_empty() { resolved.put("previous",string(previous)) }
+        // Published 0.5.0 predates the TaskNotes predecessor migrations
+        // and their backup operations. Keep these on the current Core path.
+        if !opts.package_050 {
+            if opts.setup && task_seed(pack.id,r) && target != "$folder/task.md" { resolved.put("redirect",boolean(true)) }
+            let previous = tasknotes_predecessor(pack.id,r)
+            if !previous.is_empty() { resolved.put("previous",string(previous)) }
+        }
         targets.put(target,move resolved)
     }
     for key in opts.overrides.keys {
@@ -142,8 +146,8 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
                     continue
                 }
             }
-            let seed = c.plan_seed(scope,r,live,entry,adopt,preserve)
-            if opts.setup && !preserve && seed.action == "preserve" && live.kind is .Missing &&
+            let seed = c.plan_seed(scope,r,live,entry,adopt,preserve,opts.package_050)
+            if opts.setup && !opts.package_050 && !preserve && seed.action == "preserve" && live.kind is .Missing &&
                 r.field("kind") == "type" && c.restore_seed(scope,r) {
                 plan.restores.items.push(string(target))
                 seed = ResourcePlan {action:"create",content:r.get("document"),origin:r.get("digest")}
@@ -232,11 +236,13 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
     out.put("staged_catalog",staged.describe())
     if opts.package_050 {
         let assessment = helper_assessment(out,prior,lock_text,plan.updates)
-        if !args.has("expected_digest") { return assessment }
-        helper_authorize(assessment,args.field("expected_digest"))?
+        if !opts.setup {
+            if !args.has("expected_digest") { return assessment }
+            helper_authorize(assessment,args.field("expected_digest"))?
+        } else if !ok { return assessment }
         out = move assessment
     }
-    if opts.setup && prior.kind is .Object { out.put("installed",prior.clone()) }
+    if opts.setup && !opts.package_050 && prior.kind is .Object { out.put("installed",prior.clone()) }
     if (opts.setup && ok) || opts.package_050 || args.field("op") == "apply_type_pack" {
         if !opts.setup && !opts.package_050 {
             if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
@@ -276,8 +282,10 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
                 out.put("staged_catalog",staged.describe())
             }
         }
-        if opts.package_050 { return c.helper_apply_pack(out,plan.updates,plan.revisions)? }
-        out.put("implementations",integer(staged.implementors.items.len().to_i64()))
+        if opts.package_050 {
+            if !opts.setup { return c.helper_apply_pack(out,plan.updates,plan.revisions)? }
+            out.put("ops",helper_pack_ops(plan.updates,plan.revisions))
+        } else { out.put("implementations",integer(staged.implementors.items.len().to_i64())) }
         if !args.get("dry_run").yes() {
             staged.changes = c.changes.overlay(plan.updates)
             c = move staged

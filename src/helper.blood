@@ -71,6 +71,8 @@ priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
         "load_pack" => helper_load_pack(input)?
         "assess_type_pack" => helper_type_pack(input,false)?
         "apply_type_pack" => helper_type_pack(input,true)?
+        "assess_collection_resources" => helper_setup(input,false)?
+        "apply_collection_resources" => helper_setup(input,true)?
         _ => {
             let known = join_text(helper_ops(),", ")
             fail contract_failure("unknown_op","unknown operation `$name`; this build knows: $known")

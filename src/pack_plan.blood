@@ -64,7 +64,7 @@ priv fn upgrade_plan(r: Value, b: Value, live: str, merged: str) -> ResourcePlan
     if merged == live { return ResourcePlan {action:"preserve",origin:r.get("digest")} }
     ResourcePlan {action:"update",content:string(merged),origin:r.get("digest"),baseline:b.clone()}
 }
-pub fn Collection.plan_seed(c: Collection, scope: Value, r: Value, live: Value, entry: Value, adopt: Value, preserve: bool) -> ResourcePlan {
+pub fn Collection.plan_seed(c: Collection, scope: Value, r: Value, live: Value, entry: Value, adopt: Value, preserve: bool, package_050: bool) -> ResourcePlan {
     let keep = ResourcePlan {action:"preserve",origin:entry.get("origin_digest")}
     if adopt.kind != .Missing {
         if live.kind is .Missing || revision(live.text) != adopt.text { return pack_conflict("The adoption digest is stale") }
@@ -86,7 +86,7 @@ pub fn Collection.plan_seed(c: Collection, scope: Value, r: Value, live: Value, 
         if same_seed(live.text,b.field("document")) { return upgrade_plan(r,b,live.text,desired) }
     }
     let declared = r.field("kind") == "type" && parse_document(target,desired).fields.has("implements")
-    if entry.kind is .Missing && declared && !c.seed_fits(scope,target,desired,live.text,true) {
+    if !package_050 && entry.kind is .Missing && declared && !c.seed_fits(scope,target,desired,live.text,true) {
         return pack_conflict("The existing type does not implement the pack's contracts")
     }
     if bases.items.is_empty() || keep.origin.text == r.field("digest") { return keep }

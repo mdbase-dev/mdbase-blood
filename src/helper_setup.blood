@@ -1,0 +1,166 @@
+namespace mdbase
+
+// This ABI accepts a resource inventory, with no record, file or head
+// authority. Its input errors are distinct from Core's detailed issues.
+priv fn inventory_error() -> WriteError { contract_failure("invalid_collection_setup","invalid resource setup input") }
+priv fn inventory_limit() -> WriteError { contract_failure("collection_setup_limit_exceeded","resource setup capacity exceeded") }
+pub fn setup_ledger_error() -> WriteError { helper_pack_error("invalid_collection_setup","invalid configuration contribution ledger") }
+pub fn setup_declaration_error() -> WriteError { helper_pack_error("invalid_collection_setup","invalid configuration declaration") }
+priv fn setup_wire_error(e: WriteError) -> WriteError {
+    if e.error.has("details") { return e.clone() }
+    let code = e.error.field("code")
+    match code {
+        "invalid_collection_setup" => helper_pack_error(code,"invalid setup envelope")
+        "collection_setup_limit_exceeded" => helper_pack_error(code,"setup envelope capacity exceeded")
+        "configuration_type_conflict" => helper_pack_error(code,"configuration must be a valid YAML mapping")
+        _ => pack_wire_error(e)
+    }
+}
+priv fn helper_inventory(rows: Value) -> Value fails { WriteError } {
+    if rows.kind != .List { fail inventory_error() }
+    if rows.items.len() > 4096 { fail inventory_limit() }
+    let bytes = 0u64
+    let paths: Set<str> = Set.new()
+    for row in rows.items {
+        if row.keys.len() != 2 || row.get("path").kind != .Text || row.get("source").kind != .Text { fail inventory_error() }
+        let path = row.field("path")
+        let length = row.field("source").len()
+        bytes += length
+        if path.len() > 4096 || length > 1048576 || bytes > 8388608 { fail inventory_limit() }
+        if check_path(path) != "ok" || !paths.insert(path.clone()) { fail inventory_error() }
+    }
+    let files = obj()
+    for row in rows.items { files.put(row.field("path"),row.get("source")) }
+    files
+}
+
+priv fn nested_error() -> WriteError { pack_wire_error(inventory_error()) }
+pub fn helper_setup_pack(row: Value) -> Value fails { WriteError } {
+    if !row.has("provision") || !row.except(["provision","options"]).keys.is_empty() { fail setup_invalid() }
+    let raw = row.get("provision")
+    let opts = row.get("options")
+    if raw.keys.len() != 2 || raw.get("manifest").kind != .Text || raw.get("sources").kind != .Object ||
+        opts.get("installed_by").kind != .Text || !opts.except(["installed_by","target_overrides","adopt","preserve_seed_targets","allow_downgrade"]).keys.is_empty() {
+        fail nested_error()
+    }
+    let sources = raw.get("sources")
+    for v in sources.items { if v.kind != .Text { fail nested_error() } }
+    for key in ["target_overrides","adopt"] {
+        if !opts.has(key) { continue }
+        let map = opts.get(key)
+        if map.kind != .Object { fail nested_error() }
+        for i in 0..map.items.len() {
+            let value = map.items[i]
+            if value.kind != .Text { fail nested_error() }
+            if key == "adopt" {
+                let hash = pack_hash(value.text)
+                if hash.is_empty() { fail nested_error() }
+                map.items[i] = string(hash)
+            }
+        }
+        opts.put(key,move map)
+    }
+    if opts.has("preserve_seed_targets") {
+        let keep = opts.get("preserve_seed_targets")
+        let unique: Set<str> = Set.new()
+        if keep.kind != .List { fail nested_error() }
+        for target in keep.items {
+            if target.kind != .Text || !unique.insert(target.text.clone()) { fail nested_error() }
+        }
+    }
+    if opts.has("allow_downgrade") && opts.get("allow_downgrade").kind != .Bool { fail nested_error() }
+    // The empty path cannot be a resource source. Keep the supplied bytes
+    // separate from the unpacked app declarations used by directory installs.
+    sources.put("",raw.get("manifest"))
+    opts.put("assets",move sources)
+    opts.put("pack",string(""))
+    opts
+}
+
+// Keep the first lock precondition and position, paired with the last
+// document. Do not collapse ordinary path changes or derive them from a diff.
+priv fn helper_setup_ops(config: Value,packs: Value,ledger: Value,prior: Value) -> Value {
+    let ops = list()
+    if config.get("document").kind is .Text {
+        ops.items.push(helper_resource_op("mdbase.yaml",config.get("document"),config.get("source_digest")))
+    }
+    let lock = std.u64.MAX
+    for p in packs.items {
+        for op in p.get("ops").items {
+            if op.field("path") == "mdbase.lock.yaml" && op.field("kind") == "resource_put" {
+                if lock != std.u64.MAX {
+                    ops.items[lock].put("doc",op.get("doc"))
+                    continue
+                }
+                lock = ops.items.len()
+            }
+            ops.items.push(op.clone())
+        }
+    }
+    if ledger.has("document") {
+        ops.items.push(helper_resource_op("mdbase.provisions.yaml",ledger.get("document"),optional_revision(prior)))
+    }
+    ops
+}
+priv fn Collection.helper_setup_review(c: Collection,args: Value,expected: str) -> Value fails { WriteError } {
+    let inventory = c.setup_resource_inventory()?
+    let staged = c.clone()
+    let products = c.stage_components_for(mut staged,args,obj(),true)?
+    let config = products.config
+    let packs = products.packs
+    let ok = products.applicable
+    let contributor = args.only(["application_id","declaration_digest"]).with("provision_digest",string(products.provision))
+    let prior = c.resources.get("mdbase.provisions.yaml")
+    let actions = if ok { config.get("configuration") } else { list() }
+    let ledger = match try contribution_ledger(prior,actions,contributor) {
+        .Ok(v) => v
+        .Err(e) => {
+            if e.error.field("code") == "invalid_collection_setup" { fail setup_ledger_error() }
+            fail e
+        }
+    }
+    let ops = if ok { helper_setup_ops(config,packs,ledger,prior) } else { list() }
+    let evidence = list()
+    for op in ops.items {
+        let row = single("op",op.get("kind")).with("path",op.get("path"))
+        row.put("before",helper_nullable_string(op.get("baseRevision")))
+        row.put("after",optional_revision(op.get("doc")))
+        evidence.items.push(move row)
+    }
+    let proof = single("provision",string(products.provision)).with("configuration",config.get("assessment_digest"))
+    proof.put("packs",setup_hashes(packs))
+    proof.put("applicable",boolean(ok))
+    let hash = digest(resource_evidence(proof,inventory,evidence))
+    let result = contributor.without("declaration_digest")
+    result.put("scope",string("resources"))
+    result.put("resource_inventory_digest",string(inventory))
+    result.put("assessment_digest",string(hash))
+    result.put("configuration_digest",config.get("assessment_digest"))
+    result.put("configuration",move config)
+    let reviews = list()
+    for p in packs.items { reviews.items.push(p.without("ops")) }
+    result.put("type_packs",move reviews)
+    result.put("applicable",boolean(ok))
+    if expected.is_empty() { return result }
+    if expected != hash { fail helper_pack_error("concurrent_modification","setup capture or reviewed inputs changed") }
+    if !ok { fail helper_pack_error("collection_setup_conflict","resource components conflict") }
+    single("assessment",move result).with("ops",move ops)
+}
+
+pub fn helper_setup(input: Value,apply: bool) -> Value fails { WriteError } {
+    if input.kind != .Object || !input.except(["resources","setup","expected_digest"]).keys.is_empty() ||
+       (!apply && input.has("expected_digest")) { fail inventory_error() }
+    let files = helper_inventory(input.get("resources"))?
+    if !input.has("setup") { fail inventory_error() }
+    let args = match try decode_setup_fields(single("setup",input.get("setup")),true) {
+        .Ok(args) => args
+        .Err(e) => fail setup_wire_error(e)
+    }
+    let expected = if apply { pack_hash(input.field("expected_digest")) } else { "" }
+    if apply && expected.is_empty() { fail inventory_error() }
+    let c = helper_snapshot(files)
+    match try c.helper_setup_review(args,expected) {
+        .Ok(result) => result
+        .Err(e) => fail setup_wire_error(e)
+    }
+}

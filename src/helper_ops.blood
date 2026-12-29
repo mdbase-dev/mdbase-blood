@@ -32,15 +32,19 @@ priv fn helper_plan_error(err: WriteError) -> WriteError {
     let details = single("reason",move reason).with("issues",helper_issues(err.issues))
     WriteError {error:expr_error("type_pack_apply_failed",text).with("details",move details)}
 }
-pub fn Collection.helper_apply_pack(c: Collection,review: Value,updates: Value,revisions: Value) -> Value fails { WriteError } {
+pub fn helper_pack_ops(updates: Value,revisions: Value) -> Value {
     let wire = list()
-    let ops = list()
     for i in 0..updates.keys.len() {
         let path = updates.keys[i]
-        let op = helper_resource_op(path,updates.items[i],revisions.get(path))
-        ops.items.push(helper_plan_op(op))
-        wire.items.push(move op)
+        wire.items.push(helper_resource_op(path,updates.items[i],revisions.get(path)))
     }
+    wire
+}
+
+pub fn Collection.helper_apply_pack(c: Collection,review: Value,updates: Value,revisions: Value) -> Value fails { WriteError } {
+    let wire = helper_pack_ops(updates,revisions)
+    let ops = list()
+    for op in wire.items { ops.items.push(helper_plan_op(op)) }
     let writes = list()
     let deletes = list()
     if !ops.items.is_empty() {

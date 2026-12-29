@@ -53,6 +53,9 @@ pub fn setup_projection(manifest: Value) -> Value fails { WriteError } {
 }
 
 pub fn decode_setup(args: Value) -> Value fails { WriteError } {
+    decode_setup_fields(args,false)?
+}
+pub fn decode_setup_fields(args: Value,package_050: bool) -> Value fails { WriteError } {
     if !args.has("setup") && !args.has("application") { return args.clone() }
     if args.has("setup") && args.has("application") { fail setup_invalid() }
     let root = if args.has("application") { setup_projection(args.get("application"))? } else { args.get("setup") }
@@ -65,18 +68,27 @@ pub fn decode_setup(args: Value) -> Value fails { WriteError } {
     }
     let app = root.field("application_id")
     if app.len() > 150 { fail setup_limit() }
-    if !setup_identity(app) || !hash_string(root.field("declaration_digest")) { fail setup_invalid() }
+    if !hash_string(root.field("declaration_digest")) || root.get("application_id").kind != .Text { fail setup_invalid() }
     let req = root.get("requirements")
     let prov = root.get("provisions")
     if !(req.kind is .Missing | .Object) || !(prov.kind is .Missing | .Object) ||
         !req.except(["configuration"]).keys.is_empty() ||
         !prov.except(["configuration","type_packs"]).keys.is_empty() { fail setup_invalid() }
     let configuration = single("requirements",setup_array(req,"configuration")?).with("provisions",setup_array(prov,"configuration")?)
-    validate_setup_declaration(configuration)?
+    if (try validate_setup_declaration(configuration)) is .Err(e) {
+        if package_050 && e.error.field("code") == "invalid_collection_setup" { fail setup_declaration_error() }
+        fail e
+    }
+    if !setup_identity(app) {
+        if package_050 { fail setup_ledger_error() }
+        fail setup_invalid()
+    }
     let entries = setup_array(prov,"type_packs")?
     if entries.items.len() > 16 { fail setup_limit() }
     let packs = list()
-    for entry in entries.items { packs.items.push(setup_entry(entry,app)?) }
+    for entry in entries.items {
+        packs.items.push(if package_050 { helper_setup_pack(entry)? } else { setup_entry(entry,app)? })
+    }
     let out = args.except(["application","setup"])
     out.put("application_id",string(app))
     out.put("declaration_digest",root.get("declaration_digest"))
