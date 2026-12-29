@@ -7,6 +7,7 @@ priv struct DirectoryWrite {
     published: bool = false
     touched: bool = false
     verification: Value = missing()
+    held: Option<std.sys.Stat> = .None
 }
 
 // Include the source of every read, even if only one record is being
@@ -102,6 +103,7 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
     tx.published = true
     journal_sync(root)?
     journal_recheck(root,prior,extra)?
+    check_host(root,tx.held)?
     tx.touched = true
     for entry in tx.journal.entries {
         journal_install(root,dir,entry,mut tx.created)?
@@ -117,6 +119,7 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
             fail cli_error("Post-migration verification failed. Rolling back.")
         }
     }
+    check_host(root,tx.held)?
     journal_link("$dir/manifest.json","$dir/committed")?
     tx.journal.committed = true
     journal_sync(dir)?
@@ -144,6 +147,15 @@ priv fn journal_commit(root: str,prior: Value,changes: Value,extra: Vec<str>,ver
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let names = changed_paths(prior,changes)?
     if names.is_empty() { return list() }
+    if !host_directory(root)? { return commit_owned(root,prior,changes,extra,verification,move names,.None)? }
+    let fd = writer_fd(root)?
+    defer unlock_writer(move fd)
+    let held = lock_writer(root,fd)?
+    commit_owned(root,prior,changes,extra,verification,move names,held)?
+}
+priv fn commit_owned(root: str,prior: Value,changes: Value,extra: Vec<str>,verification: Value,
+                     move names: Vec<str>,held: Option<std.sys.Stat>) -> Value
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let first = verification.field("backup")
     // All before-images must be durable before touching a definition.
     if !first.is_empty() && names.contains(first) {
@@ -156,7 +168,7 @@ priv fn journal_commit(root: str,prior: Value,changes: Value,extra: Vec<str>,ver
     let id = journal_id()?
     let staging = "$root/.mdbase-blood-preparing-$id"
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
-    let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone()}
+    let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held:held.clone()}
     journal_mkdir(tx.staging)?
     if (try tx.run(names,prior,changes,extra)) is .Err(e) {
         let why = e.message

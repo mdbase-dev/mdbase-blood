@@ -5,8 +5,9 @@ import {test} from 'node:test';
 import {spawn,spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 import {once} from 'node:events';
-import {chmodSync,cpSync,existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {chmodSync,cpSync,existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
 import {loadEngine,nextFiles,openDirectory,recoverDirectory} from '../lib/node.mjs';
+import {acquireHost} from '../lib/host-lock.mjs';
 import {edit,options,target} from './journal-operations.mjs';
 
 const engine=await loadEngine();
@@ -134,6 +135,68 @@ async function duringPause(root,phase,point,callback,args=argsFor(root,phase)) {
   assert.equal(child.exitCode,2,point+' '+stderr);
   return stderr;
 }
+for(const owner of ['library','obsidian','invalid descriptor','unowned lock']) {
+  test('standalone and Node respect '+owner+' during commit and recovery',t=>{
+    const {root,prior,next}=fixture(t);
+    const leased=acquireHost(root);
+    t.after(leased.close);
+    const json=join(root,'.mdbase','host.json');
+    if(owner==='obsidian'||owner==='invalid descriptor') {
+      leased.close();
+      writeFileSync(json,owner==='obsidian'?JSON.stringify({host:'obsidian',since_ms:1,heartbeat_ms:1}):'{}');
+    }
+    if(owner==='unowned lock')unlinkSync(json);
+    const descriptor=()=>existsSync(json)?readFileSync(json,'utf8'):null;
+    const original=descriptor();
+    const write=()=>openDirectory(engine,root,options).plan(edit).apply();
+    assert.throws(write,{code:'already_hosted'});
+    const blocked=run(cli,argsFor(root,'commit'));
+    assert.equal(blocked.status,2,blocked.stderr);
+    assert.match(blocked.stderr,/already hosted/);
+    assert.deepEqual(openDirectory(engine,root).files,prior);
+    assert.equal(descriptor(),original);
+    leased.close();
+    if(existsSync(json))unlinkSync(json);
+
+    // An owner that started after a writer died can prevent repair. Preview
+    // remains read-only on both hosts and no additional claim should appear.
+    stop('node',root,'install-1');
+    const recovering=acquireHost(root);
+    t.after(recovering.close);
+    const plan=nativeRecover(root,false);
+    assert.equal(plan.status,'interrupted');
+    assert.deepEqual(recoverDirectory(engine,root),plan);
+    assert.throws(()=>recoverDirectory(engine,root,{apply:true}),{code:'already_hosted'});
+    const paused=run(cli,argsFor(root,'recover'));
+    assert.equal(paused.status,2,paused.stderr);
+    assert.match(paused.stderr,/already hosted/);
+    assert.equal(readdirSync(join(root,active)).some(k=>k.startsWith('recover-')),false);
+    recovering.close();
+    recover(root,owner==='library'?'node':'native',prior,'interrupted');
+    if(owner==='library')write();
+    else {
+      const after=run(cli,argsFor(root,'commit'));
+      assert.equal(after.status,0,after.stderr);
+    }
+    assert.equal(descriptor(),null);
+    assert.deepEqual(openDirectory(engine,root).files,next);
+  });
+}
+
+test('native writer owns the advertised lock until rollback and refuses a descriptor change',async t=>{
+  const {root,prior}=fixture(t);
+  acquireHost(root).close();
+  const json=join(root,'.mdbase','host.json');
+  const announcement=JSON.stringify({host:'obsidian',since_ms:1,heartbeat_ms:2});
+  const reason=await duringPause(root,'commit','install-0',()=>{
+    assert.throws(()=>acquireHost(root,true),{code:'already_hosted'});
+    writeFileSync(json,announcement);
+  });
+  assert.match(reason,/already hosted/);
+  assert.equal(readFileSync(json,'utf8'),announcement);
+  assert.deepEqual(openDirectory(engine,root).files,prior);
+});
+
 for(const wait of ['pending','claim']) {
   test('native recovery paused at '+wait+' refuses a replacement transaction',async t=>{
     const {root,prior}=fixture(t);

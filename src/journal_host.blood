@@ -1,0 +1,54 @@
+namespace mdbase
+
+// A folder with host metadata participates in Connect's local-host
+// protocol. Take the same kernel lock as a long-lived library open. A
+// one-shot CLI edit never rewrites the current descriptor or the lock file.
+priv fn host_error() -> CliError {
+    cli_error("Folder is already hosted or .mdbase/host.json is unreadable. Close the host before writing.")
+}
+priv fn host_directory(root: str) -> bool needs { std.sys.Fs } fails { CliError } {
+    let .Some(dir) = journal_stat("$root/.mdbase")? else { return false }
+    if !(dir.kind is .Dir) { fail journal_invalid("unsafe .mdbase directory") }
+    true
+}
+priv fn host_number(n: Value,max: i64) -> bool { n.kind is .Int && n.i() >= 0 && n.i() <= max }
+priv fn check_host(root: str,held: Option<std.sys.Stat>) needs { std.sys.Fs } fails { CliError } {
+    if !host_directory(root)? {
+        if held.is_some() { fail host_error() }
+        return
+    }
+    let prior = held ?? { fail host_error() }
+    let state = journal_stat("$root/.mdbase/host.lock")? ?? { fail host_error() }
+    if !journal_same(prior,state) || state.nlink != 1 { fail host_error() }
+    let path = "$root/.mdbase/host.json"
+    let .Some(info) = journal_stat(path)? else { return }
+    if !(info.kind is .File) || info.nlink != 1 || info.len > 4096 { fail host_error() }
+    let d = strict_json(journal_read(path,4096)?) ?? { fail host_error() }
+    let pid = d.get("pid")
+    let device = d.get("device")
+    if d.field("host") != "library" || !host_number(d.get("since_ms"),9007199254740991) ||
+       !host_number(d.get("heartbeat_ms"),9007199254740991) ||
+       (!(pid.kind is .Missing || pid.kind is .Null) && !host_number(pid,4294967295)) ||
+       !(device.kind is .Missing || device.kind is .Null || device.kind is .Text) { fail host_error() }
+}
+priv fn unlock_writer(move fd: std.os.Fd) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.close(move fd)
+}
+priv fn writer_fd(root: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    let path = "$root/.mdbase/host.lock"
+    if journal_stat(path)? is .Some(info) {
+        if !(info.kind is .File) || info.nlink != 1 { fail journal_invalid("unsafe host.lock") }
+    }
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.ReadWriteCreateNoFollow,384) ?? {
+        fail cli_error("Cannot open .mdbase/host.lock")
+    }
+}
+priv fn lock_writer(root: str,fd: std.os.Fd) -> Option<std.sys.Stat>
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let st = std.sys.Fs.stat_fd(fd) ?? { fail host_error() }
+    if !(st.kind is .File) || st.nlink != 1 { fail host_error() }
+    std.os.Libc.flock(fd.borrow().raw_fd(),std.os.flock_flags(.ExclusiveNonBlocking)) ?? { fail host_error() }
+    let held: Option<std.sys.Stat> = .Some(move st)
+    check_host(root,held)?
+    held
+}

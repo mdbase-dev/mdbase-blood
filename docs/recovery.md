@@ -12,6 +12,12 @@ Substitute `bin/mdbase-blood.mjs` for `build/mdbase` to use Node. The first comm
 
 Use the same local host that started the write. Unknown owners, live process IDs, a different host, missing evidence, external edits and unexpected journal files can block recovery. In that case keep the journal and the currently visible files. The manifest associates a path with a numbered `.old` backup and a `.new` replacement when present. A numbered file can still be hardlinked to a live file. Copy it to a separate recovery location before inspecting or modifying it. Never edit the journal's files in place.
 
+## Folder hosts
+
+For a folder with an existing `.mdbase` directory, the standalone and Node writers also acquire Connect's `.mdbase/host.lock` on commit and recovery. They leave `host.json` alone. A live OS owner, a different announced host such as Obsidian, or an unreadable descriptor blocks writes. Queries and previews can still run. Close the current host before applying the edit. A dead library descriptor is harmless if the OS lock is free.
+
+Folders without `.mdbase` keep using the journal alone. If the directory appears before installation or before the marker, the writer stops and rolls back. Avoid starting another host concurrently when first initializing a folder. The Node writer needs the native helper from `make native` to take a host lock, even when the query engine is WebAssembly.
+
 ## Protocol
 
 1. Write the replacements and a versioned manifest to a private directory on the same filesystem. Flush the new files and directory, then publish the directory by rename. A second writer cannot replace this nonempty directory.

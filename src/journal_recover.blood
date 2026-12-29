@@ -76,12 +76,21 @@ priv fn journal_recover(root: str,apply: bool) -> Value
     if journal_stat("$root/.mdbase-blood-txn")?.is_none() {
         return single("status",string("clean")).with("steps",list()).with("applied",boolean(false))
     }
+    if !apply || !host_directory(root)? { return recover_owned(root,apply,.None)? }
+    let fd = writer_fd(root)?
+    defer unlock_writer(move fd)
+    let held = lock_writer(root,fd)?
+    recover_owned(root,apply,held)?
+}
+priv fn recover_owned(root: str,apply: bool,held: Option<std.sys.Stat>) -> Value
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let owner = journal_owner()?
     let host = owner.field("host")
     let inspected = journal_inspect(root,host)?
     inspected.require_dead()?
     let result = inspected.plan()
     if !apply { return result }
+    check_host(root,held)?
     inspected.claim(owner)?
     let snapshot = journal_inspect(root,host)?
     let i = inspected.claims.len()
@@ -89,6 +98,7 @@ priv fn journal_recover(root: str,apply: bool) -> Value
        snapshot.claims.len() != i+1 || !snapshot.claims[i].get("pid").strict(owner.get("pid")) {
         fail journal_invalid("journal changed")
     }
+    check_host(root,held)?
     snapshot.repair()?
     snapshot.retire()?
     result.with("applied",boolean(true))
