@@ -209,7 +209,9 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
             if n == lines.len() || lines[n].indent <= parent { break }
             let l = lines[n].text
             let sep = separators(l,lines[n].indent)
-            if sep.0 != l.len() || dash(l,lines[n].indent) { fail YamlError {} }
+            // Once the plain scalar has started, a more deeply indented
+            // "- " continues that scalar. It cannot start a nested list.
+            if sep.0 != l.len() { fail YamlError {} }
             if n == row { s.push(" ") }
             else { for _ in row..n { s.push("\n") } }
             s.push(part(l,lines[n].indent,sep.1).trim())
@@ -312,4 +314,12 @@ test "block mapping, compact sequence, unindented list, aliases, folding" {
     assert doc.fields.json() == "{\"title\":\"hi\",\"seq\":[{\"name\":\"hi\",\"active\":true}],\"text\":\"a b\\nc\"}"
     assert doc.entries.len() == 3
     assert parse_document("x.base","a: 2\na: 3").problem == "yaml_syntax"
+}
+
+test "Plain scalar continuations may begin with a minus and a space" {
+    let doc = parse_document("view.base","formulas:\n  delta: (end\n    - start)\norder:\n  - status\n")
+    assert doc.problem == ""
+    assert doc.fields.get("formulas").field("delta") == "(end - start)"
+    assert doc.fields.get("order").kind is .List
+    assert parse_document("broken.base","a: x\n  - field: value\n").problem == "yaml_syntax"
 }
