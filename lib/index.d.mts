@@ -127,6 +127,8 @@ export interface BaseOptions extends Conditional {
   index?: number;
   property_types?: Record<string, string>;
   observations?: Record<string, Fields>;
+  /** All record paths in captured order, used to break equal sort keys. */
+  inventory_order?: readonly string[];
   clock?: string;
   timezone?: string;
   now_ms?: number;

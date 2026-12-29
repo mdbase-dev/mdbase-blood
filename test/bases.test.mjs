@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {Collection,loadEngine,openDirectory} from '../lib/node.mjs';
+import {readFileSync} from 'node:fs';
+import {Collection,nativeEngine,wasmEngine,openDirectory} from '../lib/node.mjs';
 
+const binary=process.env.MDBASE_DEV?'build/dev':'build/mdbase';
+const wasm=await wasmEngine(readFileSync(binary+'.wasm'));
+const loadEngine=backend=>backend==='native'?nativeEngine(binary):wasm;
 const dir = 'examples/bases';
 const now = ()=>'2026-12-29T15:00:00.123Z';
 const projects = 'Views/Projects.base', estimates = 'Views/Estimates.base';
@@ -72,3 +76,27 @@ test('CLI discovers bases and handles a fixed host clock',()=>{
   assert.equal(view.now_ms,Date.parse(now()));
   assert.equal(view.timezone,'UTC');
 });
+
+for (const backend of ['native','wasm']) {
+  test(backend+' preserves the captured inventory order only at equal sort keys',async()=>{
+    const engine = await loadEngine(backend);
+    const files = {...openDirectory(engine,dir).files};
+    files[projects]='filters: file.inFolder("Tasks")\nviews:\n  - type: table\n    order: [file.path]\n    sort:\n      - property: rank\n        direction: DESC\n';
+    const paths=Object.keys(files).filter(p=>p.startsWith('Tasks/')).sort();
+    for (const [i,path] of paths.entries()) files[path]='---\nrank: '+(i%2)+'\n---\n';
+    const db = new Collection(engine,files,{now});
+    const order=options=>db.executeBase(projects,options).rows.map(row=>row.path);
+    const ties=paths.filter((_,i)=>i%2);
+    const rest=paths.filter((_,i)=>!(i%2));
+    assert.deepEqual(order(),[...ties,...rest]);
+    const inventory_order=db.query({select:['file.path']}).results.map(r=>r.path).sort().reverse();
+    assert.deepEqual(order({inventory_order}),[...ties.slice().reverse(),...rest.slice().reverse()]);
+    assert.deepEqual(order(),[...ties,...rest]);
+    for(const bad of [null,{},inventory_order.slice(1),[...inventory_order,'stale.md'],
+      ...[inventory_order[1],'missing.md','mdbase.yaml',0,null].map(v=>[v,...inventory_order.slice(1)])]) {
+      assert.throws(()=>order({inventory_order:bad}),/view_tie_order_not_captured/);
+    }
+    db.delete(paths[0]);
+    assert.throws(()=>order({inventory_order}),/view_tie_order_not_captured/);
+  });
+}

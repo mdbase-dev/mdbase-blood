@@ -45,10 +45,36 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
     problems.items.sort_by(descriptor_order)
     valid_result(true).with("bases",move bases).with("diagnostics",move problems)
 }
-priv fn Collection.base_sources(c: Collection,observations: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
+// A replica can enumerate record paths in its own identity order. The
+// stable sort below preserves that order only where every key compares
+// equal. Refuse stale inventories, even for records hidden by the filter.
+priv fn Collection.base_inventory(c: Collection,inventory: Value,mut meter: BaseMeter) -> Vec<u64> fails { BaseError } {
+    let n = c.files.keys.len()
+    let indices: Vec<u64> = []
+    if inventory.kind is .Missing {
+        for i in 0..n { indices.push(i) }
+        return indices
+    }
+    if inventory.kind != .List || inventory.items.len() != n { fail unavailable("view_tie_order_not_captured") }
+    let seen: Map<str,u64> = Map.new()
+    meter.charge(n*2,n*72)?
+    for i in 0..n {
+        let path = c.files.keys[i]
+        meter.charge(path.len(),path.len())?
+        seen.insert(path.clone(),i)
+    }
+    for entry in inventory.items {
+        if entry.kind != .Text { fail unavailable("view_tie_order_not_captured") }
+        meter.charge(entry.text.len(),0)?
+        let index = seen.remove(entry.text) ?? { fail unavailable("view_tie_order_not_captured") }
+        indices.push(index)
+    }
+    indices
+}
+priv fn Collection.base_sources(c: Collection,observations: Value,inventory: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
     let sources: Vec<BaseSource> = []
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
-    for i in 0..c.files.keys.len() {
+    for i in c.base_inventory(inventory,mut meter)? {
         let path = c.files.keys[i]
         let text = c.files.items[i].text
         if text.len() > 1048576 { fail exhausted("raw_record_bytes") }
@@ -63,7 +89,7 @@ priv fn Collection.base_sources(c: Collection,observations: Value,mut caps: Base
         if !(facts.get("modified_ms").kind is .Int) { caps.modified = false }
         sources.push(BaseSource {path:path.clone(),index:i,record:doc.fields.clone(),tags:move tags,observations:move facts})
     }
-    sources.sort_by(source_order)
+    if inventory.kind is .Missing { sources.sort_by(source_order) }
     sources
 }
 priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,mut ctx: BaseEval) -> Vec<BaseRow> fails { BaseError } {
@@ -123,7 +149,7 @@ pub fn Collection.execute_base(c: Collection,args: Value) -> Value fails { BaseE
     ctx.meter.charge(ctx.hints.keys.len(),bytes+ctx.hints.keys.len()*128)?
     let clock = ctx.host_clock(args,c.timezone)?
     let caps = BaseCapabilities {created:true,modified:true}
-    let sources = c.base_sources(args.get("observations"),mut caps,mut ctx.meter)?
+    let sources = c.base_sources(args.get("observations"),args.get("inventory_order"),mut caps,mut ctx.meter)?
     let views = base.fields.get("views")
     let plan = compile_base_view(base.fields,views.items[index.u()],caps,mut ctx.meter)?
     let rows = c.project_sources(sources,plan,mut ctx)?

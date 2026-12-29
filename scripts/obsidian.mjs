@@ -74,8 +74,13 @@ for (const [i,view] of tasks.entries()) {
     // undocumented flat order across groups. Verify every visible group.
     assert.deepEqual([...paths].sort(),[...want.rows].sort());
     assert.deepEqual(view.groups.map(g=>[g.key,g.rows.map(r=>paths[r])]),want.groups.map(g=>[g.key,g.entries]));
-    if (JSON.stringify(paths)!==JSON.stringify(want.rows))
-      console.log(want.name,'has a different flat order across groups with tied keys');
+    if (JSON.stringify(paths)!==JSON.stringify(want.rows)) {
+      assert.equal(want.name,'Kanban Board');
+      assert.ok(controller.observations[i].rows.every(row=>row.sort.length===1 && row.sort[0]===null));
+      assert.deepEqual(paths,[...want.rows].sort(),'directory order for tied rows');
+      assert.deepEqual(paths.filter((p,i)=>p!==want.rows[i]),['Tasks/today-done.md','Tasks/today.md']);
+      console.log(want.name,'two flat rows with empty sort keys differ across groups');
+    }
   } else assert.deepEqual(paths,want.rows,want.name+' order');
   const observations = controller.observations[i];
   for (const row of view.rows) {
