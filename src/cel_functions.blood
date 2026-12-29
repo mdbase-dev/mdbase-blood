@@ -92,7 +92,7 @@ priv fn convert_cel(name: str, x: Value) -> Value {
     missing()
 }
 
-priv fn strip_hash(s: str) -> str {
+pub fn strip_hash(s: str) -> str {
     let pos = 0u64
     while at(s,pos) == '#' { pos += 1 }
     tail(s,pos)

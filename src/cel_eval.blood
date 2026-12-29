@@ -7,6 +7,7 @@ pub struct Activation {
     bindings: Value = obj()
     clock: EvalClock = EvalClock {}
     unbound_null: bool = true
+    links: bool = false
 }
 
 priv struct Evaluator {
@@ -37,11 +38,11 @@ priv fn Evaluator.ident(ev: Evaluator, ctx: Activation, name: str) -> Value {
 
 // Evaluate both arms only when needed. A decisive Boolean absorbs an error
 // on either side, even when that error was encountered first.
-priv fn Evaluator.logic(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+priv fn Evaluator.logic(mut ev: Evaluator, e: Expr, ctx: Activation, c: Collection) -> Value {
     let or = e.name == "||"
-    let a = ev.eval(e.args[0],ctx)
+    let a = ev.eval(e.args[0],ctx,c)
     if a.kind is .Bool && a.yes() == or { return a }
-    let b = ev.eval(e.args[1],ctx)
+    let b = ev.eval(e.args[1],ctx,c)
     if b.kind is .Bool && b.yes() == or { return b }
     if a.kind is .Fault { return a }
     if b.kind is .Fault { return b }
@@ -49,8 +50,8 @@ priv fn Evaluator.logic(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
     overload(if or { "_||_" } else { "_&&_" },[move a,move b])
 }
 
-priv fn Evaluator.comprehension(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
-    let seq = ev.eval(e.args[0],ctx)
+priv fn Evaluator.comprehension(mut ev: Evaluator, e: Expr, ctx: Activation, c: Collection) -> Value {
+    let seq = ev.eval(e.args[0],ctx,c)
     if seq.kind is .Fault { return seq }
     let op = e.name
     if seq.kind != .List && !seq.is_map() { return overload(op,[move seq]) }
@@ -65,10 +66,10 @@ priv fn Evaluator.comprehension(mut ev: Evaluator, e: Expr, ctx: Activation) -> 
             else { string(seq.keys[i]) }
         ev.names.push(e.args[1].name.clone())
         ev.locals.push(item.clone())
-        let value = ev.eval(e.args[2],ctx)
+        let value = ev.eval(e.args[2],ctx,c)
         if e.args.len() == 4 && value.kind != .Fault {
             if value.kind != .Bool { value = overload("map",[value.clone()]) }
-            else if value.yes() { value = ev.eval(e.args[3],ctx) }
+            else if value.yes() { value = ev.eval(e.args[3],ctx,c) }
             else { value = missing() }
         }
         let _ = ev.names.pop() ?? ""
@@ -96,17 +97,17 @@ priv fn Evaluator.comprehension(mut ev: Evaluator, e: Expr, ctx: Activation) -> 
     boolean(op == "all")
 }
 
-priv fn Evaluator.mapping(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+priv fn Evaluator.mapping(mut ev: Evaluator, e: Expr, ctx: Activation, c: Collection) -> Value {
     let result = obj()
     let i = 0u64
     while i < e.args.len() {
-        let key = ev.eval(e.args[i],ctx)
+        let key = ev.eval(e.args[i],ctx,c)
         if key.kind is .Fault { return key }
         if !(key.kind is .Text | .Int | .UInt | .Bool) {
             let kind = key.typename()
             return fault("unsupported map key type $kind")
         }
-        let val = ev.eval(e.args[i+1],ctx)
+        let val = ev.eval(e.args[i+1],ctx,c)
         if val.kind is .Fault { return val }
         if result.lookup(key).kind != .Missing { return fault("duplicate key in map literal") }
         if key.kind != .Text && result.kind is .Object {
@@ -124,23 +125,35 @@ priv fn Evaluator.mapping(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value 
     result
 }
 
-priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation, c: Collection) -> Value {
     ev.steps += 1
     if ev.steps > 1000000 { return over_limit() }
     let name = e.name
     match e.kind {
         .Literal => return e.value.clone()
         .Ident => return ev.ident(ctx,name)
-        .Macro => return ev.comprehension(e,ctx)
-        .Map => return ev.mapping(e,ctx)
-        .Binary if name == "&&" || name == "||" => return ev.logic(e,ctx)
+        .Macro => return ev.comprehension(e,ctx,c)
+        .Map => return ev.mapping(e,ctx,c)
+        .Binary if name == "&&" || name == "||" => return ev.logic(e,ctx,c)
         .Call if name == "link" || name == "asFile" || name == "asLink" || name == "hasLink" => {
-            return fault("$name() needs link resolution, which this context does not provide")
+            if !ctx.links { return fault("$name() needs link resolution, which this context does not provide") }
+            let from = ctx.file.field("path")
+            let args: Vec<Value> = []
+            for child in e.args {
+                if child.kind is .Field | .Index {
+                    let base = ev.eval(child.args[0],ctx,c)
+                    if base.kind is .Object && !base.text.is_empty() { from = base.text.clone() }
+                }
+                let arg = ev.eval(child,ctx,c)
+                if arg.kind is .Fault { return arg }
+                args.push(move arg)
+            }
+            return c.link_call(name,e.method,args,from)
         }
         .Call | .List => {
             let args: Vec<Value> = []
             for child in e.args {
-                let result = ev.eval(child,ctx)
+                let result = ev.eval(child,ctx,c)
                 if result.kind is .Fault { return result }
                 args.push(move result)
             }
@@ -149,19 +162,30 @@ priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
         }
         _ => {}
     }
-    let x = ev.eval(e.args[0],ctx)
+    let x = ev.eval(e.args[0],ctx,c)
     if x.kind is .Fault { return x }
     match e.kind {
-        .Field | .Presence => cel_select(x,string(name),true,e.kind is .Presence,e.optional)
+        .Field | .Presence => {
+            if ctx.links && (name == "links" || name == "embeds" || name == "backlinks") &&
+                    e.args[0].kind is .Ident && e.args[0].name == "file" && !ev.names.contains("file") && !x.has(name) {
+                let member = c.file_member(x.field("path"),name)
+                if member.kind != .Missing {
+                    if e.kind is .Presence { return boolean(true) }
+                    if e.optional { return optional_value(move member) }
+                    return member
+                }
+            }
+            cel_select(x,string(name),true,e.kind is .Presence,e.optional)
+        }
         .Index | .Binary => {
-            let y = ev.eval(e.args[1],ctx)
+            let y = ev.eval(e.args[1],ctx,c)
             if y.kind is .Fault { return y }
             if e.kind is .Index { return cel_select(x,y,false,false,e.optional) }
             cel_binary(name,x,y)
         }
         .Conditional => {
             if x.kind != .Bool { return overload("_?_:_",[move x]) }
-            if x.yes() { ev.eval(e.args[1],ctx) } else { ev.eval(e.args[2],ctx) }
+            if x.yes() { ev.eval(e.args[1],ctx,c) } else { ev.eval(e.args[2],ctx,c) }
         }
         .Unary => {
             if name == "!" {
@@ -185,8 +209,13 @@ priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
 }
 
 pub fn evaluate_cel(e: Expr, ctx: Activation) -> Value {
+    let empty = Collection {}
+    empty.evaluate(e,ctx)
+}
+
+pub fn Collection.evaluate(c: Collection, e: Expr, ctx: Activation) -> Value {
     let ev = Evaluator {}
-    ev.eval(e,ctx)
+    ev.eval(e,ctx,c)
 }
 
 pub fn replay_cel(src: str, data: Value) -> Value {

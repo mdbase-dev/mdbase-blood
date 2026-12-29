@@ -1,0 +1,180 @@
+namespace mdbase
+
+pub struct Resolution {
+    path: str = ""
+    candidates: Vec<str> = []
+    invalid: bool = false
+    by_id: bool = false
+}
+pub fn Collection.stem(c: Collection, path: str) -> str {
+    let dot = path.rfind(".") ?? { return path.clone() }
+    if c.extensions.contains(std.text.ascii_lower_str(tail(path,dot+1))) { return part(path,0,dot) }
+    path.clone()
+}
+pub fn Collection.as_link(c: Collection, path: str) -> str {
+    let stem = c.stem(path)
+    if path.contains("/") { "[[$stem]]" } else { "[[/$stem]]" }
+}
+pub fn Collection.link_rules(c: Collection, names: Vec<str>) -> Value {
+    let rules = obj()
+    for name in names {
+        let links = c.type_named(name).get("collection").get("links")
+        for i in 0..links.keys.len() {
+            let field = links.keys[i].clone()
+            if field.starts_with("/") { field = pointer_key(tail(field,1)) }
+            if field.ends_with("[]") { field = part(field,0,field.len()-2) }
+            if !rules.has(field) { rules.put(field,links.items[i].clone()) }
+        }
+    }
+    rules
+}
+pub fn frontmatter_links(fields: Value, rules: Value) -> Vec<Link> {
+    let links: Vec<Link> = []
+    let keys = rules.keys.clone()
+    for k in fields.keys { add_unique(mut keys,k) }
+    for key in keys {
+        let value = fields.get(key).array()
+        let declared = rules.has(key)
+        for i in 0..value.items.len() {
+            if value.items[i].kind != .Text { continue }
+            let link = parse_link(value.items[i].text,declared) ?? { continue }
+            if !declared && link.kind != .Wiki { continue }
+            link.field = key.clone()
+            link.index = i
+            links.push(move link)
+        }
+    }
+    links
+}
+pub fn Collection.record_links(c: Collection, r: Record) -> Vec<Link> {
+    let links = frontmatter_links(r.persisted,c.link_rules(r.names))
+    let body = body_facts(r.doc.body)
+    for link in body.links { links.push(link.clone()) }
+    links
+}
+
+pub fn Collection.resolve(c: Collection, link: Link, origin: str) -> Resolution {
+    let target = link.target
+    if link.kind != .Wiki || target.contains("/") {
+        let dir = if link.relative() { directory(origin) } else { "" }
+        let name = if target.starts_with("/") { tail(target,1) } else { target.clone() }
+        let p = relative_target(dir,name) ?? { return Resolution {invalid:true} }
+        if p.is_empty() { return Resolution {invalid:true} }
+        let probes: Vec<str> = [p.clone()]
+        if c.stem(p) == p { for ext in c.extensions { probes.push("$p.$ext") } }
+        for probe in probes {
+            let want = path_key(probe)
+            let best = ""
+            for path in c.files.keys {
+                if path_key(path) == want && (best.is_empty() || path < best) { best = path.clone() }
+            }
+            if !best.is_empty() { return Resolution {path:move best} }
+        }
+        return Resolution {}
+    }
+    let id = c.settings.field("id_field")
+    if !id.is_empty() {
+        let hits: Vec<str> = []
+        for i in 0..c.files.keys.len() {
+            let path = c.files.keys[i]
+            let r = c.record(path,c.files.items[i].text)
+            if r.persisted.field(id) == target { hits.push(path.clone()) }
+        }
+        if hits.len() == 1 { return Resolution {path:hits[0].clone(),by_id:true} }
+        if hits.len() > 1 { hits.sort(); return Resolution {candidates:move hits,by_id:true} }
+    }
+    let want = path_key(c.stem(target))
+    let origin_dir = directory(origin)
+    let depth = std.u64.MAX
+    let hits: Vec<str> = []
+    for path in c.files.keys {
+        if path_key(c.stem(basename(path))) != want { continue }
+        let rank = if directory(path) == origin_dir { 0u64 } else { path.split("/").len() }
+        if rank < depth { hits = []; depth = rank }
+        if rank == depth { hits.push(path.clone()) }
+    }
+    if hits.is_empty() { return Resolution {} }
+    hits.sort()
+    let first = hits[0].clone()
+    if hits.len() > 1 {
+        let winner = path_key(first)
+        let tied: Vec<str> = []
+        for hit in hits { if path_key(hit) == winner { tied.push(hit.clone()) } }
+        if tied.len() > 1 { return Resolution {candidates:move tied} }
+    }
+    Resolution {path:move first}
+}
+
+priv fn ambiguous_issue(link: Link, match_result: Resolution) -> Value {
+    let d = record_issue("ambiguous_link","error","",link.field,"Link matches several records")
+    d.put("details",single("candidates",texts(match_result.candidates)))
+    d
+}
+pub fn Collection.resolve_link(c: Collection, args: Value) -> Value {
+    let path = args.field("path")
+    if !c.files.has(path) { return reject("not_found") }
+    let r = c.record(path,c.files.field(path))
+    let out = valid_result(true)
+    let issues = list()
+    out.put("resolved",nil())
+    for l in frontmatter_links(r.doc.fields,c.link_rules(r.names)) {
+        if l.field != args.field("field") { continue }
+        let m = c.resolve(l,path)
+        if !m.path.is_empty() { out.put("resolved",string(m.path)) }
+        else if m.invalid { issues.items.push(field_issue("invalid_link",l.field)) }
+        else if !m.candidates.is_empty() { issues.items.push(ambiguous_issue(l,m)) }
+        break
+    }
+    out.put("diagnostics",move issues)
+    out
+}
+pub fn Collection.link_issues(c: Collection, r: Record, mut resolved: Value) -> Value {
+    let issues = list()
+    let rules = c.link_rules(r.names)
+    for l in c.record_links(r) {
+        let result = c.resolve(l,r.path)
+        let rule = rules.get(l.field)
+        if !result.candidates.is_empty() { issues.items.push(ambiguous_issue(l,result)); continue }
+        if result.path.is_empty() {
+            if rule.get("validate_exists").yes() { issues.items.push(record_issue("link_not_found","error","",l.field,"Link target not found")) }
+            continue
+        }
+        if !l.field.is_empty() { resolved.put(l.field,string(result.path)) }
+        let target = std.text.ascii_lower_str(rule.field("target_type"))
+        if target.is_empty() { continue }
+        let other = c.record(result.path,c.files.field(result.path))
+        let correct = false
+        for name in other.names { if std.text.ascii_lower_str(name) == target { correct = true } }
+        if !correct {
+            let d = record_issue("link_target_type_mismatch","error","",l.field,"Expected link to type $target")
+            d.put("details",single("target",string(result.path)))
+            issues.items.push(move d)
+        }
+    }
+    issues
+}
+pub fn Collection.links_to(c: Collection, origin: str, dest: str) -> bool {
+    if !c.files.has(origin) { return false }
+    let r = c.record(origin,c.files.field(origin))
+    for l in c.record_links(r) { if c.resolve(l,origin).path == dest { return true } }
+    false
+}
+pub fn Collection.backlinks(c: Collection, path: str) -> Value {
+    let paths: Vec<str> = []
+    for p in c.files.keys { if c.links_to(p,path) { paths.push(p.clone()) } }
+    paths.sort()
+    let result = list()
+    for p in paths { result.items.push(string(c.as_link(p))) }
+    result
+}
+
+test "resolution prefers exact IDs and never picks a winner between duplicate IDs" {
+    let setup = flow("{config:{settings:{id_field:key}},files:{'X/y.md':'','n/y.md':''}}")?
+    let c = open_collection(setup)
+    let link = parse_link("[[Y]]",false) ?? { assert false; return }
+    assert c.resolve(link,"n/n.md").path == "n/y.md"
+    c.files.put("a.md",string("---\nkey: Y\n---\n"))
+    assert c.resolve(link,"n/n.md").path == "a.md"
+    c.files.put("b.md",string("---\nkey: Y\n---\n"))
+    assert c.resolve(link,"n/n.md").candidates == ["a.md","b.md"]
+}

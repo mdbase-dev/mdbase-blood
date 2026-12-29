@@ -1,0 +1,149 @@
+namespace mdbase
+
+pub fn captured_clock(args: Value, default_zone: str) -> EvalClock {
+    let zone_name = args.get("timezone").or_text(default_zone)
+    let clock = args.get("clock")
+    let t = if clock.kind is .Text { clock.clone() } else { clock.get("instant") }
+    let instant = if t.kind is .Text { parse_timestamp(t.text) } else { missing() }
+    let today = clock.field("local_date")
+    if today.is_empty() && instant.kind is .Timestamp && zone(zone_name) is .Some(z) {
+        let seconds = instant.items[0].i()
+        today = date_value(floor_div(seconds+z.offset_at(seconds),86400)).text
+    }
+    EvalClock {instant:move instant,today:move today,timezone:zone_name.clone()}
+}
+
+pub fn basic_file(path: str) -> Value {
+    let name = basename(path)
+    let dot = name.rfind(".") ?? name.len()
+    if dot == 0 { dot = name.len() }
+    let out = single("path",string(path))
+    out.put("name",string(name))
+    out.put("basename",string(part(name,0,dot)))
+    out.put("folder",string(directory(path)))
+    out.put("ext",if dot < name.len() { string(tail(name,dot+1)) } else { string("") })
+    out
+}
+pub fn Record.file(r: Record) -> Value {
+    let file = basic_file(r.path)
+    let tags: Vec<str> = []
+    for s in r.persisted.get("tags").array().strings() { tags.push(strip_hash(s)) }
+    if r.doc.body.contains("#") { for t in body_facts(r.doc.body).tags { tags.push(t.clone()) } }
+    file.put("tags",texts(tags))
+    file
+}
+pub fn Record.candidate(r: Record) -> Value {
+    // Object text is the CEL map's origin. Value.persist removes it.
+    let record = r.effective.clone()
+    record.text = r.path.clone()
+    let raw = r.persisted.clone()
+    raw.text = r.path.clone()
+    let out = single("record",record.clone())
+    out.text = r.path.clone()
+    out.put("raw",move raw)
+    out.put("file",r.file())
+    for i in 0..record.keys.len() { out.put(record.keys[i],record.items[i].clone()) }
+    out
+}
+pub fn Record.activation(r: Record, clock: EvalClock) -> Activation {
+    Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:r.file(),clock:clock.clone(),links:true}
+}
+pub fn Collection.file_member(c: Collection, path: str, name: str) -> Value {
+    if !c.files.has(path) { return missing() }
+    if name == "backlinks" { return c.backlinks(path) }
+    let r = c.record(path,c.files.field(path))
+    let result = list()
+    for l in c.record_links(r) {
+        if l.embed == (name == "embeds") { result.items.push(string(l.value())) }
+    }
+    result
+}
+pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Value>, origin: str) -> Value {
+    if args.len() == 1 && ((name == "link" && !method) || (name == "asFile" && method)) {
+        let value = args[0]
+        if value.kind is .Null { return nil() }
+        if value.kind != .Text {
+            let kind = value.typename()
+            return fault("link() takes a string, not $kind")
+        }
+        let l = parse_link(value.text,true) ?? { return nil() }
+        if name == "link" { return string(l.value()) }
+        let found = c.resolve(l,origin)
+        if found.path.is_empty() { return nil() }
+        return c.record(found.path,c.files.field(found.path)).candidate()
+    }
+    if method && !args.is_empty() && (name == "asLink" || name == "hasLink") {
+        if !args[0].is_map() { return fault("$name() is a method of `file`") }
+        let path = args[0].field("path")
+        if !args[0].has("path") { return fault("$name() needs `file.path`") }
+        if name == "asLink" && args.len() == 1 { return string(c.as_link(path)) }
+        if name == "hasLink" && args.len() == 2 {
+            let l = parse_link(args[1].text,true) ?? { return boolean(false) }
+            let found = c.resolve(l,path)
+            return boolean(!found.path.is_empty() && c.links_to(path,found.path))
+        }
+    }
+    overload(name,args)
+}
+pub fn expr_error(code: str, message: str) -> Value {
+    issue(code).with("message",string(message))
+}
+priv fn template_eval(c: Collection, ctx: Activation, v: Value, depth: u64, mut errors: Value) -> Value {
+    if depth > 64 { errors.items.push(expr_error("expression_evaluation_error","Workflow template limit exceeded")); return nil() }
+    if v.keys.len() == 1 && v.has("$$expr") {
+        let source = expression_text(v)
+        let code = match try compile_cel(source) {
+            .Ok(ast) => ast
+            .Err(e) => { errors.items.push(expr_error("expression_compile_error",e.describe(source))); return nil() }
+        }
+        let value = c.evaluate(code,ctx)
+        let result = value.persist()
+        if result.kind is .Missing {
+            let msg = if value.kind is .Fault { value.text.clone() } else { "Workflow value cannot be persisted" }
+            errors.items.push(expr_error("expression_evaluation_error",msg))
+        }
+        return result
+    }
+    if !(v.kind is .List | .Object) { return v.clone() }
+    let out = Value {kind:v.kind,keys:v.keys.clone()}
+    for child in v.items {
+        let value = template_eval(c,ctx,child,depth+1,mut errors)
+        if !errors.items.is_empty() { return nil() }
+        out.items.push(move value)
+    }
+    out
+}
+pub fn Collection.expression(c: Collection, args: Value) -> Value {
+    let template = args.field("op") == "evaluate_workflow_input"
+    let workflow = template || args.field("context") == "workflow"
+    let clock = captured_clock(args,c.timezone)
+    let ctx = if workflow {
+        Activation {bindings:c.bindings.clone(),clock:clock.clone(),unbound_null:false,links:!template}
+    } else {
+        let path = args.field("path")
+        c.record(path,c.files.field(path)).activation(clock)
+    }
+    let errors = list()
+    let value = nil()
+    let valid = true
+    if template {
+        value = template_eval(c,ctx,args.get("template"),0,mut errors)
+        valid = errors.items.is_empty()
+    } else {
+        let source = args.field("expression")
+        match try compile_cel(source) {
+            .Err(e) => { valid = false; errors.items.push(expr_error("expression_compile_error",e.describe(source))) }
+            .Ok(ast) => {
+                let x = c.evaluate(ast,ctx)
+                if x.kind is .Fault {
+                    valid = !workflow
+                    errors.items.push(expr_error("expression_evaluation_error",x.text))
+                } else { value = x.persist() }
+            }
+        }
+    }
+    let out = valid_result(valid)
+    out.put("value",move value)
+    out.put("diagnostics",move errors)
+    out
+}

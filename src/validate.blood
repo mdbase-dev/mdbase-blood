@@ -54,6 +54,7 @@ pub fn Collection.cross_issues(c: Collection, r: Record, mut links: Value) -> Va
         issues.items.push(move diag)
     }
     links = obj()
+    issues.extend(c.link_issues(r,mut links))
     issues.extend(c.unique_issues(r,""))
     issues
 }

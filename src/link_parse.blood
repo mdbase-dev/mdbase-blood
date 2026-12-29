@@ -1,0 +1,182 @@
+namespace mdbase
+
+@derive(Copy, Eq)
+pub enum LinkKind { Wiki, Markdown, Bare }
+pub struct Link {
+    kind: LinkKind
+    raw: str
+    target: str
+    embed: bool = false
+    angle: bool = false
+    start: u64 = 0
+    end: u64 = 0
+    target_start: u64 = 0
+    target_end: u64 = 0
+    field: str = ""
+    index: u64 = 0
+}
+pub fn Link.relative(link: Link) -> bool {
+    if link.kind is .Wiki { return link.target.starts_with("./") || link.target.starts_with("../") }
+    !link.target.starts_with("/")
+}
+pub fn Link.value(link: Link) -> str {
+    let t = link.target
+    if link.kind is .Wiki && !link.relative() { return "[[$t]]" }
+    if t.starts_with("/") || t.starts_with("./") || t.starts_with("../") { t.clone() } else { "./$t" }
+}
+pub fn Link.rewrite(link: Link, target: str) -> str {
+    let out = part(link.raw,0,link.target_start)
+    if link.kind is .Markdown && !link.angle { out.push(target.replace(" ","%20")) } else { out.push(target) }
+    out.push(tail(link.raw,link.target_end))
+    out
+}
+priv fn external_link(s: str) -> bool {
+    let colon = s.find(":") ?? { return false }
+    if colon == 0 || !name_start(at(s,0)) || at(s,0) == '_' { return false }
+    for i in 1..colon {
+        let b = at(s,i)
+        if (!name_start(b) || b == '_') && !digit(b) && b != '+' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+priv fn wiki_at(s: str, start: u64) -> Option<Link> {
+    let embed = at(s,start) == '!'
+    let open = if embed { start+1 } else { start }
+    if at(s,open) != '[' || at(s,open+1) != '[' { return .None }
+    let begin = open+2
+    let end = s.find_from("]]",begin) ?? { return .None }
+    let depth = 0u64
+    for i in begin..end {
+        if at(s,i) == '[' { depth += 1 }
+        else if at(s,i) == ']' && depth > 0 { depth -= 1 }
+    }
+    while depth > 0 && at(s,end+2) == ']' { end += 1; depth -= 1 }
+    let inside = part(s,begin,end)
+    if inside.contains("[[") || inside.contains("]]") || inside.contains("\n") || inside.contains("\r") { return .None }
+    let limit = inside.find("|") ?? inside.len()
+    let hash = inside.find("#") ?? inside.len()
+    let target = part(inside,0,if hash < limit { hash } else { limit }).trim()
+    if target.is_empty() { return .None }
+    let from = (inside.find(target) ?? 0)+begin-start
+    .Some(Link {kind:.Wiki,raw:part(s,start,end+2),target:target.clone(),embed,start,end:end+2,
+        target_start:from,target_end:from+target.len()})
+}
+priv fn markdown_at(s: str, start: u64) -> Option<Link> {
+    let embed = at(s,start) == '!'
+    let open = if embed { start+1 } else { start }
+    if at(s,open) != '[' || at(s,open+1) == '[' { return .None }
+    let close = s.find_from("]",open+1) ?? { return .None }
+    if at(s,close+1) != '(' || s[open+1..close].contains("[") || s[open+1..close].contains("\n") { return .None }
+    let a = close+2
+    let angle = at(s,a) == '<'
+    if angle { a += 1 }
+    let stop = s.find_from(if angle { ">" } else { ")" },a) ?? { return .None }
+    let end = stop+1
+    let b = stop
+    if angle {
+        let end_paren = s.find_from(")",end) ?? { return .None }
+        let remainder = part(s,end,end_paren).trim()
+        if !remainder.is_empty() && !remainder.starts_with("\"") { return .None }
+        end = end_paren+1
+    } else if (try s[a..stop].find(" ")) is .Ok(i) { b = a+i }
+    if (try s[a..b].find("#")) is .Ok(i) { b = a+i }
+    let target = part(s,a,b)
+    if target.is_empty() || target.contains("\n") || external_link(target) { return .None }
+    if !angle { target = target.replace("%20"," ") }
+    .Some(Link {kind:.Markdown,raw:part(s,start,end),target:move target,embed,angle,start,end,target_start:a-start,target_end:b-start})
+}
+priv fn link_at(s: str, i: u64) -> Option<Link> {
+    if wiki_at(s,i) is .Some(w) { return .Some(move w) }
+    markdown_at(s,i)
+}
+pub fn parse_link(text: str, bare: bool) -> Option<Link> {
+    let s = text.trim()
+    if link_at(s,0) is .Some(link) { if link.end == s.len() { return .Some(move link) } }
+    if !bare || s.is_empty() || s.contains("[") || s.contains("]") || s.contains("\n") || external_link(s) { return .None }
+    let b = s.find("#") ?? s.len()
+    if b == 0 { return .None }
+    .Some(Link {kind:.Bare,raw:s.clone(),target:part(s,0,b),target_end:b,end:s.len()})
+}
+pub struct BodyFacts { links: Vec<Link> = [], tags: Vec<str> = [] }
+
+priv fn run_length(s: str, i: u64, b: u8) -> u64 {
+    let j = i
+    while j < s.len() && s.byte(j) == b { j += 1 }
+    j-i
+}
+
+priv fn scan_markdown(mut facts: BodyFacts, s: str, offset: u64) {
+    let i = 0u64
+    let space = true
+    let skip = 0u64
+    while i < s.len() {
+        let c = at(s,i)
+        if c == 96 {
+            let n = run_length(s,i,96)
+            let next = s.find_from(part(s,i,i+n),i+n) ?? i
+            i = next+n
+            space = false
+            continue
+        }
+        if c == '\\' {
+            i += 1
+            if i < s.len() {
+                let escaped = std.text.decode_char_bounded(s,i,s.len())
+                space = std.text.is_whitespace(escaped.c)
+                i += escaped.len
+            }
+            continue
+        }
+        if (c == '[' || c == '!') && i >= skip {
+            if link_at(s,i) is .Some(l) {
+                skip = l.end
+                l.start += offset
+                l.end += offset
+                facts.links.push(move l)
+            }
+        }
+        if c == '#' && space {
+            let j = i+1
+            let numeric = true
+            while j < s.len() {
+                let ch = std.text.decode_char_bounded(s,j,s.len())
+                if !std.text.is_alphanumeric(ch.c) && ch.c != '_' && ch.c != '-' && ch.c != '/' { break }
+                if !digit(at(s,j)) { numeric = false }
+                j += ch.len
+            }
+            if !numeric { facts.tags.push(part(s,i+1,j)); i = j; space = false; continue }
+        }
+        let ch = std.text.decode_char_bounded(s,i,s.len())
+        space = std.text.is_whitespace(ch.c)
+        i += ch.len
+    }
+}
+pub fn body_facts(body: str) -> BodyFacts {
+    let facts = BodyFacts {}
+    if !body.contains("[") && !body.contains("#") { return facts }
+    let fence = 0u8
+    let width = 0u64
+    let pos = 0u64
+    for line in split_lines(body) {
+        let indent = run_length(line,0,' ')
+        let ch = at(line,indent)
+        let run = if ch == 96 || ch == '~' { run_length(line,indent,ch) } else { 0u64 }
+        if width > 0 {
+            if indent < 4 && ch == fence && run >= width && tail(line,indent+run).trim().is_empty() { width = 0 }
+        } else if indent < 4 && run >= 3 {
+            if ch != 96 || !tail(line,indent+run).contains("\u{60}") { fence = ch; width = run }
+        } else { scan_markdown(mut facts,line,pos) }
+        pos += line.len()
+    }
+    facts
+}
+test "link destinations and spans preserve labels, anchors, embeds and code" {
+    let l = parse_link("![image](<my file.png#id> \"caption\")",false) ?? { assert false; return }
+    assert l.embed && l.angle && l.target == "my file.png"
+    assert l.rewrite("renamed item.png") == "![image](<renamed item.png#id> \"caption\")"
+    let facts = body_facts("é #α #123 ![[file[a]#x|alias]]\r\n~~~\n[[skip]]\n~~~\n[next](./a%20b.md)")
+    assert facts.tags == ["α"]
+    assert facts.links.len() == 2 && facts.links[0].target == "file[a]"
+    assert facts.links[1].value() == "./a b.md"
+    assert facts.links[0].rewrite("b") == "![[b#x|alias]]"
+}
