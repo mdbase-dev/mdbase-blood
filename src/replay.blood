@@ -30,11 +30,12 @@ pub fn replay(input: str) -> str {
     for raw in input.lines() {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
+        let bad = false
         let item = match try flow(line) {
-            .Ok(v) => if v.kind is .Object { dispatch(v) } else { failure("an operation is a mapping") }
-            .Err(e) => failure(e.reason)
+            .Ok(v) => if v.kind is .Object { dispatch(v) } else { bad = true; failure("an operation is a mapping") }
+            .Err(e) => { bad = true; failure(e.reason) }
         }
-        if item.kind is .Missing {
+        if bad { rejected += 1 } else if item.kind is .Missing {
             item = failure("unknown operation or bad arguments")
             rejected += 1
         } else { entries += 1 }
@@ -50,6 +51,7 @@ pub fn replay(input: str) -> str {
 
 pub fn dispatch(args: Value) -> Value {
     match args.field("op") {
+        "write" if args.get("path").kind is .Text && args.get("source").kind is .Text => write_record(args)
         "parse" if args.get("path").kind is .Text && args.get("source").kind is .Text => parse_document(args.field("path"),args.field("source")).result()
         "body_edits" => body_edits(args)
         "merge_body" if args.get("base").kind is .Text && args.get("first").kind is .Text && args.get("second").kind is .Text => match merge_body(args.field("base"),args.field("first"),args.field("second")) { .Some(s) => string(s), .None => nil() }

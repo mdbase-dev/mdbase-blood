@@ -1,0 +1,171 @@
+namespace mdbase
+
+// A patch stores the desired *values*. Optional source spans let the merge
+// engine import comments and exact spelling from the second version.
+pub struct Patch {
+    fields: Value = obj()
+    copied: Value = obj()
+    styles: Vec<Entry> = []
+}
+
+pub fn Document.assemble(d: Document, bom: str, yaml: str, body: str) -> str {
+    let out = bom.clone()
+    if d.yaml_file { out.push(yaml); return out }
+    if !d.opening.is_empty() {
+        out.push(d.opening)
+        out.push(yaml)
+        out.push(d.closing)
+        if d.closing == "---" && !body.is_empty() { out.push(d.eol) }
+    } else if !yaml.is_empty() || (bom.is_empty() && body.starts_with("\u{feff}")) ||
+               (body.starts_with("---") && !frame("",body).opening.is_empty()) {
+        out.push("---")
+        out.push(d.eol)
+        out.push(yaml)
+        out.push("---")
+        out.push(d.eol)
+    }
+    out.push(body)
+    out
+}
+
+pub fn Document.indent(d: Document) -> u64 {
+    if d.entries.is_empty() { 0 } else { d.entries[0].indent }
+}
+
+pub fn Patch.copy_entry(mut p: Patch, key: str, source: Document, indent: u64) {
+    p.fields.put(key,source.fields.get(key))
+    for e in source.entries {
+        if e.key == key && e.indent == indent {
+            p.copied.put(key,string(part(source.yaml,e.start,e.stop)))
+            return
+        }
+    }
+}
+
+pub fn amended(fields: Value, changes: Value) -> Value {
+    let out = obj()
+    for i in 0..fields.keys.len() {
+        let key = fields.keys[i]
+        if changes.has(key) {
+            let v = changes.get(key)
+            if v.kind != .Missing { out.put(key,move v) }
+        } else { out.put(key,fields.items[i].clone()) }
+    }
+    for i in 0..changes.keys.len() {
+        let key = changes.keys[i]
+        if !fields.has(key) && changes.items[i].kind != .Missing { out.put(key,changes.items[i].clone()) }
+    }
+    out
+}
+
+priv fn render_change(mut out: str, p: Patch, e: Entry, v: Value, eol: str, force: bool) {
+    if v.kind is .Missing { return }
+    if !force && p.copied.has(e.key) {
+        let src = p.copied.field(e.key).replace("\r\n","\n")
+        out.push(if eol == "\n" { src.clone() } else { src.replace("\n",eol) })
+        if !out.ends_with("\n") { out.push(eol) }
+        return
+    }
+    if !force {
+        for style in p.styles {
+            if e.key == style.key && e.indent == style.indent {
+                out.push(emit_entry(style,v,eol,false))
+                return
+            }
+        }
+    }
+    out.push(emit_entry(e,v,eol,false))
+}
+
+priv fn render_patch(d: Document, p: Patch, expected: Value, forced: Vec<str>) -> str {
+    let out = ""
+    let cursor = 0u64
+    for e in d.entries {
+        out.push(d.yaml[cursor..e.start])
+        let v = expected.get(e.key)
+        let force = forced.contains(e.key)
+        if force || p.copied.has(e.key) || !d.fields.get(e.key).strict(v) {
+            render_change(mut out,p,e,v,d.eol,force)
+        } else {
+            out.push(d.yaml[e.start..e.stop])
+        }
+        cursor = e.stop
+    }
+    for i in 0..expected.keys.len() {
+        let k = expected.keys[i]
+        if d.fields.has(k) { continue }
+        if !out.is_empty() && !out.ends_with("\n") { out.push(d.eol) }
+        render_change(mut out,p,fresh_entry(k,d.indent()),expected.items[i],d.eol,forced.contains(k))
+    }
+    out.push(d.yaml[cursor..d.yaml.len()])
+    out
+}
+
+// Read every candidate back. In particular, changing a YAML anchor must not
+// silently change an unedited alias. Materialize affected values and retry.
+pub fn patch_yaml(d: Document, patch: Patch, expected: Value) -> Option<str> {
+    if !d.entries.is_empty() || (d.fields.keys.is_empty() && !d.yaml.contains("{")) {
+        let force: Vec<str> = []
+        for _ in 0..3u64 {
+            let next = render_patch(d,patch,expected,force)
+            let got = parse_document("record.base",next)
+            if got.problem.is_empty() && got.fields.strict(expected) { return .Some(move next) }
+            let old_count = force.len()
+            for e in d.entries {
+                if force.contains(e.key) || !expected.has(e.key) { continue }
+                if got.problem.is_empty() {
+                    if !got.fields.get(e.key).strict(expected.get(e.key)) { force.push(e.key.clone()) }
+                } else {
+                    let src = part(d.yaml,e.start,e.stop)
+                    if src.contains("*") || src.contains("&") { force.push(e.key.clone()) }
+                }
+            }
+            if force.len() == old_count { break }
+        }
+    }
+    for safe in [false,true] {
+        let next = emit_mapping(expected,d.eol,safe)
+        let got = parse_document("record.base",next)
+        if got.problem.is_empty() && got.fields.strict(expected) { return .Some(move next) }
+    }
+    .None
+}
+
+pub fn write_record(args: Value) -> Value {
+    let source = args.field("source")
+    let d = parse_document(args.field("path"),source)
+    let body = args.get("body")
+    if d.yaml_file && body.kind is .Text && !body.text.is_empty() { return failure("a YAML document record has no body") }
+    let changes = args.get("set")
+    if changes.kind != .Object { changes = obj() }
+    for k in args.get("remove").strings() { changes.put(k,missing()) }
+    let expected = amended(d.fields,changes)
+    let changed = !expected.strict(d.fields)
+    if !changed && body.kind != .Text { return single("document",string(source)) }
+    if changed && !d.problem.is_empty() {
+        let reason = d.problem
+        return failure("invalid frontmatter ($reason)")
+    }
+    let yaml = if changed {
+        patch_yaml(d,Patch { fields:move changes },expected) ?? { return failure("cannot emit value: yaml_syntax") }
+    } else { d.yaml.clone() }
+    let content = if body.kind is .Text { body.text.clone() } else { d.body.clone() }
+    single("document",string(d.assemble(d.bom,yaml,content)))
+}
+
+test "surgical writes preserve BOM, spelling, whitespace, comments, and CRLF" {
+    let args = flow("{path:a.md, set:{x:'new',list:[2,3]}}")?
+    args.put("source",string("\u{feff}---\r\n'x':   'hi' # title\r\nother: 02\r\nlist:\r\n- 1\r\n# end\r\n---\r\nBody"))
+    assert write_record(args).field("document") == "\u{feff}---\r\n'x':   'new' # title\r\nother: 02\r\nlist:\r\n- 2\r\n- 3\r\n# end\r\n---\r\nBody"
+}
+
+test "writing an anchor keeps its alias stable and malformed YAML resists changes" {
+    let args = flow("{path:a.md, set:{x:[2]}}")?
+    args.put("source",string("---\nx: &k [1]\ny: *k\n---\n"))
+    assert write_record(args).field("document") == "---\nx: [2]\ny: [1]\n---\n"
+    args.put("source",string("---\nx: [1\n---\nb"))
+    assert write_record(args).has("error")
+    args.put("set",obj())
+    args.put("body",string("ok"))
+    assert write_record(args).field("document") == "---\nx: [1\n---\nok"
+}

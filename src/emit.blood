@@ -1,0 +1,198 @@
+namespace mdbase
+
+// Follow the original scalar style when it is safe. Fresh strings should
+// survive YAML 1.1 readers too, particularly dates and yes/no.
+priv fn ambiguous(s: str) -> bool {
+    match std.text.ascii_lower_str(s) {
+        "yes" | "no" | "on" | "off" | "<<" | "=" | ".inf" | "-.inf" | "+.inf" | ".nan" => return true
+        _ => {}
+    }
+    let c = at(s,0)
+    if s.len() <= 1 || (!digit(c) && c != '-' && c != '+' && c != '.') { return false }
+    let n = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if digit(b) { n = true }
+        else if hex_value(b) == 16 {
+            match b {
+                '_' | ':' | '.' | '-' | '+' | ' ' | 'x' | 'X' | 'o' | 'O' | 'z' | 'Z' | 't' | 'T' => {}
+                _ => return false
+            }
+        }
+    }
+    n
+}
+
+priv fn special(cp: u32) -> bool {
+    cp < 32 || (cp >= 127 && cp <= 159) || cp == 0x2028 || cp == 0x2029 || cp == 0xfeff
+}
+priv fn printable(s: str) -> bool {
+    for cp in s.chars() { if special(cp) { return false } }
+    !s.starts_with(" ") && !s.ends_with(" ")
+}
+priv fn flow_punct(c: u8) -> bool {
+    c == '[' || c == ']' || c == '{' || c == '}' || c == ','
+}
+priv fn plain_ok(s: str, inline: bool) -> bool {
+    if s.is_empty() || !printable(s) || s.contains(": ") || s.ends_with(":") || s.contains(" #") ||
+       s.starts_with("---") || s.starts_with("...") { return false }
+    let c = at(s,0)
+    let d = at(s,1)
+    if flow_punct(c) || c == 96 { return false }
+    match c {
+        '-' | '?' | ':' => if d == 0 || d == ' ' || (inline && flow_punct(d)) { return false }
+        '#' | '&' | '*' | '!' | '|' | '>' | '\'' | '"' | '%' | '@' => return false
+        _ => {}
+    }
+    if inline { for i in 0..s.len() { if flow_punct(s.byte(i)) { return false } } }
+    plain(s).kind is .Text
+}
+
+pub fn yaml_quote(s: str) -> str {
+    let result = "\""
+    for cp in s.chars() {
+        match cp {
+            34 => result.push("\\\""), 92 => result.push("\\\\")
+            0 => result.push("\\0"), 7 => result.push("\\a")
+            8 => result.push("\\b"), 9 => result.push("\\t")
+            10 => result.push("\\n"), 11 => result.push("\\v")
+            12 => result.push("\\f"), 13 => result.push("\\r")
+            27 => result.push("\\e"), 133 => result.push("\\N")
+            0x2028 => result.push("\\L"), 0x2029 => result.push("\\P")
+            0xfeff => result.push("\\uFEFF")
+            _ => {
+                if special(cp) {
+                    let hex = "0123456789ABCDEF"
+                    let hi = (cp / 16).to_u64()
+                    let lo = (cp % 16).to_u64()
+                    result.push("\\x")
+                    result.push(hex[hi..hi+1])
+                    result.push(hex[lo..lo+1])
+                } else { std.text.push_scalar(mut result,cp) }
+            }
+        }
+    }
+    result.push("\"")
+    result
+}
+priv fn yaml_key(k: str, inline: bool) -> str {
+    if plain_ok(k,inline) && !k.contains(":") && !ambiguous(k) { k.clone() } else { yaml_quote(k) }
+}
+priv fn yaml_number(v: Value) -> str {
+    if v.kind != .Float || v.text.contains(".") { return v.text.clone() }
+    let i = v.text.find("e") ?? v.text.len()
+    let result = part(v.text,0,i)
+    result.push(".0")
+    result.push(v.text[i..v.text.len()])
+    result
+}
+priv fn inline_yaml(mut out: str, v: Value, style: u8, inline: bool, safe: bool) {
+    match v.kind {
+        .Missing | .Null => out.push("null")
+        .Int | .Float | .Bool => out.push(yaml_number(v))
+        .Text => {
+            let s = v.text
+            if !safe && style == '\'' && printable(s) {
+                out.push("'")
+                out.push(s.replace("'","''"))
+                out.push("'")
+            } else if !safe && style != '"' && plain_ok(s,inline) && (style == 2 || !ambiguous(s)) { out.push(s) }
+            else { out.push(yaml_quote(s)) }
+        }
+        .List | .Object => {
+            let map = v.kind is .Object
+            out.push(if map { "{" } else { "[" })
+            for i in 0..v.items.len() {
+                if i > 0 { out.push(", ") }
+                if map { out.push(yaml_key(v.keys[i],true)); out.push(": ") }
+                inline_yaml(mut out,v.items[i],0,true,safe)
+            }
+            out.push(if map { "}" } else { "]" })
+        }
+    }
+}
+priv fn multiline(s: str) -> bool {
+    if !s.contains("\n") || s.starts_with("\n") || s.starts_with("\t") || s.contains("\n\t") { return false }
+    for cp in s.chars() { if cp != 10 && cp != 9 && special(cp) { return false } }
+    true
+}
+priv fn emit_literal(mut out: str, s: str, indent: u64, eol: str, prefer_fold: bool, comment: str) {
+    let end = s.len()
+    while end > 0 && s.byte(end-1) == '\n' { end -= 1 }
+    let lines = part(s,0,end).split("\n")
+    let folded = prefer_fold
+    for line in lines { if line.is_empty() || line.starts_with(" ") || line.starts_with("\t") { folded = false } }
+    out.push(if folded { " >" } else { " |" })
+    if s.starts_with(" ") { out.push("2") }
+    if end == s.len() { out.push("-") }
+    else if end+1 < s.len() { out.push("+") }
+    out.push(comment)
+    out.push(eol)
+    let pad = std.text.repeat(" ",indent)
+    for i in 0..lines.len() {
+        if i > 0 && folded { out.push(eol) }
+        if !lines[i].is_empty() { out.push(pad); out.push(lines[i]) }
+        out.push(eol)
+    }
+    for _ in 1..s.len()-end { out.push(eol) }
+}
+priv fn emit_children(mut out: str, v: Value, depth: u64, eol: str, compact: bool, safe: bool) {
+    let pad = std.text.repeat(" ",depth)
+    for i in 0..v.items.len() {
+        if i > 0 || !compact { out.push(pad) }
+        let seq = v.kind is .List
+        if seq { out.push("-") } else { out.push(yaml_key(v.keys[i],false)); out.push(":") }
+        let item = v.items[i]
+        if !item.items.is_empty() {
+            let join = seq && item.kind is .Object
+            out.push(if join { " " } else { eol })
+            emit_children(mut out,item,depth+2,eol,join,safe)
+        } else if !safe && item.kind is .Text && multiline(item.text) {
+            emit_literal(mut out,item.text,depth+2,eol,false,"")
+        } else {
+            out.push(" ")
+            inline_yaml(mut out,item,0,false,safe)
+            out.push(eol)
+        }
+    }
+}
+pub fn fresh_entry(k: str, indent: u64) -> Entry {
+    Entry { key:k.clone(), spelling:yaml_key(k,false), start:0, stop:0, indent }
+}
+pub fn emit_entry(e: Entry, v: Value, eol: str, safe: bool) -> str {
+    let out = std.text.repeat(" ",e.indent)
+    out.push(e.spelling)
+    out.push(":")
+    let inline = e.style == '[' || e.style == '{'
+    if v.kind is .List && !inline && e.style != 1 {
+        inline = true
+        for item in v.items { if item.kind is .List | .Object { inline = false } }
+    }
+    if !inline && !v.items.is_empty() {
+        out.push(e.comment)
+        out.push(eol)
+        let n = if e.style == 1 && (v.kind is .List || e.nested > 0) { e.nested } else { 2u64 }
+        emit_children(mut out,v,e.indent+n,eol,false,safe)
+    } else if !safe && v.kind is .Text && multiline(v.text) {
+        emit_literal(mut out,v.text,e.indent+2,eol,e.style == '>',e.comment)
+    } else {
+        out.push(e.gap)
+        inline_yaml(mut out,v,e.style,false,safe)
+        out.push(e.comment)
+        out.push(eol)
+    }
+    out
+}
+
+pub fn emit_mapping(v: Value, eol: str, safe: bool) -> str {
+    let out = ""
+    for i in 0..v.keys.len() { out.push(emit_entry(fresh_entry(v.keys[i],0),v.items[i],eol,safe)) }
+    out
+}
+
+test "YAML emission keeps nested block lists, leading spaces and string types" {
+    let v = flow("{a: ['no', 1, 2.0], b: [{a: [1,2], b: 2}], c: 'null'}")?
+    let s = emit_mapping(v,"\n",false)
+    assert s == "a: [\"no\", 1, 2.0]\nb:\n  - a:\n      - 1\n      - 2\n    b: 2\nc: \"null\"\n"
+    assert parse_document("x.base",s).fields.equal(v)
+}

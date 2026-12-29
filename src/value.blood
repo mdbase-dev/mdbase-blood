@@ -55,15 +55,17 @@ pub fn Value.strings(v: Value) -> Vec<str> {
     }
     result
 }
-pub fn Value.equal(v: Value, other: Value) -> bool {
+pub fn Value.strict(v: Value, other: Value) -> bool { same(v,other,true) }
+pub fn Value.equal(v: Value, other: Value) -> bool { same(v,other,false) }
+priv fn same(v: Value, other: Value, strict: bool) -> bool {
     if v.kind != other.kind {
-        return (v.kind is .Int | .Float) && (other.kind is .Int | .Float) && v.text == other.text
+        return !strict && (v.kind is .Int | .Float) && (other.kind is .Int | .Float) && v.text == other.text
     }
     if v.text != other.text || v.items.len() != other.items.len() { return false }
     for i in 0..v.items.len() {
         if v.kind is .Object {
-            if !v.items[i].equal(other.get(v.keys[i])) { return false }
-        } else if !v.items[i].equal(other.items[i]) { return false }
+            if !same(v.items[i],other.get(v.keys[i]),strict) { return false }
+        } else if !same(v.items[i],other.items[i],strict) { return false }
     }
     true
 }

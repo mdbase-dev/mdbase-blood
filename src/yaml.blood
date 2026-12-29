@@ -266,8 +266,23 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                 let gap = if begin > start && !s.is_empty() { part(line,start,begin) } else { " " }
                 let comment = if sep.1 == line.len() { "" } else { tail(line,if s.is_empty() { start } else { begin+s.len() }) }
                 let nested = if child < row && lines[child].indent >= offset { lines[child].indent-offset } else { 2u64 }
-                let style = if s.is_empty() && (v.kind is .List | .Object) { 1u8 } else { at(s,0) }
-                layout.push(Entry { key: key.clone(), spelling: move spelling, start: lines[n].start, stop: lines[row-1].stop,
+                let token = s.clone()
+                while token.starts_with("&") || token.starts_with("!") {
+                    token = tail(token,token.find(" ") ?? token.len()).trim()
+                }
+                let style = if token.is_empty() && (v.kind is .List | .Object) { 1u8 }
+                    else if token.is_empty() { 0u8 }
+                    else if at(token,0) == 39 || at(token,0) == 34 || at(token,0) == '|' || at(token,0) == '>' || at(token,0) == '[' || at(token,0) == '{' || at(token,0) == '*' { at(token,0) }
+                    else { 2u8 }
+                let last = row-1
+                let j = row
+                while j < lines.len() {
+                    if lines[j].text.trim().is_empty() { j += 1; continue }
+                    if lines[j].indent == 0 || at(lines[j].text,lines[j].indent) != '#' { break }
+                    last = j
+                    j += 1
+                }
+                layout.push(Entry { key: key.clone(), spelling: move spelling, start: lines[n].start, stop: lines[last].stop,
                     indent: offset, gap: move gap, comment: move comment, style, nested })
             }
             out.put(key,move v)
