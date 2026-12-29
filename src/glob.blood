@@ -1,0 +1,84 @@
+namespace mdbase
+
+priv fn glob_atom(pattern: Vec<u32>, mut pos: u64, cp: u32) -> bool {
+    let c = pattern[pos]
+    pos += 1
+    if c == '?' { return true }
+    if c == '\\' || c == '{' || c == '}' { return false }
+    if c != '[' { return cp == c }
+    let negate = pos < pattern.len() && pattern[pos] == '!'
+    if negate { pos += 1 }
+    let first = pos
+    let found = false
+    while pos < pattern.len() {
+        let low = pattern[pos]
+        if low == ']' && pos != first { pos += 1; return found != negate }
+        pos += 1
+        let high = low
+        if pos+1 < pattern.len() && pattern[pos] == '-' && pattern[pos+1] != ']' {
+            high = pattern[pos+1]
+            if high < low { return false }
+            pos += 2
+        }
+        if cp >= low && cp <= high { found = true }
+    }
+    false
+}
+
+priv fn match_segment(pattern: str, part_name: str) -> bool {
+    if pattern.contains("**") { return false }
+    let tokens = codepoints(pattern)
+    let chars = codepoints(part_name)
+    let i = 0u64
+    let j = 0u64
+    let star = 0u64
+    let cursor = 0u64
+    while i < tokens.len() || j < chars.len() {
+        if i < tokens.len() && tokens[i] == '*' {
+            i += 1
+            star = i
+            cursor = j
+        } else if i < tokens.len() && j < chars.len() && glob_atom(tokens,mut i,chars[j]) {
+            j += 1
+        } else if star != 0 && cursor < chars.len() {
+            cursor += 1
+            j = cursor
+            i = star
+        } else { return false }
+    }
+    true
+}
+
+// Two independent wildcard scans, one over path components, the other over
+// Unicode scalars. Only a whole ** component can cross directory boundaries.
+pub fn glob(pattern: str, path: str) -> bool {
+    if pattern.starts_with("/") { return false }
+    let tokens = pattern.split("/")
+    let parts = path.split("/")
+    let i = 0u64
+    let j = 0u64
+    let star = 0u64
+    let cursor = 0u64
+    while i < tokens.len() || j < parts.len() {
+        if i < tokens.len() && tokens[i] == "**" {
+            i += 1
+            star = i
+            cursor = j
+        } else if i < tokens.len() && j < parts.len() && match_segment(tokens[i],parts[j]) {
+            i += 1
+            j += 1
+        } else if star != 0 && cursor < parts.len() {
+            cursor += 1
+            j = cursor
+            i = star
+        } else { return false }
+    }
+    true
+}
+
+test "globstar is a whole path component and question mark takes one scalar" {
+    assert glob("items/**/*.md","items/a.md")
+    assert glob("**/[!0-9]?*.md","files/b🦊.md")
+    assert !glob("files/*","files/a/b")
+    assert !glob("**/a**.md","a.md")
+}

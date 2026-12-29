@@ -1,0 +1,125 @@
+namespace mdbase
+
+// Rank candidate moves by explicit record ID, byte identity, file identity,
+// then name. Exact fractions keep ties stable across native and Wasm.
+priv struct Observation {
+    path: str
+    name: str
+    id: str
+    content: str
+    file_id: Value
+    lines: Set<str>
+}
+
+priv struct Candidate {
+    src: u64
+    dst: u64
+    from_path: str
+    to_path: str
+    rank: u64
+    hits: u64
+    total: u64
+}
+
+pub fn basename(path: str) -> str {
+    if (try path.rfind("/")) is .Ok(i) { return tail(path,i+1) }
+    path.clone()
+}
+priv fn observed(input: Value, field: Value) -> Option<Vec<Observation>> {
+    let out: Vec<Observation> = []
+    if input.kind != .List { return .Some(move out) }
+    for file in input.items {
+        if file.get("path").kind != .Text || file.get("content").kind != .Text { return .None }
+        let path = file.field("path")
+        let content = file.field("content")
+        let id = if field.kind is .Text { parse_document(path,content).fields.field(field.text) } else { "" }
+        let lines: Set<str> = Set.new()
+        for line in content.lines() {
+            let s = line.trim()
+            if !s.is_empty() { let _ = lines.insert(s) }
+        }
+        let name = basename(path)
+        out.push(Observation { path:move path, name:move name, id:move id, content:move content,
+            file_id:file.get("file_id"), lines:move lines })
+    }
+    .Some(move out)
+}
+
+priv fn by_path(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.from_path != b.from_path { return std.text.cmp(a.from_path,b.from_path) }
+    if a.to_path != b.to_path { return std.text.cmp(a.to_path,b.to_path) }
+    if a.src != b.src { return a.src.cmp(b.src) }
+    a.dst.cmp(b.dst)
+}
+priv fn by_rank(a: Candidate, b: Candidate) -> std.Ordering {
+    if a.rank != b.rank { return a.rank.cmp(b.rank) }
+    let left = a.hits * b.total
+    let right = b.hits * a.total
+    if left != right { return right.cmp(left) }
+    by_path(a,b)
+}
+
+pub fn texts(v: Vec<str>) -> Value {
+    let out = list()
+    for s in v { out.items.push(string(s)) }
+    out
+}
+
+pub fn detect_moves(args: Value) -> Value {
+    let field = args.get("id_field")
+    let before = observed(args.get("disappeared"),field) ?? { return missing() }
+    let after = observed(args.get("appeared"),field) ?? { return missing() }
+    let options: Vec<Candidate> = []
+    for i in 0..before.len() {
+        let a = before[i]
+        for j in 0..after.len() {
+            let b = after[j]
+            let both_ids = !a.id.is_empty() && !b.id.is_empty()
+            if both_ids && a.id != b.id { continue }
+            let same_file = a.file_id.kind is .Text && a.file_id.equal(b.file_id)
+            let identical = a.content == b.content
+            if !both_ids && !identical && !same_file && a.name != b.name { continue }
+            let hits = 0u64
+            for s in a.lines.items_view() { if b.lines.contains(s) { hits += 1 } }
+            let total = a.lines.len()+b.lines.len()-hits
+            if total == 0 { hits = 1; total = 1 }
+            let rank = if both_ids { 0u64 } else if identical { 1u64 }
+                else if same_file && hits*2 >= total { 2u64 }
+                else if a.name == b.name && hits*5 >= total*4 { 3u64 }
+                else { continue }
+            options.push(Candidate {src:i, dst:j, from_path:a.path.clone(), to_path:b.path.clone(), rank, hits, total})
+        }
+    }
+    options.sort_by(by_rank)
+    let used_before: Set<u64> = Set.new()
+    let used_after: Set<u64> = Set.new()
+    let selected: Vec<Candidate> = []
+    for pair in move options {
+        if used_before.contains(pair.src) || used_after.contains(pair.dst) { continue }
+        let _ = used_before.insert(pair.src)
+        let _ = used_after.insert(pair.dst)
+        selected.push(move pair)
+    }
+    selected.sort_by(by_path)
+    let moves = list()
+    for pair in selected {
+        let row = single("from",string(pair.from_path))
+        row.put("to",string(pair.to_path))
+        moves.items.push(move row)
+    }
+    let deleted: Vec<str> = []
+    let created: Vec<str> = []
+    for i in 0..before.len() { if !used_before.contains(i) { deleted.push(before[i].path.clone()) } }
+    for j in 0..after.len() { if !used_after.contains(j) { created.push(after[j].path.clone()) } }
+    deleted.sort()
+    created.sort()
+    let out = single("moves",move moves)
+    out.put("deleted",texts(deleted))
+    out.put("created",texts(created))
+    out
+}
+
+test "move threshold is inclusive, ties use paths" {
+    let a = flow("{disappeared:[{path:a.md,content:\"1\\n2\\n3\\n4\"}], appeared:[{path:z/a.md,content:\"1\\n2\\n3\\n4\\n5\"},{path:b/a.md,content:\"1\\n2\\n3\\n4\\n5\"}]}")?
+    assert detect_moves(a).json() == "{\"moves\":[{\"from\":\"a.md\",\"to\":\"b/a.md\"}],\"deleted\":[],\"created\":[\"z/a.md\"]}"
+}

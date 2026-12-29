@@ -70,7 +70,7 @@ priv fn composed(a: u32, b: u32) -> u32 {
 
 pub fn codepoints(s: str) -> Vec<u32> {
     let points: Vec<u32> = []
-    for c in s.chars() { points.push(c) }
+    for c in s.chars() { let cp: u32 = c; points.push(cp) }
     points
 }
 

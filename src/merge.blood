@@ -1,0 +1,188 @@
+namespace mdbase
+
+// Spec 12A. Independent content and path decisions. A conflict always leaves
+// the first side in the document and exposes the losing values to callers.
+priv fn conflict_side(v: Value, field: bool) -> Value {
+    if v.kind is .Missing { return single("missing",boolean(true)) }
+    single(if field { "value" } else { "text" },v.clone())
+}
+priv fn conflict(kind: str, field: str, base: Value, first: Value, second: Value) -> Value {
+    let rec = single("kind",string(kind))
+    let by_field = kind == "field"
+    rec.put("field",if by_field { string(field) } else { nil() })
+    rec.put("base",conflict_side(base,by_field))
+    rec.put("first",conflict_side(first,by_field))
+    rec.put("second",conflict_side(second,by_field))
+    rec
+}
+
+priv fn time_keys(mut defaults: Value, action: Value) {
+    let set = action.get("set")
+    for i in 0..set.keys.len() {
+        let provider = set.items[i]
+        if !provider.get("now").yes() && !provider.get("today").yes() { continue }
+        let k = set.keys[i]
+        if field_name(k) { defaults.put(k,string("max")) }
+        else if k.starts_with("/") && !tail(k,1).contains("/") { defaults.put(pointer_key(tail(k,1)),string("max")) }
+    }
+}
+
+pub fn merge_rules(types: Value, path: str, fields: Value, explicit_keys: Vec<str>) -> Value {
+    let rules = single("tags",string("union"))
+    let declared = obj()
+    for t in types.items {
+        if !type_applies(t,path,fields,explicit_keys) { continue }
+        let properties = t.get("schema").get("value").get("properties")
+        for i in 0..properties.keys.len() {
+            let key = properties.keys[i]
+            if properties.items[i].get("uniqueItems").yes() && !rules.has(key) { rules.put(key,string("union")) }
+        }
+        for event in t.get("lifecycle").items {
+            if event.kind is .List { for action in event.items { time_keys(mut rules,action) } }
+            else { time_keys(mut rules,event) }
+        }
+        let explicit = t.get("collection").get("merge")
+        for i in 0..explicit.keys.len() {
+            let k = explicit.keys[i]
+            let strategy = explicit.items[i]
+            if declared.has(k) && !declared.get(k).equal(strategy) { declared.put(k,string("conflict")) }
+            else { declared.put(k,strategy.clone()) }
+        }
+    }
+    amended(rules,declared)
+}
+
+pub fn read_types(sources: Value) -> Value {
+    let types = list()
+    for src in sources.strings() {
+        let t = parse_document("type.md",src).fields
+        if t.field("kind") == "mdbase.type" && !t.field("name").is_empty() { types.items.push(move t) }
+    }
+    types
+}
+
+priv fn union_values(v: Value, tags: bool) -> Option<Value> {
+    if v.kind is .List { return .Some(v.clone()) }
+    if v.kind is .Missing | .Null { return .Some(list()) }
+    if tags && v.kind is .Text { return .Some(texts([v.text.clone()])) }
+    .None
+}
+pub fn union_merge(base: Value, first: Value, second: Value) -> Value {
+    let result = list()
+    for x in first.items {
+        if !base.includes(x) || second.includes(x) { result.items.push(x.clone()) }
+    }
+    for x in second.items {
+        if !base.includes(x) && !result.includes(x) { result.items.push(x.clone()) }
+    }
+    result
+}
+
+priv fn union_patch(mut patch: Patch, key: str, base: Value, first: Value, second: Value, source: Document) -> bool {
+    let tags = key == "tags"
+    let b = union_values(base,tags) ?? { return false }
+    let f = union_values(first,tags) ?? { return false }
+    let s = union_values(second,tags) ?? { return false }
+    let value = union_merge(b,f,s)
+    if value.items.is_empty() && (first.kind is .Missing || second.kind is .Missing) {
+        if first.kind != .Missing { patch.fields.put(key,missing()) }
+    } else if !value.equal(first) {
+        if first.kind is .Missing {
+            for e in source.entries {
+                if e.key == key {
+                    let style = e.clone()
+                    style.spelling = fresh_entry(key,0).spelling
+                    patch.styles.push(move style)
+                    break
+                }
+            }
+        }
+        patch.fields.put(key,move value)
+    }
+    true
+}
+
+priv fn plan_fields(b: Document, f: Document, s: Document, rules: Value, mut conflicts: Value) -> Patch {
+    let keys = f.fields.keys.clone()
+    for key in s.fields.keys { if !keys.contains(key) { keys.push(key.clone()) } }
+    // A key absent on both sides is always resolved, even if present in base.
+    let patch = Patch {}
+    for k in keys {
+        let base = b.fields.get(k)
+        let first = f.fields.get(k)
+        let second = s.fields.get(k)
+        if first.equal(second) || second.equal(base) { continue }
+        if first.equal(base) { patch.copy_entry(k,s,f.indent()); continue }
+        let strategy = rules.field(k)
+        if strategy == "max" || strategy == "min" {
+            if first.kind is .Missing { patch.copy_entry(k,s,f.indent()); continue }
+            if second.kind is .Missing { continue }
+            if compare_values(first,second) is .Some(order) {
+                if (strategy == "max" && order is .Less) || (strategy == "min" && order is .Greater) {
+                    patch.copy_entry(k,s,f.indent())
+                }
+                continue
+            }
+        }
+        if strategy == "union" && union_patch(mut patch,k,base,first,second,s) { continue }
+        conflicts.items.push(conflict("field",k,base,first,second))
+    }
+    patch
+}
+
+priv fn merge_content(path: str, base: str, first: str, second: str, types: Value, mut conflicts: Value) -> str {
+    if first == second || second == base { return first.clone() }
+    if first == base { return second.clone() }
+    let b = parse_document(path,base)
+    let f = parse_document(path,first)
+    let s = parse_document(path,second)
+    let merged = merge_body(b.body,f.body,s.body)
+    let body = merged ?? f.body.clone()
+    let result = ""
+    if b.problem.is_empty() && f.problem.is_empty() && s.problem.is_empty() {
+        let rules = merge_rules(types,path,f.fields,["type","types"])
+        let patch = plan_fields(b,f,s,rules,mut conflicts)
+        let expected = amended(f.fields,patch.fields)
+        let yaml: Option<str> = if patch.fields.keys.is_empty() { .Some(f.yaml.clone()) } else { patch_yaml(f,patch,expected) }
+        if yaml is .Some(y) { result = f.assemble(f.bom,y,body) } else { result = first.clone() }
+    } else {
+        let bt = b.block()
+        let ft = f.block()
+        let st = s.block()
+        if ft == bt && st != bt { result = s.assemble(f.bom,s.yaml,body) }
+        else {
+            if ft != st && st != bt { conflicts.items.push(conflict("frontmatter","",string(bt),string(ft),string(st))) }
+            result = f.assemble(f.bom,f.yaml,body)
+        }
+    }
+    if merged.is_none() { conflicts.items.push(conflict("body","",string(b.body),string(f.body),string(s.body))) }
+    result
+}
+
+priv fn side_path(args: Value, side: str) -> str {
+    let v = args.get("paths").get(side)
+    if v.kind is .Text { v.text.clone() } else { args.field("path") }
+}
+pub fn merge_records(args: Value) -> Value {
+    let b = side_path(args,"base")
+    let f = side_path(args,"first")
+    let s = side_path(args,"second")
+    let conflicts = list()
+    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),read_types(args.get("types")),mut conflicts)
+    if b != f && b != s && f != s { conflicts.items.push(conflict("path","",string(b),string(f),string(s))) }
+    let result = single("document",string(source))
+    result.put("path",string(if b == f { s.clone() } else { f.clone() }))
+    result.put("conflicts",move conflicts)
+    result
+}
+
+test "merge is observed-remove, copies comments, keeps both sides of a conflict" {
+    let args = flow("{path:t.md}")?
+    args.put("base",string("---\ntags: [a, b]\ntitle: X\n---\na"))
+    args.put("first",string("---\ntags: [b, c]\ntitle: Y\n---\na"))
+    args.put("second",string("---\ntags: [a, d]\nowner: 'X'  # new\n---\na"))
+    let r = merge_records(args)
+    assert r.field("document") == "---\ntags: [c, d]\ntitle: Y\nowner: 'X'  # new\n---\na"
+    assert r.get("conflicts").items.len() == 1
+    assert r.get("conflicts").items[0].get("second").get("missing").yes()
+}

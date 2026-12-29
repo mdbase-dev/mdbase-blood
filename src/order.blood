@@ -1,0 +1,116 @@
+namespace mdbase
+
+// Numeric comparison deliberately avoids converting the integer side to
+// f64 until the truncated integer parts are known to be equal.
+pub fn Value.i(v: Value) -> i64 { std.num.parse_i64(v.text) ?? 0 }
+pub fn Value.f(v: Value) -> f64 { std.num.parse_f64(v.text) ?? 0.0 }
+pub fn Value.numeric(v: Value) -> bool { v.kind is .Float | .Int }
+pub fn Value.yes(v: Value) -> bool { v.kind is .Bool && v.text == "true" }
+pub fn Value.includes(v: Value, x: Value) -> bool {
+    for item in v.items { if x.equal(item) { return true } }
+    false
+}
+pub fn reverse_order(o: std.Ordering) -> std.Ordering {
+    match o { .Less => .Greater, .Equal => .Equal, .Greater => .Less }
+}
+pub fn compare_f64(a: f64, b: f64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+pub fn compare_int_float(a: i64, b: f64) -> std.Ordering {
+    if b >= 9223372036854775808.0 { return .Less }
+    if b < -9223372036854775808.0 { return .Greater }
+    let n = b.to_i64()
+    if a == n { compare_f64(a.to_f64(),b) } else { a.cmp(n) }
+}
+pub fn compare_numbers(a: Value, b: Value) -> std.Ordering {
+    if a.kind is .Int {
+        if b.kind is .Int { return a.i().cmp(b.i()) }
+        return compare_int_float(a.i(),b.f())
+    }
+    if b.kind is .Int { return reverse_order(compare_int_float(b.i(),a.f())) }
+    compare_f64(a.f(),b.f())
+}
+
+pub struct Moment {
+    seconds: i64
+    fraction: str = ""
+    offset: i64 = 0
+}
+
+pub fn floor_div(n: i64, divisor: i64) -> i64 {
+    let count = n/divisor
+    if n%divisor < 0 { count-1 } else { count }
+}
+
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year-1 } else { year }
+    let era = floor_div(y,400)
+    let local = y-era*400
+    let march = (month+9)%12
+    let ordinal = (153*march+2)/5+day-1
+    era*146097 + local*365 + local/4 - local/100 + ordinal - 719468
+}
+
+pub fn read_digits(s: str, i: u64, n: u64) -> i64 {
+    let v = 0i64
+    for j in i..i+n {
+        let c = at(s,j)
+        if !digit(c) { return -1 }
+        v = v*10+(c-'0').to_i64()
+    }
+    v
+}
+pub fn rfc3339(s: str) -> Option<Moment> {
+    if s.len() < 20 || !std.text.is_ascii(s) || !is_date(part(s,0,10)) ||
+       (at(s,10) != 'T' && at(s,10) != 't') || at(s,13) != ':' || at(s,16) != ':' { return .None }
+    let h = read_digits(s,11,2)
+    let m = read_digits(s,14,2)
+    let second = read_digits(s,17,2)
+    if h < 0 || h > 23 || m < 0 || m > 59 || second < 0 || second > 60 { return .None }
+    let days = days_from_civil(read_digits(s,0,4),read_digits(s,5,2),read_digits(s,8,2))
+    let pos = 19u64
+    let fraction = ""
+    if at(s,pos) == '.' {
+        pos += 1
+        let start = pos
+        while digit(at(s,pos)) { pos += 1 }
+        if pos == start { return .None }
+        let end = pos
+        while end > start && s.byte(end-1) == '0' { end -= 1 }
+        fraction = part(s,start,end)
+    }
+    let tz = at(s,pos)
+    let offset = 0i64
+    if tz == 'Z' || tz == 'z' {
+        if pos+1 != s.len() { return .None }
+    } else {
+        if (tz != '+' && tz != '-') || s.len() != pos+6 || at(s,pos+3) != ':' { return .None }
+        let hours = read_digits(s,pos+1,2)
+        let minutes = read_digits(s,pos+4,2)
+        if hours < 0 || hours > 23 || minutes < 0 || minutes > 59 { return .None }
+        offset = hours*3600+minutes*60
+        if tz == '-' { offset = -offset }
+    }
+    .Some(Moment { seconds: days*86400+h*3600+m*60+second-offset, fraction:move fraction, offset })
+}
+
+pub fn compare_values(a: Value, b: Value) -> Option<std.Ordering> {
+    if a.numeric() && b.numeric() { return .Some(compare_numbers(a,b)) }
+    if a.kind != .Text || b.kind != .Text { return .None }
+    if rfc3339(a.text) is .Some(x) {
+        if rfc3339(b.text) is .Some(y) {
+            if x.seconds != y.seconds { return .Some(x.seconds.cmp(y.seconds)) }
+            return .Some(std.text.cmp(x.fraction,y.fraction))
+        }
+    }
+    // For valid, fixed-width YYYY-MM-DD this is also chronological.
+    .Some(std.text.cmp(a.text,b.text))
+}
+
+test "compare full-width integers with doubles and order instants by offset" {
+    assert !integer(9007199254740993).equal(number(9007199254740992.0))
+    assert integer(1).equal(number(1.0)) && !integer(1).strict(number(1.0))
+    assert compare_numbers(integer(std.i64.MAX),number(9223372036854775808.0)) is .Less
+    assert compare_values(string("2026-10-02T09:00:00+10:00"),string("2026-10-01T23:30:00Z")) is .Some(.Less)
+    assert days_from_civil(1970,1,1) == 0
+}

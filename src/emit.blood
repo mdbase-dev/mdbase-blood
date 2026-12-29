@@ -171,7 +171,7 @@ pub fn emit_entry(e: Entry, v: Value, eol: str, safe: bool) -> str {
     if !inline && !v.items.is_empty() {
         out.push(e.comment)
         out.push(eol)
-        let n = if e.style == 1 && (v.kind is .List || e.nested > 0) { e.nested } else { 2u64 }
+        let n = if e.style == 1 && e.previous == v.kind && (v.kind is .List || e.nested > 0) { e.nested } else { 2u64 }
         emit_children(mut out,v,e.indent+n,eol,false,safe)
     } else if !safe && v.kind is .Text && multiline(v.text) {
         emit_literal(mut out,v.text,e.indent+2,eol,e.style == '>',e.comment)

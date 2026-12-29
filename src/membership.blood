@@ -1,0 +1,141 @@
+namespace mdbase
+
+pub fn name_start(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+}
+pub fn field_name(s: str) -> bool {
+    if !name_start(at(s,0)) { return false }
+    for i in 1..s.len() {
+        let c = s.byte(i)
+        if !name_start(c) && !digit(c) && c != ':' && c != '-' { return false }
+    }
+    true
+}
+pub fn pointer_key(s: str) -> str { s.replace("~1","/").replace("~0","~") }
+
+pub fn select_fields(fields: Value, selector: str) -> Value {
+    let out = list()
+    let pointer = selector.starts_with("/")
+    let steps = if pointer { tail(selector,1).split("/") } else { selector.split(".") }
+    for i in 0..steps.len() {
+        let step = steps[i]
+        let each = !pointer && step.ends_with("[]")
+        let k = if pointer { pointer_key(step) } else if each { part(step,0,step.len()-2) } else { step.clone() }
+        if !pointer && !field_name(k) { return list() }
+        let next = list()
+        if i == 0 {
+            let v = fields.get(k)
+            if v.kind != .Missing { next.items.push(move v) }
+        } else {
+            for item in out.items {
+                if pointer && item.kind is .List {
+                    let j = digits_base(k,10) ?? { continue }
+                    if j < item.items.len() && k == std.text.show(j) { next.items.push(item.items[j].clone()) }
+                } else if item.kind is .Object && item.has(k) { next.items.push(item.get(k)) }
+            }
+        }
+        if each {
+            out = list()
+            for item in next.items {
+                if item.kind is .List { for x in item.items { out.items.push(x.clone()) } }
+            }
+        } else { out = move next }
+    }
+    out
+}
+
+pub fn select_one(fields: Value, selector: str) -> Value {
+    let all = select_fields(fields,selector)
+    if all.items.len() == 1 { all.items[0].clone() } else { missing() }
+}
+
+pub fn ordered_test(order: std.Ordering, op: str) -> bool {
+    match op {
+        "lt" | "<" => order is .Less
+        "lte" | "<=" => !(order is .Greater)
+        "gt" | ">" => order is .Greater
+        "gte" | ">=" => !(order is .Less)
+        _ => order is .Equal
+    }
+}
+
+priv fn test_op(v: Value, op: str, x: Value) -> bool {
+    if op == "exists" { return x.equal(boolean(v.kind != .Missing)) }
+    if v.kind is .Missing | .Null { return false }
+    let strings = v.kind is .Text && x.kind is .Text
+    match op {
+        "eq" => v.equal(x)
+        "neq" => !v.equal(x)
+        "gt" | "gte" | "lt" | "lte" => {
+            if strings { return ordered_test(std.text.cmp(v.text,x.text),op) }
+            v.numeric() && x.numeric() && ordered_test(compare_numbers(v,x),op)
+        }
+        "contains" => if strings { v.text.contains(x.text) } else { v.kind is .List && v.includes(x) }
+        "containsAny" | "containsAll" => {
+            if v.kind != .List || x.kind != .List { return false }
+            let all = op == "containsAll"
+            for item in x.items { if v.includes(item) != all { return !all } }
+            all
+        }
+        "startsWith" => strings && v.text.starts_with(x.text)
+        "endsWith" => strings && v.text.ends_with(x.text)
+        _ => false
+    }
+}
+
+pub fn where_matches(v: Value, pred: Value) -> bool {
+    if pred.keys.is_empty() { return v.equal(pred) }
+    for op in pred.keys {
+        match op {
+            "exists" | "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "containsAny" |
+            "containsAll" | "startsWith" | "endsWith" | "matches" => {}
+            _ => return v.equal(pred)
+        }
+    }
+    for i in 0..pred.keys.len() {
+        if !test_op(v,pred.keys[i],pred.items[i]) { return false }
+    }
+    true
+}
+
+pub fn matches_type(spec: Value, path: str, fields: Value) -> bool {
+    if spec.kind != .Object { return false }
+    let pattern = spec.get("path_glob")
+    if pattern.kind is .Text && !glob(pattern.text,path) { return false }
+    if pattern.kind is .List && !pattern.items.is_empty() {
+        let found = false
+        for s in pattern.items { if s.kind is .Text && glob(s.text,path) { found = true; break } }
+        if !found { return false }
+    }
+    for k in spec.get("fields_present").strings() {
+        if select_one(fields,k).kind is .Missing | .Null { return false }
+    }
+    let clause = spec.get("where")
+    for i in 0..clause.keys.len() {
+        if !where_matches(select_one(fields,clause.keys[i]),clause.items[i]) { return false }
+    }
+    !spec.has("expr")
+}
+
+pub fn type_applies(t: Value, path: str, fields: Value, keys: Vec<str>) -> bool {
+    let explicit = false
+    for k in keys {
+        if !fields.has(k) { continue }
+        explicit = true
+        let names = fields.get(k)
+        let name = t.get("name")
+        if names.equal(name) || (names.kind is .List && names.includes(name)) { return true }
+    }
+    !explicit && matches_type(t.get("match"),path,fields)
+}
+
+test "field paths, pointer indices, inferred and explicit membership" {
+    let v = flow("{team:[{id:a},{id:b}], 'k/x': true}")?
+    assert select_fields(v,"team[].id").json() == "[\"a\",\"b\"]"
+    assert select_one(v,"/team/1/id").text == "b"
+    assert select_one(v,"/k~1x").yes()
+    let t = flow("{name:task,match:{path_glob:'**/*.md', where:{'/team/0/id': {eq:a}}}}")?
+    assert type_applies(t,"t.md",v,["type","types"])
+    v.put("types",texts(["other"]))
+    assert !type_applies(t,"t.md",v,["type","types"])
+}

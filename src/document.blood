@@ -11,6 +11,7 @@ pub struct Entry {
     gap: str = " "
     comment: str = ""
     style: u8 = 0
+    previous: Kind = .Missing
     nested: u64 = 2
 }
 

@@ -59,7 +59,7 @@ pub fn Value.strict(v: Value, other: Value) -> bool { same(v,other,true) }
 pub fn Value.equal(v: Value, other: Value) -> bool { same(v,other,false) }
 priv fn same(v: Value, other: Value, strict: bool) -> bool {
     if v.kind != other.kind {
-        return !strict && (v.kind is .Int | .Float) && (other.kind is .Int | .Float) && v.text == other.text
+        return !strict && v.numeric() && other.numeric() && compare_numbers(v,other) is .Equal
     }
     if v.text != other.text || v.items.len() != other.items.len() { return false }
     for i in 0..v.items.len() {
