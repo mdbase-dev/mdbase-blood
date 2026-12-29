@@ -34,80 +34,6 @@ pub fn expression_text(expr: Value) -> str {
     if expr.kind is .Text { expr.text.clone() } else { expr.field("$$expr") }
 }
 
-// Follow the source of timestamp and file arguments through CEL literals,
-// indexing, list macros and conditionals. Only immutable inputs may determine
-// membership. An invocation clock never changes the catalog.
-priv fn references(expr: Expr, bindings: Value, has_zone: bool, mut bad: Vec<str>) -> Value {
-    let k = expr.kind
-    let name = expr.name
-    if k is .Ident {
-        if bindings.has(name) { return bindings.get(name) }
-        if name == "file" { return string("file") }
-        return missing()
-    }
-    if k is .Literal { return missing() }
-    if k is .Macro {
-        let source = references(expr.args[0],bindings,has_zone,mut bad)
-        let merged = missing()
-        for v in source.items {
-            if v.kind != .Missing { merged = v.clone() }
-        }
-        let nested = bindings.with(expr.args[1].name,move merged)
-        let mapped = missing()
-        for i in 2..expr.args.len() { mapped = references(expr.args[i],nested,has_zone,mut bad) }
-        if name == "map" { return Value {kind:.List,items:[move mapped]} }
-        if name == "filter" { return source }
-        return missing()
-    }
-    let args = list()
-    for arg in expr.args { args.items.push(references(arg,bindings,has_zone,mut bad)) }
-    if k is .List { return args }
-    if k is .Map {
-        let map = obj()
-        let i = 0u64
-        while i+1 < args.items.len() {
-            map.put(expr.args[i].value.text,args.items[i+1].clone())
-            i += 2
-        }
-        return map
-    }
-    if k is .Call {
-        match name {
-            "now" | "today" | "asFile" => add_unique(mut bad,name)
-            "hasLink" => add_unique(mut bad,"file.hasLink")
-            "startOfDay" if !has_zone => add_unique(mut bad,name)
-            "date" if !has_zone && !args.items.is_empty() && args.items[0].text == "stamp" => add_unique(mut bad,"date")
-            _ => {}
-        }
-        if name == "timestamp" || name == "startOfDay" || name == "now" { return string("stamp") }
-        if name == "asFile" { return string("file") }
-        if (name == "dyn" || name == "optional.of" || name == "value" || name == "orValue") && !args.items.is_empty() {
-            return args.items[0].clone()
-        }
-    }
-    if k is .Field | .Presence | .Index {
-        let member = if k is .Index { expr.args[1].value.text.clone() } else { name.clone() }
-        let base = args.items[0]
-        if base.text == "file" {
-            if member.is_empty() { add_unique(mut bad,"dynamic file access") }
-            if member == "mtime" || member == "ctime" || member == "backlinks" { add_unique(mut bad,"file.$member") }
-        }
-        if base.kind is .Object { return base.get(member) }
-        if base.kind is .List {
-            if digits_base(member,10) is .Some(i) { if i < base.items.len() { return base.items[i].clone() } }
-            for v in base.items { if v.kind != .Missing { return v.clone() } }
-        }
-    }
-    if k is .Conditional || (k is .Binary && (name == "+" || name == "-")) {
-        if name == "-" && args.items[0].text == "stamp" && args.items[1].text == "stamp" { return missing() }
-        for i in 0..args.items.len() {
-            if i == 0 && k is .Conditional { continue }
-            if args.items[i].kind != .Missing { return args.items[i].clone() }
-        }
-    }
-    missing()
-}
-
 pub fn path_policy(t: Value) -> Option<PathPolicy> {
     let cfg = t.get("collection").get("path")
     if !cfg.has("pattern") { return .None }
@@ -177,10 +103,8 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     }
     let expr = t.get("match").get("expr")
     if (expr.kind is .Text || expr.get("$$expr").kind is .Text) && (try compile_cel(expression_text(expr))) is .Ok(program) {
-        let bad: Vec<str> = []
-        let _ = references(program,obj(),!c.timezone.is_empty(),mut bad)
-        for binding in ["now","today","asFile","file.mtime","file.ctime","file.backlinks","file.hasLink","dynamic file access","date","startOfDay"] {
-            if !bad.contains(binding) { continue }
+        let bad = unstable_match_inputs(program,!c.timezone.is_empty())
+        for binding in bad {
             let diag = type_problem("nondeterministic_match",path,name,"Type membership depends on $binding")
             diag.put("details",single("binding",string(binding)))
             c.diagnostics.items.push(move diag)

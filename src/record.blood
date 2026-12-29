@@ -83,7 +83,7 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
         }
         for id in identifiers {
             let .Some(t) = c.types.peek(type_key(id)) else {
-                issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id"))
+                issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id").with("type",string(id)))
                 continue
             }
             add_unique(mut names,t.field("name"))

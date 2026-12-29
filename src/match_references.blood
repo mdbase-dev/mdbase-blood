@@ -1,0 +1,180 @@
+namespace mdbase
+
+// Track all possible sources of a CEL subexpression. The compiler must
+// reject unstable type membership even when the relevant file or timestamp
+// reaches a selection through a conditional, a macro variable or a list.
+// Lists and maps use indexes into a per-expression arena. Repeating a macro
+// variable in a literal reuses its provenance instead of copying a subtree.
+priv struct Origin {
+    file: bool = false
+    stamp: bool = false
+    nodes: Vec<u64> = []
+}
+@derive(Copy, Eq)
+priv enum ContainerKind { Ordered, Sequence, Map }
+priv struct OriginNode { kind: ContainerKind, keys: Vec<Value> = [], values: Vec<Origin> = [] }
+priv struct LocalOrigin { name: str, value: Origin }
+priv struct OriginAnalysis {
+    arena: Vec<OriginNode> = []
+    locals: Vec<LocalOrigin> = []
+    bad: Vec<str> = []
+    has_zone: bool
+}
+priv fn Origin.merge(mut into: Origin,other: Origin) {
+    into.file = into.file || other.file
+    into.stamp = into.stamp || other.stamp
+    for n in other.nodes {
+        if !into.nodes.contains(n) { into.nodes.push(n) }
+    }
+}
+priv fn OriginAnalysis.store(mut a: OriginAnalysis,move node: OriginNode) -> Origin {
+    let i = a.arena.len()
+    a.arena.push(move node)
+    Origin {nodes:[i]}
+}
+// A map macro enumerates its keys. A key lookup instead follows every
+// entry whose key could equal the selector. A missing key here means
+// nonconstant rather than a literal null value.
+priv fn OriginAnalysis.selected(a: OriginAnalysis,source: Origin,key: Value,element: bool) -> Origin {
+    let result = Origin {}
+    for id in source.nodes {
+        let node = a.arena[id]
+        if node.kind is .Map && element { continue }
+        if node.kind is .Ordered && !element && key.kind is .Int {
+            let index = key.i()
+            if index >= 0 && index.to_u64() < node.values.len() { result.merge(node.values[index.to_u64()]) }
+            continue
+        }
+        for i in 0..node.values.len() {
+            if node.kind is .Map && key.kind != .Missing && node.keys[i].kind != .Missing && !cel_equal(key,node.keys[i]) { continue }
+            result.merge(node.values[i])
+        }
+    }
+    result
+}
+priv fn OriginAnalysis.has_list(a: OriginAnalysis,source: Origin) -> bool {
+    for id in source.nodes { if a.arena[id].kind != .Map { return true } }
+    false
+}
+priv fn index_constant(e: Expr) -> Value {
+    if e.kind is .Literal { return e.value.clone() }
+    if e.kind is .Binary && e.name == "+" {
+        let left = index_constant(e.args[0])
+        if left.kind != .Text { return missing() }
+        let right = index_constant(e.args[1])
+        if right.kind is .Text {
+            left.text.push(right.text)
+            return left
+        }
+    }
+    missing()
+}
+priv fn OriginAnalysis.member(mut a: OriginAnalysis,key: Value) {
+    if key.kind != .Text || key.text == "*" { add_unique(mut a.bad,"dynamic file access"); return }
+    let name = key.text
+    if name == "mtime" || name == "ctime" || name == "backlinks" { add_unique(mut a.bad,"file.$name") }
+}
+priv fn OriginAnalysis.call(mut a: OriginAnalysis,e: Expr,values: Vec<Origin>) -> Origin {
+    let name = e.name
+    let merged = Origin {}
+    for value in values { merged.merge(value) }
+    match name {
+        "now" | "today" | "asFile" => add_unique(mut a.bad,name)
+        "hasLink" => add_unique(mut a.bad,"file.hasLink")
+        "size" if merged.file => add_unique(mut a.bad,"dynamic file access")
+        "startOfDay" if !a.has_zone && !e.method => add_unique(mut a.bad,name)
+        "date" if !a.has_zone && !e.method && merged.stamp => add_unique(mut a.bad,name)
+        "dyn" | "optional.of" | "optional.ofNonZeroValue" | "value" | "orValue" | "or" => return merged
+        _ => {}
+    }
+    Origin {stamp:!e.method && (name == "timestamp" || name == "now")}
+}
+priv fn OriginAnalysis.visit(mut a: OriginAnalysis,e: Expr) -> Origin {
+    let k = e.kind
+    let name = e.name
+    if k is .Ident {
+        let n = a.locals.len()
+        while n > 0 {
+            n -= 1
+            if a.locals[n].name == name { return a.locals[n].value.clone() }
+        }
+        return Origin {file:name == "file"}
+    }
+    if k is .Literal { return Origin {stamp:e.value.kind is .Timestamp} }
+    if k is .Macro {
+        let source = a.visit(e.args[0])
+        if source.file { add_unique(mut a.bad,"dynamic file access") }
+        let item = a.selected(source,missing(),true)
+        a.locals.push(LocalOrigin {name:e.args[1].name.clone(),value:item.clone()})
+        let value = Origin {}
+        for i in 2..e.args.len() { value = a.visit(e.args[i]) }
+        let _ = a.locals.pop() ?? { return Origin {} }
+        if name == "filter" { value = move item }
+        if name == "map" || name == "filter" {
+            return a.store(OriginNode {kind:.Sequence,values:[move value]})
+        }
+        return Origin {}
+    }
+    let args: Vec<Origin> = []
+    for arg in e.args { args.push(a.visit(arg)) }
+    if k is .List { return a.store(OriginNode {kind:.Ordered,values:move args}) }
+    if k is .Map {
+        let node = OriginNode {kind:.Map}
+        let i = 0u64
+        while i+1 < args.len() {
+            node.keys.push(index_constant(e.args[i]))
+            node.values.push(args[i+1].clone())
+            i += 2
+        }
+        return a.store(move node)
+    }
+    if k is .Call { return a.call(e,args) }
+    if k is .Field | .Presence | .Index {
+        let key = if k is .Index { index_constant(e.args[1]) } else { string(name) }
+        if args[0].file { a.member(key) }
+        if k is .Presence { return Origin {} }
+        return a.selected(args[0],key,false)
+    }
+    if k is .Binary {
+        if name == "in" && args[1].file { a.member(index_constant(e.args[0])) }
+        if (name == "==" || name == "!=") && (args[0].file || args[1].file) {
+            add_unique(mut a.bad,"dynamic file access")
+        }
+        if name == "+" && (a.has_list(args[0]) || a.has_list(args[1])) {
+            let item = a.selected(args[0],missing(),true)
+            item.merge(a.selected(args[1],missing(),true))
+            return a.store(OriginNode {kind:.Sequence,values:[move item]})
+        }
+    }
+    if k is .Conditional || (k is .Binary && (name == "+" || name == "-")) {
+        let i = if k is .Conditional { 1u64 } else { 0u64 }
+        let merged = args[i].clone()
+        merged.merge(args[i+1])
+        return merged
+    }
+    Origin {}
+}
+pub fn unstable_match_inputs(e: Expr,has_zone: bool) -> Vec<str> {
+    let a = OriginAnalysis {has_zone}
+    let _ = a.visit(e)
+    let ordered: Vec<str> = []
+    for key in ["now","today","asFile","file.mtime","file.ctime","file.backlinks","file.hasLink","dynamic file access","date","startOfDay"] {
+        if a.bad.contains(key) { ordered.push(key.clone()) }
+    }
+    ordered
+}
+
+test "stable inputs through list macros, map lookups and constant selectors" {
+    for good in ["file['pa'+'th']", "[file][8].mtime", "[raw].exists(file,file.ctime == '')",
+        "has({'x':file,'y':raw}.y.mtime)", "size([file])", "file.inFolder('Books')"] {
+        assert unstable_match_inputs(compile_cel(good)?,false).is_empty()
+    }
+    for bad in ["has({x:file,y:raw}.y.mtime)", "file['m'+'time']", "file[raw.field]", "'ctime' in file", "file == raw",
+        "[file].map(x,{f:x})[1].f.backlinks", "(true ? raw : file).mtime", "[raw,file].filter(x,true)[0].mtime",
+        "optional.of(raw).orValue(file).mtime", "size(file)", "[file].all(f,f.mtime == now())"] {
+        assert !unstable_match_inputs(compile_cel(bad)?,true).is_empty()
+    }
+    let time = compile_cel("date([1].map(x,timestamp('2024-01-01T00:00:00Z'))[0])")?
+    assert unstable_match_inputs(time,false).contains("date")
+    assert unstable_match_inputs(time,true).is_empty()
+}
