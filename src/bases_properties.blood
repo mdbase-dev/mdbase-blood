@@ -1,0 +1,136 @@
+namespace mdbase
+
+// Bare selector IDs denote a literal note key. A dot is special only after
+// an explicit namespace. Bracketed names share the expression string parser.
+priv fn base_selector_key(name: str) fails { BaseError } {
+    if name == "" { fail bad_base("empty_property_selector") }
+    if name.len() > 1024 { fail exhausted("property_selector_bytes") }
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { fail unsupported("property_selector_control") }
+    }
+}
+pub fn base_selector(space: str, key: str) -> Value {
+    single("namespace",string(space)).with("key",string(key))
+}
+pub fn base_source(selector: Value) -> str {
+    let name = selector.field("namespace")
+    let key = selector.get("key").json()
+    "$name[$key]"
+}
+pub fn base_property(text: str) -> Value fails { BaseError } {
+    base_selector_key(text)?
+    for name in ["note","formula","file"] {
+        if text.starts_with("$name.") {
+            let key = tail(text,name.len()+1)
+            base_selector_key(key)?
+            if key.contains(".") || key.contains("[") || key.contains("]") { fail unsupported("nested_property_selector") }
+            return base_selector(name,key)
+        }
+        if text.starts_with("$name[") {
+            let escaped = false
+            for c in text.chars() {
+                if escaped {
+                    match c {
+                        '\\' | '\'' | '"' | 'n' | 'r' | 't' | 'b' | 'f' => {}
+                        _ => fail unsupported("property_selector_escape")
+                    }
+                    escaped = false
+                } else if c == '\\' { escaped = true }
+            }
+            if escaped { fail unsupported("property_selector_escape") }
+            let p = parse_base(text)?
+            if !(p.root.kind is .Index) || !(p.root.args[0].kind is .Ident) || p.root.args[0].name != name {
+                fail unsupported("property_selector_expression")
+            }
+            let key = base_static_key(p.root) ?? { fail unsupported("dynamic_property_selector") }
+            base_selector_key(key)?
+            return base_selector(name,key)
+        }
+    }
+    base_selector("note",text)
+}
+pub fn base_sort(terms: Value) -> Value fails { BaseError } {
+    if !(terms.kind is .List) { fail bad_base("sort_shape") }
+    if terms.items.len() > 32 { fail exhausted("sort_terms") }
+    let out = list()
+    for term in terms.items {
+        if !(term.kind is .Object) { fail bad_base("sort_term_shape") }
+        for key in term.keys {
+            if key != "column" && key != "property" && key != "direction" { fail unsupported("sort_term_option") }
+        }
+        let prop = missing()
+        for key in ["column","property"] {
+            if term.has(key) {
+                if !(term.get(key).kind is .Text) { fail bad_base("sort_property_type") }
+                let parsed = base_property(term.field(key))?
+                if !(prop.kind is .Missing) && !prop.equal(parsed) { fail bad_base("ambiguous_sort_property") }
+                prop = move parsed
+            }
+        }
+        if prop.kind is .Missing { fail bad_base("missing_sort_property") }
+        let direction = if term.has("direction") { std.text.ascii_upper_str(term.field("direction")) } else { "ASC" }
+        if direction != "ASC" && direction != "DESC" { fail bad_base("sort_direction") }
+        out.items.push(single("property",move prop).with("direction",string(direction)))
+    }
+    out
+}
+priv fn base_metadata_cost(mut budget: TreeBudget, v: Value, depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("property_metadata_depth") }
+    budget.nodes += 1
+    if budget.nodes > 16384 { fail exhausted("property_metadata_nodes") }
+    if v.kind is .Text { budget.heap += v.text.len() }
+    for key in v.keys { budget.heap += key.len() }
+    if budget.heap > 1048576 { fail exhausted("property_metadata_value_bytes") }
+    for child in v.items { base_metadata_cost(mut budget,child,depth+1)? }
+}
+priv fn base_metadata_order(a: Value,b: Value) -> std.Ordering {
+    let x = a.get("property")
+    let y = b.get("property")
+    let kind = y.field("namespace").cmp(x.field("namespace"))
+    if kind is .Equal { return x.field("key").cmp(y.field("key")) }
+    kind
+}
+pub fn base_metadata(input: Value) -> Value fails { BaseError } {
+    if input.keys.len() > 256 { fail exhausted("property_metadata_count") }
+    let budget = TreeBudget {}
+    for key in input.keys { budget.heap += key.len() }
+    if budget.heap > 65536 { fail exhausted("property_metadata_bytes") }
+    for v in input.items { base_metadata_cost(mut budget,v,1)? }
+    let out = list()
+    for i in 0..input.keys.len() {
+        let prop = base_property(input.keys[i])?
+        let seen = false
+        for prev in out.items {
+            if prev.get("property").equal(prop) {
+                if !prev.get("metadata").strict(input.items[i]) { fail bad_base("ambiguous_property_metadata") }
+                seen = true
+                break
+            }
+        }
+        if !seen { out.items.push(single("property",move prop).with("metadata",input.items[i].clone())) }
+    }
+    out.items.sort_by(base_metadata_order)
+    out
+}
+pub fn base_properties(args: Value) -> Value fails { BaseError } {
+    let value = match args.field("action") {
+        "selector" => base_property(args.field("selector"))?
+        "sort" => base_sort(args.get("sort"))?
+        "metadata" => base_metadata(args.get("metadata"))?
+        "evaluate" => {
+            let property = base_property(args.field("selector"))?
+            let value = args.get("record").get(property.field("key"))
+            if value.kind is .Missing { nil() } else { move value }
+        }
+        _ => fail bad_base("properties_action")
+    }
+    single("value",move value)
+}
+
+test "Bases selectors preserve literal key identity and detect conflicting sort aliases" {
+    assert base_property("x.y")?.equal(base_property("note['x.y']")?)
+    assert (try base_property("note.x.y")) is .Err
+    let terms = list()
+    terms.items.push(single("column",string("due")).with("property",string("formula.due")))
+    assert (try base_sort(terms)) is .Err
+}

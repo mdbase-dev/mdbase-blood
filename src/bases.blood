@@ -13,6 +13,7 @@ pub fn base_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 
 
 pub fn bases_dispatch(args: Value) -> Value fails { BaseError } {
     match args.field("op") {
+        "bases_properties" => base_properties(args)?
         "bases_temporal" => base_temporal_witness(args)?
         "bases_duration" => base_duration_witness(args)?
         _ => missing()

@@ -1,0 +1,145 @@
+namespace mdbase
+
+// Preflight syntax for all definitions. Only reachable formulas require
+// admission. Keep cycle detection separate from memoization by depth so a
+// shallow occurrence never masks an excessively deep route to a definition.
+@derive(Copy, Eq)
+pub enum BaseProfile { Primitive, Calendar, Duration, Slice, Task }
+pub struct BaseNeeds {
+    file: bool = false
+    clock: bool = false
+    ctime: bool = false
+    mtime: bool = false
+    tags: bool = false
+}
+pub struct BaseProgram {
+    profile: BaseProfile
+    root: Expr
+    names: Vec<str>
+    definitions: Vec<Expr> = []
+    needs: BaseNeeds = BaseNeeds {}
+    unavailable: Vec<str> = []
+}
+pub fn BaseProfile.spans(p: BaseProfile) -> bool { p is .Duration | .Slice | .Task }
+pub fn BaseProfile.extended(p: BaseProfile) -> bool { p is .Slice | .Task }
+pub fn Expr.bound_to(e: Expr,key: str) -> bool { e.kind is .Ident && e.name == key }
+pub fn BaseProgram.lookup(p: BaseProgram, name: str) -> u64 fails { BaseError } {
+    p.names.index_of(name) ?? { fail bad_base("unresolved_formula") }
+}
+priv fn base_method_allowed(name: str, profile: BaseProfile) -> bool {
+    match name {
+        "isTruthy" | "isEmpty" | "isType" | "toString" | "contains" | "containsAll" | "containsAny" |
+        "startsWith" | "endsWith" | "lower" | "trim" | "replace" | "repeat" | "reverse" | "slice" | "split" |
+        "abs" | "ceil" | "floor" | "keys" | "values" | "map" | "filter" | "reduce" | "flat" | "join" |
+        "unique" | "sum" | "mean" => true
+        "date" | "format" | "time" => !(profile is .Primitive)
+        "round" => profile.extended()
+        _ => false
+    }
+}
+priv struct Admission {
+    needs: BaseNeeds = BaseNeeds {}
+    steps: u64 = 65536
+    active: Set<str> = Set.new()
+    seen: Set<str> = Set.new()
+}
+priv fn Admission.callee(mut a: Admission, p: BaseProgram, target: Expr, depth: u64) fails { BaseError } {
+    let name = target.name
+    if target.kind is .Ident {
+        match name {
+            "if" | "list" | "min" | "max" | "number" => return
+            "date" | "now" | "today" => {
+                if !(p.profile is .Primitive) { a.needs.clock = true; return }
+            }
+            "duration" => if p.profile.spans() { return }
+            _ => {}
+        }
+        fail unsupported("global_function")
+    }
+    if target.kind is .Index { fail unsupported("method") }
+    if !(target.kind is .Field) { fail unsupported("call_target") }
+    if p.profile is .Task && target.args[0].bound_to("file") &&
+        (name == "hasTag" || name == "hasProperty" || name == "inFolder") {
+        a.needs.file = true
+        return
+    }
+    if !base_method_allowed(name,p.profile) { fail unsupported("method") }
+    a.visit(p,target.args[0],depth+1)?
+}
+priv fn Admission.visit(mut a: Admission,p: BaseProgram,e: Expr,depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("program_depth") }
+    if a.steps == 0 { fail exhausted("admission_work") }
+    a.steps -= 1
+    if e.kind is .Regex { fail unsupported("regex_literal") }
+    if e.bound_to("file") || e.bound_to("this") { fail unsupported("file_or_invocation_context") }
+    if e.kind is .Unary && e.name == "+" { fail unsupported("unary_plus") }
+    if e.kind is .Call {
+        a.callee(p,e.args[0],depth)?
+        for i in 1..e.args.len() { a.visit(p,e.args[i],depth+1)? }
+        return
+    }
+    if e.kind is .Field | .Index {
+        if p.profile is .Task && e.args[0].bound_to("file") {
+            if base_static_key(e) is .Some(key) {
+                match key {
+                    "ctime" | "mtime" => {
+                        a.needs.clock = true
+                        if key == "ctime" { a.needs.ctime = true } else { a.needs.mtime = true }
+                    }
+                    "tags" => a.needs.tags = true
+                    "path" | "name" | "basename" | "folder" | "ext" | "size" => {}
+                    _ => fail unsupported("file_field")
+                }
+                a.needs.file = true
+                return
+            }
+        }
+        if e.args[0].bound_to("formula") {
+            let key = base_static_key(e) ?? { fail unsupported("dynamic_formula_reference") }
+            let index = p.lookup(key)?
+            if a.active.contains(key) { fail BaseError {code:"view_formula_cycle",detail:"formula_cycle"} }
+            if a.seen.insert("$depth:$key") {
+                a.active.insert(key.clone())
+                a.visit(p,p.definitions[index],depth+1)?
+                a.active.remove(key)
+            }
+            return
+        }
+    }
+    for child in e.args { a.visit(p,child,depth+1)? }
+}
+priv fn base_definitions(source: str, formulas: Value, profile: BaseProfile) -> BaseProgram fails { BaseError } {
+    if formulas.keys.len() > 128 { fail exhausted("formula_count") }
+    let bytes = source.len()
+    for i in 0..formulas.keys.len() { bytes += formulas.keys[i].len()+formulas.items[i].text.len() }
+    if bytes > 65536 { fail exhausted("program_source_bytes") }
+    let parsed = parse_base(source)?
+    let names = formulas.keys.clone()
+    names.sort()
+    let p = BaseProgram {profile,root:parsed.root.clone(),names:move names}
+    let nodes = parsed.count
+    for key in p.names {
+        let def = parse_base(formulas.field(key))?
+        nodes += def.count
+        if nodes > 4096 { fail exhausted("program_nodes") }
+        p.definitions.push(def.root.clone())
+    }
+    p
+}
+pub fn compile_base(source: str, formulas: Value,profile: BaseProfile) -> BaseProgram fails { BaseError } {
+    let p = base_definitions(source,formulas,profile)?
+    let a = Admission {}
+    a.visit(p,p.root,1)?
+    p.needs = a.needs
+    p
+}
+
+test "Bases formula admission traverses reachable formulas, both arms, and cycle edges" {
+    let formulas = single("a",string("formula.b")).with("b",string("if(false, formula.a, 3)"))
+    let harmless = compile_base("1",formulas,.Primitive)?
+    assert !harmless.needs.clock
+    assert (try compile_base("formula['b']",formulas,.Task)) is .Err(err) && err.code == "view_formula_cycle"
+    let qualified = compile_base("file.hasTag('a') && today() > file.ctime",obj(),.Task)?
+    assert qualified.needs.file && qualified.needs.clock && qualified.needs.ctime
+    assert (try compile_base("false && http('url')",obj(),.Primitive)) is .Err
+}
