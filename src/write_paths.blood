@@ -1,0 +1,116 @@
+namespace mdbase
+
+pub fn Collection.write_path(c: Collection, path: str, current: str) fails { WriteError } {
+    let issue = check_path(path)
+    if issue != "ok" {
+        let code = if issue == "absolute_path" || issue == "dot_segment" || issue == "backslash" { "path_traversal" } else { "invalid_path" }
+        fail rejection_reason(code,issue)
+    }
+    if !c.record_path(path) { fail rejection_reason("invalid_request","not_a_record_path") }
+    if current == path { return }
+    let key = path_key(path)
+    for p in c.files.keys {
+        if p != current && path_key(p) == key { fail WriteError {error:field_issue("path_conflict","path").with("path",string(path))} }
+    }
+}
+pub fn Collection.names_for(c: Collection, path: str, fields: Value) -> Vec<str> {
+    let diagnostics = list()
+    let (names,_) = c.match_types(path,fields,mut diagnostics)
+    names
+}
+pub fn Collection.stored_fields(c: Collection, types: Vec<str>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for name in types {
+        let policy = path_policy(c.type_named(name)) ?? { continue }
+        for key in policy.fields { add_unique(mut keys,key) }
+    }
+    keys
+}
+pub fn Collection.type_pattern(c: Collection, selected: str, types: Vec<str>) -> Option<PathPolicy> {
+    if path_policy(c.type_named(selected)) is .Some(p) { return .Some(p.clone()) }
+    for name in types {
+        if path_policy(c.type_named(name)) is .Some(p) { return .Some(p.clone()) }
+    }
+    .None
+}
+pub fn Collection.path_draft(c: Collection, path: str, types: Vec<str>, fields: Value) -> Value {
+    if path.is_empty() { return fields.clone() }
+    let issues = list()
+    c.path_values(path,types,obj(),mut issues).overlay(fields)
+}
+pub fn Collection.normalize_assigned(c: Collection, names: Vec<str>, fields: Value, assigned: Value, mut warnings: Value) -> Value fails { WriteError } {
+    let normalized = fields.clone()
+    for name in names {
+        let policy = path_policy(c.type_named(name)) ?? { continue }
+        let keys: Vec<str> = []
+        for k in policy.fields { if assigned.has(k) { keys.push(k.clone()) } }
+        if keys.is_empty() { continue }
+        policy.fields = move keys
+        let result = policy.normalize(normalized)
+        if result.has("error") { fail WriteError {error:result.get("error")} }
+        let values = result.get("values")
+        for key in policy.fields {
+            if values.get(key).strict(normalized.get(key)) { continue }
+            let details = single("written",normalized.get(key)).with("stored",values.get(key))
+            let d = record_issue("path_value_normalized","warning",name,key,"Normalized a filename field")
+            d.put("details",move details)
+            warnings.items.push(move d)
+        }
+        normalized = move values
+    }
+    normalized
+}
+pub fn Collection.stored_target(c: Collection, names: Vec<str>, path: str, fields: Value) -> str fails { WriteError } {
+    let target = ""
+    for name in names {
+        let policy = path_policy(c.type_named(name)) ?? { continue }
+        if policy.fields.is_empty() { continue }
+        let result = policy.render(fields,path)
+        if result.has("error") { fail WriteError {error:result.get("error")} }
+        let candidate = result.field("path")
+        if !target.is_empty() && target != candidate { fail rejection("type_conflict") }
+        target = move candidate
+    }
+    if target.is_empty() { path.clone() } else { target }
+}
+pub fn Collection.check_stored(c: Collection, names: Vec<str>, path: str, assigned: Value) fails { WriteError } {
+    let seen = obj()
+    for name in names {
+        let policy = path_policy(c.type_named(name)) ?? { continue }
+        if policy.fields.is_empty() { continue }
+        let decoded = policy.decode(path)
+        for key in policy.fields {
+            let v = decoded.values.get(key)
+            if v.kind is .Missing { fail rejected_field("path_value_missing",key) }
+            if seen.has(key) && !seen.get(key).equal(v) { fail rejected_field("type_conflict",key) }
+            if assigned.has(key) && !assigned.get(key).equal(v) {
+                let err = rejection_reason("invalid_request","path_value_mismatch")
+                err.error.put("field",string(key))
+                fail err
+            }
+            seen.put(key,move v)
+        }
+    }
+}
+pub fn Collection.retain_membership(c: Collection, names: Vec<str>, path: str, fields: Value, exact: bool) fails { WriteError } {
+    let resolved = c.names_for(path,fields)
+    if exact && names.len() != resolved.len() { fail rejection("type_membership_changed") }
+    for name in names {
+        if !resolved.contains(name) { fail rejection("type_membership_changed") }
+    }
+}
+pub fn Collection.declare(c: Collection, mut fields: Value, selected: str) {
+    if selected.is_empty() || c.explicit.is_empty() { return }
+    for k in c.explicit {
+        if !fields.has(k) { continue }
+        if c.names_for("",fields).contains(selected) { return }
+        let declared = fields.get(k)
+        if declared.kind is .Text | .List {
+            let names = declared.array()
+            names.items.push(string(selected))
+            fields.put(k,move names)
+        } else { fields.put(k,string(selected)) }
+        return
+    }
+    fields.put(c.explicit[0],string(selected))
+}

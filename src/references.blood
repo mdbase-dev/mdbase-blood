@@ -1,0 +1,119 @@
+namespace mdbase
+
+priv fn relative_link(origin: str, to: str) -> str {
+    let a = origin.split("/")
+    let b = to.split("/")
+    let n = 0u64
+    while n+1 < a.len() && n+1 < b.len() && a[n] == b[n] { n += 1 }
+    let path = ""
+    if n+1 == a.len() { path.push("./") }
+    for _ in n+1..a.len() { path.push("../") }
+    for i in n..b.len() {
+        if i > n { path.push("/") }
+        path.push(b[i])
+    }
+    path
+}
+priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: str) -> str {
+    let shape = if c.stem(link.target) == link.target { c.stem(to) } else { to.clone() }
+    if link.target.starts_with("/") { return "/$shape" }
+    if link.relative() {
+        let rel = relative_link(origin,shape)
+        if link.kind != .Wiki && !link.target.starts_with("./") && rel.starts_with("./") { return tail(rel,2) }
+        return rel
+    }
+    if link.kind is .Wiki && !link.target.contains("/") {
+        let probe = link.clone()
+        probe.target = basename(shape)
+        if c.resolve(probe,origin).path == to { return probe.target.clone() }
+        if !shape.contains("/") { return "/$shape" }
+    }
+    shape
+}
+pub struct References {
+    updated: Value = list()
+    broken: Value = list()
+    drafts: Vec<Draft> = []
+}
+priv fn rewrite_field(mut fields: Value, link: Link, replacement: str) fails { WriteError } {
+    let value = fields.get(link.field)
+    if value.kind is .Text {
+        fields.put(link.field,string(value.text.replace(link.raw,replacement)))
+    } else if value.kind is .List && link.index < value.items.len() {
+        let before = value.items[link.index].text
+        let changed = before.replace(link.raw,replacement)
+        value.items[link.index] = string(changed)
+        fields.put(link.field,move value)
+    } else { fail rejected_field("invalid_link",link.field) }
+}
+
+// Resolve against both snapshots before writing any changes to referrers.
+// An ID link, or a short name that is still unique, may remain valid.
+pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> References fails { WriteError } {
+    let plan = References {}
+    let paths = c.files.keys.clone()
+    paths.sort()
+    for path in paths {
+        let before = if path == draft.to_path { draft.from_path.clone() } else { path.clone() }
+        let record = c.record(path,c.files.field(path))
+        let fields = record.persisted.clone()
+        let body = ""
+        let cursor = 0u64
+        let changed = false
+        for link in c.record_links(record) {
+            if old.resolve(link,before).path != draft.from_path { continue }
+            if !draft.to_path.is_empty() && c.resolve(link,path).path == draft.to_path { continue }
+            if draft.to_path.is_empty() || !draft.update_refs {
+                let broken = single("path",string(path))
+                broken.put("value",string(link.raw))
+                broken.put("field",if link.field.is_empty() { nil() } else { string(link.field) })
+                plan.broken.items.push(move broken)
+                continue
+            }
+            let target = c.relocated_link(link,path,draft.to_path)
+            let replacement = link.rewrite(target)
+            let edit = single("path",string(path))
+            edit.put("old_value",string(link.raw))
+            edit.put("new_value",string(replacement))
+            if link.field.is_empty() {
+                if link.start < cursor || link.end > record.doc.body.len() { fail rejection("invalid_link") }
+                body.push(record.doc.body[cursor..link.start])
+                body.push(replacement)
+                cursor = link.end
+                edit.put("location",string("body"))
+            } else {
+                rewrite_field(mut fields,link,replacement)?
+                edit.put("field",string(link.field))
+            }
+            plan.updated.items.push(move edit)
+            changed = true
+        }
+        if !changed { continue }
+        body.push(tail(record.doc.body,cursor))
+        let warnings = list()
+        let assigned = document_delta(record.persisted,fields)
+        let values = c.normalize_assigned(record.names,fields,assigned,mut warnings)?
+        let target = c.stored_target(record.names,path,values)?
+        if path != target {
+            if path == draft.to_path { fail rejection("type_conflict") }
+            c.write_path(target,path)?
+            c.check_stored(record.names,target,values)?
+        }
+        let raw = values.except(c.stored_fields(record.names))
+        let source = reassemble(record.doc,raw,body)?
+        plan.drafts.push(Draft {from_path:path.clone(),to_path:move target,source:move source,
+            previous:record.persisted.clone(),diagnostics:move warnings})
+    }
+    plan
+}
+test "reference rewriting preserves aliases, relative links, fragments, code and comments" {
+    let files = single("old.md",string("Hello"))
+    files.put("folder/a.md",string("---\nrefs: ['[[old]]', '[[old#Q|alias]]'] # keep\n---\n[[old|A]] [x](../old.md#top) `[[old]]`\n"))
+    let c = open_collection(single("files",move files))
+    let result = c.write(flow("{op:rename,from:'old.md',to:'new book.md',update_refs:true}")?)
+    assert result.get("valid").yes() && result.get("references_updated").items.len() == 4
+    let content = c.files.field("folder/a.md")
+    assert content.contains("[[new book#Q|alias]]") && content.contains("# keep")
+    assert content.contains("[[new book|A]] [x](../new%20book.md#top) `[[old]]`")
+    assert c.changes.get("old.md").kind is .Null && c.files.field("new book.md") == "Hello"
+}

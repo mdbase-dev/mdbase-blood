@@ -57,7 +57,7 @@ pub fn Collection.field_format(c: Collection, names: Vec<str>, field: str) -> st
     }
     hint
 }
-priv fn temporal_sort_value(v: Value, hint: str, timezone: str) -> Value {
+pub fn temporal_sort_value(v: Value, hint: str, timezone: str) -> Value {
     if hint == "date-time" { return parse_timestamp(v.text) }
     if hint == "date" && is_date(v.text) {
         let days = date_days(v.text) ?? { return missing() }

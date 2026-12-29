@@ -1,0 +1,84 @@
+namespace mdbase
+
+// Revision tokens cover the actual UTF-8 bytes, including the BOM and EOLs.
+pub fn revision(text: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))
+    "sha256:$digest"
+}
+pub fn revision_matches(token: str, text: str) -> bool {
+    let hash = revision(text)
+    let key = std.text.ascii_lower_str(token)
+    hash == key || tail(hash,7) == key
+}
+
+// One mutation gets one 32-byte seed from its host. Never fall back to a
+// constant seed or use the clock as randomness. Replaying a batch consumes
+// the same stream in catalog/action order across native and Wasm.
+pub struct IdStream {
+    seed: Vec<u8> = []
+    counter: u64 = 0
+    bytes: Vec<u8> = []
+    used: u64 = 0
+}
+pub fn id_stream(args: Value) -> IdStream {
+    let seed = args.field("seed")
+    if seed.len() != 64 { return IdStream {} }
+    let decoded = std.enc.hex_decode_vec(seed) ?? { return IdStream {} }
+    IdStream {seed:move decoded}
+}
+priv fn IdStream.fill(mut stream: IdStream, mut buf: Vec<u8>, n: u64) {
+    for _ in 0..n {
+        if stream.used == stream.bytes.len() {
+            let input = std.bytes.of_str("\u{d}mdbase/v1/gen")
+            for j in 0..8u64 { input.push(((stream.counter >> (56-8*j)) & 255).to_u8()) }
+            let block = std.crypto.hmac_sha256(stream.seed,input)
+            stream.bytes = []
+            for b in block { stream.bytes.push(b) }
+            stream.counter += 1
+            stream.used = 0
+        }
+        buf.push(stream.bytes[stream.used])
+        stream.used += 1
+    }
+}
+pub fn IdStream.uuid(mut stream: IdStream) -> Value {
+    if stream.seed.len() != 32 { return fault("Missing 32-byte seed") }
+    let b: Vec<u8> = []
+    stream.fill(mut b,16)
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let hex = std.enc.hex_str(b)
+    let s = ""
+    for i in 0..hex.len() {
+        if i == 8 || i == 12 || i == 16 || i == 20 { s.push("-") }
+        std.text.push_byte(mut s,hex.byte(i))
+    }
+    string(s)
+}
+pub fn IdStream.ulid(mut stream: IdStream, millis: i64) -> Value {
+    if stream.seed.len() != 32 { return fault("Missing 32-byte seed") }
+    let alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    let b: Vec<u8> = []
+    let ms = if millis < 0 { 0u64 } else { millis.to_u64() }
+    for j in 0..6u64 { b.push(((ms >> (40-8*j)) & 255).to_u8()) }
+    stream.fill(mut b,10)
+    let digits = ""
+    let bits = 2u64
+    let buffer = 0u64
+    for byte in b {
+        bits += 8
+        buffer = (buffer << 8) | byte.to_u64()
+        while bits >= 5 {
+            bits -= 5
+            std.text.push_byte(mut digits,alphabet.byte((buffer >> bits) & 31))
+        }
+        buffer = buffer & ((1u64 << bits)-1)
+    }
+    string(digits)
+}
+test "revision and seeded lifecycle ids have the Connect encoding" {
+    assert revision("abc") == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let stream = id_stream(single("seed",string("0000000000000000000000000000000000000000000000000000000000000000")))
+    assert stream.uuid().text == "5dc3caf7-1ad1-4a1e-850d-1c67d2ecac26"
+    assert stream.ulid(1700000000000).text.starts_with("01HF7YAT00")
+}

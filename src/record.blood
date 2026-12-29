@@ -17,6 +17,8 @@ pub fn Record.result(r: Record) -> Value {
     result.put("effective_frontmatter",r.effective.clone())
     result.put("body",string(r.doc.body))
     result.put("document",string(r.source))
+    result.put("revision",string(revision(r.source)))
+    result.put("body_revision",string(revision(r.doc.body)))
     result.put("types",texts(r.names))
     result
 }

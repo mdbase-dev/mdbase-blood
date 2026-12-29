@@ -32,12 +32,31 @@ pub fn Record.file(r: Record) -> Value {
     file.put("tags",texts(tags))
     file
 }
-pub fn Record.candidate(r: Record) -> Value {
+// CEL date-time fields are typed when every participating type agrees.
+// Retain the source spelling in the Record for a direct query selection.
+priv fn Collection.type_cells(c: Collection, names: Vec<str>, mut fields: Value, parent: str) {
+    if names.is_empty() { return }
+    for i in 0..fields.keys.len() {
+        let k = fields.keys[i]
+        let field = if parent.is_empty() { k.clone() } else { "$parent.$k" }
+        if fields.items[i].kind is .Object { c.type_cells(names,mut fields.items[i],field); continue }
+        if fields.items[i].kind != .Text || fields.items[i].text.len() < 16 || at(fields.items[i].text,4) != '-' { continue }
+        let format = c.field_format(names,field)
+        if format != "date-time" && format != "local-date-time" && format != "date-time-local" { continue }
+        let typed = temporal_sort_value(fields.items[i],format,c.timezone)
+        if typed.kind is .Timestamp { fields.items[i] = move typed }
+    }
+}
+pub fn Collection.cel_record(c: Collection, names: Vec<str>, path: str, fields: Value) -> Value {
+    let out = fields.clone()
+    out.text = path.clone()
+    c.type_cells(names,mut out,"")
+    out
+}
+pub fn Collection.candidate(c: Collection, r: Record) -> Value {
     // Object text is the CEL map's origin. Value.persist removes it.
-    let record = r.effective.clone()
-    record.text = r.path.clone()
-    let raw = r.persisted.clone()
-    raw.text = r.path.clone()
+    let record = c.cel_record(r.names,r.path,r.effective)
+    let raw = c.cel_record(r.names,r.path,r.persisted)
     let out = single("record",record.clone())
     out.text = r.path.clone()
     out.put("raw",move raw)
@@ -45,8 +64,8 @@ pub fn Record.candidate(r: Record) -> Value {
     for i in 0..record.keys.len() { if !out.has(record.keys[i]) { out.put(record.keys[i],record.items[i].clone()) } }
     out
 }
-pub fn Record.activation(r: Record, clock: EvalClock) -> Activation {
-    Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:r.file(),clock:clock.clone(),links:true}
+pub fn Collection.activation(c: Collection, r: Record, clock: EvalClock) -> Activation {
+    Activation {record:c.cel_record(r.names,r.path,r.effective),raw:c.cel_record(r.names,r.path,r.persisted),file:r.file(),clock:clock.clone(),links:true}
 }
 pub fn Collection.file_member(c: Collection, path: str, name: str) -> Value {
     if !c.files.has(path) { return missing() }
@@ -70,7 +89,7 @@ pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Va
         if name == "link" { return string(l.value()) }
         let found = c.resolve(l,origin)
         if found.path.is_empty() { return nil() }
-        return c.record(found.path,c.files.field(found.path)).candidate()
+        return c.candidate(c.record(found.path,c.files.field(found.path)))
     }
     if method && !args.is_empty() && (name == "asLink" || name == "hasLink") {
         if !args[0].is_map() { return fault("$name() is a method of `file`") }
@@ -121,7 +140,7 @@ pub fn Collection.expression(c: Collection, args: Value) -> Value {
         Activation {bindings:c.bindings.clone(),clock:clock.clone(),unbound_null:false,links:!template}
     } else {
         let path = args.field("path")
-        c.record(path,c.files.field(path)).activation(clock)
+        c.activation(c.record(path,c.files.field(path)),clock)
     }
     let errors = list()
     let value = nil()

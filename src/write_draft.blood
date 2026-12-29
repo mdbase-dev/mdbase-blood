@@ -1,0 +1,129 @@
+namespace mdbase
+
+// Plan against an immutable snapshot. Only the commit phase can change files.
+pub struct Draft {
+    from_path: str = ""
+    to_path: str = ""
+    source: str = ""
+    previous: Value = obj()
+    diagnostics: Value = list()
+    update_refs: bool = false
+}
+priv fn valid_document(d: Document) fails { WriteError } {
+    if !d.problem.is_empty() { fail rejection_reason("invalid_frontmatter",d.problem) }
+}
+priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
+    let clock = c.operation_clock(args)?
+    let source = args.get("document")
+    let provided = args.get("path")
+    checked_arg(provided.kind is .Text | .Missing)?
+    checked_arg(source.kind is .Missing || (source.kind is .Text && !args.has("frontmatter") && !args.has("body")))?
+    checked_arg(args.get("frontmatter").kind is .Missing | .Object)?
+    checked_arg(args.get("body").kind is .Missing | .Text)?
+    let path = provided.text.clone()
+    if provided.kind is .Text { c.write_path(path,"")? }
+    let original = parse_document(provided.or_text("new.md"),source.text)
+    valid_document(original)?
+    let input = if args.has("frontmatter") { args.get("frontmatter") } else { original.fields.clone() }
+    let body = args.get("body").or_text(original.body)
+    let selected = c.type_named(args.field("type")).field("name")
+    if args.has("type") && selected.is_empty() { fail rejection("unknown_type") }
+    let values = input.clone()
+    c.declare(mut values,selected)
+    let initial = c.names_for(path,values)
+    if !selected.is_empty() { add_unique(mut initial,selected) }
+    let pattern = c.type_pattern(selected,initial)
+    values = c.path_draft(path,initial,values)
+    // A policy may require a slug supplied by on_create. Only use a
+    // provisional membership path if it can be rendered before the actions.
+    let provisional = path.clone()
+    if path.is_empty() && c.stored_fields(initial).is_empty() {
+        if pattern is .Some(p) { provisional = p.render(values,"").field("path") }
+    }
+    let names = c.names_for(provisional,values)
+    if !selected.is_empty() { add_unique(mut names,selected) }
+    let draft = c.lifecycle("on_create",names,provisional,values,obj(),clock,mut ids)?
+    let stored = c.stored_fields(names)
+    if !provisional.is_empty() { c.retain_membership(names,provisional,draft.except(stored),true)? }
+    let warnings = list()
+    let assigned = if path.is_empty() { draft.clone() } else { input.overlay(document_delta(values,draft)) }
+    let normalized = c.normalize_assigned(names,draft,assigned,mut warnings)?
+    if path.is_empty() {
+        let policy = pattern ?? { fail rejection_reason("invalid_request","path_required") }
+        let result = policy.render(normalized,"")
+        if result.has("error") { fail WriteError {error:result.get("error")} }
+        path = result.field("path")
+        if stored.is_empty() { path = allocate_path(path,c.files.keys) }
+    }
+    c.write_path(path,"")?
+    c.check_stored(names,path,normalized.only(assigned.keys))?
+    let fields = normalized.except(stored)
+    c.retain_membership(names,path,fields,false)?
+    let d = if provided.kind is .Missing { parse_document(path,source.text) } else { original.clone() }
+    valid_document(d)?
+    let content = reassemble(d,fields,body)?
+    Draft {to_path:move path,source:move content,diagnostics:move warnings}
+}
+
+priv fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
+    let clock = c.operation_clock(args)?
+    let replacement = args.get("document")
+    let document = replacement.kind is .Text
+    if document {
+        for k in ["patch","unset","remove","add","body","body_base","body_edits","body_base_text"] {
+            checked_arg(!args.has(k))?
+        }
+    } else { checked_arg(replacement.kind is .Missing)? }
+    let d = if document { parse_document(r.path,replacement.text) } else { r.doc.clone() }
+    valid_document(d)?
+    let draft = edit_fields(d.fields,args)?
+    let body = edit_body(d,args)?
+    let old_keys = c.stored_fields(r.names)
+    for field in args.get("unset").strings() {
+        if old_keys.contains(field) { fail rejected_field("path_value_missing",field) }
+    }
+    let names = c.names_for(r.path,draft.except(old_keys))
+    let values = c.path_draft(r.path,names,draft)
+    let changed = c.lifecycle("on_update",names,r.path,values,r.persisted,clock,mut ids)?
+    let stored = c.stored_fields(names)
+    c.retain_membership(names,r.path,changed.except(stored),true)?
+    let warnings = list()
+    let written = if document { draft.clone() } else { args.get("patch").or_empty() }
+    written = written.overlay(document_delta(values,changed))
+    let fields = c.normalize_assigned(names,changed,written,mut warnings)?
+    let target = c.stored_target(names,r.path,fields)?
+    let raw = fields.except(stored)
+    if target != r.path {
+        c.write_path(target,r.path)?
+        c.check_stored(names,target,fields.only(written.keys))?
+        c.retain_membership(names,target,raw,false)?
+    }
+    let source = reassemble(d,raw,body)?
+    Draft {from_path:r.path.clone(),to_path:move target,source:move source,previous:r.persisted.clone(),
+        update_refs:args.get("update_refs").or_bool(true),diagnostics:move warnings}
+}
+
+pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
+    let kind = args.field("op")
+    if kind == "create" { return c.create_draft(args,mut ids)? }
+    let path = if kind == "rename" { args.field("from") } else { args.field("path") }
+    let source = c.files.get(path)
+    if source.kind != .Text { fail rejection("not_found") }
+    if args.has("if_revision") && !revision_matches(args.field("if_revision"),source.text) {
+        fail rejection_reason("concurrent_modification","revision_mismatch")
+    }
+    if kind == "delete" { return Draft {from_path:move path} }
+    let r = c.record(path,source.text)
+    if kind == "update" { return c.updated(r,args,mut ids)? }
+    if kind != "rename" { fail rejection("invalid_request") }
+    let target = args.field("to")
+    c.write_path(target,path)?
+    valid_document(r.doc)?
+    checked_arg(frame(target,"").yaml_file == r.doc.yaml_file)?
+    c.check_stored(r.names,target,obj())?
+    let raw = r.doc.fields.except(c.stored_fields(r.names))
+    c.retain_membership(r.names,target,raw,false)?
+    let content = reassemble(r.doc,raw,r.doc.body)?
+    Draft {from_path:move path,to_path:move target,previous:r.persisted.clone(),source:move content,
+        update_refs:args.get("update_refs").yes()}
+}

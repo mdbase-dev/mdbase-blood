@@ -1,0 +1,153 @@
+namespace mdbase
+
+pub struct WriteError { error: Value, issues: Value = list() }
+pub fn rejection(code: str) -> WriteError { WriteError {error:issue(code)} }
+pub fn rejected_field(code: str, key: str) -> WriteError { WriteError {error:field_issue(code,key)} }
+pub fn rejection_reason(code: str, reason: str) -> WriteError {
+    WriteError {error:issue(code).with("details",single("reason",string(reason)))}
+}
+pub fn WriteError.result(err: WriteError) -> Value {
+    let out = invalid(err.error.clone())
+    let issues = err.issues.clone()
+    if issues.items.is_empty() {
+        let diagnostic_value = err.error.with("severity",string("error"))
+        issues.items.push(move diagnostic_value)
+    }
+    out.put("issues",issues.clone())
+    out.put("diagnostics",move issues)
+    out
+}
+pub fn checked_arg(cond: bool) fails { WriteError } {
+    if !cond { fail rejection("invalid_request") }
+}
+pub fn reference_keys(selector: str, arrays: bool) -> Vec<str> fails { WriteError } {
+    let pointer = selector.starts_with("/")
+    let parts = selector_parts(selector)
+    checked_arg(!parts.is_empty() && parts.len() <= 100)?
+    for k in parts {
+        if pointer {
+            if !arrays && digits_base(k,10) is .Some { fail rejection("invalid_request") }
+        } else if !field_name(k) { fail rejected_field("invalid_request",selector) }
+    }
+    parts
+}
+
+// Missing is a deletion, distinct from an explicit YAML null. Do not
+// manufacture parent objects when removing a key which is already absent.
+pub fn assign_path(mut root: Value, keys: Vec<str>, i: u64, value: Value) fails { WriteError } {
+    checked_arg(i < keys.len() && i < 100)?
+    let k = keys[i]
+    if root.kind is .List {
+        let index = digits_base(k,10) ?? { fail rejected_field("invalid_request",k) }
+        checked_arg(index < root.items.len())?
+        if i+1 == keys.len() {
+            if value.kind is .Missing { let _ = root.items.remove(index) ?? { fail rejection("invalid_request") } }
+            else { root.items[index] = value.clone() }
+        } else { assign_path(mut root.items[index],keys,i+1,value)? }
+        return
+    }
+    checked_arg(root.kind is .Object)?
+    if i+1 == keys.len() {
+        if value.kind is .Missing { root = root.without(k) } else { root.put(k,value.clone()) }
+        return
+    }
+    let child = root.get(k)
+    if child.kind is .Missing {
+        if value.kind is .Missing { return }
+        child = obj()
+    }
+    assign_path(mut child,keys,i+1,value)?
+    root.put(k,move child)
+}
+pub fn document_delta(old: Value, after: Value) -> Value {
+    let changes = obj()
+    for i in 0..after.keys.len() {
+        let k = after.keys[i]
+        if !old.get(k).strict(after.items[i]) { changes.put(k,after.items[i].clone()) }
+    }
+    for k in old.keys { if !after.has(k) { changes.put(k,missing()) } }
+    changes
+}
+pub fn edit_fields(fields: Value, args: Value) -> Value fails { WriteError } {
+    for k in ["patch","add","remove"] {
+        if args.has(k) && args.get(k).kind != .Object { fail rejected_field("invalid_request",k) }
+    }
+    let patch = args.get("patch").or_empty()
+    let draft = fields.overlay(patch)
+    let unset = args.get("unset")
+    if unset.kind != .Missing && unset.kind != .List { fail rejection("invalid_request") }
+    let blocked = patch.keys.clone()
+    for selector in unset.items {
+        checked_arg(selector.kind is .Text)?
+        let steps = reference_keys(selector.text,false)?
+        if patch.has(steps[0]) { fail rejected_field("invalid_request",steps[0]) }
+        assign_path(mut draft,steps,0,missing())?
+        add_unique(mut blocked,steps[0])
+    }
+    let adds = args.get("add").or_empty()
+    let removes = args.get("remove").or_empty()
+    for name in adds.overlay(removes).keys {
+        let path = reference_keys(name,false)?
+        if path.len() != 1 || blocked.contains(path[0]) { fail rejected_field("invalid_request",name) }
+        let key = path[0]
+        let additions = adds.get(name)
+        let deletions = removes.get(name)
+        if (additions.kind != .Missing && additions.kind != .List) || (deletions.kind != .Missing && deletions.kind != .List) {
+            fail rejected_field("invalid_request",key)
+        }
+        let original = draft.get(key)
+        if original.kind is .Missing && additions.items.is_empty() { continue }
+        if original.kind != .List && original.kind != .Missing && !(key == "tags" && original.kind is .Text) {
+            fail rejected_field("invalid_request",key)
+        }
+        let items = list()
+        for v in original.array().items { if !deletions.includes(v) { items.items.push(v.clone()) } }
+        for v in additions.items {
+            if deletions.includes(v) { fail rejected_field("invalid_request",key) }
+            if !items.includes(v) { items.items.push(v.clone()) }
+        }
+        draft.put(key,move items)
+    }
+    draft
+}
+pub fn edit_body(d: Document, args: Value) -> str fails { WriteError } {
+    let edits = args.get("body_edits")
+    let token = args.get("body_base")
+    let text = args.get("body_base_text")
+    let body = args.get("body")
+    checked_arg(edits.kind is .List | .Missing)?
+    if edits.items.is_empty() {
+        checked_arg(!args.has("body_base") && !args.has("body_base_text"))?
+        if body.kind is .Missing { return d.body.clone() }
+        checked_arg(body.kind is .Text && (!d.yaml_file || body.text.is_empty()))?
+        return body.text.clone()
+    }
+    checked_arg(!d.yaml_file && body.kind is .Missing && token.kind is .Text)?
+    let base = nil()
+    if text.kind != .Missing {
+        checked_arg(text.kind is .Text && revision_matches(token.text,text.text))?
+        base = text.clone()
+    } else if revision_matches(token.text,d.body) { base = string(d.body) }
+    for e in edits.items {
+        checked_arg(e.kind is .Object && e.get("text").kind is .Text)?
+    }
+    let request = single("edits",edits.clone()).with("base",move base).with("current",string(d.body))
+    let result = apply_body_edits(request)
+    if result.has("error") { fail WriteError {error:result.get("error")} }
+    result.field("body")
+}
+pub fn reassemble(d: Document, fields: Value, body: str) -> str fails { WriteError } {
+    if d.yaml_file && !body.is_empty() { fail rejection("invalid_request") }
+    let changes = document_delta(d.fields,fields)
+    let yaml = if changes.keys.is_empty() { d.yaml.clone() } else {
+        patch_yaml(d,Patch {fields:move changes},fields) ?? { fail rejection_reason("invalid_frontmatter","yaml_syntax") }
+    }
+    d.assemble(d.bom,yaml,body)
+}
+test "list edits, null and nested unset are distinct operations" {
+    let fields = flow("{meta:{x:2,y:3},tags:[x,y]}")?
+    let args = flow("{patch:{q:null},unset:['meta.x'],remove:{tags:[x]},add:{tags:[z,y]}}")?
+    let result = edit_fields(fields,args)?
+    assert result.equal(flow("{meta:{y:3},tags:[y,z],q:null}")?)
+    assert (try edit_fields(fields,flow("{patch:{meta:null},unset:['meta.y']}")?)) is .Err
+}

@@ -1,0 +1,119 @@
+namespace mdbase
+
+pub fn slugify(input: str) -> str {
+    let out = ""
+    let dash = false
+    for cp in nfd_points(input) {
+        if is_mark(cp) { continue }
+        let lower = if cp >= 65 && cp <= 90 { cp+32 } else { cp }
+        if (lower >= 97 && lower <= 122) || (lower >= 48 && lower <= 57) {
+            if dash && !out.is_empty() { out.push("-") }
+            std.text.push_byte(mut out,lower.to_u8())
+            dash = false
+        } else { dash = true }
+    }
+    out
+}
+pub fn clock_millis(clock: EvalClock) -> i64 {
+    if clock.instant.kind != .Timestamp { return 0 }
+    clock.instant.items[0].i()*1000+clock.instant.items[1].i()/1000000
+}
+pub fn operation_now(clock: EvalClock) -> Value {
+    if clock.instant.kind != .Timestamp { return missing() }
+    let base = format_timestamp(clock.instant.items[0].i(),0)
+    let prefix = part(base,0,base.len()-1)
+    let digits = padded(clock.instant.items[1].i()/1000000,3)
+    string("$prefix.${digits}Z")
+}
+pub fn Collection.operation_clock(c: Collection, args: Value) -> EvalClock fails { WriteError } {
+    let fallback = if c.timezone.is_empty() { "UTC" } else { c.timezone.clone() }
+    let ctx = if args.has("now") { args.with("clock",args.get("now")) } else { args.clone() }
+    let clock = captured_clock(ctx,fallback)
+    if zone(clock.timezone).is_none() { fail rejection("invalid_timezone") }
+    if ctx.has("clock") && clock.instant.kind != .Timestamp { fail rejection("invalid_clock") }
+    clock
+}
+
+priv fn provided_value(provider: Value, draft: Value, clock: EvalClock, mut ids: IdStream) -> Value fails { WriteError } {
+    if provider.keys.len() != 1 { fail rejection("invalid_provider") }
+    if provider.has("copy") { return select_one(draft,provider.field("copy")) }
+    if provider.has("literal") { return provider.get("literal") }
+    if provider.has("slugify") {
+        let x = select_one(draft,provider.field("slugify"))
+        if x.kind is .Text { return string(slugify(x.text)) }
+        return nil()
+    }
+    if provider.get("uuid").yes() { return ids.uuid() }
+    if clock.instant.kind != .Timestamp { fail rejection("clock_required") }
+    if provider.get("ulid").yes() { return ids.ulid(clock_millis(clock)) }
+    if provider.get("today").yes() { return string(clock.today) }
+    if provider.get("now").yes() { return operation_now(clock) }
+    fail rejection("invalid_provider")
+}
+priv fn Collection.actions(c: Collection, event: str, names: Vec<str>) -> Value fails { WriteError } {
+    let actions = list()
+    let owners = obj()
+    let assignments = obj()
+    for name in names {
+        for action in c.type_named(name).get("lifecycle").get(event).array().items {
+            let targets = action.get("set")
+            if targets.kind != .Object { fail rejection("invalid_lifecycle") }
+            for k in targets.keys {
+                let def = action.only(["if"]).with("value",targets.get(k))
+                if owners.has(k) && owners.field(k) != name && !assignments.get(k).strict(def) {
+                    fail rejected_field("type_conflict",k)
+                }
+                owners.put(k,string(name))
+                assignments.put(k,move def)
+            }
+            if !actions.includes(action) { actions.items.push(action.clone()) }
+        }
+    }
+    actions
+}
+priv fn Collection.lifecycle_guard(c: Collection, guard: str, names: Vec<str>, path: str, fields: Value, old: Value, clock: EvalClock) -> bool fails { WriteError } {
+    let expr = compile_cel(guard) ?? { fail rejection("lifecycle_expression_error") }
+    let record = c.cel_record(names,path,fields)
+    let ctx = Activation {record:record.clone(),raw:move record,file:single("path",string(path)),clock:clock.clone()}
+    ctx.bindings.put("old",c.cel_record(names,path,old))
+    let op = obj()
+    if clock.instant.kind is .Timestamp {
+        op.put("now",operation_now(clock))
+        op.put("today",string(clock.today))
+    }
+    ctx.bindings.put("operation",move op)
+    let result = evaluate_cel(expr,ctx)
+    if result.kind is .Fault { fail WriteError {error:expr_error("lifecycle_expression_error",result.text)} }
+    result.yes()
+}
+pub fn Collection.lifecycle(c: Collection, event: str, names: Vec<str>, path: str, fields: Value, old: Value, clock: EvalClock, mut ids: IdStream) -> Value fails { WriteError } {
+    let draft = fields.clone()
+    let actions = c.actions(event,names)?
+    for action in actions.items {
+        if action.has("if") && !c.lifecycle_guard(action.field("if"),names,path,draft,old,clock)? { continue }
+        let targets = action.get("set")
+        // A single action observes one immutable draft. Subsequent actions
+        // observe every write by the preceding one.
+        let assignments = obj()
+        for i in 0..targets.keys.len() {
+            let value = provided_value(targets.items[i],draft,clock,mut ids)?
+            if value.kind is .Fault { fail rejected_field("seed_required",targets.keys[i]) }
+            assignments.put(targets.keys[i],move value)
+        }
+        for i in 0..targets.keys.len() {
+            let keys = reference_keys(targets.keys[i],true)?
+            assign_path(mut draft,keys,0,assignments.items[i])?
+        }
+    }
+    draft
+}
+test "lifecycle set reads an action snapshot and slugifies by decomposition" {
+    assert slugify("  Café — Crème Brûlée!! ") == "cafe-creme-brulee"
+    assert slugify("Straße Ærø 2") == "stra-e-r-2"
+    let t = flow("{lifecycle:{on_create:{set:{label:{literal:managed},slug:{slugify:label}}}}}")?
+    let c = Collection {types:single("note",move t)}
+    let draft = single("label",string("My Note"))
+    let ids = IdStream {}
+    let result = c.lifecycle("on_create",["note"],"a.md",draft,obj(),EvalClock {},mut ids)?
+    assert result.field("label") == "managed" && result.field("slug") == "my-note"
+}

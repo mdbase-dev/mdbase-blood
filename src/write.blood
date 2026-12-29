@@ -1,0 +1,142 @@
+namespace mdbase
+
+// A successful deletion stages a tombstone. Subsequent operations in the
+// same request read the new snapshot, including any path moves.
+pub fn Collection.stage(mut c: Collection, path: str, content: Value) {
+    if content.kind is .Null { c.files = c.files.without(path) }
+    else { c.files.put(path,content.clone()) }
+    c.changes.put(path,content.clone())
+}
+
+pub fn Collection.check_write(c: Collection, r: Record, previous: Value, mut diagnostics: Value) fails { WriteError } {
+    let issues = level_issues(c.single_issues(r),c.level,false)
+    if has_errors(issues) { fail WriteError {error:issue("invalid_record"),issues:move issues} }
+    diagnostics.extend(issues)
+    for duplicate in c.unique_issues(r,"write").items {
+        let field = duplicate.field("field")
+        if select_fields(previous,"/$field").equal(select_fields(r.persisted,"/$field")) { continue }
+        fail WriteError {error:duplicate.clone(),issues:duplicate.array()}
+    }
+    if c.level == "off" { return }
+    let resolved = obj()
+    diagnostics.extend(level_issues(c.link_issues(r,mut resolved),"warn",false))
+    diagnostics.extend(level_issues(c.unique_issues(r,"report"),"warn",false))
+}
+priv fn Collection.commit_draft(mut c: Collection, old: Collection, draft: Draft) -> Value fails { WriteError } {
+    let before = draft.from_path
+    let after = draft.to_path
+    let diagnostics = draft.diagnostics.clone()
+    let out = valid_result(true)
+    let moved = before != after && !before.is_empty()
+    if moved { c.stage(before,nil()) }
+    let changed = !after.is_empty() && (!c.files.has(after) || c.files.field(after) != draft.source)
+    if changed { c.stage(after,string(draft.source)) }
+    let refs = if moved { c.references(old,draft)? } else { References {} }
+    for ref in refs.drafts {
+        if ref.from_path != ref.to_path {
+            c.write_path(ref.to_path,ref.from_path)?
+            c.stage(ref.from_path,nil())
+        }
+        c.stage(ref.to_path,string(ref.source))
+        diagnostics.extend(ref.diagnostics)
+    }
+    for ref in refs.drafts {
+        if ref.to_path == after { continue }
+        c.check_write(c.record(ref.to_path,ref.source),ref.previous,mut diagnostics)?
+    }
+    if !after.is_empty() {
+        let r = c.record(after,c.files.field(after))
+        if changed { c.check_write(r,draft.previous,mut diagnostics)? }
+        out = out.overlay(r.result())
+        out.put("frontmatter_changed",texts(document_delta(draft.previous,r.persisted).keys))
+    } else {
+        out.put("deleted",boolean(true))
+        out.put("path",string(before))
+    }
+    out.put("diagnostics",move diagnostics)
+    out.put("references_updated",refs.updated.clone())
+    out.put("broken_links",refs.broken.clone())
+    out
+}
+pub fn Collection.mutation(mut c: Collection, args: Value, mut ids: IdStream) -> Value {
+    let draft = match try c.write_draft(args,mut ids) {
+        .Ok(d) => d
+        .Err(e) => return e.result()
+    }
+    let next = c.clone()
+    let result = match try next.commit_draft(c,draft) {
+        .Ok(r) => r
+        .Err(e) => return e.result()
+    }
+    if args.get("dry_run").yes() { result.put("dry_run",boolean(true)) }
+    else { c = move next }
+    result
+}
+
+pub fn Collection.write(mut c: Collection, args: Value) -> Value {
+    let ids = id_stream(args)
+    if args.field("op") != "batch" { return c.mutation(args,mut ids) }
+    let entries = args.get("operations")
+    if entries.kind != .List || entries.items.is_empty() { return reject("invalid_request") }
+    let partial = args.get("allow_partial").yes()
+    let dry = args.get("dry_run").yes()
+    let ops = list()
+    let paths: Vec<str> = []
+    for entry in entries.items {
+        let request = if entry.has("input") { entry.get("input").with("op",entry.get("kind")) } else { entry.clone() }
+        let kind = request.field("op")
+        if kind != "create" && kind != "update" && kind != "rename" && kind != "delete" { return reject("invalid_request") }
+        if !partial {
+            let from_path = if kind == "rename" { request.field("from") } else { request.field("path") }
+            let to_path = if kind == "rename" { request.field("to") } else { "".clone() }
+            let key = path_key(from_path)
+            let other = path_key(to_path)
+            if paths.contains(key) || paths.contains(other) { return reject("duplicate_batch_path") }
+            if !key.is_empty() { paths.push(key.clone()) }
+            if !other.is_empty() && key != other { paths.push(move other) }
+        }
+        ops.items.push(args.only(["clock","timezone","now"]).overlay(request).without("dry_run"))
+    }
+    let next = c.clone()
+    let results = list()
+    let failures = 0i64
+    for i in 0..ops.items.len() {
+        let op = ops.items[i]
+        let result = next.mutation(op,mut ids)
+        result.put("index",integer(i.to_i64()))
+        result.put("kind",op.get("op"))
+        if !result.get("valid").yes() {
+            failures += 1
+            if !partial {
+                let failure = invalid(result.get("error"))
+                failure.put("failed",integer(1))
+                failure.put("succeeded",integer(0))
+                failure.put("operations",result.array())
+                failure.put("preflight",boolean(true))
+                return failure
+            }
+        }
+        results.items.push(move result)
+    }
+    let result = valid_result(failures == 0)
+    result.put("preflight",boolean(dry))
+    result.put("dry_run",boolean(dry))
+    result.put("failed",integer(failures))
+    result.put("succeeded",integer(ops.items.len().to_i64()-failures))
+    result.put("operations",move results)
+    if !dry { c = move next }
+    result
+}
+
+test "a failed batch leaves no partial writes, even on the first path" {
+    let c = open_collection(single("files",single("a.md",string("Hello"))))
+    let batch = flow("{op:batch,operations:[{op:update,path:'a.md',body:changed},{op:delete,path:'missing.md'}]}")?
+    let rejected = c.write(batch)
+    assert !rejected.get("valid").yes() && c.files.field("a.md") == "Hello" && c.changes.keys.is_empty()
+    let dry = c.write(batch.with("dry_run",boolean(true)).with("allow_partial",boolean(true)))
+    assert dry.get("succeeded").i() == 1 && c.files.field("a.md") == "Hello"
+    let partial = c.write(batch.with("allow_partial",boolean(true)))
+    assert partial.get("succeeded").i() == 1 && c.changes.field("a.md") == "changed"
+    let stale = c.write(flow("{op:delete,path:'a.md',if_revision:stale}")?)
+    assert stale.get("error").field("code") == "concurrent_modification" && c.files.has("a.md")
+}

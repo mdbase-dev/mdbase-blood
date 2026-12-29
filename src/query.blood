@@ -38,7 +38,7 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
         query_warning(mut diagnostics,r.path,"context.this.path","Context record not found")
         return .None
     }
-    let ctx = r.activation(clock)
+    let ctx = c.activation(r,clock)
     ctx.file.put("body",string(r.doc.body))
     ctx.bindings.put("this",this.clone())
     let projections = obj()
@@ -54,6 +54,7 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
     let row = QueryRow {path:r.path.clone()}
     if plan.body { row.body = string(r.doc.body) }
     let aliases = obj()
+    let fields = Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:ctx.file.clone(),bindings:ctx.bindings.clone()}
     for col in plan.select {
         let name = col.name
         if col.expr is .Some(e) {
@@ -61,12 +62,12 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
             row.values.put(name,persisted_or_null(x))
             aliases.put(name,move x)
         } else {
-            row.values.put(name,persisted_or_null(query_field(col.field,ctx,r.names,obj())))
+            row.values.put(name,persisted_or_null(query_field(col.field,fields,r.names,obj())))
         }
     }
-    for col in plan.order { row.order.push(c.sort_key(col,ctx,r.names,aliases)) }
-    for col in plan.groups { row.groups.push(c.sort_key(col,ctx,r.names,aliases)) }
-    for col in plan.summaries { row.inputs.push(c.sort_key(col,ctx,r.names,aliases)) }
+    for col in plan.order { row.order.push(c.sort_key(col,fields,r.names,aliases)) }
+    for col in plan.groups { row.groups.push(c.sort_key(col,fields,r.names,aliases)) }
+    for col in plan.summaries { row.inputs.push(c.sort_key(col,fields,r.names,aliases)) }
     .Some(move row)
 }
 
@@ -82,7 +83,7 @@ pub fn Collection.query(c: Collection, args: Value) -> Value {
     let clock = captured_clock(args,if c.timezone.is_empty() { "UTC" } else { c.timezone })
     let context = nil()
     if plan.context.kind is .Text && c.files.has(plan.context.text) {
-        context = c.record(plan.context.text,c.files.field(plan.context.text)).candidate()
+        context = c.candidate(c.record(plan.context.text,c.files.field(plan.context.text)))
     }
     let rows: Vec<QueryRow> = []
     let diagnostics = list()

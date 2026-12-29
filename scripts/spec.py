@@ -64,6 +64,9 @@ def request(case):
     if case.op in ['evaluate_cel', 'evaluate_workflow_input', 'query', 'execute_view']:
         data.setdefault('timezone', 'UTC')
         data.setdefault('clock', {}).setdefault('instant', '2026-01-01T00:00:00Z')
+    if case.op in ['create', 'update', 'rename', 'delete', 'batch']:
+        data.setdefault('clock', {'instant': '2026-01-01T00:00:00Z'})
+        data.setdefault('seed', '00' * 32)
     return {'op':'collection', **setup, 'operations':[{'op':case.op, **data}]}
 
 
@@ -77,6 +80,10 @@ def unordered(expected, actual):
 def matches(expected, actual):
     if isinstance(expected, dict) and isinstance(actual, dict):
         for k, e in expected.items():
+            if k == "frontmatter_changed":
+                if not all(key in actual.get('frontmatter_changed', []) for key in e):
+                    return False
+                continue
             if k == "body_contains":
                 if e not in actual.get('body', ''):
                     return False
