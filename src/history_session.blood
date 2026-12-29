@@ -322,9 +322,9 @@ test "an outside edit updates the live record and a mixed admission changes noth
     let first = flow("{path:a.md,document:edited,mtime:3,file_id:second}")?
     let resource = flow("{path:mdbase.yaml,document:bad,mtime:4,file_id:third}")?
     let apply = single("action",string("local_observe"))
-    let all = first.clone().array()
+    let all = first.array()
     all.items.push(move resource)
-    assert !s.command(apply.clone().with("edits",move all)).get("applied").yes()
+    assert !s.command(apply.with("edits",move all)).get("applied").yes()
     assert s.command(read).get("current").field("document") == "old"
     let result = s.command(apply.with("edits",first.array()))
     assert result.get("applied").yes()

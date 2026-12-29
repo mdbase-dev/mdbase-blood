@@ -168,7 +168,7 @@ priv fn commit_owned(root: str,prior: Value,changes: Value,extra: Vec<str>,verif
     let id = journal_id()?
     let staging = "$root/.mdbase-blood-preparing-$id"
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
-    let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held:held.clone()}
+    let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held}
     journal_mkdir(tx.staging)?
     if (try tx.run(names,prior,changes,extra)) is .Err(e) {
         let why = e.message
