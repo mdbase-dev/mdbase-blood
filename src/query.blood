@@ -35,10 +35,6 @@ pub fn QueryPlan.accepts(plan: QueryPlan, names: Vec<str>) -> bool {
 }
 pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: EvalClock, this: Value, mut diagnostics: Value,idx: RecordIndex) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
-    if plan.context.kind is .Text && this.kind is .Null {
-        query_warning(mut diagnostics,r.path,"context.this.path","Context record not found")
-        return .None
-    }
     let ctx = c.activation(r,clock)
     ctx.file.put("body",string(r.doc.body))
     ctx.bindings.put("this",this.clone())
@@ -81,6 +77,21 @@ pub fn Collection.query(c: Collection, args: Value) -> Value {
     let idx = RecordIndex {}
     c.query_records(args,mut idx,mut index)
 }
+// Resolve exactly once, including when a type filter empties the result.
+// Match Core's normalized path lookup for the invocation context.
+priv fn Collection.query_context(c: Collection,path: str,idx: RecordIndex) -> Value {
+    let key = path_key(path)
+    if idx.refs.active {
+        let i = idx.refs.folded.get(key) ?? { return missing() }
+        return c.candidate(idx.records[i])
+    }
+    let best = ""
+    for p in c.files.keys {
+        if path_key(p) == key && (best.is_empty() || p < best) { best = p.clone() }
+    }
+    if best.is_empty() { return missing() }
+    c.candidate(c.record(best,c.files.field(best)))
+}
 pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,mut index: QueryIndex) -> Value {
     let plan = match try compile_query(args) {
         .Ok(value) => value
@@ -89,8 +100,13 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
     idx.prepare_links(c,plan.link_needs())
     let clock = captured_clock(args,if c.timezone.is_empty() { "UTC" } else { c.timezone })
     let context = nil()
-    if plan.context.kind is .Text && c.files.has(plan.context.text) {
-        context = c.candidate(c.record(plan.context.text,c.files.field(plan.context.text)))
+    if plan.context.kind is .Text {
+        let path = plan.context.text
+        context = c.query_context(path,idx)
+        if context.kind is .Missing {
+            let error = QueryError {code:"context_not_found",message:"context record `$path` not found",location:"context.this.path"}
+            return error.result()
+        }
     }
     let rows: Vec<QueryRow> = []
     let diagnostics = list()
@@ -99,9 +115,12 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
     let n = 0u64
     let keep = plan.window(c.files.keys.len())
     if !idx.records.is_empty() && plan.plain_page() {
-        return index.page(c,args,plan,idx.records,clock)
+        return index.page(c,args,plan,idx,clock)
     }
-    for i in 0..c.files.keys.len() {
+    let selection = index.lookup.find(c,plan,idx)
+    let evaluated = selection.size(c.files.keys.len())
+    for j in 0..evaluated {
+        let i = selection.position(j)
         let candidate = if idx.records.is_empty() {
             let r = c.record(c.files.keys[i],c.files.items[i].text)
             c.query_row(plan,r,clock,context,mut diagnostics,idx)
@@ -117,6 +136,7 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
     let end = if plan.limit >= n-start { n } else { start+plan.limit }
     let meta = single("total_count",integer(n.to_i64()))
     meta.put("has_more",boolean(end < n))
+    if args.get("x-blood-candidates").yes() { meta.put("x-blood-candidates",selection.details(evaluated)) }
     if grouped {
         let groups = query_groups(plan,rows,clock,mut diagnostics)
         if groups.kind is .Missing { return query_budget() }

@@ -12,6 +12,7 @@ priv struct SavedOrder {
     edits: Vec<u64> = []
 }
 pub struct QueryIndex {
+    lookup: LookupCache = LookupCache {}
     entries: Vec<SavedOrder> = []
 }
 
@@ -135,11 +136,19 @@ priv fn SavedOrder.refill(mut entry: SavedOrder,c: Collection,plan: QueryPlan,re
     entry.ordered(mut rows)
 }
 priv fn SavedOrder.build(mut entry: SavedOrder,c: Collection,plan: QueryPlan,records: Vec<Record>,
-                         clock: EvalClock,keep: u64,mut diagnostics: Value) {
+                         clock: EvalClock,keep: u64,mut diagnostics: Value,selection: RowLookup) {
     let rows: Vec<QueryRow> = []
-    for i in 0..records.len() {
+    if !entry.key.is_empty() && selection.indexed {
+        entry.hits = Vec.with_capacity<u8>(records.len())
+        for _ in 0..records.len() { entry.hits.push(0) }
+    }
+    for j in 0..selection.size(records.len()) {
+        let i = selection.position(j)
         let candidate = c.page_candidate(plan,records[i],i,clock,mut diagnostics)
-        if !entry.key.is_empty() { entry.hits.push(if candidate is .Some { 1u8 } else { 0u8 }) }
+        if !entry.key.is_empty() {
+            let hit = if candidate is .Some { 1u8 } else { 0u8 }
+            if selection.indexed { entry.hits[i] = hit } else { entry.hits.push(hit) }
+        }
         let row = candidate ?? { continue }
         entry.total += 1
         if keep == records.len() { rows.push(move row) }
@@ -149,13 +158,14 @@ priv fn SavedOrder.build(mut entry: SavedOrder,c: Collection,plan: QueryPlan,rec
 }
 
 priv fn SavedOrder.page(entry: SavedOrder,plan: QueryPlan,records: Vec<Record>,
-                        move diagnostics: Value,move stats: Value) -> Value {
+                        move diagnostics: Value,move stats: Value,move candidates: Value) -> Value {
     let n = entry.total
     let start = if plan.offset > n { n } else { plan.offset }
     let end = if plan.limit >= n-start { n } else { start+plan.limit }
     let meta = single("total_count",integer(n.to_i64()))
     meta.put("has_more",boolean(end < n))
     if stats.kind is .Object { meta.put("x-blood-index",move stats) }
+    if candidates.kind is .Object { meta.put("x-blood-candidates",move candidates) }
     let results = list()
     let paths = list()
     for i in start..end {
@@ -179,7 +189,8 @@ priv fn SavedOrder.page(entry: SavedOrder,plan: QueryPlan,records: Vec<Record>,
 // another record, a projection or caller context. Selection and body options
 // are applied to live records, independently of the cached membership.
 pub fn QueryIndex.page(mut index: QueryIndex,c: Collection,args: Value,plan: QueryPlan,
-                        records: Vec<Record>,clock: EvalClock) -> Value {
+                        idx: RecordIndex,clock: EvalClock) -> Value {
+    let records = idx.records
     let count = records.len()
     let wanted = plan.window(count)
     let key = ""
@@ -197,10 +208,12 @@ pub fn QueryIndex.page(mut index: QueryIndex,c: Collection,args: Value,plan: Que
     let evaluated = entry.edits.len()
     let mode = if evaluated == 0 { "reuse" } else { "refresh" }
     if evaluated > 0 && !entry.refresh(c,plan,records,clock) { entry = SavedOrder {} }
+    let selection = RowLookup {mode:"window"}
     if entry.key.is_empty() {
-        evaluated = count
+        selection = index.lookup.find(c,plan,idx)
+        evaluated = selection.size(count)
         entry.key = move key
-        entry.build(c,plan,records,clock,keep,mut diagnostics)
+        entry.build(c,plan,records,clock,keep,mut diagnostics,selection)
         mode = if entry.key.is_empty() || !diagnostics.items.is_empty() { "scan" } else { "build" }
     } else if plan.offset < entry.total && plan.limit > 0 && plan.window(entry.total) > entry.positions.len() {
         entry.refill(c,plan,records,keep)
@@ -213,7 +226,8 @@ pub fn QueryIndex.page(mut index: QueryIndex,c: Collection,args: Value,plan: Que
         stats.put("evaluated",integer(evaluated.to_i64()))
         stats.put("prefix",integer(entry.positions.len().to_i64()))
     }
-    let result = entry.page(plan,records,move diagnostics,move stats)
+    let candidates = if args.get("x-blood-candidates").yes() { selection.details(evaluated) } else { missing() }
+    let result = entry.page(plan,records,move diagnostics,move stats,move candidates)
     if save { index.save(move entry) }
     result
 }

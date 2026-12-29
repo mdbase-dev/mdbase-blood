@@ -50,7 +50,7 @@ priv fn RecordIndex.unpost(mut idx: RecordIndex,c: Collection,pos: u64) {
     if idx.refs.id != "" { idx.refs.ids.remove_hit(r.persisted().field(idx.refs.id),pos) }
     idx.unique.remove_record(r,pos)
 }
-priv fn Postings.relocate(mut p: Postings,slots: Vec<u64>) {
+pub fn Postings.relocate(mut p: Postings,slots: Vec<u64>) {
     for entries in mut p.entries {
         for pos in mut entries { pos = slots[pos] }
     }
@@ -110,9 +110,13 @@ pub fn Session.apply_inventory(mut s: Session,delta: Value,watch: Value) -> Valu
         s.current.files.items[pos] = delta.items[i].clone()
         s.boards.edited(s.index.refs.id,pos,s.index.records[pos],record)
         s.pages.changed(pos)
+        s.pages.lookup.edited(pos,s.index.records[pos],record)
         s.index.replace_record(pos,move record)
     }
-    for pos in removed { s.index.unpost(s.current,pos) }
+    for pos in removed {
+        s.pages.lookup.deleted(pos,s.index.records[pos])
+        s.index.unpost(s.current,pos)
+    }
     let slots = s.index.compact(mut s.current.files,removed)
     for i in additions {
         let pos = s.index.records.len()
@@ -128,6 +132,7 @@ pub fn Session.apply_inventory(mut s: Session,delta: Value,watch: Value) -> Valu
     // A new file may redirect a previously unresolved or ambiguous link
     // from any source. Boards track key dependencies explicitly.
     s.index.graph = LinkGraph {}
+    s.pages.lookup.resize(slots,s.index.records,additions.len())
     s.pages.resize(slots,s.index.records.len(),additions.len())
     s.boards.resize(slots,s.index,additions.len())
     s.version += 1

@@ -1,0 +1,214 @@
+namespace mdbase
+
+// Unlike the eight saved pages, a column survives a change of predicate,
+// sort or projection. Keep only a small number of bounded posting lists.
+// A value too wide to index is also too wide to request via this shortcut.
+pub struct LookupColumn {
+    field: str
+    is_type: bool
+    values: Postings = Postings {}
+    entries: u64 = 0
+    bytes: u64 = 0
+    usable: bool = true
+}
+pub struct LookupCache { columns: Vec<LookupColumn> = [] }
+priv struct LookupTerm {
+    kind: str = ""
+    field: str = ""
+    keys: Vec<str> = []
+}
+pub struct RowLookup {
+    mode: str = "scan"
+    field: str = ""
+    positions: Vec<u64> = []
+    indexed: bool = false
+}
+pub fn RowLookup.size(rows: RowLookup,n: u64) -> u64 {
+    if rows.indexed { rows.positions.len() } else { n }
+}
+pub fn RowLookup.position(rows: RowLookup,i: u64) -> u64 {
+    if rows.indexed { rows.positions[i] } else { i }
+}
+pub fn RowLookup.details(rows: RowLookup,evaluated: u64) -> Value {
+    let data = single("mode",string(rows.mode)).with("evaluated",integer(evaluated.to_i64()))
+    if !rows.field.is_empty() { data.put("field",string(rows.field)) }
+    data.put("indexed",boolean(rows.indexed))
+    data
+}
+
+priv fn scalar_key(v: Value) -> str {
+    if v.kind is .Bool { return if v.yes() { "1" } else { "0" } }
+    if v.kind != .Text || v.text.len() > 256 { return "" }
+    let text = v.text
+    "s$text"
+}
+priv fn Record.lookup_key(r: Record,field: str) -> str {
+    if r.persisted().peek(field) is .Some(value) { return scalar_key(value) }
+    ""
+}
+
+priv fn LookupColumn.post(mut col: LookupColumn,move key: str,pos: u64) {
+    if key.is_empty() || !col.usable { return }
+    let bytes = key.len()
+    if col.entries >= 131072 || bytes+col.bytes > 4194304 {
+        col.usable = false
+        col.values = Postings {}
+        return
+    }
+    col.entries += 1
+    col.bytes += bytes
+    col.values.add(move key,pos)
+}
+priv fn LookupColumn.unpost(mut col: LookupColumn,key: str,pos: u64) {
+    if key.is_empty() || !col.usable { return }
+    col.entries -= 1
+    col.bytes -= key.len()
+    col.values.remove_hit(key,pos)
+}
+priv fn LookupColumn.add(mut col: LookupColumn,r: Record,pos: u64) {
+    if !col.is_type { col.post(r.lookup_key(col.field),pos); return }
+    let names: Vec<str> = []
+    for name in r.names { add_unique(mut names,type_key(name)) }
+    for name in move names { col.post(move name,pos) }
+}
+priv fn LookupColumn.remove(mut col: LookupColumn,r: Record,pos: u64) {
+    if !col.is_type { col.unpost(r.lookup_key(col.field),pos); return }
+    let names: Vec<str> = []
+    for name in r.names { add_unique(mut names,type_key(name)) }
+    for name in names { col.unpost(name,pos) }
+}
+pub fn LookupCache.edited(mut cache: LookupCache,pos: u64,old: Record,next: Record) {
+    for col in mut cache.columns {
+        if !col.usable { continue }
+        if col.is_type {
+            if old.names == next.names { continue }
+            col.remove(old,pos)
+            col.add(next,pos)
+            continue
+        }
+        let before = old.lookup_key(col.field)
+        let after = next.lookup_key(col.field)
+        if before == after { continue }
+        col.unpost(before,pos)
+        col.post(move after,pos)
+    }
+}
+pub fn LookupCache.deleted(mut cache: LookupCache,pos: u64,r: Record) {
+    for col in mut cache.columns { if col.usable { col.remove(r,pos) } }
+}
+pub fn LookupCache.resize(mut cache: LookupCache,slots: Vec<u64>,records: Vec<Record>,added: u64) {
+    if records.len() > 65536 || added > 64 { cache.columns = []; return }
+    for col in mut cache.columns {
+        if !col.usable { continue }
+        if !slots.is_empty() { col.values.relocate(slots) }
+        for pos in records.len()-added..records.len() { col.add(records[pos],pos) }
+    }
+}
+
+// A rejected row can still owe the caller a diagnostic. Restrict the
+// optimization to type membership and conditions which return an
+// unambiguous boolean before the rest of the predicate is evaluated.
+priv fn Collection.lookup_term(c: Collection,e: Expr) -> LookupTerm {
+    if e.kind is .Literal && e.value.kind is .Bool && !e.value.yes() { return LookupTerm {kind:"none"} }
+    if e.kind is .Binary && e.name == "&&" { return c.lookup_term(e.args[0]) }
+    if e.kind is .Binary && e.name == "||" {
+        let left = c.lookup_term(e.args[0])
+        if left.kind.is_empty() { return left }
+        let right = c.lookup_term(e.args[1])
+        if left.kind == "none" { return right }
+        if right.kind == "none" { return left }
+        if left.kind != right.kind || left.field != right.field || left.keys.len()+right.keys.len() > 32 {
+            return LookupTerm {}
+        }
+        for key in right.keys { add_unique(mut left.keys,key) }
+        return left
+    }
+    if e.kind != .Binary && e.kind != .Unary { return LookupTerm {} }
+    let f = c.predicate_filter(e)
+    if f.kind == "not" {
+        let inner = f.terms[0]
+        if inner.kind == "compare" && inner.text == "ne" && inner.exact {
+            let key = scalar_key(inner.value)
+            if !key.is_empty() { return LookupTerm {kind:"field",field:inner.keys[0].clone(),keys:[move key]} }
+        }
+    }
+    if f.kind != "compare" || f.text != "eq" { return LookupTerm {} }
+    if f.keys.is_empty() {
+        if f.value.kind != .Text { return LookupTerm {kind:"none"} }
+        return LookupTerm {kind:"path",field:"file.path",keys:[f.value.text.clone()]}
+    }
+    if !f.exact || f.keys[0].len() > 256 { return LookupTerm {} }
+    let key = scalar_key(f.value)
+    if key.is_empty() { return LookupTerm {} }
+    LookupTerm {kind:"field",field:f.keys[0].clone(),keys:[move key]}
+}
+
+priv fn Collection.lookup_request(c: Collection,plan: QueryPlan) -> LookupTerm {
+    if plan.projections.is_empty() && plan.context.kind is .Missing {
+        if plan.predicate is .Some(expr) {
+            let probe = c.lookup_term(expr)
+            if !probe.kind.is_empty() { return probe }
+        }
+    }
+    if plan.types.is_empty() || plan.types.len() > 32 || plan.types.contains("") { return LookupTerm {} }
+    LookupTerm {kind:"type",field:"types",keys:plan.types.clone()}
+}
+
+priv fn LookupCache.column(mut cache: LookupCache,probe: LookupTerm,records: Vec<Record>,mut rows: RowLookup) -> u64 {
+    let types = probe.kind == "type"
+    for i in 0..cache.columns.len() {
+        if cache.columns[i].is_type != types || cache.columns[i].field != probe.field { continue }
+        if i+1 < cache.columns.len() {
+            let item = cache.columns.try_remove(i) ?? { return i }
+            cache.columns.push(move item)
+        }
+        rows.mode = "reuse"
+        return cache.columns.len()-1
+    }
+    if cache.columns.len() >= 4 { let _ = cache.columns.try_remove(0) }
+    let col = LookupColumn {field:probe.field.clone(),is_type:types}
+    for i in 0..records.len() {
+        col.add(records[i],i)
+        if !col.usable { break }
+    }
+    cache.columns.push(move col)
+    rows.mode = "build"
+    cache.columns.len()-1
+}
+pub fn LookupCache.find(mut cache: LookupCache,c: Collection,plan: QueryPlan,idx: RecordIndex) -> RowLookup {
+    let n = idx.records.len()
+    if n == 0 { return RowLookup {} }
+    let probe = c.lookup_request(plan)
+    if probe.kind.is_empty() { return RowLookup {} }
+    if probe.kind == "none" { return RowLookup {mode:"none",indexed:true} }
+    let rows = RowLookup {field:probe.field.clone()}
+    if probe.kind == "path" {
+        rows.mode = "path"
+        for path in probe.keys {
+            if (try idx.refs.paths.get(path)) is .Ok(pos) { rows.positions.push(pos) }
+        }
+    } else {
+        if n > 65536 { return RowLookup {} }
+        let slot = cache.column(probe,idx.records,mut rows)
+        let col = cache.columns[slot]
+        if !col.usable { return RowLookup {} }
+        let seen: Set<u64> = Set.new()
+        for key in probe.keys {
+            let i = col.values.slots.get(key) ?? { continue }
+            let hits = col.values.entries[i]
+            if rows.positions.len()+hits.len() > n/2 {
+                // Broad results run in inventory order without a sort.
+                rows.positions = []
+                return rows
+            }
+            for pos in hits {
+                if probe.kind == "type" && probe.keys.len() > 1 && !seen.insert(pos) { continue }
+                rows.positions.push(pos)
+            }
+        }
+    }
+    // Preserve warning order when corrections have appended to postings.
+    rows.positions.sort()
+    rows.indexed = true
+    rows
+}

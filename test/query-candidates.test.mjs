@@ -62,3 +62,47 @@ for(const [backend,start] of Object.entries(options)){
     assert.equal(bad.results[0].error.code,'query_profile_unavailable');
   });
 }
+
+const profile='x-blood-candidates';
+for(const [backend,start] of Object.entries(options)){
+  test(backend+' reuse selective posting lists across mixed edits, whole views and cached order changes',async t=>{
+    const docs=snapshot(120,false);
+    const db=await start(docs);
+    t.after(()=>db.close());
+    const check=async (query,mode,n)=>{
+      const actual=await db.query({...query,[profile]:true});
+      const stats=actual.meta[profile];
+      assert.equal(stats.mode,mode);
+      assert.equal(stats.evaluated,n);
+      delete actual.meta[profile];
+      const expected=engine({op:'collection',files:docs,operations:[{...query,op:'query'}]}).results[0];
+      assert.deepEqual(actual,expected);
+      return actual;
+    };
+    await check({where:'title == "Task 000100"'},'build',1);
+    await check({where:'title == "Task 000007"'},'reuse',1);
+    await check({where:'title == "Task 000007"'},'window',0);
+    await check({where:'title == "Task 000007" || title == "Task 000100"',group_by:[{field:'priority'}]},'reuse',2);
+    await check({where:'title == "Task 000100" && 1 / 0 == 1'},'reuse',1);
+    await check({where:'title == "Task 000100"',projections:{fails:'1 / 0'}},'scan',120);
+    await check({where:'file.path == "Tasks/000007.md"'},'path',1);
+    const change={
+      [path(2)]:null,[path(3)]:null,[path(7)]:docs[path(7)].replace('Task 000007','Fresh'),
+      [path(121)]:docs[path(2)].replace('Task 000002','Fresh')
+    };
+    assert.equal((await db.sync(change)).valid,true);
+    Object.assign(docs,change);
+    delete docs[path(2)];
+    delete docs[path(3)];
+    assert.deepEqual((await check({where:'title == "Fresh"'},'reuse',2)).paths,[path(7),path(121)]);
+    await check({where:'title == "Task 000002"'},'reuse',0);
+    await check({where:'title == "Task 000007"'},'window',2);
+    await check({where:'title == "Fresh" && 1 / 0 == 1'},'reuse',2);
+    await check({where:'title == "Fresh" || title == "Fresh"'},'reuse',2);
+    const invalid=await db.plan({op:'query',context:{this:{path:'missing.md'}},types:['nothing']});
+    assert.equal(invalid.results[0].error.code,'context_not_found');
+    assert.equal(invalid.results[0].diagnostics.length,1);
+    const match=await check({where:'this.file.path == file.path',context:{this:{path:'tasks/000007.MD'}}},'scan',119);
+    assert.deepEqual(match.paths,[path(7)]);
+  });
+}

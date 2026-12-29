@@ -316,6 +316,7 @@ export interface Query {
   timezone?: string;
   context?: { this: { path: string } };
   'x-blood-index'?: boolean;
+  'x-blood-candidates'?: boolean;
   [extension: `x-${string}`]: unknown;
 }
 export type CandidateField = {source:'path'} | {source:'persisted'; keys:string[]};
@@ -349,6 +350,12 @@ export interface QueryResult {
   meta: {
     total_count: number;
     has_more: boolean;
+    'x-blood-candidates'?: {
+      mode: 'build' | 'reuse' | 'path' | 'none' | 'window' | 'scan';
+      field?: string;
+      indexed: boolean;
+      evaluated: number;
+    };
     'x-blood-index'?: {
       mode: 'build' | 'reuse' | 'refresh' | 'refill' | 'scan';
       evaluated: number;

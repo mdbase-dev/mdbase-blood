@@ -98,6 +98,7 @@ pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
         if watch.kind is .Object { watch_record(s.index.records[pos],r,mut events) }
         s.current.files.items[pos] = delta.items[i].clone()
         s.boards.edited(s.index.refs.id,pos,s.index.records[pos],r)
+        s.pages.lookup.edited(pos,s.index.records[pos],r)
         s.index.replace_record(pos,move r)
         s.pages.changed(pos)
     }

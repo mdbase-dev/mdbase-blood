@@ -71,6 +71,8 @@ Each session retains at most eight orders, each with at most 65,536 membership b
 
 Add `'x-blood-index': true` to a session query for optional `meta['x-blood-index']` observations. The mode reports `build`, `reuse`, `refresh`, `refill` or `scan`. `evaluated` counts records tested for membership, and `prefix` counts ordered positions available for the result. This field is absent on the general execution path.
 
+A separate [field lookup](query.md#selective-lookups-in-an-open-session) reuses exact values when the predicate changes. Ask for `x-blood-candidates` to see the lookup and residual count.
+
 ### Saved views
 
 Windowed `executeBase` calls have their own [single-view index](bases.md#moving-through-an-open-collection). It can refresh an ordinary edit without revisiting the other notes' filters or formulas. Changing the requested offsets or displayed properties keeps the same order. It is independent of the eight CEL query orders.
