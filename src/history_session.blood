@@ -96,6 +96,7 @@ priv fn Session.invalidate_plan_reads(mut s: Session) {
     s.current = Collection {}
     s.index = RecordIndex {}
     s.pages = QueryIndex {}
+    s.projection = ProjectionCache {}
     s.boards = BasePageIndex {}
 }
 priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {

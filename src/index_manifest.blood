@@ -116,3 +116,31 @@ pub fn Collection.index_manifest(c: Collection,args: Value) -> Value {
         .Err(e) => reject(if e.code == "too_wide" { "index_key_too_wide" } else { "invalid_request" })
     }
 }
+
+// Keep one compiled layout per resident snapshot. Paths, query text,
+// generation assertions and cursors are not part of the declaration.
+// Every catalog replacement clears this together with the read indexes.
+pub struct ProjectionCache {
+    options: Value = missing()
+    spec: IndexSpec = IndexSpec {}
+}
+pub fn ProjectionCache.request(mut cache: ProjectionCache,c: Collection,args: Value,idx: RecordIndex) -> Value {
+    if has_errors(c.diagnostics) { return reject("collection_invalid") }
+    let op = args.field("op")
+    let keys: Vec<str> = ["fields","preferred","max_fields","max_bytes","body"]
+    let options = if op == "index_plan" { args.get("index").only(keys) } else { args.only(keys) }
+    if !cache.options.strict(options) {
+        let spec = match try c.index_spec(options) {
+            .Ok(value) => value
+            .Err(err) => return reject(if err.code == "too_wide" { "index_key_too_wide" } else { "invalid_request" })
+        }
+        cache.spec = move spec
+        cache.options = move options
+    }
+    match op {
+        "index_manifest" => cache.spec.manifest(c.files.keys.len())
+        "index_rows" => c.project_rows(args,idx,cache.spec)
+        "index_plan" => c.prepared_index_plan(args,cache.spec)
+        _ => reject("invalid_request")
+    }
+}

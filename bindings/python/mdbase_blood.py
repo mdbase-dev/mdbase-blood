@@ -8,12 +8,13 @@ import datetime as dt
 import json
 from pathlib import Path
 import secrets
+import sqlite3
 import sys
 import threading
 from typing import Any, Callable, Iterator, Mapping, Sequence, TypeVar
 import uuid
 
-__all__ = ["Library", "Session", "HistorySession", "MdbaseError"]
+__all__ = ["Library", "Session", "IndexedSession", "HistorySession", "MdbaseError"]
 
 _LIMIT = 128 << 20
 _WRITES = {"create", "update", "save", "rename", "delete", "batch", "create_contract_record", "update_contract_record"}
@@ -160,6 +161,11 @@ class Library:
                 seed: Callable[[], str] = lambda: secrets.token_hex(32),
                 mtimes: ModificationTimes | None = None) -> Session:
         return Session(self, files, now=now, seed=seed, mtimes=mtimes)
+
+    def indexed_session(self, files: Mapping[str, str], *, now: Callable[[], str] = _utc,
+                        seed: Callable[[], str] = lambda: secrets.token_hex(32),
+                        mtimes: ModificationTimes | None = None, index: Operation | None = None) -> IndexedSession:
+        return IndexedSession(self, files, now=now, seed=seed, mtimes=mtimes, index=index)
 
     def open_history(self, state: Mapping[str, Any], *, admission: str = "synced",
                      now: Callable[[], str] = _utc) -> HistorySession:
@@ -461,6 +467,203 @@ class Session(_Resident):
 
     def delete(self, path: str, **options: Any) -> Json:
         return self.execute({**options, "op": "delete", "path": path})
+
+
+def _index_key(cell: Json) -> bytes | None:
+    if cell.get("error") == "too_wide":
+        return None
+    return bytes([cell["kind"]]) + bytes.fromhex(cell["key"])
+
+
+class IndexedSession(Session):
+    """Resident session with a disposable SQLite projection and complete fallback."""
+
+    def __init__(self, library: Library, files: Mapping[str, str], *,
+                 now: Callable[[], str], seed: Callable[[], str],
+                 mtimes: ModificationTimes | None = None, index: Operation | None = None):
+        self._index = deepcopy(dict(index or {}))
+        self._table: sqlite3.Connection | None = None
+        self._generation: str | None = None
+        self._indexed_version: int | None = None
+        self._stats = dict(rebuilds=0, patches=0, projected=0, queries=0, hydrated=0, fallbacks=0,
+                           invalidations=0, last=None, problem=None)
+        super().__init__(library, files, now=now, seed=seed, mtimes=mtimes)
+        try:
+            self.rebuild()
+        except BaseException:
+            self.close()
+            raise
+
+    def _discard(self, error: Exception | None = None) -> None:
+        if error is not None:
+            self._stats["invalidations"] += 1
+            self._stats["problem"] = str(error)
+        if self._table is not None:
+            self._table.close()
+        self._table = None
+        self._generation = self._indexed_version = None
+
+    def close(self) -> None:
+        if self._handle:
+            self._require_owner()
+            try:
+                self._discard()
+            finally:
+                super().close()
+
+    def stats(self) -> Json:
+        self._require_owner()
+        return dict(self._stats, version=self.version, indexed_version=self._indexed_version,
+                    generation=self._generation)
+
+    def _send(self, request: Json, if_version: int | None = None) -> Json:
+        before = self.version
+        result = super()._send(request, if_version)
+        if before == self.version or request["action"] not in ("run", "sync"):
+            return result
+        changes = request.get("changes", result.get("changes"))
+        paths = set(changes or {}) | set(request.get("mtimes", {}))
+        try:
+            if before != self._indexed_version or changes is None:
+                self.rebuild()
+            else:
+                self._refresh(sorted(paths))
+        except Exception as exc:
+            # The session commit succeeded. Never encourage a duplicate write.
+            self._discard(exc)
+        return result
+
+    def rebuild(self) -> Json:
+        self._require_owner()
+        try:
+            self._refresh(None)
+        except BaseException:
+            self._discard()
+            raise
+        return self.stats()
+
+    def _refresh(self, paths: list[str] | None) -> None:
+        manifest = self.index_manifest(**self._index)
+        if manifest["version"] != 2 or manifest["projection_version"] != 5 or len(manifest["columns"]) > 16:
+            raise RuntimeError("Unknown projection format")
+        fields = ["k" + str(i) for i in range(len(manifest["columns"]))]
+        rebuild = (paths is None or self._generation != manifest["generation"] or
+                   len(paths) > 65536 or any(p.endswith("/mdbase.yaml") for p in paths))
+        if rebuild:
+            paths = None
+            self._discard()
+            self._table = sqlite3.connect(":memory:")
+            self._table.execute("PRAGMA foreign_keys=ON")
+            columns = "".join(", " + f + " BLOB" for f in fields)
+            self._table.execute("CREATE TABLE records(path BLOB PRIMARY KEY,mtime BLOB NOT NULL,body BLOB"
+                                + columns + ") WITHOUT ROWID")
+            self._table.execute("CREATE TABLE record_types(path BLOB NOT NULL REFERENCES records(path) ON DELETE CASCADE,"
+                                "name BLOB NOT NULL,PRIMARY KEY(path,name)) WITHOUT ROWID")
+        db = self._table
+        if db is None:
+            raise RuntimeError("No index available")
+        insert = "INSERT INTO records VALUES (" + ",".join(["?"] * (3+len(fields))) + ")"
+        options = {**self._index, "generation": manifest["generation"], "limit": 256}
+        loaded = 0
+        consumed = 0
+        expected = manifest["records"] if paths is None else len(paths)
+        subset = None if paths is None else set(paths)
+        with db:
+            if paths is not None:
+                db.executemany("DELETE FROM records WHERE path=?", ((p.encode(),) for p in paths))
+                options["paths"] = paths
+            while consumed < expected:
+                part = self.index_rows(**options, offset=consumed)
+                if part["records"] != manifest["records"] or part["generation"] != manifest["generation"]:
+                    raise RuntimeError("Projection changed during indexing")
+                for p in part["absent"]:
+                    if subset is None:
+                        raise RuntimeError("Missing record in full projection")
+                    subset.remove(p)
+                for row in part["rows"]:
+                    if subset is not None:
+                        subset.remove(row["path"])
+                    path = row["path"].encode()
+                    body = row.get("body")
+                    db.execute(insert, (path, _index_key(row["mtime"]), body.encode() if isinstance(body, str) else None,
+                                        *map(_index_key, row["fields"])))
+                    db.executemany("INSERT INTO record_types VALUES (?,?)",
+                                   ((path, name.encode()) for name in row["types"]))
+                    loaded += 1
+                step = len(part["rows"]) + len(part["absent"])
+                consumed += step
+                if part["next_offset"] is None:
+                    break
+                if not step or part["next_offset"] != consumed:
+                    raise RuntimeError("Non-monotone projection offset")
+            if subset or consumed != expected or db.execute("SELECT count(*) FROM records").fetchone()[0] != manifest["records"]:
+                raise RuntimeError("Incomplete projection")
+            if rebuild:
+                db.execute("CREATE INDEX missing_body ON records(path) WHERE body IS NULL")
+                for field in ["mtime", *fields]:
+                    db.execute("CREATE INDEX by_" + field + " ON records(" + field + ",path)")
+        self._generation = manifest["generation"]
+        self._indexed_version = self.version
+        self._stats["projected"] += loaded
+        self._stats["rebuilds" if rebuild else "patches"] += 1
+        self._stats["problem"] = None
+
+    def _lookup(self, query: Json, explain: bool) -> Json:
+        db = self._table
+        if db is None or self.version != self._indexed_version:
+            return dict(supported=False, reason="unavailable")
+        plan = self._inspect({"op": "index_plan", "query": query, "index": self._index})
+        if not plan["supported"]:
+            return dict(supported=False, reason=plan["reason"])
+        if self._generation != plan["generation"]:
+            raise RuntimeError("Stale index generation")
+        domain = list(map(bytes.fromhex, plan["domain"]))
+        parameters = list(map(bytes.fromhex, plan["parameters"])) + domain
+        if plan["check_sql"] and db.execute(plan["check_sql"], domain).fetchone():
+            return dict(supported=False, reason="coverage")
+        page = [*parameters, plan["limit"], plan["offset"]]
+        if explain:
+            def details(sql: str, args: list) -> list[str]:
+                return [r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql, args)] if sql else []
+            return dict(supported=True, check=details(plan["check_sql"], domain),
+                        count=details(plan["count_sql"], parameters), window=details(plan["window_sql"], page))
+        total = db.execute(plan["count_sql"], parameters).fetchone()[0]
+        length = min(plan["limit"], max(0, total-plan["offset"]))
+        if length > 4096:
+            return dict(supported=False, reason="window")
+        paths = [r[0].decode() for r in db.execute(plan["window_sql"], page)] if length else []
+        rows = self._inspect({"op": "index_select", "query": query, "paths": paths})["rows"] if paths else []
+        if len(paths) != length or paths != [r["path"] for r in rows]:
+            raise RuntimeError("Stale index window")
+        return dict(valid=True, results=rows, paths=paths,
+                    meta=dict(total_count=total, has_more=plan["offset"]+length < total),
+                    diagnostics=[], body_returned=bool(plan["include_body"] and paths))
+
+    def explain_index(self, **query: Any) -> Json:
+        self._require_owner()
+        return self._lookup(query, True)
+
+    def query(self, **query: Any) -> Json:
+        self._require_owner()
+        try:
+            answer = self._lookup(query, False)
+        except MdbaseError as exc:
+            error = (exc.reply.get("results") or [{}])[0].get("error", {})
+            if error.get("code") != "stale_index":
+                return super().query(**query)
+            self._discard(exc)
+            answer = dict(reason="unavailable")
+        except (sqlite3.Error, RuntimeError) as exc:
+            self._discard(exc)
+            answer = dict(reason="unavailable")
+        if "reason" in answer:
+            self._stats["last"] = answer["reason"]
+            self._stats["fallbacks"] += 1
+            return super().query(**query)
+        self._stats["queries"] += 1
+        self._stats["hydrated"] += len(answer["paths"])
+        self._stats["last"] = "sqlite"
+        return answer
 
 
 class HistorySession(_Resident):

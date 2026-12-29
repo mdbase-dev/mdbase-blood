@@ -13,6 +13,66 @@ OBSERVED = "2026-01-01T00:00:00Z"
 
 
 class EmbeddingTests(unittest.TestCase):
+    def test_indexed_projection_survives_edits_with_proven_routing(self):
+        n = 317
+        files = {str(i) + ".md": f"---\nx: {i}\nname: A{i}\n---\nStraße ü\n" for i in range(n)}
+        files["extra.md"] = "---\nx: 9007199254740993\nname: very very very long value\n---\n"
+        settings = dict(index={"fields": ["x", "name"], "max_bytes": 16}, now=lambda: OBSERVED)
+        q = dict(where="x >= 122 && x < 249", order_by=[{"field": "x", "direction": "desc"}],
+                 select=["x", "file.path"], offset=30, limit=5)
+        with LIB.indexed_session(files, **settings) as db:
+            self.assertEqual(db.stats()["projected"], n + 1)
+            self.assertTrue(db.explain_index(**q)["supported"])
+            self.assertIn("SEARCH", str(db.explain_index(**q)["count"]))
+            page = db.query(**q)
+            self.assertEqual(page["meta"], {"total_count": 127, "has_more": True})
+            self.assertEqual(page["paths"], [f"{i}.md" for i in range(218, 213, -1)])
+            self.assertEqual(db.stats()["last"], "sqlite")
+            self.assertEqual(db.query(where="x == 9007199254740993")["paths"], ["extra.md"])
+            self.assertEqual(db.query(where='file.body.lower().contains("straße")')["meta"]["total_count"], n)
+            self.assertEqual(db.query(where='name == "A1"')["paths"], ["1.md"])
+            self.assertEqual(db.stats()["last"], "coverage")
+            self.assertEqual(db.stats()["invalidations"], 0)
+            version = db.version
+            self.assertTrue(db.sync({"extra.md": None}, if_version=version)["valid"])
+            self.assertFalse(db.sync({"1.md": None}, if_version=version)["valid"])
+            self.assertTrue(db.explain_index(where='name == "A1"')["supported"])
+            self.assertEqual(db.query(where='name == "A1"')["paths"], ["1.md"])
+            db.update("123.md", {"x": -123})
+            self.assertEqual(db.query(**q)["meta"]["total_count"], 126)
+            self.assertEqual(db.stats()["projected"], n + 2)
+            self.assertEqual(db.stats()["patches"], 2)
+            self.assertTrue(db.sync({}, mtimes={"2.md": 260})["valid"])
+            self.assertEqual(db.query(where="has(file.mtime)")["paths"], ["2.md"])
+            db.sync({"mdbase.yaml": 'spec_version: "0.3.0"\nsettings: {timezone: UTC}\n'})
+            self.assertEqual(db.stats()["rebuilds"], 2)
+            db.sync({"bad.md": "---\nx: abc\n---\n"})
+            returned = db.query(**q)
+            self.assertEqual(returned["diagnostics"][0]["path"], "bad.md")
+            self.assertEqual(db.stats()["last"], "coverage")
+            with self.assertRaises(MdbaseError):
+                db.query(where="1 <")
+            self.assertEqual(db.stats()["invalidations"], 0)
+            snapshot = db.snapshot()
+        with LIB.session(snapshot, now=lambda: OBSERVED) as clean:
+            self.assertEqual(clean.query(**q), returned)
+        with self.assertRaises(RuntimeError):
+            db.query(**q)
+
+    def test_index_failure_cannot_repeat_a_successful_edit(self):
+        with LIB.indexed_session(FIXTURE, index={"fields": ["level"]}, now=lambda: OBSERVED) as db:
+            db._table.execute("PRAGMA query_only=ON")
+            before = db.version
+            self.assertEqual(db.update("a.md", {"level": 17})["frontmatter"]["level"], 17)
+            self.assertEqual(db.version, before + 1)
+            self.assertIsNone(db.stats()["indexed_version"])
+            self.assertEqual(db.stats()["invalidations"], 1)
+            self.assertEqual(db.query(where="level == 17")["paths"], ["a.md"])
+            self.assertEqual(db.stats()["last"], "unavailable")
+            self.assertEqual(db.rebuild()["indexed_version"], db.version)
+            self.assertEqual(db.query(where="level == 17")["paths"], ["a.md"])
+            self.assertEqual(db.stats()["last"], "sqlite")
+
     def test_integer_and_floating_tokens(self):
         with LIB.session({"n.md": "---\nid: 9007199254740993\nreading: 9007199254740992.0\n---\n"}) as db:
             fields = db.read("n.md")["frontmatter"]

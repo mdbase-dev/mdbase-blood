@@ -49,6 +49,9 @@ pub fn Collection.index_rows(c: Collection,args: Value,idx: RecordIndex) -> Valu
         .Ok(config) => config
         .Err(e) => return reject(if e.code == "too_wide" { "index_key_too_wide" } else { "invalid_request" })
     }
+    c.project_rows(args,idx,spec)
+}
+pub fn Collection.project_rows(c: Collection,args: Value,idx: RecordIndex,spec: IndexSpec) -> Value {
     let paths = args.get("paths")
     let subset = paths.kind != .Missing
     if subset && (paths.kind != .List || paths.items.len() > 65536) { return reject("invalid_request") }

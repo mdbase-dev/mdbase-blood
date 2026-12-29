@@ -4,7 +4,7 @@ namespace mdbase
 // conservative candidate tree. Decline the entire profile on any unknown
 // branch. The evaluator still owns projections and diagnostic generation.
 pub struct IndexUnsupported { reason: str = "expression" }
-priv struct ProfileBudget { terms: u64 = 0, bytes: u64 = 0 }
+priv struct ProfileBudget { terms: u64 = 0, bytes: u64 = 0, provider: bool = false }
 priv struct ProfileTerm { node: Value, fallible: bool = false }
 priv fn ProfileBudget.charge(mut b: ProfileBudget,size: u64) fails { IndexUnsupported } {
     b.bytes += size
@@ -87,6 +87,10 @@ priv fn Collection.index_test(c: Collection,op: str,a: Expr,b: Expr,mut budget: 
     let path = field.field("source") == "path"
     let node = if path && atom.code != 4 { condition("none") }
         else { budget.charge(atom.bytes.len())?; physical_test(move field,symbol,atom) }
+    if budget.provider {
+        if path && atom.code != 4 && fallible { fail IndexUnsupported {reason:"diagnostics"} }
+        if explicit && symbol == "eq" { node.put("guard",string("present")) }
+    }
     let term = ProfileTerm {node:move node,fallible}
     if op == "!=" { return complement(move term)? }
     term
@@ -126,6 +130,9 @@ priv fn Collection.profile_term(c: Collection,e: Expr,mut budget: ProfileBudget)
         }
         if e.name == "in" {
             if e.args[1].kind != .List { fail IndexUnsupported {} }
+            // The left expression still runs for an empty list. The
+            // membership profile does not carry its possible diagnostics.
+            if budget.provider && e.args[1].args.is_empty() { fail IndexUnsupported {reason:"diagnostics"} }
             let terms = list()
             let fallible = false
             for item in e.args[1].args {
@@ -159,6 +166,9 @@ priv fn order_column(plan: QueryPlan,field: str) -> Value fails { IndexUnsupport
     physical_column(field)
 }
 pub fn Collection.physical_profile(c: Collection,plan: QueryPlan,types: Value) -> Value fails { IndexUnsupported } {
+    c.provider_profile(plan,types,false)?
+}
+pub fn Collection.provider_profile(c: Collection,plan: QueryPlan,types: Value,provider: bool) -> Value fails { IndexUnsupported } {
     if plan.types.len() > 64 || plan.order.len() > 64 { fail IndexUnsupported {reason:"budget"} }
     let names = list()
     if !plan.types.is_empty() {
@@ -171,7 +181,7 @@ pub fn Collection.physical_profile(c: Collection,plan: QueryPlan,types: Value) -
             if plan.types.contains(type_key(name)) { names.items.push(string(name)) }
         }
     }
-    let budget = ProfileBudget {}
+    let budget = ProfileBudget {provider}
     let term = if plan.predicate is .Some(pred) { c.profile_term(pred,mut budget)? }
         else { ProfileTerm {node:condition("all")} }
     if !plan.types.is_empty() && names.items.is_empty() { term.node = condition("none") }

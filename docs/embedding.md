@@ -6,6 +6,8 @@ This uses the same Blood entry points as the import-free WebAssembly build. All 
 
 ## Python
 
+For larger collections with changing filters, `library.indexed_session(files)` adds an [optional SQLite index](indexed.md#python). It has the same command and context-manager interface as `library.session(files)`.
+
 The [Python adapter](../bindings/python/mdbase_blood.py) needs Python 3.10+ and its standard library. From the project root run the following after `make shared`.
 
 ```sh

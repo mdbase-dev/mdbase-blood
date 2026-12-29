@@ -1,6 +1,7 @@
 // Compiled in a clean project with only the local .tgz installed.
 import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
 import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
+import { openIndexedSession } from 'mdbase-blood/indexed';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
 
@@ -35,6 +36,12 @@ const cold = new Collection(engine, files);
 if (cold.query(query).results[0]?.values?.double !== 6) throw Error('query');
 if (cold.read(path).body !== 'body') throw Error('body');
 for (const backend of ['native','wasm'] as const) {
+  const indexed=await openIndexedSession(files,{backend,index:{fields:['priority']}});
+  try{
+    const sql={where:'priority == 3',select:['priority']};
+    if(!(await indexed.explainIndex(sql)).supported)throw Error('index plan');
+    if((await indexed.query(sql)).paths[0]!==path||indexed.stats().queries!==1)throw Error('SQL query');
+  }finally{await indexed.close();}
   const session = await openSession(files,{backend});
   const manifest = await session.indexManifest({fields:['priority']});
   const projection = await session.indexRows({fields:['priority'], generation:manifest.generation});

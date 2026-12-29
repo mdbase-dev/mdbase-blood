@@ -213,6 +213,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "index_keys" => c.index_keys(args)
         "index_manifest" => c.index_manifest(args)
         "index_rows" => c.index_rows(args,RecordIndex {})
+        "index_plan" => c.index_plan(args)
+        "index_select" => c.index_select(args,RecordIndex {})
         "query_profile" => c.query_profile(args)
         "query_page" => c.query_page(args)
         "query_candidates" => c.candidate_paths(args,RecordIndex {})

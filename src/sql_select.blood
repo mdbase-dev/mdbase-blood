@@ -1,0 +1,71 @@
+namespace mdbase
+
+// A provider may ask Blood to hydrate an ordered window. Validate each
+// candidate against the live values and query, then return only those
+// rows. The host remains responsible for completeness and totals.
+pub fn Collection.index_select(c: Collection,args: Value,idx: RecordIndex) -> Value {
+    let query = args.get("query")
+    let names = args.get("paths")
+    if names.kind != .List || names.items.len() > 4096 || query.kind != .Object { return reject("invalid_request") }
+    let plan = match try compile_query(query) {
+        .Ok(plan) => plan
+        .Err(err) => return err.result()
+    }
+    if !plan.sql_eligible(query) || names.items.len() > plan.limit { return reject("invalid_request") }
+    if (try c.provider_profile(plan,query.get("types"),true)) is .Err { return reject("invalid_request") }
+    let clock = captured_clock(query,if c.timezone.is_empty() { "UTC" } else { c.timezone })
+    let diagnostics = list()
+    let rows = list()
+    let previous: Option<QueryRow> = .None
+    for path in names.items {
+        if path.kind != .Text { return reject("invalid_request") }
+        let value = if idx.refs.active {
+            let i = idx.refs.paths.get(path.text) ?? { return reject("stale_index") }
+            c.query_row(plan,idx.records[i],clock,nil(),mut diagnostics,idx)
+        } else {
+            let .Some(source) = c.files.peek(path.text) else { return reject("stale_index") }
+            c.query_row(plan,c.record(path.text,source.text),clock,nil(),mut diagnostics,idx)
+        }
+        let .Some(row) = value else { return reject("stale_index") }
+        if !diagnostics.items.is_empty() { return reject("stale_index") }
+        if previous is .Some(prev) && row_order(prev,row) != .Less { return reject("stale_index") }
+        let item = single("path",string(row.path))
+        if !plan.select.is_empty() { item.put("values",move row.values) }
+        if plan.body { item.put("body",move row.body) }
+        rows.items.push(move item)
+        previous = .Some(QueryRow {path:move row.path,order:move row.order})
+    }
+    valid_result(true).with("rows",move rows)
+}
+
+test "SQL names come only from fixed slots and user values are bound as BLOBs" {
+    let c = open_collection(obj())
+    let dangerous = "a, path DESC ) --"
+    let q = single("where",string("record['$dangerous'] >= 'dog' && file.body.lower().contains('résumé')"))
+    let spec = single("fields",texts([dangerous.clone()]))
+    let plan = c.index_plan(single("query",move q).with("index",move spec))
+    assert plan.get("supported").yes()
+    assert plan.field("window_sql").contains("k0 >= ?") && !plan.field("window_sql").contains("dog")
+    assert plan.field("check_sql").contains("k0 < X'04'") && plan.field("check_sql").contains("body IS NULL")
+    assert !plan.field("window_sql").contains(dangerous)
+    assert plan.get("parameters").items[0].text == "04646f67"
+    let explicit = c.index_plan(single("query",single("where",string("record.priority == 4"))))
+    assert explicit.field("check_sql").contains("k1 = X'ff'")
+    let missing = c.index_plan(single("query",single("where",string("record.missing in []"))))
+    assert !missing.get("supported").yes()
+}
+
+test "hydration rejects reordered, duplicate, missing and nonmatching supplied paths" {
+    let files = flow("{a.md:'', b.md:'', c.md:''}")?
+    let c = open_collection(single("files",move files))
+    let idx = c.record_index()
+    let args = single("query",single("where",string("file.path > 'a.md'")).with("select",texts(["file.path"])))
+    let batch = args.with("paths",texts(["b.md","c.md"]))
+    let ok = c.index_select(batch,idx)
+    assert ok.get("rows").items.len() == 2 && ok.strict(c.index_select(batch,RecordIndex {}))
+    let cases = flow("[[a.md],[c.md,b.md],[d.md],[b.md,b.md]]")?
+    for paths in cases.items {
+        let reject = c.index_select(args.with("paths",paths.clone()),idx)
+        assert reject.get("error").field("code") == "stale_index"
+    }
+}

@@ -105,6 +105,8 @@ For repeated typed writes and reads, [keep a planner open](docs/history.md#keep-
 
 Use `for await (const page of db.pages({ limit: 100 }))` to [continue an ordered query](docs/query.md#continue-an-ordered-query). You can save a bookmark in one engine and resume on the same snapshot in the other.
 
+For selective queries over a large collection, [open an indexed session](docs/indexed.md) with `openIndexedSession` in Node or `library.indexed_session` in Python. Blood generates the SQL and checks which filters can run against the projected keys. The host keeps a disposable table in memory.
+
 For durable edits, [open a local SQLite history](docs/store.md) through `mdbase-blood/store`. A retry key survives process restarts. You can recover a previous body, review conflicts, resume on the other backend and verify the entire log.
 
 Use [record history](docs/history.md) to plan application edits and replay observed changes across renames, conflicts and deletions. The [submission and capture methods](docs/history.md#limit-new-writes) check new documents and generated rewrites against Connect’s size and frontmatter limits. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
@@ -154,6 +156,7 @@ make conformance
 MDBASE_SPEC=../mdbase-spec make standalone
 # Optional read-only rehearsal on the 10,000-note fixture.
 MDBASE_TEST_VAULT=../mdbase-test-vault make test-vault
+node scripts/bench-indexed.mjs --size 50000 --rounds 36
 node scripts/bench-pages.mjs --size 50000 --limit 100
 node scripts/bench-history.mjs --size 50000 --rounds 15
 node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write

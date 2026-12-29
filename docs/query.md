@@ -139,6 +139,8 @@ For [history](history.md), include `mtimes: {}` in the initial state to track fu
 
 ## Projecting record metadata
 
+For a working provider, see [indexed sessions](indexed.md).
+
 `indexManifest()` returns an ordered list of effective fields, the record count, budget and generation. `indexRows()` supplies exactly those columns in the same order for every row. Both work on collections, sessions, histories and SQLite-backed histories. The corresponding Python calls are `index_manifest` and `index_rows`.
 
 ```js

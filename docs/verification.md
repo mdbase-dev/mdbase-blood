@@ -108,6 +108,27 @@ On the shared machine, native medians were 18.2 ms to build, 0.68 ms to reuse an
 
 [Query index tests](../test/query-index.test.mjs) check 222 additional predicates over mixed data against full CEL, repeated edits crossing a page boundary, a newly failing predicate, and index eviction. A query with a computed selection or filter diagnostics still needs to report those diagnostics outside the page.
 
+## SQLite query provider
+
+The [indexed query run](../scripts/sql-queries.mjs) checked 2,688 calls across 48 collection snapshots with 14,947 projected rows, 36,801 total matches and 3,867 diagnostics. The SQLite path handled 1,763 and hydrated 8,100 records. The remaining 925 used the complete evaluator. See [indexed sessions](indexed.md) for eligibility, transaction behavior, and the failure-injection tests.
+
+```sh
+node scripts/bench-indexed.mjs --size 50000 --rounds 36
+```
+
+The measurement below uses the same 50,000 generated task notes in an ordinary resident session and in one with all nine selected columns and folded bodies. Each round edits one note, looks up one title, reads seven rows from a changing 20-title range, then finds the most recently modified notes. Every fourth round includes a different case-folded substring. The script alternates the timing order and checks every result against its counterpart outside the timer. Both engines completed all 117 reads on SQLite without a fallback.
+
+| Step in milliseconds | Native session | Native with SQLite | Wasm session | Wasm with SQLite |
+|---|---:|---:|---:|---:|
+| Open once | 396 | 2,518 | 553 | 2,825 |
+| Edit and refresh | 0.218 | 0.854 | 0.126 | 0.608 |
+| Exact title | 0.199 | 0.435 | 0.128 | 0.326 |
+| Title range | 16.395 | 0.822 | 24.808 | 0.613 |
+| Five most recent with a timestamp | 81.714 | 0.888 | 195.601 | 0.634 |
+| Body substring | 192.832 | 11.407 | 489.254 | 11.124 |
+
+These are medians after opening, except for the single open measurement. Only the edited records are timestamped in this workload. SQLite uses an index range search to exclude absent timestamps. The ordinary session has its own fast equality lookups. A substring still scans pre-folded bodies. The SQLite database occupied 22,343,680 bytes on each backend, additional to the memory for the resident session and host. This measures one shared Linux x86-64 run with local Node 22, excluding WebAssembly compilation and disk reads.
+
 ## Ordered history timings
 
 `node scripts/bench-history.mjs --size 50000 --rounds 15` measures in-memory typed writes through the public asynchronous API. Every note has a link, a unique title, a status and a priority. A mutation changes the title and toggles the status. Each round checks a preview, its matching commit, the lifecycle timestamp, a rejected attempt to duplicate the new title, and a refreshed sorted page of up to 25 results. Times include the JS round trip. Opening and running the first query are one-time measurements, the rest are medians, in milliseconds.

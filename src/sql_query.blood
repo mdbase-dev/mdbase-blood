@@ -1,0 +1,177 @@
+namespace mdbase
+
+// Compile the physical profile against our disposable SQLite schema. The
+// host supplies only storage and BLOB bindings. Paths, type names, literals,
+// body needles and property names are never interpolated into SQL.
+priv struct SqlBuilder {
+    bindings: Value = list()
+    guards: Vec<str> = []
+    used: Vec<str> = []
+}
+priv fn sql_add(mut text: str,part: str,separator: str) {
+    if !text.is_empty() { text.push(separator) }
+    text.push(part)
+}
+priv fn sql_hex(text: str) -> Value { string(std.enc.hex_str(std.bytes.of_str(text))) }
+
+priv fn SqlBuilder.column(mut b: SqlBuilder,spec: IndexSpec,column: Value) -> str fails { IndexUnsupported } {
+    let source = column.field("source")
+    if source == "path" || source == "mtime" { return source }
+    if source != "effective" { fail IndexUnsupported {reason:"column"} }
+    let keys = column.get("keys")
+    if keys.items.len() != 1 { fail IndexUnsupported {reason:"column"} }
+    for i in 0..spec.names.len() {
+        if spec.names[i] != keys.items[0].text { continue }
+        let name = "k$i"
+        add_unique(mut b.used,name)
+        // NULL is reserved for a key that could not be projected. An
+        // actual missing property has the single-byte BLOB X'ff'.
+        add_unique(mut b.guards,"$name IS NULL")
+        return name
+    }
+    fail IndexUnsupported {reason:"column"}
+}
+
+priv fn SqlBuilder.comparison(mut b: SqlBuilder,spec: IndexSpec,node: Value) -> str fails { IndexUnsupported } {
+    let name = b.column(spec,node.get("column"))?
+    let atom = node.get("value")
+    let sign = match node.field("operator") {
+        "eq" => "="
+        "lt" => "<"
+        "le" => "<="
+        "gt" => ">"
+        "ge" => ">="
+        _ => { fail IndexUnsupported {} }
+    }
+    let key = atom.field("key")
+    if name == "path" {
+        b.bindings.items.push(string(key))
+        return "path $sign ?"
+    }
+    let prefix = match atom.get("kind").i() {
+        1 => "01"
+        2 => "02"
+        4 => "04"
+        255 => "ff"
+        _ => { fail IndexUnsupported {} }
+    }
+    // The provider has to prove these guards over the entire type domain
+    // before it can count or page. Checking just the returned rows would
+    // hide warnings from rows pruned by the index.
+    if node.field("guard") == "present" { add_unique(mut b.guards,"$name = X'ff'") }
+    if sign != "=" {
+        let end = if prefix == "02" { "03" } else if prefix == "04" { "05" }
+            else { fail IndexUnsupported {} }
+        add_unique(mut b.guards,"$name < X'$prefix'")
+        add_unique(mut b.guards,"$name >= X'$end'")
+    }
+    b.bindings.items.push(string("$prefix$key"))
+    "$name $sign ?"
+}
+
+priv fn SqlBuilder.predicate(mut b: SqlBuilder,spec: IndexSpec,node: Value) -> str fails { IndexUnsupported } {
+    let kind = node.field("kind")
+    match kind {
+        "all" => "1"
+        "none" => "0"
+        "not" => {
+            let child = node.get("term")
+            // All represented values sort before the null sentinel.
+            // This includes "has(file.mtime)" and allows an index range
+            // scan even when almost every record lacks a timestamp.
+            if child.field("kind") == "compare" && child.field("operator") == "eq" &&
+                child.get("value").get("kind").i() == 255 {
+                let name = b.column(spec,child.get("column"))?
+                return "$name < X'ff'"
+            }
+            let inner = b.predicate(spec,child)?
+            "NOT ($inner)"
+        }
+        "and" | "or" => {
+            let joiner = if kind == "and" { " AND " } else { " OR " }
+            let clause = ""
+            for term in node.get("terms").items {
+                let child = b.predicate(spec,term)?
+                sql_add(mut clause,child,joiner)
+            }
+            if clause.is_empty() { fail IndexUnsupported {} }
+            "($clause)"
+        }
+        "compare" => b.comparison(spec,node)?
+        "body_contains" => {
+            if !spec.body { fail IndexUnsupported {reason:"body"} }
+            add_unique(mut b.guards,"body IS NULL")
+            add_unique(mut b.used,"body")
+            b.bindings.items.push(sql_hex(node.field("text")))
+            "instr(body, ?) > 0"
+        }
+        _ => { fail IndexUnsupported {} }
+    }
+}
+
+// A type gate only inspects exact names from the catalog. Correlate the
+// join by path so a selective field index can drive the outer scan.
+priv fn sql_domain(types: Value,mut bindings: Value) -> str {
+    if types.items.is_empty() { return "" }
+    let names = ""
+    for entry in types.items {
+        sql_add(mut names,"?",",")
+        bindings.items.push(sql_hex(entry.text))
+    }
+    " AND EXISTS (SELECT 1 FROM record_types t WHERE t.path = records.path AND t.name IN ($names))"
+}
+pub fn QueryPlan.sql_eligible(plan: QueryPlan,args: Value) -> bool {
+    if !plan.groups.is_empty() || !plan.summaries.is_empty() || !plan.projections.is_empty() || plan.context.kind != .Missing { return false }
+    for col in plan.select { if col.expr is .Some { return false } }
+    !args.get("x-blood-index").yes() && !args.get("x-blood-candidates").yes()
+}
+priv fn Collection.sql_profile(c: Collection,plan: QueryPlan,query: Value,spec: IndexSpec) -> Value fails { IndexUnsupported } {
+    if !plan.sql_eligible(query) { fail IndexUnsupported {reason:"shape"} }
+    let profile = c.provider_profile(plan,query.get("types"),true)?
+    let builder = SqlBuilder {}
+    let domain = list()
+    let types = sql_domain(profile.get("types"),mut domain)
+    let filter = builder.predicate(spec,profile.get("predicate"))?
+    let order = ""
+    for col in profile.get("order").items {
+        let key = builder.column(spec,col.get("column"))?
+        let direction = if col.field("direction") == "desc" { "DESC" } else { "ASC" }
+        sql_add(mut order,"$key $direction",", ")
+    }
+    sql_add(mut order,"path ASC",", ")
+    let unsafe = ""
+    for guard in builder.guards { sql_add(mut unsafe,guard," OR ") }
+    let verify = if unsafe.is_empty() { "" } else { "SELECT 1 FROM records WHERE ($unsafe)$types LIMIT 1" }
+    let answer = valid_result(true).with("supported",boolean(true))
+    answer.put("generation",string(spec.generation))
+    answer.put("check_sql",string(verify))
+    answer.put("count_sql",string("SELECT count(*) AS n FROM records WHERE ($filter)$types"))
+    answer.put("window_sql",string("SELECT path FROM records WHERE ($filter)$types ORDER BY $order LIMIT ? OFFSET ?"))
+    answer.put("domain",move domain)
+    answer.put("parameters",move builder.bindings)
+    answer.put("used",texts(builder.used))
+    let total = c.files.keys.len()
+    let take = if plan.limit < total { plan.limit } else { total }
+    let skip = if plan.offset < total { plan.offset } else { total }
+    answer.put("limit",integer(take.to_i64()))
+    answer.put("offset",integer(skip.to_i64()))
+    answer.put("include_body",boolean(plan.body))
+    answer
+}
+
+pub fn Collection.index_plan(c: Collection,args: Value) -> Value {
+    let spec = c.index_spec(args.get("index")) ?? { return reject("invalid_request") }
+    c.prepared_index_plan(args,spec)
+}
+pub fn Collection.prepared_index_plan(c: Collection,args: Value,spec: IndexSpec) -> Value {
+    let query = args.get("query")
+    if query.kind != .Object || has_errors(c.diagnostics) { return reject("invalid_request") }
+    let plan = match try compile_query(query) {
+        .Ok(plan) => plan
+        .Err(err) => return err.result()
+    }
+    match try c.sql_profile(plan,query,spec) {
+        .Ok(result) => result
+        .Err(e) => valid_result(true).with("supported",boolean(false)).with("reason",string(e.reason))
+    }
+}
