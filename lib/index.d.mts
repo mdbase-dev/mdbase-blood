@@ -69,6 +69,8 @@ export interface UpdateOptions extends Conditional {
   seed?: string;
 }
 export interface MoveOptions extends Conditional { update_refs?: boolean }
+export interface SaveOptions extends MoveOptions { to?: string; clock?: string; seed?: string }
+export interface EditorBase { path: string; document: string; revision?: string }
 export interface Order { field: string; direction?: 'asc' | 'desc' }
 export interface Summary extends Order { name?: string; function: string }
 export type Expressions = Record<string, string | { expr: string }>;
@@ -160,6 +162,7 @@ export interface ResultsByOp {
   describe: Catalog;
   create: Written;
   update: Written;
+  save: Written;
   rename: Written;
   delete: Deleted;
   query: QueryResult;
@@ -221,6 +224,7 @@ export class Collection {
   executeBase(path: string, options?: BaseOptions): BaseResult;
   create(path: string, frontmatter: Fields, body?: string): Written;
   update(path: string, patch: Fields, options?: UpdateOptions): Written;
+  save(path: string, base: EditorBase, document: string, options?: SaveOptions): Written;
   rename(from: string, to: string, options?: MoveOptions): Written;
   delete(path: string, options?: MoveOptions): Deleted;
 }
@@ -240,6 +244,7 @@ export interface Session {
   executeBase(path: string, options?: BaseOptions): Promise<BaseResult>;
   create(path: string, frontmatter: Fields, body?: string): Promise<Written>;
   update(path: string, patch: Fields, options?: UpdateOptions): Promise<Written>;
+  save(path: string, base: EditorBase, document: string, options?: SaveOptions): Promise<Written>;
   rename(from: string, to: string, options?: MoveOptions): Promise<Written>;
   delete(path: string, options?: MoveOptions): Promise<Deleted>;
   close(): Promise<void>;

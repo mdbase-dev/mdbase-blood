@@ -15,7 +15,7 @@ import uuid
 __all__ = ["Library", "Session", "MdbaseError"]
 
 _LIMIT = 128 << 20
-_WRITES = {"create", "update", "rename", "delete", "batch"}
+_WRITES = {"create", "update", "save", "rename", "delete", "batch"}
 _TIMED = _WRITES | {"query", "execute_base", "execute_view", "evaluate_cel", "evaluate_workflow_input"}
 _threads = threading.local()
 Json = dict[str, Any]
@@ -263,6 +263,10 @@ class Session:
 
     def update(self, path: str, patch: Mapping[str, Any], **options: Any) -> Json:
         return self.execute({**options, "op": "update", "path": path, "patch": dict(patch)})
+
+    def save(self, path: str, base: Mapping[str, Any], document: str, **options: Any) -> Json:
+        original = {key: base[key] for key in ("path", "document", "revision") if key in base}
+        return self.execute({**options, "op": "save", "path": path, "base": original, "document": document})
 
     def rename(self, source: str, target: str, **options: Any) -> Json:
         return self.execute({**options, "op": "rename", "from": source, "to": target})

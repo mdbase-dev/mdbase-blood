@@ -123,7 +123,7 @@ priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value 
     if operations.kind != .List || operations.items.is_empty() { return reject("invalid_request") }
     let changes = obj()
     let results = list()
-    if operations.items.len() == 1 && operations.items[0].field("op") == "update" {
+    if operations.items.len() == 1 && (operations.items[0].field("op") == "update" || operations.items[0].field("op") == "save") {
         match try s.current.review_update(s.index,operations.items[0],mut changes) {
             .Ok(.Some(value)) => results.items.push(value.clone())
             .Ok(.None) => {}

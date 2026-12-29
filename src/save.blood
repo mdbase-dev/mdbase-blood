@@ -1,0 +1,119 @@
+namespace mdbase
+
+// An API editor save always carries the version that the editor read. The
+// caller resolves record identity to the current path, including after moves.
+priv struct ProposedDocument {
+    path: str
+    source: str
+    warnings: Value = list()
+}
+
+// Encode stored keys into the proposed path *before* the merge. Two concurrent
+// changes to such a key must conflict as moves even if stripping it leaves
+// identical documents. Lifecycle may still repair a bad assignment.
+priv fn Collection.project_save(c: Collection,path: str,doc: Document,names: Vec<str>) -> ProposedDocument fails { WriteError } {
+    let stored = c.stored_fields(names)
+    let draft = c.path_draft(path,names,doc.fields)
+    let warnings = list()
+    let fields = c.normalize_assigned(names,draft,doc.fields,mut warnings)?
+    let target = c.stored_target(names,path,fields)?
+    let source = reassemble(doc,fields.except(stored),doc.body)?
+    ProposedDocument {path:move target,source:move source,warnings:move warnings}
+}
+
+priv fn save_conflict(conflicts: Value, current: Record) -> WriteError {
+    let reason = "field"
+    for item in conflicts.items {
+        let kind = item.field("kind")
+        if kind == "body" { reason = "body_conflict"; break }
+        if kind != "field" { reason = move kind }
+    }
+    let details = single("reason",string(reason)).with("conflicts",conflicts.clone())
+    details.put("revision",string(revision(current.source)))
+    details.put("path",string(current.path))
+    WriteError {error:issue("concurrent_modification").with("details",move details)}
+}
+
+pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStream) -> Draft fails { WriteError } {
+    let base = args.get("base")
+    checked_arg(base.get("path").kind is .Text && base.get("document").kind is .Text)?
+    checked_arg(args.get("to").kind is .Missing | .Text && args.get("document").kind is .Text)?
+    checked_arg(args.get("update_refs").kind is .Missing | .Bool)?
+    for key in ["patch","body","unset","remove","add","body_edits","body_base","body_base_text","frontmatter"] {
+        checked_arg(!args.has(key))?
+    }
+    let bp = base.field("path")
+    let bd = base.field("document")
+    let path = args.get("to").or_text(bp)
+    let source = args.field("document")
+    let clock = c.operation_clock(args)?
+    // Check path syntax now but only test occupancy for the final path.
+    c.write_path(bp,bp)?
+    c.write_path(path,path)?
+    checked_arg(frame(bp,"").yaml_file == r.doc.yaml_file && frame(path,"").yaml_file == r.doc.yaml_file)?
+    if base.has("revision") { checked_arg(revision_matches(base.field("revision"),bd))? }
+    let doc = parse_document(path,source)
+    let assigned = c.names_for(path,doc.fields)
+    let proposal = ProposedDocument {path:path.clone(),source:source.clone()}
+    if doc.problem.is_empty() && !c.stored_fields(assigned).is_empty() {
+        if (try c.project_save(path,doc,assigned)) is .Ok(projected) { proposal = projected.clone() }
+    }
+    let conflict: Option<WriteError> = .None
+    if bp != r.path || bd != r.source {
+        let versions = single("base",string(bd)).with("first",string(r.source)).with("second",string(proposal.source))
+        versions.put("paths",single("base",string(bp)).with("first",string(r.path)).with("second",string(proposal.path)))
+        let merged = c.merge_for_save(versions)
+        let conflicts = merged.get("conflicts")
+        if !conflicts.items.is_empty() {
+            let err = save_conflict(conflicts,r)
+            if err.error.get("details").field("reason") == "body_conflict" { fail err }
+            conflict = .Some(move err)
+        }
+        proposal.path = merged.field("path")
+        proposal.source = merged.field("document")
+    }
+    let d = parse_document(proposal.path,proposal.source)
+    if !d.problem.is_empty() {
+        c.write_path(proposal.path,r.path)?
+        if proposal.path != r.path { c.retain_membership(assigned,proposal.path,d.fields,false)? }
+        // The local editor always requires parseable output, even when
+        // schema validation is set to warn or off.
+        let record = c.record(proposal.path,proposal.source)
+        fail WriteError {error:issue("invalid_record"),issues:record.issues.clone()}
+    }
+    let names = c.names_for(proposal.path,d.fields)
+    let values = c.path_draft(proposal.path,names,d.fields)
+    let changed = c.lifecycle("on_update",names,proposal.path,values,r.persisted,clock,mut ids)?
+    let stored = c.stored_fields(names)
+    c.retain_membership(names,proposal.path,changed.except(stored),true)?
+    let warnings = list()
+    let written = d.fields.overlay(document_delta(values,changed))
+    let fields = c.normalize_assigned(names,changed,written,mut warnings)?
+    for warning in proposal.warnings.items {
+        let key = warning.field("field")
+        if fields.get(key).strict(warning.get("details").get("stored")) && !written.has(key) {
+            warnings.items.push(warning.clone())
+        }
+    }
+    let target = c.stored_target(names,proposal.path,fields)?
+    c.write_path(target,r.path)?
+    let raw = fields.except(stored)
+    if target != r.path { c.retain_membership(assigned,target,raw,false)? }
+    let content = reassemble(d,raw,d.body)?
+    Draft {from_path:r.path.clone(),to_path:move target,source:move content,previous:r.persisted.clone(),
+        update_refs:args.get("update_refs").yes(),diagnostics:move warnings,conflict:move conflict}
+}
+
+test "editor saves merge disjoint lines, reject losing changes and keep the current snapshot" {
+    let c = open_collection(single("files",single("n.md",string("A\nb\nc\n"))))
+    let args = flow("{op:save,path:n.md,base:{path:n.md}}")?
+    let base = args.get("base").with("document",string("a\nb\nc\n"))
+    args.put("base",move base)
+    args.put("document",string("a\nb\nC\n"))
+    let result = c.write(args)
+    assert result.field("document") == "A\nb\nC\n"
+    args.put("document",string("x\nb\nc\n"))
+    let rejected = c.write(args)
+    assert rejected.get("error").get("details").field("reason") == "body_conflict"
+    assert c.files.field("n.md") == "A\nb\nC\n"
+}

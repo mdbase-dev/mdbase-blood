@@ -44,6 +44,7 @@ conformance: offline embedding
 	node scripts/differential.mjs
 	node scripts/moves.mjs
 	node scripts/collections.mjs
+	node scripts/saves.mjs
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/obsidian.mjs

@@ -36,6 +36,8 @@ bin/mdbase-blood.mjs -C examples/bases base Views/Estimates.base \
 
 The CLI runs WASM by default. Add `--native` to use the native executable. Writes are previews unless you specify `--apply`. A second invocation makes a fresh plan. To condition an edit on what you read, pass the returned `revision` to `--if-revision`. Run `bin/mdbase-blood.mjs --help` for other commands.
 
+For a [three-way editor save](docs/editor.md), keep the version you opened. `bin/mdbase-blood.mjs -C notes save entry.md edited.md --base original.md` previews a merge with the current file. Conflicts leave the collection unchanged.
+
 If an interruption leaves a journal, inspect it with `bin/mdbase-blood.mjs -C DIRECTORY recover`. [Recovery](docs/recovery.md) explains how the lock, backups, preview and commit marker work.
 
 ## Embed it

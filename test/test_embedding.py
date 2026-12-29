@@ -23,6 +23,19 @@ class EmbeddingTests(unittest.TestCase):
             LIB.replay_bytes(b"\xff")
         self.assertEqual(LIB.replay("")["entries"], 0)
 
+    def test_editor_save(self):
+        with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
+            base = db.read("a.md")
+            db.update("a.md", {"level": 2})
+            result = db.save("a.md", base, base["document"].replace("😀", "Editing"))
+            self.assertEqual(result["body"], "Editing\n")
+            self.assertEqual(result["frontmatter"]["level"], 2)
+            with self.assertRaises(MdbaseError) as conflict:
+                db.save("a.md", base, base["document"].replace("😀", "Other"))
+            detail = conflict.exception.reply["results"][0]["error"]["details"]
+            self.assertEqual(detail["reason"], "body_conflict")
+            self.assertEqual(db.read("a.md")["document"], result["document"])
+
     def test_roundtrip_and_guards(self):
         with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
             self.assertEqual(db.catalog["records"], 2)

@@ -130,7 +130,7 @@ priv fn plan_fields(b: Document, f: Document, s: Document, rules: Value, mut con
     patch
 }
 
-priv fn merge_content(path: str, base: str, first: str, second: str, types: Value, explicit: Vec<str>, mut conflicts: Value) -> str {
+priv fn merge_content(path: str, base: str, first: str, second: str, types: Value, explicit: Vec<str>, saving: bool, mut conflicts: Value) -> str {
     if first == second || second == base { return first.clone() }
     if first == base { return second.clone() }
     let b = parse_document(path,base)
@@ -144,7 +144,13 @@ priv fn merge_content(path: str, base: str, first: str, second: str, types: Valu
         let patch = plan_fields(b,f,s,rules,mut conflicts)
         let expected = amended(f.fields,patch.fields)
         let yaml: Option<str> = if patch.fields.keys.is_empty() { .Some(f.yaml.clone()) } else { patch_yaml(f,patch,expected) }
-        if yaml is .Some(y) { result = f.assemble(f.bom,y,body) } else { result = first.clone() }
+        if yaml is .Some(y) { result = f.assemble(f.bom,y,body) }
+        else {
+            // A preview can fall back to the first side. An editor save
+            // must never acknowledge a YAML patch it couldn't round-trip.
+            if saving { conflicts.items.push(conflict("frontmatter","",string(b.block()),string(f.block()),string(s.block()))) }
+            result = first.clone()
+        }
     } else {
         let bt = b.block()
         let ft = f.block()
@@ -164,15 +170,16 @@ priv fn side_path(args: Value, side: str) -> str {
     if v.kind is .Text { v.text.clone() } else { args.field("path") }
 }
 pub fn merge_records(args: Value) -> Value {
-    merge_typed(args,read_types(args.get("types")),["type","types"])
+    merge_typed(args,read_types(args.get("types")),["type","types"],false)
 }
-pub fn Collection.merge(c: Collection, args: Value) -> Value { merge_typed(args,c.types,c.explicit) }
-priv fn merge_typed(args: Value, types: Value, keys: Vec<str>) -> Value {
+pub fn Collection.merge(c: Collection, args: Value) -> Value { merge_typed(args,c.types,c.explicit,false) }
+pub fn Collection.merge_for_save(c: Collection, args: Value) -> Value { merge_typed(args,c.types,c.explicit,true) }
+priv fn merge_typed(args: Value, types: Value, keys: Vec<str>, saving: bool) -> Value {
     let b = side_path(args,"base")
     let f = side_path(args,"first")
     let s = side_path(args,"second")
     let conflicts = list()
-    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),types,keys,mut conflicts)
+    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),types,keys,saving,mut conflicts)
     if b != f && b != s && f != s { conflicts.items.push(conflict("path","",string(b),string(f),string(s))) }
     let result = single("document",string(source))
     result.put("path",string(if b == f { s.clone() } else { f.clone() }))

@@ -16,8 +16,71 @@ fn repo_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
+// Fixture "update" sets the base to the current document. For stale
+// editor saves construct the actual document intent with an independent base.
+fn save(setup: &Value, input: &Value) -> Value {
+    use mdbn_core::ids::{Hash, Uuid};
+    use mdbn_core::intent::{ConflictMode, DocVersion, DocumentOp, Mutation, Op, OpClock, Source};
+    use mdbn_core::plan::{PlanOptions, Stage};
+    use mdbn_core::state::StateView;
+
+    let mut state = collection::build(setup);
+    let Some(id) = collection::id_at(&state, input["path"].as_str().unwrap()) else {
+        return json!({"valid":false, "error":{"code":"not_found"}});
+    };
+    let base = &input["base"];
+    let original = base["path"].as_str().unwrap();
+    let edit = DocumentOp {
+        id,
+        base: Some(DocVersion {
+            path: original.into(),
+            doc: base["document"].as_str().unwrap().into(),
+        }),
+        new: Some(DocVersion {
+            path: input["to"].as_str().unwrap_or(original).into(),
+            doc: input["document"].as_str().unwrap().into(),
+        }),
+        if_revision: input["if_revision"]
+            .as_str()
+            .map(|s| Hash::parse(s).unwrap()),
+    };
+    let change = Mutation {
+        id: Uuid::NIL,
+        origin: Uuid::NIL,
+        base_seq: 0,
+        clock: OpClock {
+            instant_ms: 1_767_225_600_000,
+            tz: "UTC".into(),
+            local_date: "2026-01-01".into(),
+        },
+        seed: [0; 32],
+        source: Source::Api,
+        ops: vec![Op::Document(edit)],
+        on_behalf: None,
+        conflict_mode: ConflictMode::Reject,
+        validated_at: None,
+        room: None,
+    };
+    let options = PlanOptions {
+        stage: Stage::Submit {
+            level: state.catalog().settings().validation,
+        },
+    };
+    match mdbn_core::plan(&change, &state, &options) {
+        Ok(p) => {
+            state.apply(&p);
+            let record = state.record(&id).unwrap();
+            json!({"valid":true,"path":record.path,"document":record.source.to_string()})
+        }
+        Err(e) => json!({"valid":false,"error":{"code":e.code.as_str(),"reason":e.reason}}),
+    }
+}
+
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if op == "save" {
+        return save(setup, operation);
+    }
     assert!(matches!(
         op,
         "query"

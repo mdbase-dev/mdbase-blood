@@ -8,8 +8,10 @@ pub struct Draft {
     previous: Value = obj()
     diagnostics: Value = list()
     update_refs: bool = false
+    // Submit-time validation takes precedence over field or path conflicts.
+    conflict: Option<WriteError> = .None
 }
-priv fn valid_document(d: Document) fails { WriteError } {
+pub fn valid_document(d: Document) fails { WriteError } {
     if !d.problem.is_empty() { fail rejection_reason("invalid_frontmatter",d.problem) }
 }
 priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
@@ -120,6 +122,7 @@ pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> 
     if kind == "delete" { return Draft {from_path:move path} }
     let r = c.record(path,source.text)
     if kind == "update" { return c.updated(r,args,mut ids)? }
+    if kind == "save" { return c.save_draft(r,args,mut ids)? }
     if kind != "rename" { fail rejection("invalid_request") }
     let target = args.field("to")
     c.write_path(target,path)?

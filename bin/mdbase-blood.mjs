@@ -20,6 +20,8 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
     --timezone ZONE --clock ISO     Override collection zone and host clock
   create PATH JSON                  Create from frontmatter and optional --body
   update PATH JSON                  Patch frontmatter and optional --body
+  save PATH FILE --base ORIGINAL   Merge a UTF-8 document (FILE may be -)
+    --base-path PATH --to PATH      Original and proposed paths if renamed
   rename FROM TO [--update-refs]    Optionally rewrite incoming links
   delete PATH                       Remove a record
   run JSON                          Collection operation or array, use - for stdin
@@ -27,7 +29,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   replay                            Read a raw Blood operation log on stdin
 
 Writes default to preview. Use --apply to commit the displayed changes.
-Pass --if-revision HASH for a conditional update, rename or delete.
+Pass --if-revision HASH for a conditional update, save, rename or delete.
 Use --compact for one-line JSON. The default backend is WebAssembly.
 `;
 const string = {type:'string'}, boolean = {type:'boolean'};
@@ -44,6 +46,7 @@ function operation(argv, options) {
   const accepts = {
     query:['type','where','select','sort','limit','offset','body-in-results'],
     base:['property-types','timezone','clock','if-revision'],
+    save:['base','to','base-path','if-revision','update-refs'],
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
   };
   for (const key of Object.keys(options)) {
@@ -80,6 +83,14 @@ function operation(argv, options) {
     }
     case 'create': check(2); return {op:'create', path:a, frontmatter:json(b), ...body};
     case 'update': check(2); return {op:'update', path:a, patch:json(b), ...body, ...rev};
+    case 'save': {
+      check(2);
+      if (!options.base || (options.base === '-' && b === '-'))
+        throw Error('save needs --base ORIGINAL and a separate edited file');
+      const text = path => new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(readFileSync(path === '-' ? 0 : path));
+      const base = {path:options['base-path'] ?? a, document:text(options.base)};
+      return {op:'save', path:a, base, document:text(b), to:options.to, update_refs:!!options['update-refs'], ...rev};
+    }
     case 'delete': check(1); return {op:'delete', path:a, ...rev};
     case 'rename': check(2); return {op:'rename', from:a, to:b, update_refs:!!options['update-refs'], ...rev};
     case 'run': check(1); return json(a);
@@ -135,7 +146,7 @@ async function main() {
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, compact:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
-    'property-types':string, clock:string, timezone:string, interval:string, count:string
+    base:string, 'base-path':string, to:string, 'property-types':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   if (positionals[0]==='watch') return watch(positionals,values);

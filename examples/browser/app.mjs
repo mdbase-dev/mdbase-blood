@@ -524,7 +524,8 @@ on('save',async()=>{
   const text = file.document.includes('\r\n')&&!file.document.replaceAll('\r\n','').includes('\n')
     ? input.value.replaceAll('\n','\r\n') : input.value;
   const result = await call('save',{version:status.version,operation:{
-    op:'update',path:file.path,document:text,if_revision:file.revision
+    op:'save',path:file.path,document:text,if_revision:file.revision,update_refs:true,
+    base:{path:file.path,document:file.document,revision:file.revision}
   }});
   await afterWrite(result,'Note saved in memory',result.path);
 },'save-error');

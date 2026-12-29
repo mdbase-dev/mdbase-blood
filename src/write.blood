@@ -45,6 +45,7 @@ priv fn write_result(move out: Value,move diagnostics: Value,refs: References) -
 }
 priv fn Collection.review(c: Collection,r: Record,draft: Draft,changed: bool,index: RecordIndex,move diagnostics: Value,refs: References) -> Value fails { WriteError } {
     if changed { c.check_write(r,draft.previous,index,mut diagnostics)? }
+    if draft.conflict is .Some(err) { fail err.clone() }
     let out = valid_result(true).overlay(r.result())
     out.put("frontmatter_changed",texts(document_delta(draft.previous,r.persisted).keys))
     write_result(move out,move diagnostics,refs)
@@ -60,7 +61,8 @@ pub fn Collection.review_update(c: Collection,index: RecordIndex,args: Value,mut
     let old = index.records[i]
     check_revision(old.source,args)?
     let ids = id_stream(args)
-    let draft = c.updated(old,args,mut ids)?
+    let draft = if args.field("op") == "save" { c.save_draft(old,args,mut ids)? }
+        else { c.updated(old,args,mut ids)? }
     if draft.to_path != path { return .None }
     let r = c.record(path,draft.source)
     let id = index.refs.id
@@ -132,10 +134,12 @@ pub fn Collection.write(mut c: Collection, args: Value) -> Value {
     for entry in entries.items {
         let request = if entry.has("input") { entry.get("input").with("op",entry.get("kind")) } else { entry.clone() }
         let kind = request.field("op")
-        if kind != "create" && kind != "update" && kind != "rename" && kind != "delete" { return reject("invalid_request") }
+        if kind != "create" && kind != "update" && kind != "save" && kind != "rename" && kind != "delete" { return reject("invalid_request") }
         if !partial {
             let from_path = if kind == "rename" { request.field("from") } else { request.field("path") }
-            let to_path = if kind == "rename" { request.field("to") } else { "" }
+            let to_path = if kind == "rename" { request.field("to") }
+                else if kind == "save" { request.get("to").or_text(request.get("base").field("path")) }
+                else { "" }
             let key = path_key(from_path)
             let other = path_key(to_path)
             if paths.contains(key) || paths.contains(other) { return reject("duplicate_batch_path") }

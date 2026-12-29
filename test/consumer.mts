@@ -23,6 +23,9 @@ for (const backend of ['native','wasm'] as const) {
     if (!r.valid) throw Error('batch');
     if (r.results[0].frontmatter.priority !== 12 || r.results[1].paths[0] !== path) throw Error('read after write');
     if ((await session.sync({[path]:null},{ifVersion})).valid) throw Error('stale');
+    const original = cold.read(path);
+    const saved = await session.save(path,original,original.document+' text');
+    if (saved.frontmatter.priority !== 12 || saved.body !== 'body text') throw Error('stale document save');
   } finally {
     await session.close();
   }

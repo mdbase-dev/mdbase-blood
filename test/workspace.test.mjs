@@ -33,7 +33,8 @@ test('offline demo keeps source bytes, versions, history and links consistent',a
   const redo = await run('redo',{version:undo.version});
   assert.deepEqual(await run('export'),renamed);
   const state = await run('undo',{version:redo.version});
-  const operation = {op:'update',path:from,if_revision:result.revision,document:result.document.replace('open','done')};
+  const operation = {op:'save',path:from,base:result,if_revision:result.revision,update_refs:true,
+    document:result.document.replace('open','done')};
   await assert.rejects(run('save',{version:state.version,operation:{...operation,document:operation.document.replace('priority: 1','priority: 9')}}));
   assert.deepEqual(await run('export'),before);
   const saved = await run('save',{version:state.version,operation});
