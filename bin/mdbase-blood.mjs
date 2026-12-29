@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { openDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+import { openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
 
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
@@ -21,6 +21,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   rename FROM TO [--update-refs]    Optionally rewrite incoming links
   delete PATH                       Remove a record
   run JSON                          Collection operation or array, use - for stdin
+  recover                           Inspect an interrupted write, --apply to recover
   replay                            Read a raw Blood operation log on stdin
 
 Writes default to preview. Use --apply to commit the displayed changes.
@@ -93,6 +94,12 @@ async function main() {
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   const engine = await loadEngine(values.native ? 'native':'wasm');
+  if (positionals[0] === 'recover') {
+    if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact'].includes(k)))
+      throw Error('Unexpected recover options');
+    const state = recoverDirectory(engine,values.directory,{apply:values.apply});
+    return process.stdout.write(stringify(state,values.compact ? undefined : 2)+'\n');
+  }
   if (positionals[0] === 'replay') {
     if (positionals.length > 1 || Object.keys(values).some(k => !['native','directory'].includes(k))) throw Error('Unexpected replay options');
     return process.stdout.write(engine.replay(readFileSync(0)));
