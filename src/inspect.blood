@@ -1,0 +1,58 @@
+namespace mdbase
+
+// Host discovery and bulk validation share the same catalog and membership
+// rules as read, query and write.
+pub fn Collection.describe(c: Collection) -> Value {
+    let result = valid_result(!has_errors(c.diagnostics))
+    result.put("types",texts(c.type_names()))
+    result.put("types_folder",string(c.types_folder))
+    result.put("contracts_folder",string(c.contracts_folder))
+    result.put("record_extensions",texts(c.extensions))
+    result.put("records",integer(c.files.keys.len().to_i64()))
+    result.put("resources",integer(c.resources.keys.len().to_i64()))
+    result.put("diagnostics",c.diagnostics.clone())
+    result
+}
+
+pub fn Collection.validate_all(c: Collection) -> Value {
+    let result = c.describe()
+    let diagnostics = c.diagnostics.clone()
+    let collisions: Map<str,u64> = Map.new()
+    let duplicates = groups(c.files.keys)
+    for i in 0..duplicates.items.len() {
+        for name in duplicates.items[i].items { collisions.insert(name.text.clone(),i) }
+    }
+    let invalid_count = 0i64
+    for i in 0..c.files.keys.len() {
+        let path = c.files.keys[i]
+        let r = c.record(path,c.files.items[i].text)
+        let issues = c.single_issues(r)
+        if (try collisions.get(path)) is .Ok(index) {
+            let diag = diagnostic("path_collision","warning","Several records have the same normalized path")
+            diag.put("details",single("paths",duplicates.items[index].clone()))
+            issues.items.push(move diag)
+        }
+        let links = obj()
+        issues.extend(c.link_issues(r,mut links))
+        issues.extend(c.unique_issues(r,""))
+        let visible = level_issues(issues,c.level,true)
+        if has_errors(visible) { invalid_count += 1 }
+        for item in visible.items { diagnostics.items.push(item.with("path",string(path))) }
+    }
+    result.put("invalid_records",integer(invalid_count))
+    result.put("valid",boolean(!has_errors(diagnostics)))
+    result.put("diagnostics",move diagnostics)
+    result
+}
+
+test "bulk validation reports the file and excludes resources and hidden paths" {
+    let files = single("one.md",string("---\nx: [\n---\n")).with("One.md",string("plain"))
+    files.put(".private/oops.md",string("private"))
+    files.put("mdbase.yaml",string("spec_version: '0.3'"))
+    let summary = open_collection(single("files",move files)).validate_all()
+    assert summary.get("records").i() == 2
+    assert summary.get("invalid_records").i() == 1
+    assert summary.get("diagnostics").items.len() == 3
+    assert summary.get("diagnostics").items[0].field("path") == "one.md"
+}
+

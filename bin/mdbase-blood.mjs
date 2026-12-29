@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { openDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+
+const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
+
+  describe                          Catalog, settings and record counts
+  types                             Load and check type definitions
+  read PATH                         Record, effective fields and revisions
+  validate [PATH]                   Check one record or the whole collection
+  query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
+  views                             List named collection views
+  view PATH ID                      Execute a named view
+  create PATH JSON                  Create from frontmatter and optional --body
+  update PATH JSON                  Patch frontmatter and optional --body
+  rename FROM TO [--update-refs]    Optionally rewrite incoming links
+  delete PATH                       Remove a record
+  run JSON                          Collection operation or array, use - for stdin
+  replay                            Read a raw Blood operation log on stdin
+
+Writes default to preview. Use --apply to commit the displayed changes.
+Pass --if-revision HASH for a conditional update, rename or delete.
+Use --compact for one-line JSON. The default backend is WebAssembly.
+`;
+const string = {type:'string'}, boolean = {type:'boolean'};
+
+function operation(argv, options) {
+  const [name,a,b] = argv;
+  const check = (min, max=min) => {
+    if (argv.length-1 < min || argv.length-1 > max) throw Error('Invalid arguments for ' + name);
+  };
+  const json = arg => parse(arg === '-' ? readFileSync(0,'utf8') : arg);
+  const csv = source => source.split(',').map(s=>s.trim());
+  const rev = {if_revision:options['if-revision']};
+  const body = options.body === undefined ? {} : {body:options.body};
+  const accepts = {
+    query:['type','where','select','sort','limit','offset','body-in-results'],
+    create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
+  };
+  for (const key of Object.keys(options)) {
+    if (['directory','apply','compact','native'].includes(key) || accepts[name]?.includes?.(key)) continue;
+    throw Error('Option --' + key + ' is not used by ' + name);
+  }
+  switch(name) {
+    case 'describe': check(0); return {op:'describe'};
+    case 'types': check(0); return {op:'load_types'};
+    case 'read': check(1); return {op:'read',path:a};
+    case 'validate': check(0,1); return a ? {op:'validate',path:a} : {op:'validate_all'};
+    case 'views': check(0); return {op:'list_views'};
+    case 'view': check(2); return {op:'execute_view',path:a,view:b};
+    case 'query': {
+      check(0);
+      const q = {op:'query', where:options.where, include_body:options['body-in-results']};
+      if (options.type) q.types = csv(options.type);
+      if (options.select) q.select = csv(options.select);
+      if (options.sort) q.order_by = csv(options.sort).map(field => field.startsWith('-') ?
+        {field:field.slice(1),direction:'desc'} : {field});
+      for (const k of ['limit','offset']) if (options[k] !== undefined) {
+        if (!/^\d+$/.test(options[k])) throw Error('Invalid ' + k);
+        q[k] = Number(options[k]);
+      }
+      return q;
+    }
+    case 'create': check(2); return {op:'create', path:a, frontmatter:json(b), ...body};
+    case 'update': check(2); return {op:'update', path:a, patch:json(b), ...body, ...rev};
+    case 'delete': check(1); return {op:'delete', path:a, ...rev};
+    case 'rename': check(2); return {op:'rename', from:a, to:b, update_refs:!!options['update-refs'], ...rev};
+    case 'run': check(1); return json(a);
+    default: throw Error('Unknown command ' + name);
+  }
+}
+
+async function main() {
+  const {values,positionals} = parseArgs({allowPositionals:true, options:{
+    directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
+    native:boolean, apply:boolean, compact:boolean, where:string, type:string, select:string, sort:string,
+    limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string
+  }});
+  if (values.help || !positionals.length) return process.stdout.write(help);
+  const engine = await loadEngine(values.native ? 'native':'wasm');
+  if (positionals[0] === 'replay') {
+    if (positionals.length > 1 || Object.keys(values).some(k => !['native','directory'].includes(k))) throw Error('Unexpected replay options');
+    return process.stdout.write(engine.replay(readFileSync(0)));
+  }
+  const commands = operation(positionals,values);
+  const {apply,...report} = openDirectory(engine,values.directory).plan(commands);
+  if (values.apply && report.valid) report.applied = apply();
+  else if (Object.keys(report.changes).length) report.applied = [];
+  const output = !Array.isArray(commands) && report.catalog.valid && !report.applied ? report.results[0] : report;
+  process.stdout.write(stringify(output, values.compact ? undefined : 2) + '\n');
+  if (!report.valid) process.exitCode = 1;
+}
+
+main().catch(error => {
+  process.stderr.write('mdbase-blood: ' + error.message + '\n');
+  process.exitCode = 2;
+});

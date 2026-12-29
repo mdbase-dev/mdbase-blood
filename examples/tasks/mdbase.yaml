@@ -1,0 +1,5 @@
+spec_version: "0.3"
+settings:
+  timezone: Australia/Melbourne
+  validation: error
+

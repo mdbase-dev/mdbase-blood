@@ -131,6 +131,8 @@ pub fn Collection.type_names(c: Collection) -> Vec<str> {
 pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     let op = args.field("op")
     match op {
+        "describe" => c.describe()
+        "validate_all" => c.validate_all()
         "path_equivalence" => single("groups",groups(args.get("paths").strings()))
         "allocate_path" => single("path",string(allocate_path(args.field("requested"),args.get("existing").strings())))
         "decode_path" | "derive_path" => path_operation(args)
