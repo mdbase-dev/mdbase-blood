@@ -1,0 +1,4 @@
+spec_version: "0.3"
+settings:
+  record_extensions: [md, base]
+  timezone: Australia/Melbourne

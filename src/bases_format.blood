@@ -72,6 +72,7 @@ pub fn base_temporal_witness(args: Value) -> Value fails { BaseError } {
     }
     let value = match action {
         "parse" | "now" | "today" => string(d.plain())
+        "inspect" => single("text",string(d.plain())).with("ms",integer(d.ms)).with("date_only",boolean(d.date_only))
         "number" => integer(d.ms)
         "format" if args.get("pattern").kind is .Text => string(d.format(args.field("pattern"),false)?)
         "property" if args.get("property").kind is .Text => integer(d.property(args.field("property"))?)

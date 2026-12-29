@@ -12,6 +12,10 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
   views                             List named collection views
   view PATH ID                      Execute a named view
+  bases                             Discover Obsidian Bases views
+  base PATH [INDEX]                 Run a saved view by zero-based index
+    --property-types JSON           Property type map (default {})
+    --timezone ZONE --clock ISO     Override collection zone and host clock
   create PATH JSON                  Create from frontmatter and optional --body
   update PATH JSON                  Patch frontmatter and optional --body
   rename FROM TO [--update-refs]    Optionally rewrite incoming links
@@ -36,6 +40,7 @@ function operation(argv, options) {
   const body = options.body === undefined ? {} : {body:options.body};
   const accepts = {
     query:['type','where','select','sort','limit','offset','body-in-results'],
+    base:['property-types','timezone','clock','if-revision'],
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
   };
   for (const key of Object.keys(options)) {
@@ -49,6 +54,14 @@ function operation(argv, options) {
     case 'validate': check(0,1); return a ? {op:'validate',path:a} : {op:'validate_all'};
     case 'views': check(0); return {op:'list_views'};
     case 'view': check(2); return {op:'execute_view',path:a,view:b};
+    case 'bases': check(0); return {op:'list_bases'};
+    case 'base': {
+      check(1,2);
+      const index = Number(b ?? 0);
+      if (!/^\d+$/.test(b ?? '0') || !Number.isSafeInteger(index)) throw Error('Invalid view index');
+      return {op:'execute_base',path:a,index,...rev,clock:options.clock ?? new Date().toISOString(),
+        timezone:options.timezone,property_types:json(options['property-types'] ?? '{}')};
+    }
     case 'query': {
       check(0);
       const q = {op:'query', where:options.where, include_body:options['body-in-results']};
@@ -75,7 +88,8 @@ async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, compact:boolean, where:string, type:string, select:string, sort:string,
-    limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string
+    limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
+    'property-types':string, clock:string, timezone:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   const engine = await loadEngine(values.native ? 'native':'wasm');

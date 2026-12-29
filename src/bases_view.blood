@@ -1,6 +1,7 @@
 namespace mdbase
 
 pub struct BaseRow {
+    index: u64 = 0
     id: str
     cells: Value = list()
     sort: Value = list()

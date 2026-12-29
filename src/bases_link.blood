@@ -118,6 +118,17 @@ pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,valu
     for item in values.items {
         if item.kind is .List { c.bind_base_links(mut ctx,path,item,depth+1)? }
         if !(item.kind is .Text) || !item.text.starts_with("[[") || ctx.links.has(item.text) { continue }
+        if item.text.starts_with("[[#") && item.text.ends_with("]]") && item.text.len() > 5 {
+            // A directory snapshot knows the source note of a same-note
+            // fragment. A context-free raw property has no such identity.
+            let fragment = part(item.text,3,item.text.len()-2)
+            if !fragment.starts_with("|") && !fragment.contains("[") && !fragment.contains("]") &&
+                !fragment.contains("\n") && !fragment.contains("\r") {
+                ctx.meter.charge(1,128+item.text.len()+path.len())?
+                ctx.links.put(item.text,string(path))
+            }
+            continue
+        }
         let link = base_wikilink(item.text) ?? { continue }
         ctx.meter.charge(64,128+item.text.len())?
         let resolution = c.resolve(link,path)

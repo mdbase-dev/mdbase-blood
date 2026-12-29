@@ -1,0 +1,24 @@
+filters:
+  and:
+    - file.hasTag("task")
+    - '!file.hasTag("archived")'
+    - status == "open"
+formulas:
+  minutes: hours * 60
+views:
+  - type: table
+    name: Upcoming
+    order: [file.name, title, due, formula.minutes, file.ctime]
+    sort:
+      - property: due
+        direction: ASC
+    limit: 2
+    summaries:
+      hours: Sum
+      due: Earliest
+  - type: cards
+    name: By project
+    order: [title, projects, file.tags]
+    groupBy:
+      property: projects
+      direction: ASC

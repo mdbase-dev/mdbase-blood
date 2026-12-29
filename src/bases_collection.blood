@@ -1,0 +1,167 @@
+namespace mdbase
+
+// A local directory has path identities and content revisions. No simulated
+// replica UUIDs, file birth times, or filesystem modification observations.
+priv struct BaseSource {
+    path: str
+    index: u64
+    record: Value
+    tags: SourceTags
+    observations: Value
+}
+priv fn source_order(a: BaseSource,b: BaseSource) -> std.Ordering { std.text.cmp(a.path,b.path) }
+priv fn base_issue(e: BaseError) -> Value { issue(e.code).with("detail",string(e.detail)) }
+priv fn base_descriptor(path: str,source: str,base: DiscoveredBase) -> Value {
+    let descriptor = base.describe()
+    descriptor.put("path",string(path))
+    descriptor.put("revision",string(revision(source)))
+    descriptor
+}
+priv fn descriptor_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
+pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseError } {
+    let meter = base_meter(args)
+    meter.check()?
+    let bases = list()
+    let problems = list()
+    let installed = false
+    for v in c.contracts.items { if v.field("id") == "obsidian.base" { installed = true; break } }
+    if !installed { fail unavailable("bases_contract_not_installed") }
+    for i in 0..c.files.keys.len() {
+        let path = c.files.keys[i]
+        let source = c.files.items[i].text
+        match try c.discover_base(path,source,"",mut meter) {
+            .Ok(found) => {
+                if found is .Some(base) {
+                    meter.charge(source.len(),source.len())?
+                    bases.items.push(base_descriptor(path,source,base))
+                }
+            }
+            .Err(e) => {
+                if e.code == "query_budget_exceeded" || e.detail == "bases_catalog_invalid" { fail e.clone() }
+                problems.items.push(base_issue(e).with("path",string(path)))
+            }
+        }
+    }
+    bases.items.sort_by(descriptor_order)
+    problems.items.sort_by(descriptor_order)
+    valid_result(true).with("bases",move bases).with("diagnostics",move problems)
+}
+priv fn Collection.base_sources(c: Collection,observations: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
+    let sources: Vec<BaseSource> = []
+    meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
+    for i in 0..c.files.keys.len() {
+        let path = c.files.keys[i]
+        let text = c.files.items[i].text
+        if text.len() > 1048576 { fail exhausted("raw_record_bytes") }
+        meter.charge(1+text.len(),text.len())?
+        let doc = parse_document(path,text)
+        if doc.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
+        let facts = observations.get(path)
+        let tags = source_tags(doc.fields,doc.body,mut meter)?
+        if !tags.exact { caps.tags = false }
+        let origin = facts.field("created_origin")
+        if !(facts.get("created_ms").kind is .Int) || (origin != "create_log" && origin != "import_birth") { caps.created = false }
+        if !(facts.get("modified_ms").kind is .Int) { caps.modified = false }
+        sources.push(BaseSource {path:path.clone(),index:i,record:doc.fields.clone(),tags:move tags,observations:move facts})
+    }
+    sources.sort_by(source_order)
+    sources
+}
+priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,mut ctx: BaseEval) -> Vec<BaseRow> fails { BaseError } {
+    let rows: Vec<BaseRow> = []
+    for source in sources {
+        let path = source.path
+        let size = c.files.items[source.index].text.len()
+        let file = source.observations.only(["created_ms","created_origin","modified_ms"])
+        file.put("path",string(path))
+        file.put("size",integer(size.to_i64()))
+        file.put("tags",source.tags.tags.clone())
+        file.put("bounded_tags",boolean(!source.tags.exact))
+        ctx.capture_file(file)?
+        ctx.captured = true
+        ctx.record = source.record.clone()
+        ctx.links = obj()
+        c.bind_base_links(mut ctx,path,source.record,1)?
+        if ctx.project(plan,path,true)? is .Some(row) {
+            let keep = row.clone()
+            keep.index = source.index
+            rows.push(move keep)
+        }
+    }
+    rows
+}
+priv fn BaseEval.host_clock(mut ctx: BaseEval,args: Value,default_zone: str) -> EvalClock fails { BaseError } {
+    let tz = if default_zone == "" { "UTC" } else { default_zone.clone() }
+    let clock = captured_clock(args,tz)
+    let ms = args.get("now_ms")
+    if ms.kind is .Int {
+        if ms.i() < -62135596800000 || ms.i() >= 253402300800000 { fail unsupported("date_range") }
+        clock.instant = time_value(.Timestamp,floor_div(ms.i(),1000),modulo(ms.i(),1000)*1000000)
+    } else if !(clock.instant.kind is .Timestamp) { fail unavailable("clock_not_captured") }
+    let seconds = clock.instant.items[0].i()
+    let millis = seconds*1000+clock.instant.items[1].i()/1000000
+    ctx.capture_clock(clock.timezone,millis)?
+    clock.today = date_value(floor_div(seconds+ctx.zone.offset_at(seconds),86400)).text
+    clock
+}
+pub fn Collection.execute_base(c: Collection,args: Value) -> Value fails { BaseError } {
+    let ctx = BaseEval {meter:base_meter(args),hints:args.get("property_types")}
+    ctx.meter.check()?
+    let path = args.field("path")
+    let source = c.files.get(path)
+    if !(source.kind is .Text) { fail BaseError {code:"not_found",detail:"base_record_not_found"} }
+    if args.has("if_revision") && !revision_matches(args.field("if_revision"),source.text) {
+        fail BaseError {code:"concurrent_modification",detail:"revision_mismatch"}
+    }
+    let base = c.discover_base(path,source.text,"",mut ctx.meter)? ?? { fail unsupported("base_view_not_found") }
+    let index = args.get("index")
+    if index.kind is .Missing { index = integer(0) }
+    if !(index.kind is .Int) || index.i() < 0 || index.u() >= base.views.items.len() { fail unsupported("base_view_not_found") }
+    if !(ctx.hints.kind is .Object) { fail unavailable("property_types_not_captured") }
+    for value in ctx.hints.items { if !(value.kind is .Text) { fail unsupported("property_type_shape") } }
+    let bytes = check_base_types(ctx.hints)?
+    ctx.meter.charge(ctx.hints.keys.len(),bytes+ctx.hints.keys.len()*128)?
+    let clock = ctx.host_clock(args,c.timezone)?
+    let caps = BaseCapabilities {created:true,modified:true}
+    let sources = c.base_sources(args.get("observations"),mut caps,mut ctx.meter)?
+    let views = base.fields.get("views")
+    let plan = compile_base_view(base.fields,views.items[index.u()],caps,mut ctx.meter)?
+    let rows = c.project_sources(sources,plan,mut ctx)?
+    let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
+    let selected = plan.select(rows,order,mut ctx.meter,plan.limit)?
+    let summaries = plan.summarize(rows,selected,clock,mut ctx.meter)?
+    let results = list()
+    for index_in_result in selected.order {
+        if results.items.len() >= plan.limit { break }
+        let row = rows[index_in_result]
+        let text = c.files.items[row.index].text
+        ctx.meter.charge(row.id.len()+text.len(),row.id.len()+192)?
+        let item = single("path",string(row.id)).with("revision",string(revision(text)))
+        item.put("cells",row.cells.clone())
+        results.items.push(move item)
+    }
+    let report = valid_result(true)
+    report.put("path",string(path))
+    report.put("revision",string(revision(source.text)))
+    report.put("view",base.views.items[index.u()].clone())
+    report.put("columns",plan.columns.clone())
+    report.put("rows",move results)
+    report.put("groups",selected.groups.clone())
+    report.put("matched",integer(rows.len().to_i64()))
+    report.put("summaries",move summaries)
+    report.put("timezone",string(clock.timezone))
+    report.put("now_ms",integer(ctx.now))
+    report
+}
+pub fn Collection.bases(c: Collection,args: Value) -> Value {
+    if args.field("op") == "list_bases" {
+        return match try c.list_bases(args) {
+            .Ok(result) => result
+            .Err(e) => invalid(base_issue(e))
+        }
+    }
+    match try c.execute_base(args) {
+        .Ok(result) => result
+        .Err(e) => invalid(base_issue(e))
+    }
+}
