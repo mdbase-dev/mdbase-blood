@@ -406,7 +406,50 @@ async function portable({open,run,changes}) {
   await run('query');
 }
 
-const programs={basics,guarded,faults,editor,generated,portable,limits};
+async function outside({open,run,put,step}) {
+  await open({timezone:'UTC'});
+  const cap=1024*1024;
+  const a=await run('create',{path:'Existing.md',body:'prior\n'});
+  await step('local large record',async c=>{
+    const wide=await c.create({path:'Wide.md',body:'L'.repeat(cap+3)});
+    return [wide.path,wide.revision,wide.body.length];
+  });
+  put('Existing.md',Buffer.of(255,254));
+  put('Oversized.md','Ü'.repeat(cap/2+1));
+  put('Edge.md','b'.repeat(cap));
+  put('New.md','added\n');
+  put('Bad.md',Buffer.of(0,235,0));
+  put('Notes/CON.md','rejected');
+  put('bad~1.md','rejected');
+  put('Ω.md','\ufeffUnicode\n');
+  const inspect=async()=>{
+    await run('query');
+    await run('status');
+    await run('validate');
+    await run('get',a);
+    await run('get','Bad.md');
+    await run('get','Oversized.md');
+    await step('accepted body sizes',async c=>{
+      const edge=await c.get('Edge.md'),api=await c.get('Wide.md');
+      return [edge.body.length,api.body.length,edge.revision,api.revision];
+    });
+  };
+  await run('rescan');
+  await inspect();
+  await open();
+  await inspect();
+  await run('update','New.md',{set:{seen:true}});
+  await run('update','Wide.md',{body:'shortened by API\n'});
+  put('Existing.md','fixed\n');
+  put('Bad.md','also fixed\n');
+  put('Oversized.md','short\n');
+  await run('rescan');
+  await run('query');
+  await run('get',a);
+  await run('validate');
+}
+
+const programs={basics,guarded,faults,editor,generated,portable,limits,outside};
 if(suites.test('library'))programs.library=await provisioned(['examples/setup/reading.json']);
 if(values.apps.length && suites.test('apps'))programs.apps=await provisioned(values.apps);
 

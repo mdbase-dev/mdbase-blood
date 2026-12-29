@@ -16,6 +16,80 @@ const start=(root,backend)=>Collection.init(root,{name:'Notes',timezone:'UTC'},{
 
 for(const backend of ['native','wasm']) {
   const other=backend==='native'?'wasm':'native';
+  test(backend+' outside files are never mistaken for missing data or permission to overwrite',async t=>{
+    const root=folder(t),first=await start(root,backend);
+    t.after(()=>first.close());
+    const a=await first.create({path:'Record.md',body:'mine'});
+    const large='Ä'.repeat(524289),broken=Buffer.of(255,254,22,0);
+    const big=await first.create({path:'API.md',body:large});
+    fs.writeFileSync(join(root,'Record.md'),broken);
+    fs.writeFileSync(join(root,'Text.md'),large);
+    fs.writeFileSync(join(root,'NUL.md'),'unsupported');
+    fs.writeFileSync(join(root,'API.md'),'Ö'.repeat(524289));
+    const p=join(root,'Free.md');
+    fs.writeFileSync(p,'visible');
+    await first.rescan();
+    const skipped=[
+      {path:'API.md',reason:'oversized'},
+      {path:'NUL.md',reason:'reserved_name'},
+      {path:'Record.md',reason:'invalid_utf8'},
+      {path:'Text.md',reason:'oversized'},
+    ];
+    assert.deepEqual((await first.scanReport()).skipped,skipped);
+    const {cursor}=await first.changes();
+    await first.rescan();
+    assert.deepEqual((await first.changes(cursor)).changes,[]);
+    await first.close();
+    const next=await Collection.open(root,{backend:other});
+    t.after(()=>next.close());
+    assert.deepEqual((await next.scanReport()).skipped,skipped);
+    assert.equal((await next.get(a)).body,'mine');
+    assert.equal((await next.get(big)).body,large);
+    assert.equal(await next.get('Text.md'),null);
+    assert.equal(await next.get('NUL.md'),null);
+    await assert.rejects(next.update(a,{body:'replace'}),problem('conflict'));
+    await assert.rejects(next.delete(big),problem('conflict'));
+    await assert.rejects(next.create({path:'Text.md'}),problem('conflict'));
+    await assert.rejects(next.batch([{op:'update',target:'Free.md',body:'bad'},
+      {op:'rename',target:a,to:'Moved.md'}]),problem('conflict'));
+    assert.deepEqual(fs.readFileSync(join(root,'Record.md')),broken);
+    assert.equal(file(root,'Text.md'),large);
+    assert.equal(file(root,'API.md'),'Ö'.repeat(524289));
+    assert.equal(file(root,'Free.md'),'visible');
+    await next.update('Free.md',{body:'editable'});
+    assert.equal(file(root,'Free.md'),'editable');
+    fs.writeFileSync(join(root,'Record.md'),'fixed');
+    fs.writeFileSync(join(root,'API.md'),large);
+    fs.writeFileSync(join(root,'Text.md'),'shortened');
+    fs.unlinkSync(join(root,'NUL.md'));
+    await next.rescan();
+    assert.equal((await next.get(a)).body,'fixed');
+    assert.equal((await next.get('Text.md')).body,'shortened');
+    assert.equal((await next.scanReport()).skipped,undefined);
+    await next.update(big,{body:'new'});
+    assert.equal(file(root,'API.md'),'new');
+  });
+
+  test(backend+' unreadable catalog resources freeze the accepted view until the complete scan works',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    t.after(()=>c.close());
+    const file=join(root,'mdbase.yaml'),valid=fs.readFileSync(file);
+    fs.writeFileSync(file,Buffer.of(255,254));
+    fs.writeFileSync(join(root,'Another.md'),'outside');
+    await c.rescan();
+    assert.equal(await c.get('Another.md'),null);
+    const report=await c.scanReport();
+    assert.equal(report.accepted,false);
+    assert.deepEqual(report.skipped,[{path:'mdbase.yaml',reason:'invalid_utf8'}]);
+    await c.close();
+    const again=await Collection.open(root,{backend:other});
+    t.after(()=>again.close());
+    assert.equal(await again.get('Another.md'),null);
+    fs.writeFileSync(file,valid);
+    await again.rescan();
+    assert.equal((await again.get('Another.md')).body,'outside');
+  });
+
   test(backend+' full lifecycle, catalog, conditional writes, aliases, disposal and reopen',async t=>{
     const root=folder(t);
     await assert.rejects(Collection.open(root,{backend}),problem('not_a_collection'));
