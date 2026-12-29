@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadEngine, openDirectory, recoverDirectory, nextFiles } from '../lib/node.mjs';
@@ -11,7 +11,9 @@ import { edit, options, target, referer } from './journal-operations.mjs';
 const engine = await loadEngine();
 const active = '.mdbase-blood-txn';
 function fixture(t) {
-  const root = mkdtempSync(join(process.env.MDBASE_TEST_DIR || 'build','recover-'));
+  // The journal canonicalizes its root. Match it in the interleaving hooks
+  // and give symlink targets an absolute path even for a relative test dir.
+  const root = realpathSync(mkdtempSync(join(process.env.MDBASE_TEST_DIR || 'build','recover-')));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   cpSync('examples/tasks',root,{recursive:true});
   const {files,plan} = openDirectory(engine,root,options);
