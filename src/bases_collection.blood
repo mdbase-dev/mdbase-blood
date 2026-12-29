@@ -69,6 +69,7 @@ priv fn Collection.base_sources(c: Collection,observations: Value,mut caps: Base
 }
 priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,mut ctx: BaseEval) -> Vec<BaseRow> fails { BaseError } {
     let rows: Vec<BaseRow> = []
+    let index = c.link_index()
     for source in sources {
         let path = source.path
         let size = c.files.items[source.index].text.len()
@@ -81,7 +82,7 @@ priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: 
         ctx.captured = true
         ctx.record = source.record.clone()
         ctx.links = obj()
-        c.bind_base_links(mut ctx,path,source.record,1)?
+        c.bind_base_links(mut ctx,path,source.record,index,1)?
         if ctx.project(plan,path,true)? is .Some(row) {
             let keep = row.clone()
             keep.index = source.index

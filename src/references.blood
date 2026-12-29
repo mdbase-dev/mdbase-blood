@@ -14,7 +14,7 @@ priv fn relative_link(origin: str, to: str) -> str {
     }
     path
 }
-priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: str) -> str {
+priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: str,index: LinkIndex) -> str {
     let shape = if c.stem(link.target) == link.target { c.stem(to) } else { to.clone() }
     if link.target.starts_with("/") { return "/$shape" }
     if link.relative() {
@@ -25,7 +25,7 @@ priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: st
     if link.kind is .Wiki && !link.target.contains("/") {
         let probe = link.clone()
         probe.target = basename(shape)
-        if c.resolve(probe,origin).path == to { return probe.target.clone() }
+        if c.resolve_in(probe,origin,index).path == to { return probe.target.clone() }
         if !shape.contains("/") { return "/$shape" }
     }
     shape
@@ -51,18 +51,21 @@ priv fn rewrite_field(mut fields: Value, link: Link, replacement: str) fails { W
 // An ID link, or a short name that is still unique, may remain valid.
 pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> References fails { WriteError } {
     let plan = References {}
+    let previous = old.link_index()
+    let current = c.link_index()
     let paths = c.files.keys.clone()
     paths.sort()
     for path in paths {
         let before = if path == draft.to_path { draft.from_path.clone() } else { path.clone() }
-        let record = c.record(path,c.files.field(path))
+        let pos = current.paths.get(path) ?? { fail rejection("not_found") }
+        let record = c.record(path,c.files.items[pos].text)
         let fields = record.persisted.clone()
         let body = ""
         let cursor = 0u64
         let changed = false
         for link in c.record_links(record) {
-            if old.resolve(link,before).path != draft.from_path { continue }
-            if !draft.to_path.is_empty() && c.resolve(link,path).path == draft.to_path { continue }
+            if old.resolve_in(link,before,previous).path != draft.from_path { continue }
+            if !draft.to_path.is_empty() && c.resolve_in(link,path,current).path == draft.to_path { continue }
             if draft.to_path.is_empty() || !draft.update_refs {
                 let broken = single("path",string(path))
                 broken.put("value",string(link.raw))
@@ -70,7 +73,7 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
                 plan.broken.items.push(move broken)
                 continue
             }
-            let target = c.relocated_link(link,path,draft.to_path)
+            let target = c.relocated_link(link,path,draft.to_path,current)
             let replacement = link.rewrite(target)
             let edit = single("path",string(path))
             edit.put("old_value",string(link.raw))

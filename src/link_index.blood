@@ -1,0 +1,137 @@
+namespace mdbase
+
+// Indexes contain positions in one immutable collection cut. They are never
+// serialized or shared with a subsequent write. Keep the candidate list when
+// different spellings collide; path equivalence alone does not imply identity.
+pub struct Postings {
+    slots: Map<str,u64> = Map.new()
+    entries: Vec<Vec<u64>> = []
+}
+pub fn Postings.add(mut p: Postings,move key: str,index: u64) {
+    let slot = p.slots.get(key) ?? p.entries.len()
+    if slot == p.entries.len() {
+        p.slots.insert(move key,slot)
+        p.entries.push([index])
+        return
+    }
+    let size = p.entries[slot].len()
+    if p.entries[slot][size-1] != index { p.entries[slot].push(index) }
+}
+pub struct LinkIndex {
+    paths: Map<str,u64> = Map.new()
+    folded: Map<str,u64> = Map.new()
+    stems: Postings = Postings {}
+    ids: Postings = Postings {}
+    id: str = ""
+    active: bool = false
+}
+pub fn LinkIndex.add_path(mut index: LinkIndex,c: Collection,i: u64) {
+    let path = c.files.keys[i]
+    index.paths.insert(path.clone(),i)
+    let key = path_key(path)
+    let previous = index.folded.get(key) ?? i
+    if previous == i || path < c.files.keys[previous] { index.folded.insert(move key,i) }
+    index.stems.add(path_key(c.stem(basename(path))),i)
+}
+pub fn LinkIndex.add_identity(mut index: LinkIndex,fields: Value,i: u64) {
+    if index.id == "" { return }
+    let id = fields.field(index.id)
+    if id != "" { index.ids.add(move id,i) }
+}
+pub fn Collection.link_index(c: Collection) -> LinkIndex {
+    let index = LinkIndex {id:c.settings.field("id_field"),active:true}
+    for i in 0..c.files.keys.len() {
+        index.add_path(c,i)
+        if index.id != "" {
+            let r = c.record(c.files.keys[i],c.files.items[i].text)
+            index.add_identity(r.persisted,i)
+        }
+    }
+    index
+}
+priv fn resolve_stem(paths: Vec<str>,positions: Vec<u64>,origin: str) -> Resolution {
+    let parent = directory(origin)
+    let depth = std.u64.MAX
+    let hits: Vec<str> = []
+    for i in positions {
+        let path = paths[i]
+        let rank = if directory(path) == parent { 0u64 } else { path.split("/").len() }
+        if rank < depth { hits = []; depth = rank }
+        if rank == depth { hits.push(path.clone()) }
+    }
+    if hits.is_empty() { return Resolution {} }
+    hits.sort()
+    let first = hits[0].clone()
+    if hits.len() > 1 {
+        let winner = path_key(first)
+        let tied: Vec<str> = []
+        for hit in hits { if path_key(hit) == winner { tied.push(hit.clone()) } }
+        if tied.len() > 1 { return Resolution {candidates:move tied} }
+    }
+    Resolution {path:move first}
+}
+pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkIndex) -> Resolution {
+    let target = link.target
+    if link.kind != .Wiki || target.contains("/") {
+        let dir = if link.relative() { directory(origin) } else { "" }
+        let name = if target.starts_with("/") { tail(target,1) } else { target.clone() }
+        let p = relative_target(dir,name) ?? { return Resolution {invalid:true} }
+        if p.is_empty() { return Resolution {invalid:true} }
+        let probes: Vec<str> = [p.clone()]
+        if c.stem(p) == p { for ext in c.extensions { probes.push("$p.$ext") } }
+        for probe in probes {
+            let want = path_key(probe)
+            if index.active {
+                if (try index.folded.get(want)) is .Ok(i) { return Resolution {path:c.files.keys[i].clone()} }
+                continue
+            }
+            let best = ""
+            for path in c.files.keys {
+                if path_key(path) == want && (best.is_empty() || path < best) { best = path.clone() }
+            }
+            if !best.is_empty() { return Resolution {path:move best} }
+        }
+        return Resolution {}
+    }
+    let id = c.settings.field("id_field")
+    if !id.is_empty() {
+        let hits: Vec<str> = []
+        if index.active {
+            if (try index.ids.slots.get(target)) is .Ok(k) {
+                for j in index.ids.entries[k] { hits.push(c.files.keys[j].clone()) }
+            }
+        } else {
+            for i in 0..c.files.keys.len() {
+                let path = c.files.keys[i]
+                let r = c.record(path,c.files.items[i].text)
+                if r.persisted.field(id) == target { hits.push(path.clone()) }
+            }
+        }
+        if hits.len() == 1 { return Resolution {path:hits[0].clone(),by_id:true} }
+        if hits.len() > 1 { hits.sort(); return Resolution {candidates:move hits,by_id:true} }
+    }
+    let want = path_key(c.stem(target))
+    if index.active {
+        let k = index.stems.slots.get(want) ?? { return Resolution {} }
+        return resolve_stem(c.files.keys,index.stems.entries[k],origin)
+    }
+    let positions: Vec<u64> = []
+    for i in 0..c.files.keys.len() {
+        if path_key(c.stem(basename(c.files.keys[i]))) == want { positions.push(i) }
+    }
+    resolve_stem(c.files.keys,positions,origin)
+}
+test "link indexes preserve relative, folded, id and ambiguous targets" {
+    let data = flow("{config:{settings:{id_field:key}},files:{'a/Ä.md':'---\\nkey: X\\n---\\n','b/ä.md':'','b/z.md':'---\\nkey: X\\n---\\n','b/Z.md':'---\\nkey: Z1\\n---\\n'}}")?
+    let c = open_collection(data)
+    let index = c.link_index()
+    for s in ["[[z]]","[[b/z]]","[[./Z]]","[[X]]","[[Z1]]","[[ä]]","[[missing]]","[a](../a/Ä.md)"] {
+        let link = parse_link(s,false) ?? { fail YamlError {} }
+        for origin in ["b/file.md","a/file.md","file.md"] {
+            let a = c.resolve(link,origin)
+            let b = c.resolve_in(link,origin,index)
+            assert a.path == b.path && a.by_id == b.by_id && a.invalid == b.invalid
+            assert a.candidates == b.candidates
+        }
+    }
+}

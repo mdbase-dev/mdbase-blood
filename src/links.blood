@@ -54,55 +54,7 @@ pub fn Collection.record_links(c: Collection, r: Record) -> Vec<Link> {
 }
 
 pub fn Collection.resolve(c: Collection, link: Link, origin: str) -> Resolution {
-    let target = link.target
-    if link.kind != .Wiki || target.contains("/") {
-        let dir = if link.relative() { directory(origin) } else { "" }
-        let name = if target.starts_with("/") { tail(target,1) } else { target.clone() }
-        let p = relative_target(dir,name) ?? { return Resolution {invalid:true} }
-        if p.is_empty() { return Resolution {invalid:true} }
-        let probes: Vec<str> = [p.clone()]
-        if c.stem(p) == p { for ext in c.extensions { probes.push("$p.$ext") } }
-        for probe in probes {
-            let want = path_key(probe)
-            let best = ""
-            for path in c.files.keys {
-                if path_key(path) == want && (best.is_empty() || path < best) { best = path.clone() }
-            }
-            if !best.is_empty() { return Resolution {path:move best} }
-        }
-        return Resolution {}
-    }
-    let id = c.settings.field("id_field")
-    if !id.is_empty() {
-        let hits: Vec<str> = []
-        for i in 0..c.files.keys.len() {
-            let path = c.files.keys[i]
-            let r = c.record(path,c.files.items[i].text)
-            if r.persisted.field(id) == target { hits.push(path.clone()) }
-        }
-        if hits.len() == 1 { return Resolution {path:hits[0].clone(),by_id:true} }
-        if hits.len() > 1 { hits.sort(); return Resolution {candidates:move hits,by_id:true} }
-    }
-    let want = path_key(c.stem(target))
-    let origin_dir = directory(origin)
-    let depth = std.u64.MAX
-    let hits: Vec<str> = []
-    for path in c.files.keys {
-        if path_key(c.stem(basename(path))) != want { continue }
-        let rank = if directory(path) == origin_dir { 0u64 } else { path.split("/").len() }
-        if rank < depth { hits = []; depth = rank }
-        if rank == depth { hits.push(path.clone()) }
-    }
-    if hits.is_empty() { return Resolution {} }
-    hits.sort()
-    let first = hits[0].clone()
-    if hits.len() > 1 {
-        let winner = path_key(first)
-        let tied: Vec<str> = []
-        for hit in hits { if path_key(hit) == winner { tied.push(hit.clone()) } }
-        if tied.len() > 1 { return Resolution {candidates:move tied} }
-    }
-    Resolution {path:move first}
+    c.resolve_in(link,origin,LinkIndex {})
 }
 
 priv fn ambiguous_issue(link: Link, match_result: Resolution) -> Value {
@@ -129,10 +81,13 @@ pub fn Collection.resolve_link(c: Collection, args: Value) -> Value {
     out
 }
 pub fn Collection.link_issues(c: Collection, r: Record, mut resolved: Value) -> Value {
+    c.link_issues_in(r,mut resolved,LinkIndex {})
+}
+pub fn Collection.link_issues_in(c: Collection, r: Record, mut resolved: Value,index: LinkIndex) -> Value {
     let issues = list()
     let rules = c.link_rules(r.names)
     for l in c.record_links(r) {
-        let result = c.resolve(l,r.path)
+        let result = c.resolve_in(l,r.path,index)
         let rule = rules.get(l.field)
         if !result.candidates.is_empty() { issues.items.push(ambiguous_issue(l,result)); continue }
         if result.path.is_empty() {
@@ -142,7 +97,11 @@ pub fn Collection.link_issues(c: Collection, r: Record, mut resolved: Value) -> 
         if !l.field.is_empty() { resolved.put(l.field,string(result.path)) }
         let target = std.text.ascii_lower_str(rule.field("target_type"))
         if target.is_empty() { continue }
-        let other = c.record(result.path,c.files.field(result.path))
+        let text = if index.active {
+            let k = index.paths.get(result.path) ?? { continue }
+            c.files.items[k].text.clone()
+        } else { c.files.field(result.path) }
+        let other = c.record(result.path,text)
         let correct = false
         for name in other.names { if std.text.ascii_lower_str(name) == target { correct = true } }
         if !correct {

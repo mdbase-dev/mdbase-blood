@@ -113,10 +113,10 @@ pub fn base_wikilink(text: str) -> Option<Link> {
     if c != '#' && c != '|' && c != ']' { return .None }
     .Some(move link)
 }
-pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,values: Value,depth: u64) fails { BaseError } {
+pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,values: Value,index: LinkIndex,depth: u64) fails { BaseError } {
     if depth > 32 { fail exhausted("value_depth") }
     for item in values.items {
-        if item.kind is .List { c.bind_base_links(mut ctx,path,item,depth+1)? }
+        if item.kind is .List { c.bind_base_links(mut ctx,path,item,index,depth+1)? }
         if !(item.kind is .Text) || !item.text.starts_with("[[") || ctx.links.has(item.text) { continue }
         if item.text.starts_with("[[#") && item.text.ends_with("]]") && item.text.len() > 5 {
             // A directory snapshot knows the source note of a same-note
@@ -131,7 +131,7 @@ pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,valu
         }
         let link = base_wikilink(item.text) ?? { continue }
         ctx.meter.charge(64,128+item.text.len())?
-        let resolution = c.resolve(link,path)
+        let resolution = c.resolve_in(link,path,index)
         let target = if !resolution.candidates.is_empty() { missing() }
             else if resolution.path.is_empty() { nil() } else { string(resolution.path) }
         ctx.links.put(item.text,move target)
