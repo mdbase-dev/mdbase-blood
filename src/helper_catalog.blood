@@ -1,0 +1,144 @@
+namespace mdbase
+
+priv fn Collection.helper_settings(c: Collection) -> Value {
+    let out = single("contracts_folder",string(c.contracts_folder)).with("types_folder",string(c.types_folder))
+    let exclude = c.settings.get("exclude")
+    let all_text = exclude.kind is .List && exclude.items.len() == exclude.strings().len()
+    out.put("exclude",if all_text { exclude.clone() } else { texts(c.exclude) })
+    out.put("explicit_type_keys",texts(c.explicit))
+    let id = c.settings.field("id_field")
+    out.put("id_field",if id.is_empty() { nil() } else { string(id) })
+    out.put("record_extensions",texts(c.extensions))
+    out.put("timezone",if c.timezone.is_empty() { nil() } else { string(c.timezone) })
+    out.put("validation",string(c.level))
+    out
+}
+priv fn Collection.helper_type(c: Collection,key: str,t: Value) -> Value {
+    let coll = t.get("collection")
+    let links = coll.get("links").keys.clone()
+    links.sort()
+    let merge = obj()
+    let rules = coll.get("merge")
+    for i in 0..rules.keys.len() {
+        if top_field(rules.keys[i]) is .Some(field) { merge.put(field,rules.items[i].clone()) }
+    }
+    let out = single("name",t.get("name")).with("path",c.type_sources.get(key).items[0].clone())
+    out.put("version",t.get("version"))
+    out.put("schema",single("document",c.roots.get(key)).with("entry",string(c.schema_entries.field(key))))
+    out.put("merge",move merge)
+    out.put("link_fields",texts(links))
+    out.put("path_pattern",coll.get("path").get("pattern"))
+    let policy = path_policy(t)
+    out.put("path_fields",match policy { .Some(p) => texts(p.fields), .None => nil() })
+    out.put("raw",t.clone())
+    out
+}
+
+priv fn helper_contract(def: Value,sources: Value,raw: Value,path: str) -> Value {
+    let out = def.only(["id","version","contract_type"])
+    out.put("digest",string(digest(def)))
+    out.put("name",helper_nullable_string(raw.get("name")))
+    out.put("path",string(path))
+    let schemas = obj()
+    for key in contract_members(def.field("contract_type")) {
+        if !def.has(key) { continue }
+        let pointer = sources.get(key).field("pointer")
+        schemas.put(key,single("entry",string(pointer)).with("value",def.get(key)))
+    }
+    out.put("schemas",move schemas)
+    out
+}
+priv fn Collection.helper_implementation(c: Collection,resolved: Value) -> Value {
+    let out = resolved.only(["contract","type","version","digest"])
+    let id = resolved.field("contract")
+    let version = resolved.field("version")
+    let t = c.type_named(resolved.field("type"))
+    for entry in t.get("implements").items {
+        if entry.field("contract") != id { continue }
+        out.put("requirement",string(entry.field("version")))
+        break
+    }
+    let fields = resolved.get("fields")
+    let pairs = list()
+    for i in 0..fields.keys.len() { pairs.items.push(texts([fields.keys[i].clone(),fields.items[i].text.clone()])) }
+    out.put("fields",move pairs)
+    out.put("binding",resolved.get("binding").or_empty())
+    out.put("contract_digest",string(digest(c.contracts.get("$id@$version"))))
+    out
+}
+pub fn Collection.helper_catalog(c: Collection) -> Value {
+    let out = valid_result(c.config_valid)
+    out.put("spec_version",helper_nullable_string(c.config.get("spec_version")))
+    out.put("settings",c.helper_settings())
+    let types = list()
+    for i in 0..c.types.keys.len() { types.items.push(c.helper_type(c.types.keys[i],c.types.items[i])) }
+    out.put("types",move types)
+    let contracts = list()
+    for i in 0..c.contracts.keys.len() {
+        let key = c.contracts.keys[i]
+        let path = c.contract_sources.field(key)
+        let raw = parse_document(path,c.resources.field(path))
+        contracts.items.push(helper_contract(c.contracts.items[i],c.contract_documents.get(key),raw.fields,path))
+    }
+    out.put("contracts",move contracts)
+    let implementations = list()
+    for entry in c.implementors.items { implementations.items.push(c.helper_implementation(entry)) }
+    out.put("implementations",move implementations)
+    out.put("issues",helper_issues(c.diagnostics))
+    out
+}
+
+pub fn helper_digest(input: Value) -> Value fails { WriteError } {
+    let resources = helper_resources(input.get("resources"))?
+    let path = input.get("path").or_text("_contracts/contract.md")
+    let doc = parse_document("contract.md",helper_document(input)?)
+    let raw = if doc.opening.is_empty() || !doc.problem.is_empty() { missing() } else { doc.fields.clone() }
+    let sources = obj()
+    match try contract_with_sources(resources,path,raw,mut sources) {
+        .Ok(def) => helper_contract(def,sources,raw,path)
+        .Err(e) => {
+            let d = diagnostic(e.error.field("code"),"error",e.error.field("message"))
+            d.put("location",string(path))
+            fail helper_error(d.with("tier",string("request")))
+        }
+    }
+}
+pub fn helper_implementation_digest(input: Value) -> Value fails { WriteError } {
+    let resources = helper_resources(input.get("resources"))?
+    for name in ["contract","type"] {
+        if !input.has(name) { fail helper_input("`$name` {path?, source} is required") }
+        let value = input.get(name)
+        let path = if name == "contract" { "_contracts/contract.md" } else { "_types/type.md" }
+        resources.put(value.get("path").or_text(path),string(helper_document(value)?))
+    }
+    let c = helper_snapshot(resources)
+    if c.implementors.items.is_empty() {
+        fail helper_errors("invalid_implementation","the type does not implement the contract",helper_issues(c.diagnostics))
+    }
+    c.helper_implementation(c.implementors.items[0])
+}
+
+pub fn helper_record(input: Value) -> Value fails { WriteError } {
+    let resources = helper_resources(input.get("resources"))?
+    let path = helper_string(input,"path")?
+    let source = helper_string(input,"source")?
+    let c = helper_snapshot(resources)
+    let record = c.record(path,source)
+    let issues = record.issues.clone()
+    if record.doc.problem.is_empty() {
+        for name in record.names {
+            let key = type_key(name)
+            issues.extend(validate_schema_profile(c.roots.get(key),c.schemas.get(key),record.persisted(),
+                name,c.schema_entries.field(key),false,true))
+        }
+    }
+    let out = list()
+    for d in issues.items {
+        let item = helper_diagnostic(d,"single_record")
+        // Unlike current Core, the JS 0.5.0 package reports unknown
+        // explicit types at the selected validation level.
+        if d.field("code") == "unknown_type" { item.put("severity",string("error")) }
+        out.items.push(move item)
+    }
+    single("issues",level_issues(out,c.level,true)).with("types",texts(record.names))
+}

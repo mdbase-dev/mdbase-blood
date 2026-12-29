@@ -66,12 +66,12 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
         let value = fields.get(key)
         let identifiers = value.array().strings()
         if identifiers.is_empty() || (value.kind is .List && identifiers.len() != value.items.len()) {
-            issues.items.push(record_issue("invalid_type_declaration","error","",key,"Expected a type name or a nonempty list of names"))
+            issues.items.push(record_issue("invalid_type_declaration","error","",key,"`$key` must be a type name or a non-empty list of names"))
             continue
         }
         for id in identifiers {
             let .Some(t) = c.types.peek(type_key(id)) else {
-                issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id").with("type",string(id)))
+                issues.items.push(record_issue("unknown_type","warning",id,key,"unknown type `$id`").with("type",string(id)))
                 continue
             }
             add_unique(mut names,t.field("name"))
@@ -146,7 +146,7 @@ pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
     let effective = if persisted.kind is .Missing { c.default_overlay(names,doc.fields) }
         else { c.default_overlay(names,persisted) }
     if !doc.problem.is_empty() {
-        let err = diagnostic("invalid_frontmatter","error","The frontmatter must be a YAML mapping")
+        let err = diagnostic("invalid_frontmatter","error","the frontmatter is not a YAML mapping")
         err.put("details",single("reason",string(doc.problem)))
         issues = err.array()
     }

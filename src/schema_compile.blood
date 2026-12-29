@@ -43,9 +43,13 @@ pub fn schema_reference(reference: str) -> Option<str> {
 // Traverse schema positions, ignoring annotation data and unknown keywords.
 // Only edges evaluating the same instance participate in the cycle check.
 // A definition can recurse through an item or property of a smaller value.
-priv fn pattern_message(source: str,message: str) -> str {
+pub fn pattern_diagnostic(source: str,message: str) -> str {
     let quoted = std.json.encode(message)
-    "invalid pattern `$source`: PatternError { message: $quoted }"
+    "`$source`: PatternError { message: $quoted }"
+}
+priv fn pattern_message(source: str,message: str) -> str {
+    let detail = pattern_diagnostic(source,message)
+    "invalid pattern $detail"
 }
 priv struct SchemaLoader {
     errors: Value = list()

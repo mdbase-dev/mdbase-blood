@@ -63,6 +63,10 @@ priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
     match name {
         "info" => helper_info()
         "validate_schema" => helper_schema(input)?
+        "contract_digest" => helper_digest(input)?
+        "implementation_digest" => helper_implementation_digest(input)?
+        "load_catalog" => helper_snapshot(helper_resources(input.get("resources"))?).helper_catalog()
+        "validate_record" => helper_record(input)?
         _ => {
             let known = join_text(helper_ops(),", ")
             fail contract_failure("unknown_op","unknown operation `$name`; this build knows: $known")

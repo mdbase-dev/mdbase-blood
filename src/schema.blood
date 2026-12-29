@@ -313,7 +313,10 @@ priv fn schema_issues(root: Value,schema: Value,v: Value,entry: str,extended: bo
     issues
 }
 pub fn validate_schema_at(root: Value,schema: Value,v: Value,name: str,entry: str,extended: bool) -> Value {
-    let errors = schema_issues(root,schema,v,entry,extended,false)
+    validate_schema_profile(root,schema,v,name,entry,extended,false)
+}
+pub fn validate_schema_profile(root: Value,schema: Value,v: Value,name: str,entry: str,extended: bool,legacy: bool) -> Value {
+    let errors = schema_issues(root,schema,v,entry,extended,legacy)
     let out = list()
     for error in errors.items {
         let field = error.field("instance_path")

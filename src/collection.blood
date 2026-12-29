@@ -103,7 +103,7 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
     for path in paths {
         if !path.ends_with(".md") || !path.starts_with("$tf/") { continue }
         let doc = parse_document(path,c.resources.field(path))
-        c.register_type(path,doc.fields,files)
+        c.register_type(path,if doc.opening.is_empty() || !doc.problem.is_empty() { missing() } else { doc.fields.clone() },files)
     }
     let names = c.types.keys.clone()
     names.sort()
@@ -111,7 +111,7 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
     for path in paths {
         if !path.ends_with(".md") || !path.starts_with("$cf/") { continue }
         let doc = parse_document(path,c.resources.field(path))
-        c.register_contract(path,doc.fields)
+        c.register_contract(path,if doc.opening.is_empty() || !doc.problem.is_empty() { missing() } else { doc.fields.clone() })
     }
     c.resolve_implementations()
     for i in 0..files.keys.len() {

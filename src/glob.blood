@@ -85,31 +85,33 @@ test "globstar is a whole path component and question mark takes one scalar" {
 
 // Validate against the complete grammar, including parts no current path
 // would visit. Bad exclusion patterns cannot silently expose new records.
-pub fn valid_glob(pattern: str) -> bool {
-    if pattern.starts_with("/") { return false }
+pub fn valid_glob(pattern: str) -> bool { glob_problem(pattern).is_empty() }
+pub fn glob_problem(pattern: str) -> str {
+    if pattern.starts_with("/") { return "a glob has no leading `/`" }
     for segment in pattern.split("/") {
         if segment == "**" { continue }
-        if segment.contains("**") { return false }
+        if segment.contains("**") { return "`**` must be a whole path component" }
         let cs = codepoints(segment)
         let i = 0u64
         while i < cs.len() {
             let c = cs[i]
             i += 1
-            if c == '{' || c == '}' || c == '\\' { return false }
+            if c == '{' || c == '}' { return "brace expansion is not supported" }
+            if c == '\\' { return "backslash escapes are not supported" }
             if c != '[' { continue }
             if i < cs.len() && cs[i] == '!' { i += 1 }
             let start = i
             while i < cs.len() && (i == start || cs[i] != ']') {
                 if i+2 < cs.len() && cs[i+1] == '-' && cs[i+2] != ']' {
-                    if cs[i] > cs[i+2] { return false }
+                    if cs[i] > cs[i+2] { return "an inverted range in a bracket class" }
                     i += 3
                 } else { i += 1 }
             }
-            if i >= cs.len() { return false }
+            if i >= cs.len() { return "an unclosed bracket class" }
             i += 1
         }
     }
-    true
+    ""
 }
 test "invalid exclusion patterns are detected independently of record admission" {
     for g in ["a**","/x","x/{a,b}","[","[]","[a","[z-a]","x\\y"] { assert !valid_glob(g) }

@@ -1,0 +1,70 @@
+namespace mdbase
+
+pub fn helper_resources(value: Value) -> Value fails { WriteError } {
+    if value.kind is .Missing | .Null { return obj() }
+    if value.kind != .Object { fail helper_input("`resources` is an object of resource path → file text") }
+    for i in 0..value.items.len() {
+        if value.items[i].kind != .Text {
+            let key = std.json.encode(value.keys[i])
+            fail helper_input("`resources[$key]` must be the file's text")
+        }
+    }
+    value.clone()
+}
+pub fn helper_string(input: Value,key: str) -> str fails { WriteError } {
+    if input.get(key).kind != .Text { fail helper_input("`$key` (a string) is required") }
+    input.field(key)
+}
+pub fn helper_document(input: Value) -> str fails { WriteError } {
+    let raw = input.get("source")
+    if raw.kind is .Text { return raw.text }
+    let fields = input.get("frontmatter")
+    if raw.kind is .Missing && fields.kind is .Object {
+        if fields.keys.is_empty() { return "" }
+        let body = emit_mapping(fields,"\n",false)
+        let source = "---\n$body---\n"
+        let roundtrip = parse_document("helper.md",source)
+        if !roundtrip.problem.is_empty() || !roundtrip.fields.equal(fields) {
+            fail helper_input("`frontmatter` cannot be rendered: RoundTrip")
+        }
+        return source
+    }
+    fail helper_input("`source` (the file's text) or `frontmatter` (an object) is required")
+}
+pub fn helper_snapshot(resources: Value) -> Collection {
+    open_collection(single("config",resources.get("mdbase.yaml")).with("resources",resources.clone()))
+}
+
+pub fn helper_diagnostic(d: Value,tier: str) -> Value {
+    let issue = d.only(["code","severity","message","type","details","location"])
+    issue.put("tier",string(tier))
+    if d.has("field") {
+        let field = d.field("field")
+        issue.put("location",string("/$field"))
+    } else if d.has("path") { issue.put("location",d.get("path")) }
+    issue
+}
+pub fn helper_issues(issues: Value) -> Value {
+    let out = list()
+    for issue in issues.items { out.items.push(helper_diagnostic(issue,"request")) }
+    out
+}
+pub fn helper_error(detail: Value) -> WriteError {
+    let err = detail.only(["code","message","location"])
+    err.put("details",detail.clone())
+    WriteError {error:move err}
+}
+pub fn helper_errors(code: str,message: str,issues: Value) -> WriteError {
+    let names: Vec<str> = []
+    for d in issues.items {
+        let kind = d.field("code")
+        let detail = d.field("message")
+        names.push("$kind: $detail")
+    }
+    let text = message.clone()
+    if !names.is_empty() { text.push(": "); text.push(join_text(names,"; ")) }
+    WriteError {error:expr_error(code,text).with("details",issues.clone())}
+}
+pub fn helper_nullable_string(value: Value) -> Value {
+    if value.kind is .Text { value.clone() } else { nil() }
+}

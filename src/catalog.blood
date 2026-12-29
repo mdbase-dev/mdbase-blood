@@ -39,26 +39,31 @@ pub fn path_policy(t: Value) -> Option<PathPolicy> {
     if !cfg.has("pattern") { return .None }
     parse_policy(cfg.field("pattern"),cfg.get("fields").strings())
 }
-priv fn path_definition_valid(t: Value, root: Value, schema: Value) -> bool {
+priv fn path_definition_error(t: Value,root: Value,schema: Value) -> str {
     let cfg = t.get("collection").get("path")
-    if cfg.kind is .Missing { return true }
-    if cfg.kind != .Object { return false }
-    if cfg.has("pattern") && cfg.get("pattern").kind != .Text { return false }
+    if cfg.kind is .Missing { return "" }
+    if cfg.kind != .Object { return "collection.path must be a mapping" }
+    if cfg.has("pattern") && cfg.get("pattern").kind != .Text { return "collection.path.pattern must be a string" }
     let fields = cfg.get("fields")
-    if fields.kind != .Missing && fields.kind != .List { return false }
+    if fields.kind != .Missing && fields.kind != .List { return "path.fields must be a list" }
     let properties = resolved_definition(root,schema).get("properties")
     let seen: Vec<str> = []
     for field in fields.items {
-        if field.kind != .Text || field.text.is_empty() || seen.contains(field.text) { return false }
-        if resolved_definition(root,properties.get(field.text)).field("type") != "string" { return false }
-        seen.push(field.text.clone())
+        let key = field.text
+        if field.kind != .Text || key.is_empty() { return "path.fields must contain top-level field names" }
+        if seen.contains(key) { return "duplicate path field" }
+        if resolved_definition(root,properties.get(key)).field("type") != "string" { return "path field `$key` must declare type: string" }
+        seen.push(key.clone())
     }
-    if !cfg.has("pattern") { return seen.is_empty() }
-    let policy = path_policy(t) ?? { return false }
+    if !cfg.has("pattern") { return if seen.is_empty() { "" } else { "path.fields requires a pattern" } }
+    let policy = path_policy(t) ?? { return "invalid path pattern" }
     for piece in policy.pieces {
-        if !piece.format.is_empty() && resolved_definition(root,properties.get(piece.key)).field("format") != "date" { return false }
+        let key = piece.key
+        if !piece.format.is_empty() && resolved_definition(root,properties.get(key)).field("format") != "date" {
+            return "formatted path field `$key` must declare format: date"
+        }
     }
-    true
+    ""
 }
 pub fn schema_fragment(root: Value, pointer: str) -> Value {
     if pointer.is_empty() || pointer == "#" { return root.clone() }
@@ -80,7 +85,7 @@ pub fn Collection.resolve_type_conflicts(mut c: Collection,names: Vec<str>) {
     for name in names {
         let paths = c.type_sources.get(name)
         if paths.items.len() < 2 { kept.push(name.clone()); continue }
-        let d = diagnostic("type_conflict","error","Several type files define $name")
+        let d = diagnostic("type_conflict","error","several type files define `$name`")
         d.put("type",string(name))
         d.put("details",single("paths",move paths))
         c.diagnostics.items.push(move d)
@@ -102,14 +107,17 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     let name = t.field("name")
     let key = type_key(name)
     if name.is_empty() || t.field("kind") != "mdbase.type" {
-        c.diagnostics.items.push(type_problem("invalid_type",path,"","Expected a named mdbase.type"))
+        let reason = if t.kind != .Object { "type file frontmatter is missing or invalid" }
+            else if t.field("kind") != "mdbase.type" { "not a type definition (`kind: mdbase.type`)" }
+            else { "`name` is required" }
+        c.diagnostics.items.push(type_problem("invalid_type",path,"",reason))
         return
     }
     let expr = t.get("match").get("expr")
     if (expr.kind is .Text || expr.get("$$expr").kind is .Text) && (try compile_cel(expression_text(expr))) is .Ok(program) {
         let bad = unstable_match_inputs(program,!c.timezone.is_empty())
         for binding in bad {
-            let diag = type_problem("nondeterministic_match",path,name,"Type membership depends on $binding")
+            let diag = type_problem("nondeterministic_match",path,name,"`match.expr` of type `$name` uses `$binding`; membership can differ between replays")
             diag.put("details",single("binding",string(binding)))
             c.diagnostics.items.push(move diag)
         }
@@ -117,7 +125,7 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     }
     for k in t.get("collection").get("path").keys {
         if k == "pattern" || k == "fields" || k.starts_with("x-") { continue }
-        let d = diagnostic("unknown_path_key","warning","Unknown key $k in collection.path")
+        let d = diagnostic("unknown_path_key","warning","unknown collection.path key `$k`")
         d.put("type",string(name))
         d.put("path",string(path))
         d.put("details",single("key",string(k)))
@@ -131,7 +139,10 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     let source = t.get("schema")
     if source.field("dialect") != "json-schema-2020-12" || source.has("ref") == source.has("value") ||
        (source.has("ref") && source.get("ref").kind != .Text) {
-        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Expected schema dialect and one of value or ref"))
+        let reason = if source.kind != .Object { "`schema` is required" }
+            else if source.field("dialect") != "json-schema-2020-12" { "`schema.dialect` must be json-schema-2020-12" }
+            else { "exactly one of `schema.value` and `schema.ref` is required" }
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,reason))
         return
     }
     let root = source.get("value")
@@ -140,13 +151,18 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         let ref_path = source.field("ref")
         let hash = ref_path.find("#") ?? ref_path.len()
         let target = schema_file_target(directory(path),part(ref_path,0,hash)) ?? {
-            c.diagnostics.items.push(type_problem("schema_ref_forbidden",path,name,"Reference must resolve within this collection"))
+            c.diagnostics.items.push(type_problem("schema_ref_forbidden",path,name,forbidden_schema(ref_path)))
             return
         }
         let raw = if c.outside(target) { missing() } else if c.resources.has(target) { c.resources.get(target) } else { files.get(target) }
         if raw.kind is .Text {
             c.resources.put(target,raw.clone())
             root = load_yaml(raw.text)
+        }
+        if root.kind is .Missing {
+            let reason = if raw.kind is .Text { "`$target` is not a JSON or YAML document" } else { "`$ref_path` not found" }
+            c.diagnostics.items.push(type_problem("schema_ref_unresolved",path,name,reason))
+            return
         }
         fragment = tail(ref_path,hash)
     }
@@ -175,8 +191,9 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
             return
         }
     }
-    if !path_definition_valid(t,root,schema) {
-        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Invalid path pattern or stored field declaration"))
+    let path_error = path_definition_error(t,root,schema)
+    if !path_error.is_empty() {
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,path_error))
         return
     }
     let paths = c.type_sources.get(key).array()

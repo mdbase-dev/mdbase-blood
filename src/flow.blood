@@ -68,7 +68,7 @@ pub fn plain(s: str) -> Value {
     if f.is_finite() { number(f) } else { string(s) }
 }
 
-pub struct YamlError { reason: str = "yaml_syntax" }
+pub struct YamlError { reason: str = "yaml_syntax", description: str = "" }
 priv fn escape_char(s: str, mut pos: u64) -> u32 fails { YamlError } {
     let c = at(s, pos)
     pos += 1

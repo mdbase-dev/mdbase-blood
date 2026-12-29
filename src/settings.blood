@@ -88,7 +88,18 @@ pub fn Collection.configure(mut c: Collection, config: Value) {
     if config.kind is .Missing { return }
     // The in-memory setup API accepts a partial settings object as well as
     // a verbatim file. An actual file always requires a concrete version.
-    let root = if config.kind is .Text { load_yaml(config.text) } else { config.clone() }
+    let root = config.clone()
+    if config.kind is .Text {
+        let entries: Vec<Entry> = []
+        root = match try parse_yaml(config.text,mut entries) {
+            .Ok(data) => data
+            .Err(e) => {
+                let why = e.description
+                if !why.is_empty() { c.config_issue("invalid_config","mdbase.yaml does not parse: $why"); return }
+                missing()
+            }
+        }
+    }
     c.config = root.or_empty()
     if root.kind != .Object { c.config_issue("invalid_config","mdbase.yaml is not a mapping"); return }
     if config.kind is .Text || root.has("spec_version") {

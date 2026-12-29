@@ -7,10 +7,10 @@ pub fn type_header_error(t: Value) -> str {
     for key in t.keys {
         match key {
             "kind" | "name" | "version" | "description" | "match" | "schema" | "collection" | "lifecycle" | "implements" => {}
-            _ => { if !key.starts_with("x-") { return "Unknown type-file section $key" } }
+            _ => { if !key.starts_with("x-") { return "unknown type-file section `$key`" } }
         }
     }
-    if t.has("version") && t.get("version").kind != .Int { return "Type version must be an integer" }
+    if t.has("version") && t.get("version").kind != .Int { return "`version` must be an integer" }
     ""
 }
 priv fn cel_source(v: Value) -> bool {
@@ -20,50 +20,57 @@ priv fn invalid_rule(message: str) -> WriteError { contract_failure("invalid_typ
 
 pub fn compile_membership(name: str,m: Value) -> Inference fails { WriteError } {
     let plan = Inference {name:name.clone(),key:type_key(name)}
-    if m.kind != .Object { fail invalid_rule("match must be a mapping") }
+    if m.kind != .Object { fail invalid_rule("`match` must be a mapping") }
     for i in 0..m.keys.len() {
         let key = m.keys[i]
         let v = m.items[i]
         match key {
             "path_glob" => {
-                if !(v.kind is .Text | .List) { fail invalid_rule("Expected a path glob or a list of globs") }
+                if v.kind != .Text && (v.kind != .List || v.strings().len() != v.items.len()) { fail invalid_rule("`match.path_glob` must be a glob or a list") }
                 for pat in v.array().items {
-                    if pat.kind != .Text || !valid_glob(pat.text) { fail invalid_rule("Invalid match.path_glob pattern") }
+                    let glob_issue = glob_problem(pat.text)
+                    if !glob_issue.is_empty() { let pattern = pat.text; fail invalid_rule("invalid glob `$pattern`: $glob_issue") }
                     plan.paths.push(pat.text.clone())
                 }
             }
             "fields_present" => {
-                if v.kind != .List { fail invalid_rule("match.fields_present must be a list") }
+                if v.kind != .List || v.strings().len() != v.items.len() { fail invalid_rule("`match.fields_present` must be a list") }
                 for selector in v.items {
                     if selector.kind != .Text || (try mapped_steps(selector.text)).is_err() {
-                        fail invalid_rule("Invalid field reference in match.fields_present")
+                        fail invalid_rule("invalid field reference in `match.fields_present`")
                     }
                     plan.fields.push(selector.text.clone())
                 }
             }
             "where" => {
-                if v.kind != .Object { fail invalid_rule("match.where must be a mapping") }
+                if v.kind != .Object { fail invalid_rule("`match.where` must be a mapping") }
                 for j in 0..v.keys.len() {
                     let field = v.keys[j]
                     let pred = v.items[j]
                     let clause = WhereClause {field:field.clone(),simple:field_name(field),operators:where_operators(pred),predicate:pred.clone()}
                     let pattern = pred.get("matches")
                     if pattern.kind is .Text {
-                        let re = compile_pattern(pattern.text) ?? { fail contract_failure("invalid_pattern","Invalid regular expression in match.where") }
+                        let re = match try compile_pattern(pattern.text) {
+                            .Ok(value) => value
+                            .Err(e) => fail contract_failure("invalid_pattern",pattern_diagnostic(pattern.text,e.message))
+                        }
                         clause.regex = .Some(move re)
                     }
                     plan.filters.push(move clause)
                 }
             }
             "expr" => {
-                if !cel_source(v) { fail invalid_rule("match.expr must be a CEL expression") }
+                if !cel_source(v) {
+                    if v.kind is .Object { fail invalid_rule("`match.expr` must be a CEL string or {$$expr}") }
+                    fail invalid_rule("`match.expr` must be a CEL string")
+                }
                 let src = expression_text(v)
                 plan.program = match try compile_cel(src) {
                     .Ok(program) => .Some(move program)
-                    .Err(e) => fail contract_failure("expression_compile_error",e.describe(src))
+                    .Err(e) => { let why = e.describe(src); fail contract_failure("expression_compile_error","`match.expr`: $why") }
                 }
             }
-            _ => { if !key.starts_with("x-") { fail invalid_rule("Unknown match member $key") } }
+            _ => { if !key.starts_with("x-") { fail invalid_rule("unknown `match` member `$key`") } }
         }
     }
     plan
@@ -109,26 +116,26 @@ pub fn validate_type_rules(t: Value) -> Option<Inference> fails { WriteError } {
         rule = .Some(move plan)
     }
     let coll = t.get("collection")
-    if !(coll.kind is .Missing | .Object) { fail invalid_rule("collection must be a mapping") }
+    if !(coll.kind is .Missing | .Object) { fail invalid_rule("`collection` must be a mapping") }
     let strategies = coll.get("merge")
     for key in strategies.keys {
         if top_field(key).is_none() {
-            fail invalid_rule("collection.merge requires a top-level field at $key")
+            fail invalid_rule("invalid `collection.merge` entry `$key`")
         }
         match strategies.field(key) {
             "conflict" | "max" | "min" | "union" => {}
-            _ => fail invalid_rule("Invalid merge strategy for $key")
+            _ => fail invalid_rule("invalid `collection.merge` entry `$key`")
         }
     }
     let unique = coll.get("unique")
-    if !(unique.kind is .Missing | .List) { fail invalid_rule("collection.unique must be a list") }
+    if !(unique.kind is .Missing | .List) { fail invalid_rule("`collection.unique` must be a list") }
     for rule in unique.items {
-        if !unique_rule(rule) { fail invalid_rule("Invalid collection.unique rule") }
+        if !unique_rule(rule) { fail invalid_rule("invalid `collection.unique` rule") }
     }
     let hooks = t.get("lifecycle")
-    if !(hooks.kind is .Missing | .Object) { fail invalid_rule("lifecycle must be a mapping") }
+    if !(hooks.kind is .Missing | .Object) { fail invalid_rule("`lifecycle` must be a mapping") }
     for event in ["on_create","on_update"] {
-        if hooks.has(event) && !valid_actions(hooks.get(event)) { fail invalid_rule("Invalid lifecycle.$event action") }
+        if hooks.has(event) && !valid_actions(hooks.get(event)) { fail invalid_rule("invalid `lifecycle.$event`") }
     }
     rule
 }

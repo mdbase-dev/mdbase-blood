@@ -17,10 +17,13 @@ pub fn Collection.register_contract(mut c: Collection, path: str, source: Value)
     let version = def.field("version")
     let key = "$id@$version"
     if c.contracts.has(key) || c.contract_conflicts.has(key) {
-        let first = if c.contract_conflicts.has(key) { c.contract_conflicts.field(key) } else { digest(c.contracts.get(key)) }
+        let old = c.contract_conflicts.get(key)
+        let first = if old.kind is .Object { old.field("hash") } else { digest(c.contracts.get(key)) }
+        let origin = if old.kind is .Object { old.field("path") } else { c.contract_sources.field(key) }
         if first != digest(def) {
-            c.diagnostics.items.push(diagnostic("data_contract_conflict","error","Conflicting definitions of $key").with("path",string(path)))
-            c.contract_conflicts.put(key,string(first))
+            let message = "data contract conflict: `$id` $version has different content in `$origin` and `$path`"
+            c.diagnostics.items.push(diagnostic("data_contract_conflict","error",message).with("path",string(path)))
+            c.contract_conflicts.put(key,single("hash",string(first)).with("path",string(origin)))
             c.contracts = c.contracts.without(key)
             c.contract_sources = c.contract_sources.without(key)
             c.contract_documents = c.contract_documents.without(key)
@@ -72,39 +75,39 @@ pub fn Collection.resolve_implementations(mut c: Collection) {
         let path = c.type_sources.get(key).items[0].text
         let entries = t.get("implements")
         if entries.kind != .List {
-            c.diagnostics.items.push(declaration_error("data_contract_field_invalid",path,name,"implements must be a list"))
+            c.diagnostics.items.push(declaration_error("data_contract_field_invalid",path,name,"`implements` must be a list"))
             continue
         }
         let seen: Vec<str> = []
         for entry in entries.items {
             if entry.get("contract").kind != .Text {
-                c.diagnostics.items.push(declaration_error("data_contract_field_invalid",path,name,"An implementation needs a contract"))
+                c.diagnostics.items.push(declaration_error("data_contract_field_invalid",path,name,"an implementation needs `contract`"))
                 continue
             }
             let id = entry.field("contract")
             if seen.contains(id) {
-                c.diagnostics.items.push(declaration_error("data_contract_conflict",path,name,"$name declares $id more than once"))
+                c.diagnostics.items.push(declaration_error("data_contract_conflict",path,name,"type `$name` implements `$id` more than once"))
                 continue
             }
             seen.push(id.clone())
             let req = entry.field("version")
             if !valid_requirement(req) {
-                c.diagnostics.items.push(declaration_error("data_contract_version_mismatch",path,name,"Expected a version requirement for $id"))
+                c.diagnostics.items.push(declaration_error("data_contract_version_mismatch",path,name,"`$req` is not a portable version requirement"))
                 continue
             }
             let def = c.lookup_contract(id,req)
             if def.kind is .Missing {
                 if c.lookup_contract(id,"").kind is .Missing {
-                    c.diagnostics.items.push(declaration_error("data_contract_not_found",path,name,"No contract $id is registered"))
+                    c.diagnostics.items.push(declaration_error("data_contract_not_found",path,name,"no contract `$id` is registered"))
                 } else {
-                    c.diagnostics.items.push(declaration_error("data_contract_version_mismatch",path,name,"No version of $id satisfies $req"))
+                    c.diagnostics.items.push(declaration_error("data_contract_version_mismatch",path,name,"no version of `$id` satisfies `$req`"))
                 }
                 continue
             }
             let version = def.field("version")
             let sources = c.contract_documents.get("$id@$version")
             let local = SchemaSource {root:c.roots.get(key),entry:c.schemas.get(key),pointer:c.schema_entries.field(key)}
-            let issues = implementation_issues(def,sources,entry,local)
+            let issues = implementation_issues(def,sources,entry,local,name)
             if !issues.items.is_empty() {
                 let detail = single("contract",string(id)).with("version",string(version))
                 for problem in issues.items {
