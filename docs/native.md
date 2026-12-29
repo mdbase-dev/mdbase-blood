@@ -45,6 +45,8 @@ The second command returns **Check permits**. The query sees the update in memor
 
 `run` accepts an operation object or an array of operations as inline JSON. Use `-` for standard input. The parser also accepts the replay format's compact mappings. Each invocation uses one wall clock instant and a fresh 32-byte seed per write unless supplied explicitly. `save PATH EDITED --base ORIGINAL` reads two additional files from the process working directory, with `-` allowed for one of them. See [editor saves](editor.md).
 
+See [legacy migration](migration.md) to analyze, approve and undo a v0.2 collection upgrade with `migrate` and `restore-migration`.
+
 ## Apply a plan
 
 Use a disposable copy while testing. For example, run these from the project root.

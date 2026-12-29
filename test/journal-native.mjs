@@ -116,8 +116,8 @@ test('only the separate probe executable wires the interruption layer',t=>{
   recover(root,'native',next,'clean');
 });
 
-async function duringPause(root,phase,point,callback) {
-  const child=spawn(probe,argsFor(root,phase),{timeout:30000,env:{
+async function duringPause(root,phase,point,callback,args=argsFor(root,phase)) {
+  const child=spawn(probe,args,{timeout:30000,env:{
     ...process.env,MDBASE_TEST_KILL_AFTER:'',MDBASE_TEST_FAIL_BEFORE:'',MDBASE_TEST_PAUSE:point
   }});
   const closed=once(child,'close');
@@ -165,3 +165,60 @@ test('native writer rechecks the whole collection once published',async t=>{
   const expected=Object.assign(Object.create(null),prior,{'mdbase.yaml':config});
   recover(root,'native',expected,'clean');
 });
+
+function migrationFixture(t,phase){
+  const dir=mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','migration-recover-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const root=join(dir,'library'),approval=join(dir,'review.json');
+  cpSync('examples/legacy',root,{recursive:true});
+  const old=openDirectory(engine,root);
+  const {apply,...review}=old.migration();
+  assert.ok(review.valid);
+  writeFileSync(approval,JSON.stringify(review));
+  if(phase==='restore-migration')old.migration({mode:'apply',review}).apply();
+  const db=openDirectory(engine,root);
+  const proposed=db.migration({mode:phase==='migrate'?'apply':'restore',review});
+  assert.ok(proposed.valid);
+  return {root,approval,prior:db.files,next:nextFiles(db.files,proposed),backup:review.confirmation.backup_path,
+    args:['-C',root,phase,'--review',approval,'--apply']};
+}
+
+for(const writer of ['native','node'])for(const phase of ['migrate','restore-migration']){
+  const cuts=phase==='migrate'?
+    ['published','install-0','backup-1','install-1','backup-2','install-2','backup-3','install-3','committed','release-new','retired']:
+    ['published','backup-0','install-0','backup-1','install-1','backup-2','install-2','committed','release-new','retired'];
+  test(writer+' '+phase+' interrupted at '+cuts.length+' transitions and recovered by the other host',t=>{
+    for(const cut of cuts){
+      const {root,approval,prior,next,args,backup}=migrationFixture(t,phase);
+      const child=writer==='native'?run(probe,args,{MDBASE_TEST_KILL_AFTER:cut}):
+        run(process.execPath,['test/journal-child.mjs',root,cut,phase,approval]);
+      const label=writer+' '+phase+' '+cut+' '+child.stderr;
+      assert.equal(child.signal,'SIGKILL',label);
+      if(phase==='migrate'&&cut!=='published')assert.equal(readFileSync(join(root,backup),'utf8'),next[backup],label);
+      const state=committed(cut)?next:prior;
+      const expected=cut==='retired'?'clean':committed(cut)?'committed':'interrupted';
+      const plan=nativeRecover(root);
+      assert.equal(plan.status,expected,label);
+      assert.deepEqual(plan,recoverDirectory(engine,root));
+      if(writer==='node')nativeRecover(root,true);
+      else recoverDirectory(engine,root,{apply:true});
+      assert.deepEqual(openDirectory(engine,root).files,state,label);
+      assert.deepEqual(nativeRecover(root),clean);
+      for(const key of Object.keys(state))assert.equal(statSync(join(root,key)).nlink,1,key);
+    }
+  });
+}
+
+for(const phase of ['migrate','restore-migration']){
+  test('post-write '+phase+' verification rolls back all definitions when a note changes during installation',async t=>{
+    const {root,args,prior}=migrationFixture(t,phase);
+    const key='Reading/The Waves.mdx',edited=prior[key]+'An edit from another program.\n';
+    const message=await duringPause(root,phase,phase==='migrate'?'install-3':'install-2',()=>{
+      writeFileSync(join(root,key),edited);
+    },args);
+    assert.match(message,/Post-migration verification failed/);
+    assert.doesNotMatch(message,/Rollback stopped/);
+    assert.deepEqual({...openDirectory(engine,root).files},{...prior,[key]:edited});
+    assert.deepEqual(nativeRecover(root,true),clean);
+  });
+}

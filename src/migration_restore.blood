@@ -1,0 +1,89 @@
+namespace mdbase
+
+// A reviewed backup is data, never a list of unrestricted file commands.
+// Restore only the approved definitions. Re-run the forward conversion on
+// their original bytes, and require the identical reviewed backup and targets.
+priv fn invalid_migration_backup() -> WriteError { rejection("invalid_migration_backup") }
+priv fn restore_migration(args: Value,files: Value) -> Value fails { WriteError } {
+    let pin = migration_approved(args)?
+    let path = pin.field("backup_path")
+    let hash = pin.field("backup_revision")
+    let data = files.get(path)
+    if data.kind != .Text || data.text.len() > 16777216 || revision(data.text) != hash { fail invalid_migration_backup() }
+    let backup = strict_json(data.text) ?? { fail invalid_migration_backup() }
+    let rows = backup.get("files")
+    if backup.field("kind") != "mdbase-blood.migration-backup" || !backup.get("version").strict(integer(1)) ||
+        rows.kind != .List || rows.items.is_empty() || rows.items.len() > 258 { fail invalid_migration_backup() }
+    let catalog = open_collection(single("files",files.clone()))
+    if catalog.config.field("spec_version") != "0.3.0" || !catalog.config_valid ||
+        digest(catalog.resources) != pin.field("catalog_revision") { fail rejection("concurrent_modification") }
+    let types = catalog.types_folder
+    let contracts = catalog.contracts_folder
+    let id = tail(hash,7)
+    if path != "$types/migration-backups/$id.json" || catalog.outside(path) { fail invalid_migration_backup() }
+    let changes = obj()
+    let diff = ""
+    let ops = list()
+    let contract_path = "$contracts/tasknotes.task.md"
+    for row in rows.items {
+        let name = row.field("path")
+        let original = row.get("original")
+        let live = files.get(name)
+        let allowed = name == "mdbase.yaml" || (name.starts_with("$types/") && name.ends_with(".md"))
+        if changes.has(name) || !host_filename(name) || catalog.outside(name) ||
+            ((original.kind != .Text || !allowed) && (original.kind != .Null || name != contract_path)) ||
+            !optional_revision(original).strict(row.get("before")) { fail invalid_migration_backup() }
+        if live.kind != .Text || revision(live.text) != row.field("after") {
+            fail migration_path_error("concurrent_modification",name)
+        }
+        ops.items.push(migration_operation(name,live,original))
+        diff.push(migration_diff(name,live,original))
+        changes.put(name,move original)
+    }
+    if !changes.has("mdbase.yaml") { fail invalid_migration_backup() }
+    let staged = catalog.snapshot(changes)
+    let options = obj()
+    if backup.has("task_contract") {
+        if backup.field("task_contract") != contract_path { fail invalid_migration_backup() }
+        options.put("task_contract",files.get(contract_path))
+    }
+    let regenerated = prepare_migration(staged,options) ?? { fail invalid_migration_backup() }
+    let witness = regenerated.backup() ?? { fail invalid_migration_backup() }
+    if witness.source != data.text || witness.path != path { fail invalid_migration_backup() }
+    for i in 0..regenerated.proposed.keys.len() {
+        let name = regenerated.proposed.keys[i]
+        if !files.get(name).strict(regenerated.proposed.items[i]) { fail migration_path_error("concurrent_modification",name) }
+    }
+    let report = single("source_version",string("0.3.0")).with("target_version",backup.get("source_version"))
+    report.put("post_apply_validation",string("pending"))
+    report.put("operations",move ops)
+    report.put("retained_backup",boolean(true))
+    let out = migration_output(move report,pin,diff,changes,true,"restore")
+    out.put("expected_revision",string(digest(staged)))
+    out
+}
+
+priv fn migration_action(args: Value) -> Value fails { WriteError } {
+    let mode = args.get("mode").or_text("analyze")
+    if args.has("mode") && args.get("mode").kind != .Text { fail rejection("invalid_request") }
+    let files = args.get("files")
+    if files.kind != .Object { fail rejection("invalid_request") }
+    match mode {
+        "analyze" | "apply" => {
+            let result = migration_plan(args,files)?
+            if mode == "apply" && result.get("valid").yes() {
+                result.put("expected_revision",result.get("confirmation").get("target_revision"))
+            }
+            result
+        }
+        "restore" => restore_migration(args,files)?
+        "verify" => migration_verify(args,files)?
+        _ => { fail rejection("unsupported_operation") }
+    }
+}
+pub fn migration_request(args: Value) -> Value {
+    match try migration_action(args) {
+        .Ok(value) => value
+        .Err(e) => e.result().with("changes",obj()).with("applied",list())
+    }
+}

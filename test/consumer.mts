@@ -1,10 +1,15 @@
 // Compiled in a clean project with only the local .tgz installed.
-import { Collection, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
+import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
 import { loadEngine, loadTypePack, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 
 const engine = await loadEngine();
 const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
+const library=openDirectory(engine,'node_modules/mdbase-blood/examples/legacy');
+const review=library.migration();
+if (!review.valid || review.mode!=='analyze' || review.report.records_checked!==2) throw Error('migration analysis');
+const migration=migrationPlan(engine,library.files,{mode:'apply',review});
+if (!migration.valid || !migration.changes['Definitions/book.md']) throw Error('migration review');
 const query: Query = {
   where:'priority > 1',
   select:['priority', {name:'double',expr:'priority * 2'}],
@@ -126,6 +131,10 @@ async function typesOnly(module: WebAssembly.Module) {
   // @ts-expect-error A new record needs its source bytes.
   await session.assessSetup(declaration,{records:[{path:'a.md'}]});
   const definitions = cold.assessDefinitions(declaration);
+  // @ts-expect-error A destructive plan always takes prior approval.
+  migrationPlan(engine,files,{mode:'restore'});
+  // @ts-expect-error A packing decision isn't approval for a migration.
+  library.migration({mode:'apply',review:definitions});
   // @ts-expect-error Resource-only evidence cannot approve a full installation.
   cold.applySetup(declaration,definitions);
   // @ts-expect-error Neither can a digest string on its own.

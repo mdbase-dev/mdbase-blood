@@ -3,13 +3,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ref=5b01afa9e0c720e9bf5c57b60c5fd803cf423924
+paths=(LICENSE tests/v0.3 standard-packs schemas _contracts _types testbed examples)
+if [[ ${1:-} == --legacy ]]; then
+    # The standard was itself a v0.2 collection with inherited definitions.
+    ref=b61a2f2661000dd7cf5c5ed3f42196f79caa137a
+    paths=(LICENSE mdbase.yaml _types)
+fi
 repository="${MDBASE_SPEC:-$PWD/../mdbase-spec}"
 mkdir -p .reference
 dest=".reference/spec-$ref"
 if [[ ! -f "$dest/REVISION" ]]; then
     staging="$(mktemp -d .reference/spec.XXXXXXXX)"
     trap 'rm -rf "$staging"' EXIT
-    git -C "$repository" archive "$ref" LICENSE tests/v0.3 standard-packs schemas _contracts _types testbed examples | tar -xf - -C "$staging"
+    if [[ ${1:-} == --legacy ]]; then
+        while IFS= read -r file; do
+            if [[ "$file" == *.md ]]; then paths+=("$file"); fi
+        done < <(git -C "$repository" ls-tree --name-only "$ref")
+    fi
+    git -C "$repository" archive "$ref" "${paths[@]}" | tar -xf - -C "$staging"
     echo "$ref" >"$staging/REVISION"
     mv "$staging" "$dest"
 fi

@@ -56,7 +56,7 @@ pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) 
     idx.records[pos] = move r
 }
 
-priv fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64) -> Option<Value> {
+pub fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64) -> Option<Value> {
     let issues = c.single_issues(r)
     if (try idx.collisions.get(r.path)) is .Ok(i) {
         let diag = diagnostic("path_collision","warning","Several records have the same normalized path")

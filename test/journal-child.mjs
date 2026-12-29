@@ -36,5 +36,8 @@ const {loadEngine,openDirectory,recoverDirectory} = await import('../lib/node.mj
 const {edit,options} = await import('./journal-operations.mjs');
 const engine = await loadEngine('wasm');
 if (phase==='recover') recoverDirectory(engine,root,{apply:true});
-else openDirectory(engine,root,options).plan(edit).apply();
+else if(phase==='migrate'||phase==='restore-migration') {
+  const review=JSON.parse(fs.readFileSync(process.argv[5],'utf8'));
+  openDirectory(engine,root).migration({mode:phase==='migrate'?'apply':'restore',review}).apply();
+}else openDirectory(engine,root,options).plan(edit).apply();
 throw Error('Missing crash point '+cut);

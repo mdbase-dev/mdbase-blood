@@ -1,0 +1,111 @@
+namespace mdbase
+
+// Keep private keys in a parallel tree. A nested "x-widget" should never
+// become a JSON Schema keyword or move to an unrelated similarly named field.
+priv fn Migration.kept(mut m: Migration,source: str) {
+    let destination = "x-legacy-v0.2.$source"
+    m.map_field(source,[destination])
+    m.warnings.items.push(issue("legacy_metadata_preserved").with("field",string(source)))
+}
+
+priv fn Migration.field_annotations(mut m: Migration,spec: Value,name: str,nested: bool) -> Value {
+    let extra = obj()
+    if spec.kind is .Text { return extra }
+    if spec.kind != .Object || (spec.has("type") && spec.get("type").kind != .Text) {
+        m.unsupported_field(name,"Expected a field definition")
+        return extra
+    }
+    let kind = spec.get("type").or_text("string")
+    let array = kind == "list" || kind == "array"
+    for i in 0..spec.keys.len() {
+        let key = spec.keys[i]
+        let value = spec.items[i]
+        let source = "$name.$key"
+        let valid = match key {
+            "type" | "default" | "const" => true
+            "required" => value.kind is .Bool && (!name.ends_with(".items") || name.ends_with(".fields.items") || name == "fields.items" || !value.yes())
+            "unique" => value.kind is .Bool && (array || !nested || !value.yes())
+            "unique_items" => array && value.kind is .Bool && !spec.has("unique")
+            "strict" => kind == "object" && value.kind is .Bool
+            "items" => {
+                if array {
+                    let data = m.field_annotations(value,source,true)
+                    if !data.keys.is_empty() { extra.put(key,move data) }
+                }
+                array
+            }
+            "fields" => {
+                if kind == "object" && value.kind is .Object {
+                    let data = m.field_tree(value,source,true)
+                    if !data.keys.is_empty() { extra.put(key,move data) }
+                }
+                kind == "object" && value.kind is .Object
+            }
+            "target" | "target_type" => kind == "link" && !value.or_text("").is_empty() &&
+                !(spec.has("target") && spec.has("target_type") && spec.field("target") != spec.field("target_type"))
+            "validate_exists" => kind == "link" && value.kind is .Bool
+            "min" | "max" => (kind == "number" || kind == "integer" || array || kind == "string") &&
+                (value.kind is .Int || (kind == "number" && value.kind is .Float))
+            "minimum" | "maximum" => (kind == "number" || kind == "integer") && (value.kind is .Int || value.kind is .Float)
+            "min_items" | "max_items" => array && value.kind is .Int && value.i() >= 0
+            "min_length" | "max_length" => kind == "string" && value.kind is .Int && value.i() >= 0
+            "pattern" | "format" => kind == "string" && value.kind is .Text
+            "description" => value.kind is .Text
+            "values" => {
+                let all = kind == "enum" && value.kind is .List
+                for v in value.items { if v.kind != .Text { all = false } }
+                all
+            }
+            "tn_role" => !nested && !value.or_text("").is_empty()
+            "tn_completed_values" => !nested && spec.field("tn_role") == "status" && value.kind is .List
+            "generated" | "computed" => !nested
+            _ => { extra.put(key,value.clone()); m.kept(source); true }
+        }
+        if !valid { m.unsupported_field(source,"Malformed or unsupported option on a $kind field") }
+    }
+    extra
+}
+
+pub fn Migration.field_tree(mut m: Migration,fields: Value,source: str,nested: bool) -> Value {
+    let tree = obj()
+    for i in 0..fields.keys.len() {
+        let field = fields.keys[i]
+        let child = m.field_annotations(fields.items[i],"$source.$field",nested)
+        if !child.keys.is_empty() { tree.put(field,move child) }
+    }
+    tree
+}
+
+pub fn Migration.legacy_type(mut m: Migration,old: Value) -> Value {
+    let metadata = obj()
+    for key in old.keys {
+        match key {
+            "fields" | "name" | "description" | "match" | "path_pattern" | "display_name_key" => {}
+            "strict" => {
+                let strict = old.get("strict")
+                if strict.text == "warn" { metadata.put("strict",strict.clone()) }
+                else if strict.kind != .Bool { m.unsupported_field("strict","Expected true, false or warn") }
+            }
+            "extends" => {
+                if m.ancestors.is_empty() { m.unsupported_field("extends","Analyze the complete collection to resolve inheritance") }
+                else { metadata.put(key,old.get(key)) }
+            }
+            "schema" | "implements" | "collection" | "lifecycle" | "computed" | "validators" => m.unsupported_field(key,"Type option requires manual migration")
+            _ => { metadata.put(key,old.get(key)); m.kept(key) }
+        }
+    }
+    let fields = m.field_tree(old.get("fields"),"fields",false)
+    if !fields.keys.is_empty() { metadata.put("fields",move fields) }
+    metadata
+}
+
+// A CEL field selection works for ordinary names. Use an escaped map
+// membership check for hyphenated names and reserved words.
+pub fn migration_guard(field: str) -> str {
+    if field_name(field) && !field.contains("-") && !field.contains(":") {
+        let condition = "!has(raw.$field)"
+        if (try compile_cel(condition)) is .Ok(_) { return condition }
+    }
+    let literal = string(field).json()
+    "!($literal in raw)"
+}

@@ -12,7 +12,7 @@ pub fn migrate_config(old: Value) -> Value {
     let ext: Vec<str> = ["md"]
     for e in src.get("extensions").strings() {
         let x = if e.starts_with(".") { tail(e,1) } else { e.clone() }
-        if !x.is_empty() { add_unique(mut ext,x) }
+        if !x.is_empty() { add_unique(mut ext,std.text.ascii_lower_str(x)) }
     }
     opts.put("record_extensions",texts(ext))
     let excludes: Vec<str> = []

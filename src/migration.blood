@@ -1,21 +1,17 @@
 namespace mdbase
 
-priv fn Migration.propose_type(mut m: Migration, old: Value, contract: Value) -> Value fails { WriteError } {
+pub fn Migration.propose_type(mut m: Migration, old: Value, contract: Value) -> Value fails { WriteError } {
     let fields = old.get("fields")
     let name = old.field("name")
     if old.has("kind") || name.is_empty() || fields.kind != .Object { fail rejection("ambiguous_source_version") }
-    for key in old.keys {
-        match key {
-            "fields" | "name" | "description" | "match" | "strict" | "path_pattern" | "display_name_key" => {}
-            _ => m.unsupported_field(key,"Type option requires manual migration")
-        }
-    }
+    let metadata = m.legacy_type(old)
     for x in fields.items {
         if !x.field("tn_role").is_empty() { m.generator = "tasknotes"; break }
     }
     let tasknotes = m.generator == "tasknotes"
     let t = single("kind",string("mdbase.type")).with("name",string(name)).with("version",integer(1))
     t = t.overlay(old.only(["description","match"]))
+    if !metadata.keys.is_empty() { t.put("x-legacy-v0.2",move metadata) }
     let schema = m.convert_fields(fields)
     let collection = obj()
     let implementations = list()
@@ -50,7 +46,7 @@ priv fn Migration.propose_type(mut m: Migration, old: Value, contract: Value) ->
     t
 }
 
-priv fn Migration.report(m: Migration, source: str, version: str, count: u64, t: Value) -> Value {
+pub fn Migration.report(m: Migration, source: str, version: str, count: u64, t: Value) -> Value {
     let summary = single("fields_converted",integer(count.to_i64()))
     summary.put("required_fields",t.get("schema").get("value").get("required").or_list())
     summary.put("defaults_moved_to_read_defaults",texts(m.defaults.keys))
@@ -59,6 +55,7 @@ priv fn Migration.report(m: Migration, source: str, version: str, count: u64, t:
     summary.put("tasknotes_annotations_moved",boolean(m.generator == "tasknotes"))
     summary.put("contract_fields_added",texts(m.extra))
     let report = single("source",string(source)).with("source_version",string(version)).with("target_version",string("0.3.0"))
+    if !m.ancestors.is_empty() { report.put("inherited_from",texts(m.ancestors)) }
     report.put("summary",move summary)
     report.put("mappings",m.mappings.clone())
     report.put("warnings",m.warnings.clone())

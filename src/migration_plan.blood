@@ -1,0 +1,115 @@
+namespace mdbase
+
+// A backup contains only the exact documents the reviewed operation would
+// replace. New files have null before-images. The permanent manifest is
+// separate from the journal that protects an in-flight transaction.
+pub struct MigrationBackup {
+    path: str
+    revision: str
+    source: str
+    operations: Value
+    diff: str
+}
+
+pub fn MigrationDraft.backup(d: MigrationDraft) -> MigrationBackup fails { WriteError } {
+    let files = list()
+    let operations = list()
+    let diff = ""
+    for i in 0..d.proposed.keys.len() {
+        let path = d.proposed.keys[i]
+        let original = d.source.get(path)
+        let target = d.proposed.items[i]
+        if !host_filename(path) { fail migration_path_error("invalid_path",path) }
+        let op = migration_operation(path,original,target)
+        files.items.push(op.with("original",if original.kind is .Missing { nil() } else { original.clone() }))
+        operations.items.push(move op)
+        diff.push(migration_diff(path,original,target))
+    }
+    let manifest = single("kind",string("mdbase-blood.migration-backup")).with("version",integer(1))
+    manifest.put("source_version",string(d.version))
+    manifest.put("target_version",string("0.3.0"))
+    if d.uses_contract { manifest.put("task_contract",string(d.contract_path)) }
+    manifest.put("files",move files)
+    let text = manifest.json()
+    text.push("\n")
+    if text.len() > 16777216 { fail rejection("migration_limit_exceeded") }
+    let rev = revision(text)
+    let hash = tail(rev,7)
+    let folder = d.folder
+    let path = "$folder/migration-backups/$hash.json"
+    if !host_filename(path) { fail migration_path_error("invalid_path",path) }
+    MigrationBackup {path:move path,revision:move rev,source:move text,operations:move operations,diff:move diff}
+}
+
+pub fn migration_approved(args: Value) -> Value fails { WriteError } {
+    let pin = args.get("confirmation")
+    if pin.kind != .Object || !hash_string(pin.field("assessment_digest")) ||
+        !hash_string(pin.field("backup_revision")) || !host_filename(pin.field("backup_path")) ||
+        !hash_string(pin.field("source_revision")) || !hash_string(pin.field("catalog_revision")) ||
+        !hash_string(pin.field("target_revision")) { fail rejection("migration_approval_required") }
+    if digest(pin.without("assessment_digest")) != pin.field("assessment_digest") { fail rejection("concurrent_modification") }
+    pin
+}
+
+pub fn migration_output(move report: Value,confirmation: Value,diff: str,changes: Value,valid: bool,mode: str) -> Value {
+    let result = valid_result(valid)
+    result.put("mode",string(mode))
+    result.put("diff",string(diff))
+    result.put("applied",list())
+    if valid {
+        result.put("confirmation",confirmation.clone())
+        report.put("assessment_digest",confirmation.get("assessment_digest"))
+        report.put("backup_path",confirmation.get("backup_path"))
+        report.put("backup_revision",confirmation.get("backup_revision"))
+    } else { result.put("error",issue("migration_blocked")) }
+    result.put("report",move report)
+    result.put("changes",if valid && mode != "analyze" { changes.clone() } else { obj() })
+    result
+}
+
+pub fn migration_plan(args: Value, files: Value) -> Value fails { WriteError } {
+    let mode = args.get("mode").or_text("analyze")
+    let selected = if mode == "apply" { migration_approved(args)? } else { obj() }
+    let draft = prepare_migration(files,args)?
+    let backup = draft.backup()?
+    let before = open_collection(single("files",files.clone()))
+    let key = path_key(backup.path)
+    if before.outside(backup.path) { fail migration_path_error("migration_backup_conflict",backup.path) }
+    for path in files.keys {
+        if path_key(path) == key && (path != backup.path || files.field(path) != backup.source) {
+            fail migration_path_error("migration_backup_conflict",backup.path)
+        }
+    }
+    let changes = draft.proposed.clone()
+    if !files.has(backup.path) { changes.put(backup.path,string(backup.source)) }
+    let staged = before.snapshot(changes)
+    let c = open_collection(single("files",staged.clone()))
+    let report = migration_summary(draft,c)?
+    let accepted = !has_errors(c.diagnostics) && draft.unsupported.items.is_empty() &&
+        report.get("incompatible_records").items.is_empty()
+    report.put("operations",backup.operations.clone())
+    report.put("reuse_backup",boolean(files.has(backup.path)))
+    let pin = single("source_revision",string(digest(files))).with("target_revision",string(digest(staged)))
+    pin.put("backup_path",string(backup.path))
+    pin.put("backup_revision",string(backup.revision))
+    pin.put("catalog_revision",string(digest(c.resources)))
+    let hash = digest(pin)
+    pin.put("assessment_digest",string(hash))
+    if mode == "apply" && !selected.equal(pin) { fail rejection("concurrent_modification") }
+    migration_output(move report,pin,backup.diff,changes,accepted,mode)
+}
+
+pub fn migration_verify(args: Value,files: Value) -> Value fails { WriteError } {
+    let expected = args.field("expected_revision")
+    if !hash_string(expected) || digest(files) != expected { fail rejection("migration_verification_failed") }
+    if args.get("restored").yes() {
+        let _ = migration_source(files,obj())?
+    } else {
+        let catalog = open_collection(single("files",files.clone()))
+        let report = migration_audit(catalog)?
+        if has_errors(catalog.diagnostics) || !report.get("incompatible_records").items.is_empty() {
+            fail rejection("migration_verification_failed")
+        }
+    }
+    valid_result(true)
+}

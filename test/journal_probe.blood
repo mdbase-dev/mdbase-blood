@@ -52,6 +52,7 @@ priv layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.F
         probe_deny(step,to.to_str_lossy(),deny)?
         if step == "recovery-claimed" { probe_pause("claim",pause)? }
         std.sys.Fs.link_os(from,to)?
+        if step.starts_with("install-") { probe_pause(step,pause)? }
         probe_stop(step,cut)
     }
     fn remove(path: str) fails { std.sys.IoError } {

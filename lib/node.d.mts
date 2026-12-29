@@ -1,4 +1,4 @@
-import type { Engine, Files, Operations, Options, Plan, Session, TypePack, Version, WatchEvent } from './index.mjs';
+import type { Engine, Files, MigrationOptions, MigrationPlan, Operations, Options, Plan, Session, TypePack, Version, WatchEvent } from './index.mjs';
 export * from './index.mjs';
 
 export function loadTypePack(engine: Engine, path: string | URL): TypePack;
@@ -14,6 +14,7 @@ export type SessionOptions = (Options & { backend?: 'wasm' }) | (NativeOptions &
 export interface Directory {
   readonly root: string;
   readonly files: Readonly<Files>;
+  migration(options?:MigrationOptions):MigrationPlan & {apply():string[]};
   plan<const O extends Operations>(operations: O): Plan<O> & {
     /** Commits the privately held changes once, checking the full snapshot. */
     apply(): string[];

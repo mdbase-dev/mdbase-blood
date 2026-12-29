@@ -61,6 +61,23 @@ class EmbeddingTests(unittest.TestCase):
             with self.assertRaises(MdbaseError):
                 db.apply_setup(app, r, records=records)
 
+    def test_migration_review(self):
+        root = ROOT / "examples/legacy"
+        files = {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
+        report = LIB.migration(files)
+        self.assertTrue(report["valid"])
+        self.assertEqual(report["report"]["records_checked"], 2)
+        self.assertEqual(report["changes"], {})
+        proposal = LIB.migration(files, mode="apply", review=report)
+        self.assertEqual(len(proposal["changes"]), 4)
+        applied = {**files, **proposal["changes"]}
+        restore = LIB.migration(applied, mode="restore", review=report)
+        self.assertTrue(restore["valid"])
+        self.assertEqual(restore["changes"]["mdbase.yaml"], files["mdbase.yaml"])
+        self.assertNotIn("Reading/The Waves.mdx", restore["changes"])
+        with self.assertRaises(ValueError):
+            LIB.migration(files, mode="apply")
+
     def test_checked_in_replay(self):
         source = (ROOT / "fixtures/core.log").read_bytes()
         expected = (ROOT / "fixtures/core.expected.json").read_bytes()

@@ -1,0 +1,81 @@
+namespace mdbase
+
+// A compact, readable unified diff per source. Emit one hunk around the
+// differing interval. Markdown bodies and line endings are left intact.
+priv fn migration_lines(mut out: str,lines: Vec<str>,start: u64,stop: u64,prefix: str) {
+    for i in start..stop {
+        out.push(prefix)
+        out.push(lines[i])
+        if !lines[i].ends_with("\n") { out.push("\n\\ No newline at end of file\n") }
+    }
+}
+pub fn migration_diff(path: str,original: Value,target: Value) -> str {
+    let a = split_lines(original.text)
+    let b = split_lines(target.text)
+    let before = if original.kind is .Text { "a/$path" } else { "/dev/null" }
+    let after = if target.kind is .Text { "b/$path" } else { "/dev/null" }
+    let left = 0u64
+    while left < a.len() && left < b.len() && a[left] == b[left] { left += 1 }
+    let right = 0u64
+    while right+left < a.len() && right+left < b.len() && a[a.len()-1-right] == b[b.len()-1-right] { right += 1 }
+    let start = if left > 3 { left-3 } else { 0u64 }
+    let context = if right > 3 { 3u64 } else { right }
+    let ac = a.len()-right-start+context
+    let bc = b.len()-right-start+context
+    let ai = if ac == 0 { start } else { start+1 }
+    let bi = if bc == 0 { start } else { start+1 }
+    let out = "--- $before\n+++ $after\n@@ -$ai,$ac +$bi,$bc @@\n"
+    migration_lines(mut out,a,start,left," ")
+    migration_lines(mut out,a,left,a.len()-right,"-")
+    migration_lines(mut out,b,left,b.len()-right,"+")
+    migration_lines(mut out,a,a.len()-right,a.len()-right+context," ")
+    out
+}
+
+priv fn migration_row_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
+
+// Always check the strict rule set. A legacy default of 'warn' allows
+// ordinary writes in the app, but cannot authorize a lossy migration.
+pub fn migration_audit(c: Collection) -> Value fails { WriteError } {
+    let index = c.record_index()
+    let bad = list()
+    let warnings = list()
+    let remaining = 16777216u64
+    for r in index.records {
+        let links = obj()
+        let issues = index.issues(c,r,mut links,mut remaining) ?? { fail rejection("validation_budget_exceeded") }
+        if issues.items.is_empty() { continue }
+        let item = single("path",string(r.path)).with("issues",issues.clone())
+        if has_errors(issues) { bad.items.push(move item) } else { warnings.items.push(move item) }
+    }
+    bad.items.sort_by(migration_row_order)
+    warnings.items.sort_by(migration_row_order)
+    let out = single("records_checked",integer(c.files.keys.len().to_i64()))
+    out.put("diagnostics",c.diagnostics.clone())
+    out.put("incompatible_records",move bad)
+    out.put("record_warnings",move warnings)
+    out
+}
+
+pub fn migration_operation(path: str,original: Value,target: Value) -> Value {
+    let kind = if target.kind is .Null { "delete" } else if original.kind != .Text { "create" } else { "replace" }
+    single("path",string(path)).with("action",string(kind)).with("before",optional_revision(original)).with("after",optional_revision(target))
+}
+
+pub fn migration_summary(plan: MigrationDraft,staged: Collection) -> Value fails { WriteError } {
+    let report = migration_audit(staged)?
+    report.put("source_version",string(plan.version))
+    report.put("target_version",string("0.3.0"))
+    report.put("warnings",plan.warnings.clone())
+    report.put("unsupported",plan.unsupported.clone())
+    report.put("types",plan.reports.clone())
+    report.put("record_extensions",texts(staged.extensions))
+    report.put("post_apply_validation",string("pending"))
+    report
+}
+
+test "migration diff preserves context and marks a missing line terminator" {
+    let delta = migration_diff("plan.md",string("one\ntwo\nthree\n"),string("one\n2\nthree\n"))
+    assert delta == "--- a/plan.md\n+++ b/plan.md\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"
+    assert migration_diff("x.md",nil(),string("body")) == "--- /dev/null\n+++ b/x.md\n@@ -0,0 +1,1 @@\n+body\n\\ No newline at end of file\n"
+}

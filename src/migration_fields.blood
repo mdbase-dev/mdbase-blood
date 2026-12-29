@@ -2,6 +2,7 @@ namespace mdbase
 
 pub struct Migration {
     generator: str = ""
+    ancestors: Vec<str> = []
     mappings: Value = list()
     unsupported: Value = list()
     warnings: Value = list()
@@ -25,8 +26,11 @@ pub fn Migration.unsupported_field(mut m: Migration, key: str, message: str) {
 pub fn Migration.add_link(mut m: Migration, selector: str, spec: Value) {
     let role = if selector.ends_with("[].uid") { part(selector,0,selector.len()-6) } else { selector.clone() }
     let task = m.generator == "tasknotes" && (role == m.roles.field("recurrenceParent") || role == m.roles.field("blockedBy"))
-    let target = spec.get("target_type").or_text(spec.get("target").or_text(if task { "task" } else { "any" }))
-    let rule = single("target_type",string(target)).with("validate_exists",boolean(spec.get("validate_exists").yes()))
+    let target = spec.get("target_type").or_text(spec.get("target").or_text(if task { "task" } else { "" }))
+    // Absence permits any target. The literal "any" is a real type name.
+    let rule = obj()
+    if !target.is_empty() { rule.put("target_type",string(target)) }
+    rule.put("validate_exists",boolean(spec.get("validate_exists").yes()))
     m.links.put(selector,move rule)
 }
 priv fn Migration.convert_type(mut m: Migration, x: Value, selector: str, source: str, dest: str) -> Value {
@@ -81,36 +85,47 @@ priv fn Migration.convert_type(mut m: Migration, x: Value, selector: str, source
     for i in 0..x.keys.len() {
         let key = x.keys[i]
         let mapped = match key {
-            "min" => if numeric { "minimum" } else if t == "list" { "minItems" } else { "minLength" }
-            "max" => if numeric { "maximum" } else if t == "list" { "maxItems" } else { "maxLength" }
+            "min" => if numeric { "minimum" } else if t == "list" || t == "array" { "minItems" } else { "minLength" }
+            "max" => if numeric { "maximum" } else if t == "list" || t == "array" { "maxItems" } else { "maxLength" }
             "min_length" => "minLength"
             "max_length" => "maxLength"
             "min_items" => "minItems"
             "max_items" => "maxItems"
             "unique_items" => "uniqueItems"
             "description" | "pattern" | "default" | "format" | "const" | "minimum" | "maximum" => key.clone()
-            "type" | "items" | "values" | "required" | "fields" | "generated" | "computed" | "strict" |
-            "unique" | "target_type" | "validate_exists" | "target" | "tn_role" | "tn_completed_values" => ""
-            _ => {
-                m.unsupported_field("$source.$key","Review legacy field option")
-                ""
-            }
+            "unique" => if t == "list" || t == "array" { "uniqueItems" } else { "" }
+            _ => ""
         }
-        if !mapped.is_empty() { out.put(mapped,x.items[i].clone()) }
+        if !mapped.is_empty() {
+            if out.has(mapped) && !out.get(mapped).strict(x.items[i]) { m.unsupported_field("$source.$key","Conflicting legacy constraints") }
+            out.put(mapped,x.items[i].clone())
+        }
     }
     out
 }
 priv fn Migration.lifecycle(mut m: Migration, field: str, gen: Value) {
     let rule = if gen.kind is .Text { gen.text.clone() } else { gen.field("type") }
     let provider = obj()
+    if gen.has("sequence") || rule == "sequence" {
+        m.unsupported_field(field,"Use a generated ULID or UUID instead of a shared sequence")
+        return
+    }
     if gen.has("from") {
+        if !gen.except(["from","transform"]).keys.is_empty() || gen.field("from").is_empty() ||
+            (gen.has("transform") && gen.get("transform").kind != .Text) || gen.field("from").starts_with("file.") {
+            m.unsupported_field(field,"Use a field source and a supported transform")
+            return
+        }
         let fn_name = gen.get("transform").or_text("copy")
         if !(fn_name == "copy" || fn_name == "slugify") { m.unsupported_field(field,"Unsupported generation transform"); return }
         provider.put(fn_name,gen.get("from"))
+    } else if gen.kind is .Object && !gen.except(["type"]).keys.is_empty() {
+        m.unsupported_field(field,"Unsupported generator options")
+        return
     } else if rule == "now_on_write" { provider.put("now",boolean(true)) }
     else if rule == "now" || rule == "today" || rule == "uuid" || rule == "ulid" { provider.put(rule,boolean(true)) }
     else {
-        m.unsupported_field(field,if rule == "sequence" { "Use a generated ULID or UUID instead of a shared sequence" } else { "Unsupported generator $rule" })
+        m.unsupported_field(field,"Unsupported generator $rule")
         return
     }
     let action = single("set",single(field,move provider))
@@ -120,7 +135,7 @@ priv fn Migration.lifecycle(mut m: Migration, field: str, gen: Value) {
         let ui = m.update.items.len()
         destinations.push("lifecycle.on_update[$ui].set.$field")
         m.update.items.push(action.clone())
-    } else { action.put("if",string("!has(raw.$field)")) }
+    } else { action.put("if",string(migration_guard(field))) }
     m.create.items.push(move action)
     m.generated.push(field.clone())
     m.map_field("fields.$field.generated",destinations)
@@ -137,7 +152,7 @@ pub fn Migration.convert_fields(mut m: Migration, fields: Value) -> Value {
             m.roles.put(role,string(k))
         }
         if x.has("computed") { m.unsupported_field(k,"Migrate the computed expression to a projection or a workflow") }
-        if x.get("unique").yes() { m.unique.items.push(single("field",string(k))) }
+        if x.get("unique").yes() && x.field("type") != "list" && x.field("type") != "array" { m.unique.items.push(single("field",string(k))) }
         if x.get("required").yes() { required.push(k.clone()) }
         if x.has("generated") { m.lifecycle(k,x.get("generated")) }
         let dest = "schema.value.properties.$k"
@@ -164,5 +179,5 @@ test "legacy nested link selectors and field generators are built from the sourc
     let m = Migration {}
     let s = m.convert_fields(flow("{owner: {type: link}, friends: {type: list, items: {type: object, fields: {ref: {type: link}}}}, uid: {generated: ulid}}")?)
     assert m.links.has("owner") && m.links.has("friends[].ref") && m.create.items.len() == 1
-    assert s.get("properties").get("owner").field("type") == "string"
+    assert s.get("properties").get("owner").field("type") == "string" && !m.links.get("owner").has("target_type")
 }

@@ -70,6 +70,7 @@ conformance: offline embedding journal-model
 	node scripts/bases-session.mjs
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
+	node scripts/migrations.mjs
 	python3 scripts/spec.py
 
 SHLIB := build/libmdbase.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
@@ -84,6 +85,10 @@ embedding: shared
 .PHONY: standalone
 standalone: all
 	spec="$$(scripts/spec-source)" && python3 scripts/spec.py --spec "$$spec"
+
+.PHONY: legacy
+legacy: all
+	node scripts/migrations.mjs --legacy
 
 .PHONY: playground
 playground: wasm

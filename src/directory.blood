@@ -148,7 +148,7 @@ priv fn scan_with_extensions(root: str,locked: bool,watching: bool,cache: Map<st
         if e.name == "mdbase.yaml" {
             if !(e.kind is .File) { fail cli_error("mdbase.yaml must be a regular file") }
             cut.read_file(root,e.name,cache)?
-            let catalog = open_collection(single("files",cut.files.clone()))
+            let catalog = open_collection(single("files",cut.files.clone())).discovery()
             for ext in catalog.extensions { add_unique(mut cut.extensions,ext) }
             let types = catalog.types_folder
             let contracts = catalog.contracts_folder

@@ -1,0 +1,46 @@
+namespace mdbase
+
+pub fn migration_options(name: str,flags: Value) -> Value fails { CliError } {
+    let approved = flags.has("review")
+    let restore = name == "restore-migration"
+    if flags.has("diff") && flags.has("apply") { fail cli_error("Use --diff before --apply") }
+    if (restore || flags.has("apply")) && !approved { fail cli_error("An explicit --review FILE is required") }
+    if restore && flags.has("task-contract") { fail cli_error("Unexpected contract for restore") }
+    let mode = if restore { "restore" } else if approved { "apply" } else { "analyze" }
+    let args = single("op",string("migration")).with("mode",string(mode))
+    if approved {
+        let review = installer_json(flags.field("review"),"migration review")?
+        if !review.get("valid").yes() || review.field("mode") != "analyze" || review.get("confirmation").kind != .Object {
+            fail cli_error("Expected an approved migration analysis")
+        }
+        args.put("confirmation",review.get("confirmation"))
+    }
+    if flags.has("task-contract") { args.put("task_contract",flags.get("task-contract")) }
+    args
+}
+
+pub fn migration_directory(root: str,name: str,flags: Value) -> u8
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Random,std.sys.Process,std.sys.Env,std.os.Libc } fails { CliError } {
+    if flags.field("task-contract") == "-" && flags.field("review") == "-" { fail cli_error("Only one input can use stdin") }
+    let options = flags.clone()
+    for k in ["task-contract","review"] {
+        if flags.has(k) { options.put(k,string(cli_source(flags.field(k))?)) }
+    }
+    let args = migration_options(name,options)?
+    let files = directory_snapshot(root,false,[])?
+    let result = migration_request(args.with("files",files.clone()))
+    let valid = result.get("valid").yes()
+    if valid && flags.has("apply") {
+        let restore = name == "restore-migration"
+        let verify = single("restored",boolean(restore)).with("expected_revision",result.get("expected_revision"))
+        if !restore { verify.put("backup",result.get("confirmation").get("backup_path")) }
+        let writes = journal_commit(root,files,result.get("changes"),[],verify)?
+        result.put("applied",move writes)
+        let state = if restore { "restored" } else { "passed" }
+        result.put("report",result.get("report").with("post_apply_validation",string(state)))
+    }
+    if flags.has("diff") && result.has("diff") {
+        std.sys.Stdio.write_out(result.field("diff")) ?? { fail cli_error("Failed to write the diff") }
+    } else { cli_output(result)? }
+    if valid { 0 } else { 1 }
+}

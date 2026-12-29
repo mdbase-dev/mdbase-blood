@@ -1,0 +1,157 @@
+namespace mdbase
+
+// Discovery for a legacy source must use its configured folders and
+// extensions even though ordinary 0.3 writes refuse that source version.
+pub fn Collection.discovery(c: Collection) -> Collection {
+    let config = if c.resources.field("mdbase.yaml").starts_with("\u{feff}") {
+        load_yaml(tail(c.resources.field("mdbase.yaml"),3))
+    } else { c.config.clone() }
+    let version = config.field("spec_version")
+    if version.starts_with("0.2.") && parse_version(version).is_some() {
+        return open_collection(single("config",migrate_config(config)))
+    }
+    c.clone()
+}
+
+pub fn migration_path_error(code: str,path: str) -> WriteError {
+    WriteError {error:issue(code).with("path",string(path))}
+}
+pub fn migration_source(files: Value,options: Value) -> Value fails { WriteError } {
+    if files.kind != .Object || files.keys.len() > 50000 { fail rejection("invalid_request") }
+    let doc = files.get("mdbase.yaml")
+    if doc.kind != .Text { fail migration_path_error("not_found","mdbase.yaml") }
+    let config = if doc.text.starts_with("\u{feff}") { load_yaml(tail(doc.text,3)) } else { load_yaml(doc.text) }
+    if config.kind != .Object { fail migration_path_error("invalid_config","mdbase.yaml") }
+    let version = config.field("spec_version")
+    if version == "0.3.0" { fail rejection("already_migrated") }
+    if !version.starts_with("0.2.") || parse_version(version).is_none() { fail rejection("ambiguous_source_version") }
+    let settings = config.get("settings")
+    if settings.kind != .Missing && settings.kind != .Object { fail rejection("invalid_config") }
+    for key in ["extensions","exclude"] {
+        let seq = settings.get(key)
+        if seq.kind is .Missing { continue }
+        if seq.kind != .List { fail rejected_field("invalid_config",key) }
+        for v in seq.items { if v.kind != .Text || v.text.is_empty() { fail rejected_field("invalid_config",key) } }
+    }
+    for label in ["id_field","default_validation"] {
+        if (config.has(label) && config.field(label).is_empty()) || (settings.has(label) && settings.field(label).is_empty()) {
+            fail rejected_field("invalid_config",label)
+        }
+        if config.has(label) && settings.has(label) && !config.get(label).strict(settings.get(label)) {
+            fail rejected_field("invalid_config",label)
+        }
+    }
+    if settings.has("validation") {
+        let value = settings.get("validation")
+        if (config.has("default_validation") && !config.get("default_validation").strict(value)) ||
+            (settings.has("default_validation") && !settings.get("default_validation").strict(value)) {
+            fail rejected_field("invalid_config","validation")
+        }
+    }
+    if settings.has("record_extensions") { fail rejected_field("ambiguous_source_version","record_extensions") }
+    for ext in settings.get("extensions").strings() {
+        let suffix = if ext.starts_with(".") { tail(ext,1) } else { ext.clone() }
+        if !setup_atom(std.text.ascii_lower_str(suffix),true) { fail rejected_field("invalid_config","extensions") }
+    }
+    if settings.has("include_subfolders") && settings.get("include_subfolders").kind != .Bool {
+        fail rejected_field("invalid_config","include_subfolders")
+    }
+    if settings.has("default_strict") && settings.get("default_strict").kind != .Bool && settings.field("default_strict") != "warn" {
+        fail rejected_field("invalid_config","default_strict")
+    }
+    if options.has("task_contract") && options.get("task_contract").kind != .Text { fail rejection("invalid_data_contract") }
+    config
+}
+
+pub struct MigrationDraft {
+    version: str
+    folder: str
+    contract_path: str
+    source: Value
+    proposed: Value
+    reports: Value = list()
+    unsupported: Value = list()
+    warnings: Value = list()
+    contract: Value = missing()
+    uses_contract: bool = false
+    target_bytes: u64 = 0
+}
+
+pub fn MigrationDraft.convert(mut d: MigrationDraft, path: str, doc: Document, old: Value, mut m: Migration) fails { WriteError } {
+    let t = match try m.propose_type(old,d.contract) {
+        .Ok(value) => value
+        .Err(e) => { fail WriteError {error:e.error.with("path",string(path)),issues:e.issues} }
+    }
+    if m.generator == "tasknotes" { d.uses_contract = true }
+    let yaml = emit_mapping(t,doc.eol,false)
+    let output = doc.assemble(doc.bom,yaml,doc.body)
+    d.target_bytes += output.len()
+    if d.target_bytes > 16777216 { fail rejection("migration_limit_exceeded") }
+    let parsed = parse_document(path,output)
+    if !parsed.fields.strict(t) || parsed.body != doc.body { fail migration_path_error("invalid_frontmatter",path) }
+    let report = m.report(path,d.version,old.get("fields").keys.len(),t)
+    report.put("generator",string(m.generator))
+    report.put("source_revision",string(revision(d.source.field(path))))
+    report.put("target_revision",string(revision(output)))
+    for error in m.unsupported.items { d.unsupported.items.push(error.with("path",string(path))) }
+    for warning in m.warnings.items { d.warnings.items.push(warning.with("path",string(path))) }
+    d.reports.items.push(move report)
+    d.proposed.put(path,string(output))
+}
+
+pub fn prepare_migration(files: Value,options: Value) -> MigrationDraft fails { WriteError } {
+    let config = migration_source(files,options)?
+    let sought = migrate_config(config)
+    let layout = open_collection(single("config",sought.clone()))
+    if !layout.config_valid { fail WriteError {error:issue("invalid_config"),issues:layout.diagnostics.clone()} }
+    let folder = layout.types_folder
+    let contracts = layout.contracts_folder
+    let source = files.field("mdbase.yaml")
+    // Connect reads a leading byte order mark as part of the first YAML
+    // key in mdbase.yaml. Keep it only in the backup, never in the target.
+    let yaml = emit_mapping(sought,line_ending(source),false)
+    if !load_yaml(yaml).strict(sought) { fail migration_path_error("invalid_config","mdbase.yaml") }
+    let d = MigrationDraft {version:config.field("spec_version"),folder:folder.clone(),contract_path:"$contracts/tasknotes.task.md",
+        source:files.clone(),proposed:single("mdbase.yaml",string(yaml)),target_bytes:0}
+    if source.starts_with("\u{feff}") {
+        d.warnings.items.push(issue("config_bom_removed").with("path",string("mdbase.yaml")))
+    }
+    layout.observe_roots(files)
+    if options.has("task_contract") {
+        let raw = options.field("task_contract")
+        let doc = parse_document(d.contract_path,raw)
+        if !doc.problem.is_empty() || layout.outside(d.contract_path) { fail rejection("invalid_data_contract") }
+        d.contract = contract_definition(obj(),d.contract_path,doc.fields)?
+    }
+    let types: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        if files.items[i].kind != .Text { fail migration_path_error("invalid_request",path) }
+        if layout.outside(path) { continue }
+        if !seen.insert(path_key(path)) { fail migration_path_error("path_collision",path) }
+        if path.starts_with("$folder/") && path.ends_with(".md") {
+            if !host_filename(path) { fail migration_path_error("invalid_path",path) }
+            types.push(path.clone())
+        }
+    }
+    types.sort()
+    let all = LegacyTypes {bytes:source.len()}
+    for path in types { all.read_type(path,files.field(path))? }
+    for i in 0..types.len() {
+        let m = Migration {}
+        let old = all.resolve(i,types[i],config,mut m)?
+        d.convert(types[i],all.docs[i],old,mut m)?
+    }
+    if d.uses_contract {
+        let path = d.contract_path
+        let raw = options.field("task_contract")
+        if files.has(path) {
+            if files.field(path) != raw { fail migration_path_error("data_contract_conflict",path) }
+        } else {
+            if seen.contains(path_key(path)) { fail migration_path_error("path_collision",path) }
+            d.proposed.put(path,string(raw))
+        }
+    } else if options.has("task_contract") { fail rejection("unused_task_contract") }
+    d
+}

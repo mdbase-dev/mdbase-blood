@@ -140,6 +140,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     match op {
         "schema_check" => schema_check(args)
         "describe" => c.describe()
+        "directory_layout" => c.discovery().describe()
         "catalog" => c.catalog_info()
         "new_type_file" => c.new_type_file(args)
         "create_type" => c.create_type(args)
@@ -181,6 +182,10 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             .Err(e) => e.result()
         }
         "setup_extensions" => single("extensions",texts(setup_extensions(args.get("operations"))))
+        "migration_options" => match try migration_options(args.field("name"),args.get("flags")) {
+            .Ok(options) => valid_result(true).with("options",move options)
+            .Err(err) => reject("invalid_request").with("message",string(err.message))
+        }
         "setup_request" => match try setup_request(args.field("name"),args.field("source"),args.get("flags")) {
             .Ok(request) => valid_result(true).with("request",move request)
             .Err(err) => reject("invalid_request").with("message",string(err.message))

@@ -20,6 +20,8 @@ priv fn usage() -> str {
     out.push("  create-contract PATH_OR_DASH ID@VERSION FIELDS [--body TEXT] [--type NAME]\n")
     out.push("  update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]\n")
     out.push("       [--if-contract-digest HASH] [--if-implementation-digest HASH]\n")
+    out.push("  migrate [--task-contract FILE] [--diff | --review FILE [--apply]]\n")
+    out.push("  restore-migration --review FILE [--diff | --apply]\n")
     out.push("  assess-setup APP [--records FILE] [--adopt JSON]\n")
     out.push("  apply-setup APP --review FILE [--records FILE] [--apply]\n")
     out.push("  assess-definitions APP [--adopt JSON]\n")
@@ -58,6 +60,8 @@ priv fn cli_options(name: str) -> Vec<str> {
         "map-contract" => ["type","unset","promote"]
         "create-contract" => ["type","body","if-contract-digest","if-implementation-digest","apply"]
         "update-contract" => ["type","body","unset","promote","if-revision","if-contract-digest","if-implementation-digest","apply"]
+        "migrate" => ["review","task-contract","apply","diff"]
+        "restore-migration" => ["review","apply","diff"]
         "assess-setup" => ["records","adopt","clock"]
         "apply-setup" => ["review","records","adopt","collection-revision","assessment-digest","apply"]
         "assess-definitions" => ["adopt"]
@@ -85,7 +89,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
+            let flag = key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -121,7 +125,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "watch" => n == 0
+        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
@@ -323,6 +327,9 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
         watch_directory(directory_root(cmd.root)?,operation,cmd.options)?
         return 0
     }
+    if cmd.name == "migrate" || cmd.name == "restore-migration" {
+        return migration_directory(directory_root(cmd.root)?,cmd.name,cmd.options)?
+    }
     if cmd.name == "recover" {
         cli_output(journal_recover(directory_root(cmd.root)?,cmd.options.has("apply"))?)?
         return 0
@@ -360,7 +367,7 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
         report.put("results",move results)
         report.put("changes",collection.changes.clone())
         if report_changes {
-            let applied = if valid && apply { journal_commit(root,prior,collection.changes,extra)? } else { list() }
+            let applied = if valid && apply { journal_commit(root,prior,collection.changes,extra,missing())? } else { list() }
             report.put("applied",move applied)
         }
         cli_output(report)?

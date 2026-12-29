@@ -123,7 +123,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 - [Catalog editing](docs/resources.md) with revision checks and atomic staging of related types, contracts and schemas.
 - YAML frontmatter and Markdown bodies, path and type matching, read defaults, [schema validation](docs/schema.md), lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
 - CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of [Obsidian Bases](docs/bases.md) supports paged results, whole-view summaries, group positions and optional effective properties.
-- Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), and a dry-run path for migrating a legacy type. The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.
+- Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), and [reviewed v0.2 migrations with restore](docs/migration.md). The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.
 - Deterministic workflow and interop state transitions. A separate Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
 
 The implementation covers a substantial part of Connect's core. Connect's network sync, replica storage, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).

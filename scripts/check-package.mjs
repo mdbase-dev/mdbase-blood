@@ -13,9 +13,9 @@ try {
   const [pack] = JSON.parse(run('npm',['pack','--json','--ignore-scripts','--pack-destination',dir],'.'));
   const files = pack.files.map(f=>f.path);
   for (const name of ['build/mdbase','build/mdbase.wasm','bin/mdbase-blood.mjs','LICENSE','BLOOD-LICENSE.txt',
-                      'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/packs.mjs','examples/setup/reading.json','examples/setup/Library.base','examples/setup/starters.json','examples/contracts/Cards/The Waves.md','examples/packs/reading/v2/mdbase-pack.yaml','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts'])
+                      'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/packs.mjs','examples/legacy/mdbase.yaml','examples/legacy/Reading/The Waves.mdx','examples/setup/reading.json','examples/setup/Library.base','examples/setup/starters.json','examples/contracts/Cards/The Waves.md','examples/packs/reading/v2/mdbase-pack.yaml','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts'])
     assert.ok(files.includes(name), 'Missing '+name);
-  for (const f of files) assert.match(f,/^(?:build\/mdbase(?:\.wasm)?|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|docs\/[\w-]+\.md|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
+  for (const f of files) assert.match(f,/^(?:build\/mdbase(?:\.wasm)?|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|docs\/[\w-]+\.md|examples\/legacy\/(?:mdbase\.yaml|Definitions\/(?:book|author)\.md|Reading\/The Waves\.mdx|Authors\/Virginia Woolf\.md)|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
   writeFileSync(join(dir,'package.json'),JSON.stringify({private:true,type:'module'}));
   mkdirSync(join(dir,'notes'));
   copyFileSync('test/consumer.mts',join(dir,'consumer.mts'));

@@ -106,6 +106,24 @@ class Library:
         """Run a stateless UTF-8 operation log and return its complete envelope."""
         return json.loads(self.replay_bytes(text.encode("utf-8")))
 
+    def migration(self, files: Mapping[str, str], *, mode: str = "analyze",
+                  review: Mapping[str, Any] | None = None, task_contract: str | None = None) -> Json:
+        """Plan a reviewed metadata upgrade or restoration. No filesystem access."""
+        if mode not in ("analyze", "apply", "restore"):
+            raise ValueError("Unknown migration mode")
+        req: Json = {"op": "migration", "mode": mode, "files": dict(files)}
+        if mode == "analyze" and review is not None:
+            raise ValueError("Use apply or restore with a review")
+        if mode != "analyze":
+            if not review or review.get("mode") != "analyze" or not review.get("valid") or "confirmation" not in review:
+                raise ValueError("Expected a valid migration analysis")
+            req["confirmation"] = review["confirmation"]
+        if task_contract is not None:
+            if mode == "restore":
+                raise ValueError("Unexpected contract for restore")
+            req["task_contract"] = task_contract
+        return self.replay(json.dumps(req, ensure_ascii=False, allow_nan=False))["results"][0]
+
     def replay_bytes(self, raw: bytes) -> bytes:
         """Return exactly the UTF-8 bytes emitted by Blood, including its digest."""
         if not isinstance(raw, bytes):

@@ -464,6 +464,45 @@ export interface ObservationOptions extends CheckVersion {
   fileIds?: Record<string, string>;
 }
 export type Observation = { valid: true; version: Version; catalog: Catalog; events: WatchEvent[] } | Rejection;
+export interface MigrationConfirmation {
+  assessment_digest: string;
+  backup_path: string;
+  backup_revision: string;
+  source_revision: string;
+  target_revision: string;
+  catalog_revision: string;
+}
+export interface MigrationReport {
+  source_version: string;
+  target_version: string;
+  operations: {path:string; action:'create'|'delete'|'replace'; before:string|null; after:string|null}[];
+  post_apply_validation: 'pending'|'passed'|'restored';
+  records_checked?: number;
+  incompatible_records?: {path:string; issues:Diagnostic[]}[];
+  record_warnings?: {path:string; issues:Diagnostic[]}[];
+  record_extensions?: string[];
+  reuse_backup?: boolean;
+  retained_backup?: boolean;
+  assessment_digest?: string;
+  unsupported?: {field:string;message:string;path:string}[];
+  diagnostics?: Diagnostic[];
+  types?: Fields[];
+  warnings?: Diagnostic[];
+  backup_path?: string;
+  backup_revision?: string;
+}
+export type MigrationMode = 'analyze'|'apply'|'restore';
+export type MigrationReview = {valid:true;mode:'analyze';confirmation:MigrationConfirmation};
+export type MigrationOptions =
+  | {mode?:'analyze';task_contract?:string;review?:never}
+  | {mode:'apply';review:MigrationReview;task_contract?:string}
+  | {mode:'restore';review:MigrationReview;task_contract?:never};
+export type MigrationPlan = {changes:Changes;applied:string[]} & (
+  | {valid:false;error:Diagnostic;report?:MigrationReport;diff?:string}
+  | {valid:true;report:MigrationReport;diff:string;confirmation:MigrationConfirmation} &
+      ({mode:'analyze'}|{mode:'apply'|'restore';expected_revision:string})
+);
+export function migrationPlan(engine:Engine, files:Files, options?:MigrationOptions):MigrationPlan;
 export interface Engine {
   (operation: Operation): Result;
   batch(operations: readonly Operation[]): Result[];

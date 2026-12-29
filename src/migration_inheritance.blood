@@ -1,0 +1,83 @@
+namespace mdbase
+
+// Only field declarations and strictness are inherited in v0.2. Copy
+// whole fields in ancestor order. A child replacement never inherits the
+// parent's required flag, generator, constraints, or private annotations.
+pub struct LegacyTypes {
+    docs: Vec<Document> = []
+    names: Map<str,u64> = Map.new()
+    bytes: u64 = 0
+    expanded: u64 = 0
+}
+
+pub fn LegacyTypes.read_type(mut all: LegacyTypes,path: str,raw: str) fails { WriteError } {
+    all.bytes += raw.len()
+    if all.bytes > 8388608 || all.docs.len() >= 256 { fail rejection("migration_limit_exceeded") }
+    let doc = parse_document(path,raw)
+    if !doc.problem.is_empty() { fail migration_path_error("invalid_frontmatter",path) }
+    let old = doc.fields
+    if old.field("kind") == "mdbase.type" { fail migration_path_error("already_migrated",path) }
+    if old.field("name").is_empty() || old.has("kind") || (!old.has("fields") && !old.has("extends")) {
+        fail migration_path_error("ambiguous_source_version",path)
+    }
+    if (old.has("fields") && old.get("fields").kind != .Object) ||
+        (old.has("strict") && old.get("strict").kind != .Bool && old.field("strict") != "warn") ||
+        (old.has("extends") && old.field("extends").is_empty()) {
+        fail migration_path_error("invalid_type",path)
+    }
+    let key = lowercase(old.field("name"))
+    if all.names.contains(key) { fail migration_path_error("duplicate_type",path) }
+    all.names.insert(move key,all.docs.len())
+    all.docs.push(move doc)
+}
+
+pub fn LegacyTypes.resolve(mut all: LegacyTypes,i: u64,path: str,config: Value,mut m: Migration) -> Value fails { WriteError } {
+    let chain: Vec<u64> = []
+    let at = i
+    loop {
+        if chain.contains(at) { fail migration_path_error("circular_inheritance",path) }
+        chain.push(at)
+        let doc = all.docs[at]
+        all.expanded += doc.yaml.len()
+        if all.expanded > 16777216 { fail rejection("migration_limit_exceeded") }
+        if !doc.fields.has("extends") { break }
+        let parent = doc.fields.field("extends")
+        at = all.names.get(lowercase(parent)) ?? {
+            fail WriteError {error:issue("missing_parent_type").with("path",string(path)).with("parent",string(parent))}
+        }
+        m.ancestors.push(all.docs[at].fields.field("name"))
+    }
+    let fields = obj()
+    let strict = config.get("settings").get("default_strict")
+    while !chain.is_empty() {
+        let index = chain.pop() ?? { break }
+        let node = all.docs[index].fields
+        if node.has("strict") { strict = node.get("strict") }
+        if node.has("fields") { fields = fields.overlay(node.get("fields")) }
+    }
+    if strict.text == "warn" {
+        m.warnings.items.push(issue("strict_warn_relaxed").with("message",string("Review undeclared fields separately after migration")))
+    }
+    if !m.ancestors.is_empty() {
+        m.map_field("extends",["schema.value.properties","schema.value.additionalProperties"])
+        m.warnings.items.push(issue("inheritance_flattened").with("ancestors",texts(m.ancestors)))
+    }
+    m.strict = strict.yes()
+    all.docs[i].fields.with("fields",move fields)
+}
+
+test "legacy inheritance follows names independent of order and rejects cycles" {
+    let a = "---\nname: a\nextends: B\nfields:\n  x: {type: integer}\n---\n"
+    let b = "---\nname: b\nstrict: true\nfields:\n  x: {type: string, required: true}\n  y: {type: number}\n---\n"
+    let all = LegacyTypes {}
+    all.read_type("a.md",a)?
+    all.read_type("b.md",b)?
+    let m = Migration {}
+    let old = all.resolve(0,"a.md",obj(),mut m)?
+    assert m.strict && m.ancestors[0] == "b"
+    assert old.get("fields").has("y") && !old.get("fields").get("x").has("required")
+    let bad = LegacyTypes {}
+    bad.read_type("a.md",a)?
+    bad.read_type("b.md",b.replace("strict: true","extends: a"))?
+    assert (try bad.resolve(1,"b.md",obj(),mut m)) is .Err(_)
+}

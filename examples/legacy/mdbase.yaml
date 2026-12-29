@@ -1,0 +1,9 @@
+# Original library configuration
+spec_version: "0.2.1"
+settings:
+  types_folder: Definitions
+  extensions: [md, .mdx]
+  explicit_type_keys: [type]
+  default_validation: warn
+  cache_folder: .library-cache
+  exclude: [Drafts, "*.private.md"]
