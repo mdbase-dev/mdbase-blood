@@ -30,7 +30,9 @@ priv fn usage() -> str {
     out.push("  base PATH [INDEX] [--property-types JSON] [--timezone ZONE] [--clock ISO]\n")
     out.push("                    [--limit N [--offset N]] [--row-properties title,status]\n")
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
-    out.push("  rename FROM TO [--update-refs] | save PATH EDITED --base ORIGINAL [--to PATH]\n")
+    out.push("  rename FROM TO [--update-refs] | strategies PATH [--select LIST]\n")
+    out.push("  merge PATH EDITED --base ORIGINAL [--base-path PATH] [--to PATH]\n")
+    out.push("  save PATH EDITED --base ORIGINAL [--to PATH] [--resolution JSON]\n")
     out.push("  run JSON_OR_DASH     One operation or a list from JSON or stdin\n")
     out.push("  watch [query | base PATH [INDEX]] [--interval MS] [--count N]\n")
     out.push("  recover              Inspect an interrupted write, --apply to recover\n")
@@ -57,7 +59,9 @@ priv fn cli_options(name: str) -> Vec<str> {
         "apply-pack" => ["installed-by","adopt","target-overrides","preserve-seed-targets","allow-downgrade","assessment-digest","apply"]
         "put-resource" => ["create-only","if-revision","apply"]
         "rename" => ["update-refs","if-revision","apply"]
-        "save" => ["base","base-path","to","update-refs","if-revision","apply"]
+        "merge" => ["base","base-path","to","if-revision"]
+        "strategies" => ["select"]
+        "save" => ["base","base-path","to","update-refs","if-revision","resolution","apply"]
         _ => []
     }
 }
@@ -115,9 +119,9 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
-        "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" => n == 1
+        "strategies" | "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" => n == 1
         "base" => n == 1 || n == 2
-        "eval" | "view" | "create" | "update" | "rename" | "save" | "put-resource" => n == 2
+        "eval" | "view" | "create" | "update" | "rename" | "save" | "merge" | "put-resource" => n == 2
         _ => { fail cli_error("Unknown command '$name'. Use --help for usage.") }
     }
     if !ok { fail cli_error("Wrong number of arguments for '$name'. Use --help for usage.") }
@@ -178,6 +182,8 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     if cmd.name == "contracts" || cmd.name.ends_with("-contract") { return cli_contract(cmd.name,args,flags)? }
     if cmd.name == "assess-pack" || cmd.name == "apply-pack" { return cli_pack(a,flags,cmd.name == "apply-pack")? }
     let op = match cmd.name {
+        "strategies" => "record_merge_strategies"
+        "merge" => "preview_merge"
         "types" => "load_types"
         "type" => "get_type"
         "type-path" => "new_type_file"
@@ -229,7 +235,11 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
             request.put("from",string(a))
             request.put("to",string(b))
         }
-        "save" => {
+        "record_merge_strategies" => {
+            if flags.has("select") { request.put("fields",cli_query(flags)?.get("select")) }
+        }
+        "save" | "preview_merge" => {
+            if flags.has("resolution") { request.put("resolution",cli_object(flags.field("resolution"))?) }
             let base = flags.field("base")
             if base.is_empty() || (base == "-" && b == "-") { fail cli_error("Supply --base ORIGINAL and a separate edited file") }
             let input = single("path",string(flags.get("base-path").or_text(a)))

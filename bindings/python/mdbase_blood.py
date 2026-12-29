@@ -318,6 +318,16 @@ class Session:
     def update(self, path: str, patch: Mapping[str, Any], **options: Any) -> Json:
         return self.execute({**options, "op": "update", "path": path, "patch": dict(patch)})
 
+    def merge_strategies(self, path: str, fields: Sequence[str] | None = None) -> Json:
+        request: Json = {"op": "record_merge_strategies", "path": path}
+        if fields is not None:
+            request["fields"] = list(fields)
+        return self.execute(request)
+
+    def preview_merge(self, path: str, base: Mapping[str, Any], document: str, **options: Any) -> Json:
+        original = {key: base[key] for key in ("path", "document", "revision") if key in base}
+        return self.execute({**options, "op": "preview_merge", "path": path, "base": original, "document": document})
+
     def save(self, path: str, base: Mapping[str, Any], document: str, **options: Any) -> Json:
         original = {key: base[key] for key in ("path", "document", "revision") if key in base}
         return self.execute({**options, "op": "save", "path": path, "base": original, "document": document})

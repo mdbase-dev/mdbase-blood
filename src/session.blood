@@ -112,6 +112,9 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
     match args.field("op") {
         "query" => .Some(c.query_records(args,mut s.index,mut s.pages))
         "read" | "validate" => .Some(s.index.read(c,args))
+        "preview_merge" | "record_merge_strategies" => .Some(c.merge_inspection(args))
+        "merge_records" => .Some(c.merge(args))
+        "merge_strategies" => .Some(c.strategies(args))
         "list_resources" | "read_resource" => .Some(c.inspect_resources(args))
         "evaluate_cel" => .Some(c.indexed_expression(args,mut s.index))
         "validate_all" => .Some(s.index.validate_all(c))

@@ -39,7 +39,7 @@ try {
 - [`await db.observe(changes, {ifVersion})`](watch.md) imports one observation window and reports the matching move, field and catalog events with the new version.
 - `await db.sync({'a.md': text, 'deleted.md': null}, {ifVersion})` imports a group of external file changes. A broken catalog or an unsafe path rejects the whole group. Individual invalid notes can be imported and inspected with `plan` or `validate_all`.
 - A stale version returns `concurrent_modification`. Use `if_revision` on an individual mutation when only its source note must match. Neither condition locks the filesystem.
-- `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, `listBases` and `executeBase`.
+- `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, [`mergeStrategies` and `previewMerge`](editor.md#review-and-resolve-a-conflict), `listBases` and `executeBase`.
 - State is in memory only. Use the [directory adapter](recovery.md) for disk writes. WASM calls execute on the calling thread, so use a worker for large collections. A native session owns a subprocess. Always close it.
 
 ## Link queries

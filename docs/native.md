@@ -23,6 +23,8 @@ build/mdbase -C examples/bases base Views/Estimates.base --property-types '{"due
 
 `-C` defaults to the working directory for a named command. Use `--select title,priority` for multiple fields and `--sort=-priority,title` for descending priority and ascending title. Supply `--clock` with a UTC instant to reproduce a query. A missing or invalid record returns an operation result with exit code 1. Invocation errors and directory read failures go to stderr with exit code 2.
 
+Inspect [merge rules and editor conflicts](editor.md#review-and-resolve-a-conflict) with `strategies PATH` and `merge PATH EDITED --base ORIGINAL`. A reviewed `save` can include `--resolution JSON`.
+
 ## Preview changes
 
 ```sh

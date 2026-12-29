@@ -21,6 +21,20 @@ class EmbeddingTests(unittest.TestCase):
             self.assertEqual(fields["reading"], 9007199254740992.0)
             self.assertIs(type(fields["reading"]), float)
 
+    def test_review_and_resolve(self):
+        path = "essay.md"
+        original = {"path": path, "document": "---\ntitle: Base\n---\nold\n"}
+        incoming = "---\ntitle: 'Incoming' # desk\n---\nincoming\n"
+        with LIB.session({path: "---\ntitle: Here\n---\nhere\n"}) as db:
+            preview = db.preview_merge(path, original, incoming)
+            self.assertEqual([row["kind"] for row in preview["conflicts"]], ["field", "body"])
+            self.assertEqual(db.merge_strategies(path, ["tags"]), {"strategies": {"tags": "union"}})
+            choice = {"digest": preview["digest"], "choices": ["incoming", "current"]}
+            saved = db.save(path, original, incoming, resolution=choice)
+            self.assertEqual(saved["document"], "---\ntitle: 'Incoming' # desk\n---\nhere\n")
+            with self.assertRaises(MdbaseError):
+                db.save(path, original, incoming, resolution=choice)
+
     def test_checked_in_replay(self):
         source = (ROOT / "fixtures/core.log").read_bytes()
         expected = (ROOT / "fixtures/core.expected.json").read_bytes()

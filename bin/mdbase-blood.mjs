@@ -41,7 +41,10 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
     --timezone ZONE --clock ISO     Override collection zone and host clock
   create PATH JSON                  Create from frontmatter and optional --body
   update PATH JSON                  Patch frontmatter and optional --body
-  save PATH FILE --base ORIGINAL   Merge a UTF-8 document (FILE may be -)
+  strategies PATH [--select LIST]   Inspect this note's merge rules
+  merge PATH FILE --base ORIGINAL   Review conflicts and the proposed document
+  save PATH FILE --base ORIGINAL    Merge a UTF-8 document (FILE may be -)
+    --resolution JSON               Reviewed digest and one choice per conflict
     --base-path PATH --to PATH      Original and proposed paths if renamed
   rename FROM TO [--update-refs]    Optionally rewrite incoming links
   delete PATH                       Remove a record
@@ -75,7 +78,8 @@ function operation(argv, options, engine) {
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
     base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
-    save:['base','to','base-path','if-revision','update-refs'],
+    strategies:['select'],merge:['base','to','base-path','if-revision'],
+    save:['base','to','base-path','if-revision','update-refs','resolution'],
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
   };
   for (const key of Object.keys(options)) {
@@ -179,12 +183,24 @@ function operation(argv, options, engine) {
     }
     case 'create': check(2); return {op:'create', path:a, frontmatter:json(b), ...body};
     case 'update': check(2); return {op:'update', path:a, patch:json(b), ...body, ...rev};
+    case 'strategies': {
+      check(1);
+      if (options.apply) throw Error('strategies cannot apply changes');
+      const fields=options.select===undefined ? undefined : csv(options.select);
+      if (fields?.includes('')) throw Error('Empty field in --select');
+      return {op:'record_merge_strategies',path:a,fields};
+    }
+    case 'merge':
     case 'save': {
       check(2);
+      if (name==='merge' && options.apply) throw Error('merge cannot apply changes');
       if (!options.base || (options.base === '-' && b === '-'))
         throw Error('save needs --base ORIGINAL and a separate edited file');
       const base = {path:options['base-path'] ?? a, document:text(options.base)};
-      return {op:'save', path:a, base, document:text(b), to:options.to, update_refs:!!options['update-refs'], ...rev};
+      const args={path:a, base, document:text(b), to:options.to, ...rev};
+      if (name==='merge') return {op:'preview_merge',...args};
+      const resolution=options.resolution===undefined?undefined:parse(options.resolution);
+      return {op:'save', ...args, update_refs:!!options['update-refs'], resolution};
     }
     case 'delete': check(1); return {op:'delete', path:a, ...rev};
     case 'rename': check(2); return {op:'rename', from:a, to:b, update_refs:!!options['update-refs'], ...rev};
@@ -248,7 +264,7 @@ async function main() {
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,
-    base:string, 'base-path':string, to:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
+    base:string, 'base-path':string, to:string, resolution:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   if (positionals[0]==='watch') return watch(positionals,values);

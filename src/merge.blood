@@ -57,7 +57,17 @@ priv fn union_patch(mut patch: Patch, key: str, base: Value, first: Value, secon
     true
 }
 
-priv fn plan_fields(b: Document, f: Document, s: Document, rules: MergeRules, mut conflicts: Value) -> Patch {
+// An empty policy retains every first side. Incoming selections are only
+// constructed after the complete review and all choices have been checked.
+pub struct MergePolicy {
+    saving: bool = false
+    reviewed: bool = false
+    fields: Set<str> = Set.new()
+    path: bool = false
+    body: bool = false
+    frontmatter: bool = false
+}
+priv fn plan_fields(b: Document, f: Document, s: Document, rules: MergeRules, policy: MergePolicy, mut conflicts: Value) -> Patch {
     let keys = f.fields.keys.clone()
     for key in s.fields.keys { if !keys.contains(key) { keys.push(key.clone()) } }
     // A key absent on both sides is always resolved, even if present in base.
@@ -80,44 +90,45 @@ priv fn plan_fields(b: Document, f: Document, s: Document, rules: MergeRules, mu
             }
         }
         if strategy == "union" && union_patch(mut patch,k,base,first,second,s) { continue }
+        if policy.fields.contains(k) { patch.copy_entry(k,s,f.indent()) }
         conflicts.items.push(conflict("field",k,base,first,second))
     }
     patch
 }
 
-priv fn merge_content(path: str, base: str, first: str, second: str, c: Collection, saving: bool, mut conflicts: Value) -> str {
-    if first == second || second == base { return first.clone() }
-    if first == base { return second.clone() }
+priv fn merge_content(path: str, base: str, first: str, second: str, c: Collection, policy: MergePolicy, mut conflicts: Value) -> Option<str> {
+    if first == second || second == base { return .Some(first.clone()) }
+    if first == base { return .Some(second.clone()) }
     let b = parse_document(path,base)
     let f = parse_document(path,first)
     let s = parse_document(path,second)
     let merged = merge_body(b.body,f.body,s.body)
-    let body = merged ?? f.body.clone()
+    let body = merged ?? (if policy.body { s.body.clone() } else { f.body.clone() })
     let result = ""
     if b.problem.is_empty() && f.problem.is_empty() && s.problem.is_empty() {
         let rules = c.merge_rules(path,f.fields)
-        let patch = plan_fields(b,f,s,rules,mut conflicts)
+        let patch = plan_fields(b,f,s,rules,policy,mut conflicts)
         let expected = amended(f.fields,patch.fields)
         let yaml: Option<str> = if patch.fields.keys.is_empty() { .Some(f.yaml.clone()) } else { patch_yaml(f,patch,expected) }
         if yaml is .Some(y) { result = f.assemble(f.bom,y,body) }
         else {
             // A preview can fall back to the first side. An editor save
             // must never acknowledge a YAML patch it couldn't round-trip.
-            if saving { conflicts.items.push(conflict("frontmatter","",string(b.block()),string(f.block()),string(s.block()))) }
+            if policy.reviewed { return .None }
+            if policy.saving { conflicts.items.push(conflict("frontmatter","",string(b.block()),string(f.block()),string(s.block()))) }
             result = first.clone()
         }
     } else {
         let bt = b.block()
         let ft = f.block()
         let st = s.block()
-        if ft == bt && st != bt { result = s.assemble(f.bom,s.yaml,body) }
-        else {
-            if ft != st && st != bt { conflicts.items.push(conflict("frontmatter","",string(bt),string(ft),string(st))) }
-            result = f.assemble(f.bom,f.yaml,body)
-        }
+        let contested = ft != bt && ft != st && st != bt
+        if contested { conflicts.items.push(conflict("frontmatter","",string(bt),string(ft),string(st))) }
+        if (ft == bt && st != bt) || (contested && policy.frontmatter) { result = s.assemble(f.bom,s.yaml,body) }
+        else { result = f.assemble(f.bom,f.yaml,body) }
     }
     if merged.is_none() { conflicts.items.push(conflict("body","",string(b.body),string(f.body),string(s.body))) }
-    result
+    .Some(move result)
 }
 
 priv fn side_path(args: Value, side: str) -> str {
@@ -126,22 +137,24 @@ priv fn side_path(args: Value, side: str) -> str {
 }
 pub fn merge_records(args: Value) -> Value {
     let sources = args.get("types").strings()
-    if sources.is_empty() { return merge_typed(args,Collection {},false) }
+    if sources.is_empty() { return merge_typed(args,Collection {},MergePolicy {}) }
     let types = obj()
     for i in 0..sources.len() { types.put("t$i.md",string(sources[i])) }
     open_collection(single("types",move types)).merge(args)
 }
-pub fn Collection.merge(c: Collection, args: Value) -> Value { merge_typed(args,c,false) }
-pub fn Collection.merge_for_save(c: Collection, args: Value) -> Value { merge_typed(args,c,true) }
-priv fn merge_typed(args: Value, c: Collection, saving: bool) -> Value {
+pub fn Collection.merge(c: Collection, args: Value) -> Value { merge_typed(args,c,MergePolicy {}) }
+pub fn Collection.merge_for_save(c: Collection, args: Value) -> Value { merge_typed(args,c,MergePolicy {saving:true}) }
+pub fn merge_typed(args: Value, c: Collection, policy: MergePolicy) -> Value {
     let b = side_path(args,"base")
     let f = side_path(args,"first")
     let s = side_path(args,"second")
     let conflicts = list()
-    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),c,saving,mut conflicts)
+    let source = merge_content(f,args.field("base"),args.field("first"),args.field("second"),c,policy,mut conflicts) ?? {
+        return reject("frontmatter_rewrite_failed")
+    }
     if b != f && b != s && f != s { conflicts.items.push(conflict("path","",string(b),string(f),string(s))) }
     let result = single("document",string(source))
-    result.put("path",string(if b == f { s.clone() } else { f.clone() }))
+    result.put("path",string(if b == f || policy.path { s.clone() } else { f.clone() }))
     result.put("conflicts",move conflicts)
     result
 }

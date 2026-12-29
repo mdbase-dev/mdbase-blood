@@ -1,0 +1,85 @@
+namespace mdbase
+
+// A merge review authorizes no write. It binds a list of choices to the
+// exact versions, projected editor path, local declarations and conflicts
+// the user saw. Validation, lifecycle and reference changes happen at save.
+priv fn Collection.merge_token(c: Collection,versions: Value,args: Value,preview: Value) -> str {
+    let key = single("format",string("mdbase-blood/merge/1"))
+    key.put("paths",versions.get("paths"))
+    for side in ["base","first","second"] { key.put(side,string(revision(versions.field(side)))) }
+    key.put("editor_path",string(args.get("to").or_text(versions.get("paths").field("base"))))
+    key.put("editor_source",string(revision(args.field("document"))))
+    key.put("resources",string(digest(c.resources)))
+    key.put("settings",string(digest(c.settings)))
+    key.put("merged_path",preview.get("path"))
+    key.put("merged_source",string(revision(preview.field("document"))))
+    key.put("conflicts",preview.get("conflicts"))
+    digest(key)
+}
+priv fn incoming_choices(conflicts: Value,choices: Value) -> MergePolicy fails { WriteError } {
+    checked_arg(choices.kind is .List && conflicts.items.len() == choices.items.len())?
+    let policy = MergePolicy {saving:true,reviewed:true}
+    for i in 0..conflicts.items.len() {
+        let side = choices.items[i]
+        checked_arg(side.kind is .Text && (side.text == "current" || side.text == "incoming"))?
+        if side.text == "current" { continue }
+        let row = conflicts.items[i]
+        match row.field("kind") {
+            "field" => { let _ = policy.fields.insert(row.field("field")) }
+            "body" => policy.body = true
+            "frontmatter" => policy.frontmatter = true
+            "path" => policy.path = true
+            _ => fail rejection("invalid_request")
+        }
+    }
+    policy
+}
+
+pub fn Collection.reviewed_merge(c: Collection,versions: Value,args: Value,preview: bool) -> Value fails { WriteError } {
+    let merged = merge_typed(versions,c,MergePolicy {saving:true,reviewed:true})
+    if merged.has("error") { fail WriteError {error:merged.get("error")} }
+    let hash = c.merge_token(versions,args,merged)
+    if preview {
+        merged.put("valid",boolean(true))
+        merged.put("digest",string(hash))
+        merged.put("current_revision",string(revision(versions.field("first"))))
+        return merged
+    }
+    let resolution = args.get("resolution")
+    checked_arg(resolution.kind is .Object && resolution.keys.len() == 2 &&
+        resolution.get("digest").kind is .Text && resolution.has("choices"))?
+    if resolution.field("digest") != hash {
+        fail rejection_reason("concurrent_modification","merge_review")
+    }
+    let rows = merged.get("conflicts")
+    let policy = incoming_choices(rows,resolution.get("choices"))?
+    // Run the original merge again with explicit selections, so copied
+    // YAML, missing fields and mixed line endings follow the writer's rules.
+    let resolved = merge_typed(versions,c,policy)
+    if resolved.has("error") { fail WriteError {error:resolved.get("error")} }
+    if !resolved.get("conflicts").strict(rows) { fail rejection_reason("concurrent_modification","merge_review") }
+    resolved.put("conflicts",list())
+    resolved
+}
+
+pub fn Collection.inspect_merge(c: Collection,args: Value) -> Value fails { WriteError } {
+    let path = args.field("path")
+    let .Some(source) = c.files.peek(path) else { fail rejection("not_found") }
+    check_revision(source.text,args)?
+    if args.field("op") == "record_merge_strategies" {
+        if args.peek("fields") is .Some(keys) {
+            checked_arg(keys.kind is .List && keys.strings().len() == keys.items.len())?
+        }
+        return c.strategies(args.with("document",string(source.text)))
+    }
+    checked_arg(!args.has("resolution"))?
+    let r = c.record(path,source.text)
+    let (_,_,_,versions) = c.prepare_save(r,args,true)?
+    c.reviewed_merge(versions,args,true)?
+}
+pub fn Collection.merge_inspection(c: Collection,args: Value) -> Value {
+    match try c.inspect_merge(args) {
+        .Ok(result) => result
+        .Err(e) => e.result()
+    }
+}

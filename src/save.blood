@@ -2,7 +2,7 @@ namespace mdbase
 
 // An API editor save always carries the version that the editor read. The
 // caller resolves record identity to the current path, including after moves.
-priv struct ProposedDocument {
+pub struct ProposedDocument {
     path: str
     source: str
     warnings: Value = list()
@@ -34,7 +34,7 @@ priv fn save_conflict(conflicts: Value, current: Record) -> WriteError {
     WriteError {error:issue("concurrent_modification").with("details",move details)}
 }
 
-pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStream) -> Draft fails { WriteError } {
+pub fn Collection.prepare_save(c: Collection,r: Record,args: Value,preview: bool) -> (ProposedDocument,Vec<str>,EvalClock,Value) fails { WriteError } {
     let base = args.get("base")
     checked_arg(base.get("path").kind is .Text && base.get("document").kind is .Text)?
     checked_arg(args.get("to").kind is .Missing | .Text && args.get("document").kind is .Text)?
@@ -58,11 +58,20 @@ pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStre
     if doc.problem.is_empty() && !c.stored_fields(assigned).is_empty() {
         if (try c.project_save(path,doc,assigned)) is .Ok(projected) { proposal = projected.clone() }
     }
-    let conflict: Option<WriteError> = .None
-    if bp != r.path || bd != r.source {
-        let versions = single("base",string(bd)).with("first",string(r.source)).with("second",string(proposal.source))
+    let versions = missing()
+    if preview || args.has("resolution") || bp != r.path || bd != r.source {
+        versions = single("base",string(bd)).with("first",string(r.source)).with("second",string(proposal.source))
         versions.put("paths",single("base",string(bp)).with("first",string(r.path)).with("second",string(proposal.path)))
-        let merged = c.merge_for_save(versions)
+    }
+    (move proposal,move assigned,move clock,move versions)
+}
+
+pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStream) -> Draft fails { WriteError } {
+    let (proposal,assigned,clock,versions) = c.prepare_save(r,args,false)?
+    let conflict: Option<WriteError> = .None
+    if versions.kind is .Object {
+        let merged = if args.has("resolution") { c.reviewed_merge(versions,args,false)? }
+            else { c.merge_for_save(versions) }
         let conflicts = merged.get("conflicts")
         if !conflicts.items.is_empty() {
             let err = save_conflict(conflicts,r)

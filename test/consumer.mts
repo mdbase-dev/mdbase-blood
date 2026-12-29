@@ -25,7 +25,11 @@ for (const backend of ['native','wasm'] as const) {
     if (r.results[0].frontmatter.priority !== 12 || r.results[1].paths[0] !== path) throw Error('read after write');
     if ((await session.sync({[path]:null},{ifVersion})).valid) throw Error('stale');
     const original = cold.read(path);
-    const saved = await session.save(path,original,original.document+' text');
+    const merge = await session.previewMerge(path,original,original.document+' text');
+    if (merge.conflicts.length || merge.document!==original.document.replace('3','12')+' text') throw Error('preview');
+    const rules = await session.mergeStrategies(path,['tags','priority']);
+    if (rules.strategies.tags!=='union' || rules.strategies.priority!=='conflict') throw Error('strategies');
+    const saved = await session.save(path,original,original.document+' text',{resolution:{digest:merge.digest,choices:[]}});
     const config = 'spec_version: "0.3.0"\n';
     const resource = 'mdbase.yaml';
     const result = await session.putResource(resource,config,{must_not_exist:true});

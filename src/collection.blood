@@ -156,6 +156,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             if answer.kind is .Bool { return single("matches",move answer) }
             single("error",issue("invalid_pattern").with("message",answer.get("error")))
         }
+        "preview_merge" | "record_merge_strategies" => c.merge_inspection(args)
         "merge_strategies" => c.strategies(args)
         "merge_records" => c.merge(args)
         "evaluate_cel" | "evaluate_workflow_input" => c.expression(args)
