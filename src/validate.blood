@@ -34,10 +34,7 @@ pub fn Collection.unique_issues(c: Collection, r: Record, enforce: str) -> Value
             }
             if paths.is_empty() { continue }
             paths.sort()
-            let field_path = if field.starts_with("/") { tail(field,1) } else { field.replace(".","/") }
-            let d = record_issue("duplicate_value","error",name,field_path,"Another record has the same $field")
-            d.put("details",single("paths",texts(paths)))
-            result.items.push(move d)
+            result.items.push(duplicate_issue(name,field,paths))
         }
     }
     result
