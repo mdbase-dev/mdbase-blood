@@ -137,7 +137,7 @@ pub fn compile_query(args: Value) -> QueryPlan fails { QueryError } {
     if args.has("types") {
         let v = args.get("types")
         if v.kind != .List || v.items.len() != v.strings().len() { fail bad_query("types","Expected a list of names") }
-        for item in v.items { plan.types.push(std.text.ascii_lower_str(item.text)) }
+        for item in v.items { plan.types.push(type_key(item.text)) }
     }
     plan.projections = compile_projections(args.get("projections"))?
     plan.select = query_columns(args,"select")?

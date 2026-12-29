@@ -30,7 +30,7 @@ priv fn Collection.computed(c: Collection, e: Expr, ctx: Activation, loc: str, m
 }
 pub fn QueryPlan.accepts(plan: QueryPlan, names: Vec<str>) -> bool {
     if plan.types.is_empty() { return true }
-    for name in names { if plan.types.contains(std.text.ascii_lower_str(name)) { return true } }
+    for name in names { if plan.types.contains(type_key(name)) { return true } }
     false
 }
 pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: EvalClock, this: Value, mut diagnostics: Value,idx: RecordIndex) -> Option<QueryRow> {

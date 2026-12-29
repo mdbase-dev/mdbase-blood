@@ -116,7 +116,7 @@ pub fn Collection.execute_view(c: Collection, args: Value) -> Value {
             let r = c.record(target,c.files.field(target))
             let matches = false
             for name in r.names {
-                for t in types { if std.text.ascii_lower_str(t) == std.text.ascii_lower_str(name) { matches = true } }
+                for t in types { if type_key(t) == type_key(name) { matches = true } }
             }
             if !matches { return with_diagnostic("context_type_mismatch","Invalid context type") }
         }

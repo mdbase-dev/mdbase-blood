@@ -66,6 +66,31 @@ pub fn version_order(a: Version, b: Version) -> std.Ordering {
     }
     a.pre.len().cmp(b.pre.len())
 }
+// Listing without a filter is allowed. A type declaring implements must
+// supply a concrete, portable requirement, including on an empty registry.
+pub fn valid_requirement(requirement: str) -> bool {
+    let req = requirement.trim()
+    if req.starts_with("^") || req.starts_with("~") {
+        let base = parse_version(tail(req,1)) ?? { return false }
+        if req.starts_with("~") { return base.minor < std.u64.MAX }
+        if base.major != 0 { return base.major < std.u64.MAX }
+        if base.minor != 0 { return base.minor < std.u64.MAX }
+        return base.patch < std.u64.MAX
+    }
+    if !req.contains(" ") && !req.starts_with("<") && !req.starts_with(">") {
+        return parse_version(if req.starts_with("=") { tail(req,1) } else { req.clone() }) is .Some
+    }
+    for item in req.split(" ") {
+        let n = comparator_length(item)
+        if n == 0 || parse_version(tail(item,n)) is .None { return false }
+    }
+    true
+}
+priv fn comparator_length(item: str) -> u64 {
+    if item.starts_with(">=") || item.starts_with("<=") { 2u64 }
+    else if item.starts_with(">") || item.starts_with("<") || item.starts_with("=") { 1u64 }
+    else { 0u64 }
+}
 pub fn version_matches(version: str, requirement: str) -> bool {
     let actual = parse_version(version) ?? { return false }
     let req = requirement.trim()
@@ -80,9 +105,7 @@ pub fn version_matches(version: str, requirement: str) -> bool {
     }
     for test_part in req.split(" ") {
         if test_part.is_empty() { continue }
-        let offset = if test_part.starts_with(">=") || test_part.starts_with("<=") { 2u64 }
-            else if test_part.starts_with(">") || test_part.starts_with("<") || test_part.starts_with("=") { 1u64 }
-            else { 0u64 }
+        let offset = comparator_length(test_part)
         let wanted = parse_version(tail(test_part,offset)) ?? { return false }
         let cmp = version_order(actual,wanted)
         if offset == 0 || test_part.starts_with("=") {
@@ -96,4 +119,13 @@ test "contract version resolution supports ranges and orders prereleases numeric
     assert !version_matches("0.3.0","^0.2.0")
     assert version_matches("1.1.0-beta.10",">=1.1.0-beta.2 <1.1.0")
     assert !version_matches("1.1.0-beta.1","~1.0.0")
+}
+
+test "portable contract requirements differ from optional registry filters" {
+    for s in ["","*","1.0.0 <2.0.0",">1.0.0  <2.0.0","^18446744073709551615.1.2","not-a-version"] {
+        assert !valid_requirement(s)
+    }
+    for s in ["1.2.3","~1.2.0","^0.0.4"," =1.0.0 ",">=0.3.0-rc.1 <1.0.0"] {
+        assert valid_requirement(s)
+    }
 }

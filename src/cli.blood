@@ -12,7 +12,8 @@ priv struct Invocation {
 priv fn usage() -> str {
     let out = "mdbase [-C DIRECTORY] COMMAND [OPTIONS]\n\n"
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
-    out.push("  describe | types | read PATH | validate [PATH]\n")
+    out.push("  describe | catalog | types | type NAME | read PATH | validate [PATH]\n")
+    out.push("  type-path FILE_OR_DASH | create-type FILE_OR_DASH [--apply]\n")
     out.push("  resources | resource PATH | delete-resource PATH [--if-revision HASH]\n")
     out.push("  contracts [ID] | get-contract PATH ID@VERSION [--type NAME]\n")
     out.push("  map-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--unset JSON]\n")
@@ -44,7 +45,7 @@ priv fn cli_options(name: str) -> Vec<str> {
         "query" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
         "eval" | "view" => ["clock"]
-        "recover" | "run" => ["apply"]
+        "recover" | "run" | "create-type" => ["apply"]
         "create" => ["body","apply"]
         "update" => ["body","if-revision","apply"]
         "delete" | "delete-resource" => ["if-revision","apply"]
@@ -110,11 +111,11 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "watch" => n == 0
+        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "watch" => n == 0
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
-        "read" | "delete" | "run" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" => n == 1
+        "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" => n == 1
         "base" => n == 1 || n == 2
         "eval" | "view" | "create" | "update" | "rename" | "save" | "put-resource" => n == 2
         _ => { fail cli_error("Unknown command '$name'. Use --help for usage.") }
@@ -178,6 +179,9 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     if cmd.name == "assess-pack" || cmd.name == "apply-pack" { return cli_pack(a,flags,cmd.name == "apply-pack")? }
     let op = match cmd.name {
         "types" => "load_types"
+        "type" => "get_type"
+        "type-path" => "new_type_file"
+        "create-type" => "create_type"
         "resources" => "list_resources"
         "resource" => "read_resource"
         "put-resource" => "resource_put"
@@ -191,7 +195,9 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         _ => cmd.name.clone()
     }
     let request = single("op",string(op))
-    if !args.is_empty() && op != "rename" { request.put("path",string(a)) }
+    if op == "get_type" { request.put("name",string(a)) }
+    else if op == "new_type_file" || op == "create_type" { request.put("doc",string(cli_source(a)?)) }
+    else if !args.is_empty() && op != "rename" { request.put("path",string(a)) }
     match op {
         "query" => { request = cli_query(flags)? }
         "evaluate_cel" => request.put("expression",string(b))

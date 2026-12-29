@@ -157,6 +157,13 @@ export interface PackApplication extends PackAssessment {
   implementations: number;
   backups?: Record<string,string>;
 }
+export interface CatalogInfo extends Catalog {
+  config_valid: boolean;
+  contracts: Array<{id: string; version: string; path: string; digest: string}>;
+  implementations: Array<{contract: string; version: string; type: string; digest: string}>;
+}
+export interface NewTypeFile { valid: true; name: string; path: string }
+export type CreatedType = NewTypeFile & ResourceResult;
 export interface ResourceHeader {
   path: string;
   kind: 'config' | 'type' | 'contract' | 'schema' | 'receipt' | 'asset';
@@ -300,6 +307,10 @@ export interface ResultsByOp {
   validate: Note;
   validate_all: Catalog;
   describe: Catalog;
+  catalog: CatalogInfo;
+  new_type_file: NewTypeFile;
+  create_type: CreatedType;
+  get_type: {valid: true; type: Fields};
   create: Written;
   update: Written;
   save: Written;
@@ -379,6 +390,9 @@ export class Collection {
   query(query?: Query): QueryResult;
   assessTypePack(bundle: TypePack, options?: PackOptions): PackAssessment;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): PackApplication;
+  inspectCatalog(): CatalogInfo;
+  newTypeFile(doc: string): NewTypeFile;
+  createType(doc: string, options?: ResourceOptions): CreatedType;
   listResources(): ResourceList;
   readResource(path: string): Resource;
   putResource(path: string, doc: string, options?: ResourcePutOptions): ResourceResult;
@@ -410,6 +424,9 @@ export interface Session {
   query(query?: Query): Promise<QueryResult>;
   assessTypePack(bundle: TypePack, options?: PackOptions): Promise<PackAssessment>;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): Promise<PackApplication>;
+  inspectCatalog(): Promise<CatalogInfo>;
+  newTypeFile(doc: string): Promise<NewTypeFile>;
+  createType(doc: string, options?: ResourceOptions): Promise<CreatedType>;
   listResources(): Promise<ResourceList>;
   readResource(path: string): Promise<Resource>;
   putResource(path: string, doc: string, options?: ResourcePutOptions): Promise<ResourceResult>;

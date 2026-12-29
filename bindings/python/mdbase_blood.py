@@ -288,6 +288,15 @@ class Session:
         return self.execute({**options, "op": "apply_type_pack", "pack": pack, "assets": dict(assets),
                              "assessment_digest": assessment_digest})
 
+    def inspect_catalog(self) -> Json:
+        return self.execute({"op": "catalog"})
+
+    def new_type_file(self, doc: str) -> Json:
+        return self.execute({"op": "new_type_file", "doc": doc})
+
+    def create_type(self, doc: str, *, dry_run: bool = False) -> Json:
+        return self.execute({"op": "create_type", "doc": doc, "dry_run": dry_run})
+
     def list_resources(self) -> Json:
         return self.execute({"op": "list_resources"})
 

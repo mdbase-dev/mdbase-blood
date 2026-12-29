@@ -1,0 +1,147 @@
+namespace mdbase
+
+// Validation runs once, before a type can participate in membership,
+// uniqueness, path generation, or write planning. Keep the original
+// definition intact because it also determines implementation digests.
+pub fn type_header_error(t: Value) -> str {
+    for key in t.keys {
+        match key {
+            "kind" | "name" | "version" | "description" | "match" | "schema" | "collection" | "lifecycle" | "implements" => {}
+            _ => { if !key.starts_with("x-") { return "Unknown type-file section $key" } }
+        }
+    }
+    if t.has("version") && t.get("version").kind != .Int { return "Type version must be an integer" }
+    ""
+}
+priv fn cel_source(v: Value) -> bool {
+    v.kind is .Text || v.get("$$expr").kind is .Text
+}
+priv fn invalid_rule(message: str) -> WriteError { contract_failure("invalid_type",message) }
+
+priv fn validate_match(m: Value) fails { WriteError } {
+    if m.kind is .Missing { return }
+    if m.kind != .Object { fail invalid_rule("match must be a mapping") }
+    for i in 0..m.keys.len() {
+        let key = m.keys[i]
+        let v = m.items[i]
+        match key {
+            "path_glob" => {
+                if !(v.kind is .Text | .List) { fail invalid_rule("Expected a path glob or a list of globs") }
+                for pat in v.array().items {
+                    if pat.kind != .Text || !valid_glob(pat.text) { fail invalid_rule("Invalid match.path_glob pattern") }
+                }
+            }
+            "fields_present" => {
+                if v.kind != .List { fail invalid_rule("match.fields_present must be a list") }
+                for selector in v.items {
+                    if selector.kind != .Text || (try mapped_steps(selector.text)).is_err() {
+                        fail invalid_rule("Invalid field reference in match.fields_present")
+                    }
+                }
+            }
+            "where" => {
+                if v.kind != .Object { fail invalid_rule("match.where must be a mapping") }
+                for pred in v.items {
+                    let pattern = pred.get("matches")
+                    if pattern.kind is .Text && (try compile_pattern(pattern.text)).is_err() {
+                        fail contract_failure("invalid_pattern","Invalid regular expression in match.where")
+                    }
+                }
+            }
+            "expr" => {
+                if !cel_source(v) { fail invalid_rule("match.expr must be a CEL expression") }
+                let src = expression_text(v)
+                if (try compile_cel(src)) is .Err(e) { fail contract_failure("expression_compile_error",e.describe(src)) }
+            }
+            _ => { if !key.starts_with("x-") { fail invalid_rule("Unknown match member $key") } }
+        }
+    }
+}
+priv fn unique_rule(v: Value) -> bool {
+    if (try mapped_steps(v.field("field"))).is_err() { return false }
+    if v.has("enforce") && v.field("enforce") != "report" && v.field("enforce") != "write" { return false }
+    if !v.has("scope") { return true }
+    match v.field("scope") {
+        "type" | "collection" => true
+        "path_glob" => v.get("path_glob").kind is .Text && valid_glob(v.field("path_glob"))
+        _ => false
+    }
+}
+priv fn valid_provider(p: Value) -> bool {
+    if p.keys.len() != 1 { return false }
+    let v = p.items[0]
+    match p.keys[0] {
+        "now" | "today" | "uuid" | "ulid" => v.kind is .Bool && v.yes()
+        "slugify" | "copy" => v.kind is .Text
+        "literal" => true
+        _ => false
+    }
+}
+priv fn valid_actions(v: Value) -> bool {
+    let actions = v.array()
+    if actions.items.is_empty() { return false }
+    for action in actions.items {
+        let guard = action.get("if")
+        if guard.kind != .Missing && (!cel_source(guard) || (try compile_cel(expression_text(guard))).is_err()) { return false }
+        let set = action.get("set")
+        if set.kind != .Object { return false }
+        for i in 0..set.keys.len() {
+            if (try mapped_steps(set.keys[i])).is_err() || !valid_provider(set.items[i]) { return false }
+        }
+    }
+    true
+}
+pub fn validate_type_rules(t: Value) fails { WriteError } {
+    validate_match(t.get("match"))?
+    let coll = t.get("collection")
+    if !(coll.kind is .Missing | .Object) { fail invalid_rule("collection must be a mapping") }
+    let strategies = coll.get("merge")
+    for key in strategies.keys {
+        if !field_name(key) && (!key.starts_with("/") || tail(key,1).contains("/")) {
+            fail invalid_rule("collection.merge requires a top-level field at $key")
+        }
+        match strategies.field(key) {
+            "conflict" | "max" | "min" | "union" => {}
+            _ => fail invalid_rule("Invalid merge strategy for $key")
+        }
+    }
+    let unique = coll.get("unique")
+    if !(unique.kind is .Missing | .List) { fail invalid_rule("collection.unique must be a list") }
+    for rule in unique.items {
+        if !unique_rule(rule) { fail invalid_rule("Invalid collection.unique rule") }
+    }
+    let hooks = t.get("lifecycle")
+    if !(hooks.kind is .Missing | .Object) { fail invalid_rule("lifecycle must be a mapping") }
+    for event in ["on_create","on_update"] {
+        if hooks.has(event) && !valid_actions(hooks.get(event)) { fail invalid_rule("Invalid lifecycle.$event action") }
+    }
+}
+
+// Path-backed fields must have an unambiguous declared type, including
+// when the entry or a property points into the local schema document.
+pub fn resolved_definition(root: Value,node: Value) -> Value {
+    let v = node.clone()
+    for i in 0..16 {
+        let key = v.field("$$ref")
+        if !key.starts_with("#") { return v }
+        v = schema_pointer(root,tail(key,1))
+    }
+    missing()
+}
+
+test "validate membership and write rules before a type can become active" {
+    for invalid in ["{match:{fields_present:['owner..name']}}","{collection:{unique:[{field:owner,scope:global}]}}",
+          "{collection:{merge:{'owner.name':max}}}","{lifecycle:{on_update:{set:{a:{now:false}}}}}",
+          "{lifecycle:{on_create:{if:'1+',set:{x:{literal:1}}}}}"] {
+        let t = flow(invalid)?
+        assert (try validate_type_rules(t)).is_err()
+    }
+    let valid = flow("{collection:{merge:{'/a~1b':union},unique:[{field:'items[].name',enforce:write}]},lifecycle:{on_update:[{set:{'owner.name':{literal:null}}}]}}")?
+    assert (try validate_type_rules(valid)).is_ok()
+}
+
+test "path-backed fields can follow references in a schema fragment" {
+    let root = flow("{entry:{'$$ref':'#/book'},book:{properties:{title:{'$$ref':'#/field'}}},field:{type:string}}")?
+    let title = resolved_definition(root,root.get("entry")).get("properties").get("title")
+    assert resolved_definition(root,title).field("type") == "string"
+}

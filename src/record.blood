@@ -82,7 +82,7 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
             continue
         }
         for id in identifiers {
-            let .Some(t) = c.types.peek(std.text.ascii_lower_str(id)) else {
+            let .Some(t) = c.types.peek(type_key(id)) else {
                 issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id"))
                 continue
             }
@@ -103,7 +103,7 @@ priv fn Collection.path_overlay(c: Collection,path: str,names: Vec<str>,raw: Val
     let data = missing()
     let seen: Vec<str> = []
     for name in names {
-        let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
+        let .Some(t) = c.types.peek(type_key(name)) else { continue }
         let policy = path_policy(t) ?? { continue }
         if policy.fields.is_empty() { continue }
         if data.kind is .Missing { data = raw.clone() }
@@ -138,7 +138,7 @@ pub fn Collection.defaults(c: Collection, names: Vec<str>, data: Value) -> Value
 priv fn Collection.default_overlay(c: Collection,names: Vec<str>,data: Value) -> Value {
     let out = missing()
     for name in names {
-        let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
+        let .Some(t) = c.types.peek(type_key(name)) else { continue }
         let .Some(rules) = t.peek("collection") else { continue }
         let .Some(defaults) = rules.peek("read_defaults") else { continue }
         for i in 0..defaults.keys.len() {

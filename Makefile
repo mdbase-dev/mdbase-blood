@@ -50,6 +50,7 @@ conformance: offline embedding journal-model
 	node scripts/differential.mjs
 	node scripts/yaml-corpus.mjs
 	node scripts/schema-differential.mjs
+	node scripts/catalog.mjs
 	node scripts/resources.mjs
 	node scripts/packs.mjs
 	node scripts/tasknotes.mjs

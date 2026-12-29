@@ -4,21 +4,35 @@ namespace mdbase
 // follows a network reference or asks the host for an undeclared file.
 pub struct SchemaSource { root: Value, entry: Value, pointer: str = "" }
 pub fn schema_source(assets: Value, path: str, wrapper: Value) -> Option<SchemaSource> {
-    if wrapper.field("dialect") != "json-schema-2020-12" || wrapper.has("ref") == wrapper.has("value") { return .None }
+    if (try checked_source(assets,path,wrapper)) is .Ok(source) { return .Some(move source) }
+    .None
+}
+priv fn checked_source(assets: Value,path: str,wrapper: Value) -> SchemaSource fails { WriteError } {
+    if wrapper.field("dialect") != "json-schema-2020-12" || wrapper.has("ref") == wrapper.has("value") ||
+       (wrapper.has("ref") && wrapper.get("ref").kind != .Text) {
+        fail contract_failure("invalid_data_contract","Expected a schema wrapper with one of value or ref")
+    }
     let root = wrapper.get("value")
     let fragment = ""
     if wrapper.has("ref") {
         let reference = wrapper.field("ref")
         let hash = reference.find("#") ?? reference.len()
-        let target = schema_file_target(directory(path),part(reference,0,hash)) ?? { return .None }
-        if !assets.has(target) { return .None }
+        let target = schema_file_target(directory(path),part(reference,0,hash)) ?? {
+            fail contract_failure("schema_ref_forbidden","The schema must resolve within this collection")
+        }
+        if !assets.has(target) { fail contract_failure("schema_ref_unresolved","Schema $target was not found") }
         root = load_yaml(assets.field(target))
+        if root.kind is .Missing { fail contract_failure("schema_ref_unresolved","Schema $target could not be decoded") }
         fragment = tail(reference,hash)
     }
     let entry = schema_fragment(root,fragment)
     let pointer = if fragment.is_empty() { "" } else { tail(fragment,1) }
-    if !schema_errors(root,entry,pointer).items.is_empty() { return .None }
-    .Some(SchemaSource {root:move root,entry:move entry,pointer:move pointer})
+    let errors = schema_errors(root,entry,pointer)
+    if !errors.items.is_empty() {
+        let first = errors.items[0]
+        fail contract_failure(first.field("code"),first.field("message"))
+    }
+    SchemaSource {root:move root,entry:move entry,pointer:move pointer}
 }
 pub fn artifact_paths(assets: Value, patterns: Value) -> Vec<str> {
     let paths: Vec<str> = []
@@ -55,7 +69,7 @@ pub fn contract_with_sources(assets: Value,path: str,def: Value,mut sources: Val
     value.put("version",string(version.normalized()))
     for key in members {
         if !def.has(key) { continue }
-        let schema = schema_source(assets,path,def.get(key)) ?? { fail rejected_field("invalid_schema",key) }
+        let schema = checked_source(assets,path,def.get(key))?
         if !schema.pointer.is_empty() {
             sources.put(key,single("root",schema.root.clone()).with("pointer",string(schema.pointer)))
         }
@@ -71,7 +85,7 @@ pub fn contract_failure(code: str, message: str) -> WriteError {
 // A reference may read through an array wildcard. A setter still has to
 // name a single slot. A numeric pointer component is an object key when
 // the current parent is an object.
-priv fn mapped_steps(selector: str) -> Vec<str> fails { WriteError } {
+pub fn mapped_steps(selector: str) -> Vec<str> fails { WriteError } {
     if selector.starts_with("/") { return reference_keys(selector,true)? }
     let keys: Vec<str> = []
     for segment in selector.split(".") {
@@ -85,24 +99,52 @@ priv fn mapped_steps(selector: str) -> Vec<str> fails { WriteError } {
     keys
 }
 
-priv fn check_fields(fields: Value, schema: SchemaSource, local: SchemaSource) fails { WriteError } {
-    if !(fields.kind is .Missing | .Object) { fail contract_failure("data_contract_field_invalid","Expected a field map") }
+priv fn field_mapping_error(mut issues: Value, message: str) {
+    issues.items.push(diagnostic("data_contract_field_invalid","error",message))
+}
+priv fn inspect_fields(fields: Value,schema: SchemaSource,local: SchemaSource,mut issues: Value) {
+    if !(fields.kind is .Missing | .Object) { field_mapping_error(mut issues,"Expected a field map") }
     let mapped: Vec<str> = []
     let external = declared_properties(schema.root,schema.entry,schema.pointer)
     let internal = declared_properties(local.root,local.entry,local.pointer)
     for i in 0..fields.keys.len() {
         let k = fields.keys[i]
-        if fields.items[i].kind != .Text { fail contract_failure("data_contract_field_invalid","Expected a field reference") }
+        if fields.items[i].kind != .Text { field_mapping_error(mut issues,"Mapping for $k must be a field reference"); continue }
         let v = fields.items[i].text
-        let left = mapped_steps(k)?
-        let right = mapped_steps(v)?
-        if !external.contains(left[0]) { fail contract_failure("data_contract_field_invalid","contract field is not declared: $k") }
-        if !internal.contains(right[0]) { fail contract_failure("data_contract_field_invalid","record field is not declared: $v") }
+        let left = mapped_steps(k) ?? []
+        let right = mapped_steps(v) ?? []
+        if left.is_empty() || !external.contains(left[0]) { field_mapping_error(mut issues,"contract field is not declared: $k") }
+        if right.is_empty() || !internal.contains(right[0]) { field_mapping_error(mut issues,"record field is not declared: $v") }
         if left.len() == 1 { mapped.push(left[0].clone()) }
     }
     for k in schema.entry.get("required").strings() {
-        if !mapped.contains(k) { fail contract_failure("data_contract_field_invalid","required contract field $k is not mapped") }
+        if !mapped.contains(k) { field_mapping_error(mut issues,"required contract field $k is not mapped") }
     }
+}
+
+pub fn implementation_issues(def: Value,sources: Value,entry: Value,local: SchemaSource) -> Value {
+    let issues = list()
+    if def.field("contract_type") != "record" {
+        field_mapping_error(mut issues,"A type can implement only a record contract")
+        return issues
+    }
+    inspect_fields(entry.get("fields"),contract_schema(def,sources,"record_schema"),local,mut issues)
+    let binding = entry.get("binding")
+    let invalid = "data_contract_binding_invalid"
+    if !(binding.kind is .Missing | .Object) {
+        issues.items.push(diagnostic(invalid,"error","Binding must be a mapping"))
+    }
+    if def.has("binding_schema") {
+        let result = contract_schema(def,sources,"binding_schema").validate(binding.or_empty(),def.field("id"))
+        for d in result.items {
+            let reason = d.field("message")
+            let field = d.field("field")
+            issues.items.push(diagnostic(invalid,"error","Invalid binding at $field ($reason)"))
+        }
+    } else if !binding.keys.is_empty() {
+        issues.items.push(diagnostic(invalid,"error","The contract has no binding schema"))
+    }
+    issues
 }
 
 // Hash only the resolved schema entry. Retain the document separately for
@@ -127,15 +169,10 @@ pub fn check_implementation(def: Value,sources: Value,t: Value,local: SchemaSour
     if !version_matches(def.field("version"),entry.field("version")) {
         fail contract_failure("data_contract_unresolved","incompatible data contract version")
     }
-    let schema = contract_schema(def,sources,"record_schema")
-    check_fields(entry.get("fields"),schema,local)?
-    let binding = entry.get("binding")
-    let binding_schema = def.get("binding_schema")
-    if binding.kind != .Missing && binding.kind != .Object { fail contract_failure("data_contract_binding_invalid","binding must be a mapping") }
-    if binding_schema.kind != .Missing {
-        let issues = contract_schema(def,sources,"binding_schema").validate(binding.or_empty(),id)
-        if has_errors(issues) { fail WriteError {error:expr_error("data_contract_binding_invalid","binding does not match its schema"),issues:move issues} }
-    } else if !binding.keys.is_empty() { fail contract_failure("data_contract_binding_invalid","contract has no binding schema") }
+    let issues = implementation_issues(def,sources,entry,local)
+    if !issues.items.is_empty() {
+        fail WriteError {error:issues.items[0].only(["code","message"]),issues:move issues}
+    }
     entry
 }
 pub fn data_contract(args: Value) -> Value fails { WriteError } {

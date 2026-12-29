@@ -37,6 +37,11 @@ for (const backend of ['native','wasm'] as const) {
     if (!review.applicable || review.resources[0]?.mode !== 'seed') throw Error('assessment');
     const receipt = await session.applyTypePack(pack,review.assessment_digest);
     if (!receipt.staged_catalog.types.includes('book')) throw Error('missing book');
+    const definition = '---\nkind: mdbase.type\nname: article\nschema: {dialect: json-schema-2020-12, value: {type: object}}\n---\n';
+    const file = await session.newTypeFile(definition);
+    const created = await session.createType(definition);
+    const loaded = await session.inspectCatalog();
+    if (created.path !== file.path || !loaded.config_valid || !loaded.types.includes(created.name)) throw Error('catalog');
     if (saved.frontmatter.priority !== 12 || saved.body !== 'body text') throw Error('stale document save');
   } finally {
     await session.close();

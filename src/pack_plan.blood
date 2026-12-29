@@ -43,7 +43,7 @@ pub fn Collection.with_resources(c: Collection, resources: Value) -> Collection 
 pub fn Collection.seed_fits(c: Collection, scope: Value, target: str, desired: str, candidate: str, anywhere: bool) -> bool {
     let proposed = c.with_resources(scope.with(target,string(candidate)))
     let name = parse_document(target,candidate).fields.field("name")
-    if name.is_empty() || !proposed.types.has(std.text.ascii_lower_str(name)) { return false }
+    if name.is_empty() || !proposed.types.has(type_key(name)) { return false }
     for d in proposed.diagnostics.items {
         if d.field("severity") == "error" && (d.field("path") == target || d.field("type") == name) { return false }
     }

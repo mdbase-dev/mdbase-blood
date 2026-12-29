@@ -6,7 +6,11 @@ import { RecordHistory, watchDirectory, openDirectory, loadTypePack, recoverDire
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
   describe                          Catalog, settings and record counts
+  catalog                           Resolved types, contracts, digests and diagnostics
   types                             Load and check type definitions
+  type NAME                         Read a definition by type name
+  type-path FILE                    Check the name and derive the destination
+  create-type FILE                  Install a new definition from FILE or stdin (-)
   read PATH                         Record, effective fields and revisions
   resources                         List definition files and revisions
   resource PATH                     Read one raw definition and revision
@@ -120,6 +124,14 @@ function operation(argv, options, engine) {
     }
     case 'describe': check(0); return {op:'describe'};
     case 'types': check(0); return {op:'load_types'};
+    case 'catalog':
+    case 'type':
+    case 'type-path':
+      if (options.apply) throw Error(name+' cannot apply changes');
+      if (name==='catalog') { check(0); return {op:'catalog'}; }
+      check(1);
+      return name==='type'?{op:'get_type',name:a}:{op:'new_type_file',doc:text(a)};
+    case 'create-type': check(1); return {op:'create_type',doc:text(a)};
     case 'resources': check(0); return {op:'list_resources'};
     case 'resource': check(1); return {op:'read_resource',path:a};
     case 'put-resource':

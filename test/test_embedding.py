@@ -73,6 +73,17 @@ class EmbeddingTests(unittest.TestCase):
             self.assertEqual(result["resources"][0]["upgrade_baseline_version"], 1)
             self.assertEqual(db.snapshot()["_types/book.md"], v2["types/book.md"])
 
+    def test_catalog(self):
+        source = (ROOT / "examples/tasks/_types/task.md").read_text()
+        with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
+            self.assertEqual(db.new_type_file(source)["path"], "_types/task.md")
+            self.assertTrue(db.create_type(source, dry_run=True)["dry_run"])
+            self.assertEqual(db.inspect_catalog()["types"], [])
+            self.assertEqual(db.create_type(source)["name"], "task")
+            self.assertEqual(db.inspect_catalog()["types"], ["task"])
+            with self.assertRaises(MdbaseError):
+                db.create_type(source)
+
     def test_resources(self):
         path = "_types/task.md"
         text = (ROOT / "examples/tasks" / path).read_text()

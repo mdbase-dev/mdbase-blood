@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read};
 
+mod catalog;
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
 mod contracts;
@@ -199,6 +200,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     if op == "resource_batch" {
         return resources(setup, operation);
     }
+    if matches!(op, "catalog" | "new_type_file") {
+        return catalog::execute(setup, operation);
+    }
     if op == "catalog_issues" {
         use mdbn_core::state::StateView;
         let state = collection::build(setup);
@@ -226,6 +230,7 @@ fn independent(setup: &Value, operation: &Value) -> Value {
             | "validate"
             | "resolve_link"
             | "get_type"
+            | "get_types"
             | "create"
             | "update"
             | "rename"

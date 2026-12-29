@@ -2,6 +2,25 @@
 
 The configuration, type and contract definitions, schema files and install receipts are [catalog resources](../src/resources.blood). Changing one can affect many records without changing a single note on disk.
 
+## Inspect the catalog and add a type
+
+`catalog` reports active types, contract definitions and the exact versions and digests selected for each implementation. `config_valid` refers to `mdbase.yaml`. `valid` also checks the loaded definitions. An error in one definition leaves the remaining types available for inspection. A session rejects an invalid replacement and keeps its previous snapshot.
+
+```sh
+build/mdbase -C examples/contracts catalog
+build/mdbase -C examples/tasks type task
+
+notes=$(mktemp -d build/notes.XXXXXXXX)
+cp examples/tasks/mdbase.yaml "$notes/"
+build/mdbase -C "$notes" type-path examples/tasks/_types/task.md
+build/mdbase -C "$notes" create-type examples/tasks/_types/task.md
+build/mdbase -C "$notes" create-type examples/tasks/_types/task.md --apply
+```
+
+`type-path` checks the frontmatter, name and destination. It derives `<types_folder>/<name>.md` from the current catalog. `create-type` additionally stages the whole file, validates its schema, match conditions, write rules and contract declarations, and refuses to overwrite an existing resource. A type name differing only by Unicode case collides with the original. A new type needing a new schema or contract should use the batch operation below.
+
+Both commands accept `-` to read the document from stdin. The corresponding operations are `new_type_file` and `create_type`, each with `doc` containing the entire Markdown source. Set `dry_run: true` to validate a creation without updating an in-memory snapshot. JS exposes `inspectCatalog()`, `newTypeFile(doc)` and `createType(doc, options)`. Python exposes `inspect_catalog()`, `new_type_file(doc)` and `create_type(doc, dry_run=False)`.
+
 ## Inspect or replace one file
 
 Both CLIs accept these commands. Replace `build/mdbase` with `node bin/mdbase-blood.mjs` to use the Node host.

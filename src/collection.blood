@@ -16,6 +16,7 @@ pub struct Collection {
     schema_entries: Value = obj()
     contracts: Value = obj()
     contract_sources: Value = obj()
+    contract_conflicts: Value = obj()
     contract_documents: Value = obj()
     implementors: Value = list()
     resources: Value = obj()
@@ -98,15 +99,18 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
     let paths = c.resources.keys.clone()
     paths.sort()
     for path in paths {
-        if !path.ends_with(".md") { continue }
+        if !path.ends_with(".md") || !path.starts_with("$tf/") { continue }
         let doc = parse_document(path,c.resources.field(path))
-        if path.starts_with("$tf/") {
-            c.register_type(path,doc.fields,files)
-        } else if path.starts_with("$cf/") { c.register_contract(path,doc.fields) }
+        c.register_type(path,doc.fields,files)
     }
     let names = c.types.keys.clone()
     names.sort()
     c.resolve_type_conflicts(names)
+    for path in paths {
+        if !path.ends_with(".md") || !path.starts_with("$cf/") { continue }
+        let doc = parse_document(path,c.resources.field(path))
+        c.register_contract(path,doc.fields)
+    }
     c.resolve_implementations()
     for i in 0..files.keys.len() {
         let path = files.keys[i]
@@ -122,7 +126,7 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
 }
 
 pub fn Collection.type_named(c: Collection, name: str) -> Value {
-    c.types.get(std.text.ascii_lower_str(name))
+    c.types.get(type_key(name))
 }
 pub fn Collection.type_names(c: Collection) -> Vec<str> {
     let names: Vec<str> = []
@@ -135,6 +139,9 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     match op {
         "schema_check" => schema_check(args)
         "describe" => c.describe()
+        "catalog" => c.catalog_info()
+        "new_type_file" => c.new_type_file(args)
+        "create_type" => c.create_type(args)
         "list_resources" | "read_resource" => c.inspect_resources(args)
         "resource_put" | "resource_delete" | "resource_batch" => c.edit_resources(args)
         "validate_all" => c.validate_all()

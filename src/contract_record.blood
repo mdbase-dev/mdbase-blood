@@ -39,13 +39,13 @@ priv fn Collection.contract_choice(c: Collection,args: Value,target: ContractTar
     let key = "$id@$version"
     let definition = c.contracts.get(key)
     if definition.field("contract_type") != "record" { fail contract_reason("not_found","data_contract_not_found") }
-    let name = std.text.ascii_lower_str(args.field("type"))
+    let name = type_key(args.field("type"))
     let choices = list()
     let selected = missing()
     for b in c.implementors.items {
         if b.field("contract") != id || b.field("version") != version { continue }
         let current = b.field("type")
-        if !name.is_empty() && std.text.ascii_lower_str(current) != name { continue }
+        if !name.is_empty() && type_key(current) != name { continue }
         if target.exists && !promoting && !target.names.contains(current) { continue }
         choices.items.push(string(current))
         selected = b.clone()

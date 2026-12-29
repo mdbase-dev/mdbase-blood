@@ -61,7 +61,7 @@ pub fn Collection.single_issues(c: Collection, r: Record) -> Value {
     if !r.doc.problem.is_empty() { return issues }
     c.timezone_warnings(r,mut issues)
     for name in r.names {
-        let key = std.text.ascii_lower_str(name)
+        let key = type_key(name)
         let schema = c.schemas.get(key)
         let root = c.roots.get(key)
         issues.extend(validate_schema_at(root,schema,r.persisted(),name,c.schema_entries.field(key),false))

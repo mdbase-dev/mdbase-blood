@@ -113,24 +113,24 @@ pub fn path_policy(t: Value) -> Option<PathPolicy> {
     if !cfg.has("pattern") { return .None }
     parse_policy(cfg.field("pattern"),cfg.get("fields").strings())
 }
-priv fn path_definition_valid(t: Value, schema: Value) -> bool {
+priv fn path_definition_valid(t: Value, root: Value, schema: Value) -> bool {
     let cfg = t.get("collection").get("path")
     if cfg.kind is .Missing { return true }
     if cfg.kind != .Object { return false }
     if cfg.has("pattern") && cfg.get("pattern").kind != .Text { return false }
     let fields = cfg.get("fields")
     if fields.kind != .Missing && fields.kind != .List { return false }
-    let properties = schema.get("properties")
+    let properties = resolved_definition(root,schema).get("properties")
     let seen: Vec<str> = []
     for field in fields.items {
         if field.kind != .Text || field.text.is_empty() || seen.contains(field.text) { return false }
-        if properties.get(field.text).field("type") != "string" { return false }
+        if resolved_definition(root,properties.get(field.text)).field("type") != "string" { return false }
         seen.push(field.text.clone())
     }
     if !cfg.has("pattern") { return seen.is_empty() }
     let policy = path_policy(t) ?? { return false }
     for piece in policy.pieces {
-        if !piece.format.is_empty() && properties.get(piece.key).field("format") != "date" { return false }
+        if !piece.format.is_empty() && resolved_definition(root,properties.get(piece.key)).field("format") != "date" { return false }
     }
     true
 }
@@ -142,7 +142,7 @@ pub fn schema_fragment(root: Value, pointer: str) -> Value {
 
 priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
     let d = diagnostic(code,"error",message)
-    d.put("type",string(name))
+    if !name.is_empty() { d.put("type",string(name)) }
     d.put("path",string(path))
     d
 }
@@ -170,24 +170,17 @@ pub fn Collection.resolve_type_conflicts(mut c: Collection,names: Vec<str>) {
 
 pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: Value) {
     let name = t.field("name")
-    let key = std.text.ascii_lower_str(name)
+    let key = type_key(name)
     if name.is_empty() || t.field("kind") != "mdbase.type" {
-        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Expected a named mdbase.type"))
+        c.diagnostics.items.push(type_problem("invalid_type",path,"","Expected a named mdbase.type"))
         return
     }
     let expr = t.get("match").get("expr")
-    if expr.kind != .Missing {
-        let src = expression_text(expr)
-        let program = match try compile_cel(src) {
-            .Ok(e) => e
-            .Err(e) => {
-                c.diagnostics.items.push(type_problem("expression_compile_error",path,name,e.describe(src)))
-                return
-            }
-        }
+    if (expr.kind is .Text || expr.get("$$expr").kind is .Text) && (try compile_cel(expression_text(expr))) is .Ok(program) {
         let bad: Vec<str> = []
         let _ = references(program,obj(),!c.timezone.is_empty(),mut bad)
-        for binding in bad {
+        for binding in ["now","today","asFile","file.mtime","file.ctime","file.backlinks","file.hasLink","dynamic file access","date","startOfDay"] {
+            if !bad.contains(binding) { continue }
             let diag = type_problem("nondeterministic_match",path,name,"Type membership depends on $binding")
             diag.put("details",single("binding",string(binding)))
             c.diagnostics.items.push(move diag)
@@ -201,6 +194,11 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         d.put("path",string(path))
         d.put("details",single("key",string(k)))
         c.diagnostics.items.push(move d)
+    }
+    let invalid = type_header_error(t)
+    if !invalid.is_empty() {
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,invalid))
+        return
     }
     let source = t.get("schema")
     if source.field("dialect") != "json-schema-2020-12" || source.has("ref") == source.has("value") ||
@@ -242,7 +240,11 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         c.diagnostics.items.push(move d)
         return
     }
-    if !path_definition_valid(t,schema) {
+    if (try validate_type_rules(t)) is .Err(e) {
+        c.diagnostics.items.push(type_problem(e.error.field("code"),path,name,e.error.field("message")))
+        return
+    }
+    if !path_definition_valid(t,root,schema) {
         c.diagnostics.items.push(type_problem("invalid_type",path,name,"Invalid path pattern or stored field declaration"))
         return
     }

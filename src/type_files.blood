@@ -1,0 +1,87 @@
+namespace mdbase
+
+// A type has a Unicode lower-case name, independent of the stronger
+// normalization and case folding used to compare record paths.
+pub fn type_key(s: str) -> str {
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 { return lowercase(s) }
+    }
+    std.text.ascii_lower_str(s)
+}
+
+// Cheaply inspect the exact identities that survived catalog loading.
+// Descriptions and examples are excluded from the contract digest.
+pub fn Collection.catalog_info(c: Collection) -> Value {
+    let info = c.describe()
+    info.put("config_valid",boolean(c.config_valid))
+    let defs = list()
+    for i in 0..c.contracts.keys.len() {
+        let def = c.contracts.items[i]
+        if def.kind != .Object { continue }
+        let summary = exact_ref(def)
+        summary.put("path",c.contract_sources.get(c.contracts.keys[i]))
+        defs.items.push(move summary)
+    }
+    let implementations = list()
+    for entry in c.implementors.items {
+        implementations.items.push(entry.only(["type","contract","version","digest"]))
+    }
+    info.put("contracts",move defs)
+    info.put("implementations",move implementations)
+    info
+}
+priv fn type_refusal(code: str, reason: str, message: str, details: str, name: str) -> Value {
+    let error = expr_error(code,message).with("reason",string(reason))
+    if !details.is_empty() { error.put("details",string(details)) }
+    let issues = list()
+    if code == "invalid_record" {
+        let d = diagnostic("invalid_type","error",message)
+        if !name.is_empty() { d.put("type",string(name)) }
+        issues.items.push(move d)
+    }
+    invalid(move error).with("issues",move issues)
+}
+
+// This is only a reservation check. A caller may submit the resulting path
+// as part of a resource batch with its dependencies. Always verify absence
+// again when actually committing the file.
+pub fn Collection.new_type_file(c: Collection,args: Value) -> Value {
+    if args.get("doc").kind != .Text { return reject("invalid_request") }
+    let doc = parse_document("type.md",args.field("doc"))
+    let name = doc.fields.field("name")
+    let reason = if !doc.problem.is_empty() || doc.opening.is_empty() { "Type file frontmatter is missing or invalid" }
+        else if doc.fields.field("kind") != "mdbase.type" { "Expected kind mdbase.type" }
+        else if name.is_empty() { "Type name is required" } else { "" }
+    if !reason.is_empty() { return type_refusal("invalid_record","invalid_type_definition",reason,"","") }
+    let path = join_path(c.types_folder,"$name.md")
+    if name.contains("/") || check_path(path) != "ok" {
+        return type_refusal("invalid_record","invalid_type_definition","$name cannot name a type file","",name)
+    }
+    let paths = c.type_sources.get(type_key(name))
+    if !paths.items.is_empty() {
+        return type_refusal("conflict","type_conflict","Type $name already exists",paths.items[0].text,"")
+    }
+    if c.resources.has(path) {
+        return type_refusal("conflict","path_taken","Resource already exists at $path",revision(c.resources.field(path)),"")
+    }
+    valid_result(true).with("name",string(name)).with("path",string(path))
+}
+
+// Commit through the resource planner, which validates the entire proposed
+// catalog and checks the source precondition before changing any record.
+pub fn Collection.create_type(mut c: Collection,args: Value) -> Value {
+    for key in args.keys {
+        if key != "doc" && key != "op" && key != "dry_run" && !key.starts_with("x-") { return reject("invalid_request") }
+    }
+    let created = c.new_type_file(args)
+    if !created.get("valid").yes() { return created }
+    let op = args.only(["doc","dry_run"]).with("op",string("resource_put"))
+    op.put("path",created.get("path"))
+    op.put("must_not_exist",boolean(true))
+    let result = c.edit_resources(op)
+    if result.get("valid").yes() {
+        result.put("name",created.get("name"))
+        result.put("path",created.get("path"))
+    }
+    result
+}

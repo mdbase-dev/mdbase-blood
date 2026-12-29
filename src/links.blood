@@ -81,7 +81,7 @@ pub fn Collection.resolve_link(c: Collection, args: Value) -> Value {
     out
 }
 priv fn Record.is_target(r: Record,target: str) -> bool {
-    for name in r.names { if std.text.ascii_lower_str(name) == target { return true } }
+    for name in r.names { if type_key(name) == target { return true } }
     false
 }
 pub fn Collection.link_issues(c: Collection, r: Record, mut resolved: Value) -> Value {
@@ -99,7 +99,7 @@ pub fn Collection.link_issues_in(c: Collection, r: Record, mut resolved: Value,i
             continue
         }
         if !l.field.is_empty() { resolved.put(l.field,string(result.path)) }
-        let target = std.text.ascii_lower_str(rule.field("target_type"))
+        let target = type_key(rule.field("target_type"))
         if target.is_empty() { continue }
         let text = if index.active {
             let k = index.paths.get(result.path) ?? { continue }
