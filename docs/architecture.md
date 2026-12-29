@@ -2,7 +2,7 @@
 
 ## Boundary
 
-All database decisions in the engine run in Blood. A host owns storage, time, entropy and authentication. An invocation has no ambient directory or network access. The Node CLI reads a snapshot and invokes the same operation runner as the browser. The native executable adds stdin and stdout. The optional Rust executable in `build/` is only a reference for tests.
+All database decisions in the engine run in Blood. A host owns storage, time, entropy and authentication. The replay and session operations have no ambient directory or network access. The Node and native CLIs read snapshots and call the same operation runner as the browser. Both local hosts implement the same version 2 journal. The [Blood directory adapter](../src/directory.blood) and [writer](../src/journal_commit.blood) use explicit filesystem effects. Only the test executable adds a layer to interrupt those operations. The optional Rust executable in `build/` is only a reference for tests.
 
 The low-level replay format is UTF-8. Each nonblank line is an independent object. Lines starting with `#` are ignored. The outer response has `entries`, `rejected`, `digest` and `results`. The digest covers the exact serialized results and is useful for byte-for-byte comparison. It provides no authentication. A rejected envelope and a validly executed operation that reports an application error are different outcomes.
 
@@ -47,6 +47,6 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 ## Current limits
 
 - Use a trusted, local, UTF-8 collection. The directory host skips symlinks, hidden paths and dependency directories. It scans known extensions including Markdown, JSON, Bases, configured record extensions and root configuration and lock files. The default caps are 50,000 files and 64 MiB of source. Native stdin accepts up to 128 MiB of encoded requests. Serialized requests can be larger than the files they contain.
-- The host uses a directory lock, byte comparisons, backups and exclusive installation of files. A non-cooperating editor can race a commit. Multiple file changes are visible incrementally. After a crash, use the [recovery procedure](recovery.md) on the same machine. Preserve the journal until the contents have been reconciled.
+- Each local writer uses a directory lock, byte comparisons, backups and exclusive installation of files. A non-cooperating editor can race a commit. Multiple file changes are visible incrementally. After a crash, use the [recovery procedure](recovery.md) on the same machine. Preserve the journal until the contents have been reconciled.
 - Parsing, matching, CEL evaluation, schema validation and Bases execution implement the mdbase profiles. There are explicit limits on recursion, expression work and result size in individual paths. The implementation has no global CPU or memory quota. Run hostile workloads in an isolated host with appropriate limits.
 - A successful fixture run covers the inputs and assertions in that corpus. It does not establish equivalence for all inputs, general YAML or JSON Schema compliance, memory safety, formal correctness or production readiness. See [verification](verification.md).

@@ -1,0 +1,95 @@
+namespace mdbase
+
+pub fn NativeJournal.repair(j: NativeJournal) needs { std.sys.Fs } fails { CliError } {
+    if j.committed { return }
+    let remaining = j.entries.len()
+    while remaining > 0 {
+        remaining -= 1
+        let entry = j.entries[remaining]
+        let todo = j.action(entry)?
+        let name = entry.name
+        if todo != j.steps[remaining] { fail journal_conflict(name) }
+        if todo == "unchanged" { continue }
+        let root = j.root
+        let dir = j.dir
+        let dest = "$root/$name"
+        if !journal_parent_exists(root,name)? { fail journal_conflict(name) }
+        if todo == "replace" || todo == "remove" {
+            journal_unlink(dest)?
+            journal_sync(directory(dest))?
+        }
+        if todo == "restore" || todo == "replace" {
+            journal_link("$dir/$remaining.old",dest)?
+            journal_sync(directory(dest))?
+        }
+    }
+}
+
+// Drop links to the live files before releasing the lock. Retirement is a
+// single rename, so a stopped cleanup never exposes a partial active journal.
+pub fn NativeJournal.retire(j: NativeJournal) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
+    let root = j.root
+    let dir = j.dir
+    for entry in j.entries {
+        let index = entry.index
+        let name = entry.name
+        let expected = if j.committed { entry.next } else { entry.original }
+        if expected.kind is .Null { continue }
+        let pin = if j.committed { "$dir/$index.new" } else { "$dir/$index.old" }
+        let info = journal_stat(pin)? ?? { continue }
+        if !journal_parent_exists(root,name)? || !journal_same(info,journal_verify("$root/$name",expected)?) {
+            fail journal_conflict(name)
+        }
+        journal_unlink(pin)?
+    }
+    journal_sync(dir)?
+    let id = journal_id()?
+    let retired = "$root/.mdbase-blood-retired-$id"
+    if journal_stat(retired)?.is_some() { fail journal_busy() }
+    journal_move(dir,retired)?
+    journal_sync(root)?
+    std.sys.Fs.remove_tree(retired) ?? { fail cli_error("Cleanup pending in $retired") }
+}
+
+priv fn NativeJournal.publish_claim(j: NativeJournal,pending: str) needs { std.sys.Fs } fails { CliError } {
+    let dir = j.dir
+    let count = j.claims.len()
+    // Check the generation after creating the unique link source. A late
+    // process must not take a slot in a replacement writer's journal.
+    if journal_hash(journal_read("$dir/manifest.json",67108864)?) != j.digest { fail journal_invalid("journal changed") }
+    journal_link(pending,"$dir/recover-$count")?
+    journal_sync(dir)?
+}
+priv fn NativeJournal.claim(j: NativeJournal,owner: Value) needs { std.sys.Fs,std.sys.Random,std.os.Libc } fails { CliError } {
+    let dir = j.dir
+    let id = journal_id()?
+    let pending = "$dir/pending-$id"
+    journal_file(pending,owner.with("id",string(j.id)).json(),384)?
+    let result = try j.publish_claim(pending)
+    if (try std.sys.Fs.remove(pending)) is .Err(e) && !(e.kind is .NotFound) {
+        fail cli_error("Failed to release the temporary recovery record")
+    }
+    if result is .Err(err) { fail err }
+}
+priv fn journal_recover(root: str,apply: bool) -> Value
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
+    if journal_stat("$root/.mdbase-blood-txn")?.is_none() {
+        return single("status",string("clean")).with("steps",list()).with("applied",boolean(false))
+    }
+    let owner = journal_owner()?
+    let host = owner.field("host")
+    let inspected = journal_inspect(root,host)?
+    inspected.require_dead()?
+    let result = inspected.plan()
+    if !apply { return result }
+    inspected.claim(owner)?
+    let snapshot = journal_inspect(root,host)?
+    let i = inspected.claims.len()
+    if snapshot.digest != inspected.digest || snapshot.committed != inspected.committed ||
+       snapshot.claims.len() != i+1 || !snapshot.claims[i].get("pid").strict(owner.get("pid")) {
+        fail journal_invalid("journal changed")
+    }
+    snapshot.repair()?
+    snapshot.retire()?
+    result.with("applied",boolean(true))
+}

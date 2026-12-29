@@ -1,14 +1,14 @@
 # Recover a local edit
 
-If a writer stops during a commit, the directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
+Both the native executable and the Node CLI use version 2 of the on-disk journal. Either can inspect and recover a transaction begun by the other on the same machine. If a writer stops during a commit, each directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
 
 ```sh
-bin/mdbase-blood.mjs -C /path/to/collection recover
-bin/mdbase-blood.mjs -C /path/to/collection recover --apply
-bin/mdbase-blood.mjs -C /path/to/collection validate
+build/mdbase -C /path/to/collection recover
+build/mdbase -C /path/to/collection recover --apply
+build/mdbase -C /path/to/collection validate
 ```
 
-The first command inspects only. A `clean` result means there is no active journal. For `interrupted`, the command lists the paths where it would remove a new file, restore a backup, replace an installed file with its backup, or leave the path untouched. For `committed` the installed state stays in place and the remaining work is cleanup. The second command checks the journal again and performs the indicated action. The Node equivalent is `recoverDirectory(engine, directory, {apply:true})`. Omitting the third argument gives a preview.
+Substitute `bin/mdbase-blood.mjs` for `build/mdbase` to use Node. The first command inspects only. A `clean` result means there is no active journal. For `interrupted`, the command lists the paths where it would remove a new file, restore a backup, replace an installed file with its backup, or leave the path untouched. For `committed` the installed state stays in place and the remaining work is cleanup. The second command checks the journal again and performs the indicated action. The Node equivalent is `recoverDirectory(engine, directory, {apply:true})`. Omitting the third argument gives a preview.
 
 Use the same local host that started the write. Unknown owners, live process IDs, a different host, missing evidence, external edits and unexpected journal files can block recovery. In that case keep the journal and the currently visible files. The manifest associates a path with a numbered `.old` backup and a `.new` replacement when present. A numbered file can still be hardlinked to a live file. Copy it to a separate recovery location before inspecting or modifying it. Never edit the journal's files in place.
 
@@ -27,7 +27,9 @@ This protocol assumes a local POSIX filesystem with reliable rename, hard links 
 
 Run `make journal-model` on a local filesystem. For a disposable test location, set `MDBASE_TEST_DIR` to a private directory on that filesystem.
 
-The [state explorer](../scripts/journal-model.mjs) executes the real commit, inspect, repair and retirement functions. It snapshots files, modes and hard link relationships after changes to data, names and permissions. At each captured active state it reconstructs the files, treats the previous owners as dead, previews recovery, applies recovery and checks that a second recovery is a no-op. A new state reached within recovery is added to the same queue. A separate [test suite](../test/journal.test.mjs) kills actual processes, checks stale recovery claims and tests live ownership and external edits.
+The [state explorer](../scripts/journal-model.mjs) executes the Node commit, inspect, repair and retirement functions. It snapshots files, modes and hard link relationships after changes to data, names and permissions. At each captured active state it reconstructs the files, treats the previous owners as dead, previews recovery, applies recovery and checks that a second recovery is a no-op. Each active state is also reconstructed for the standalone Blood executable. This copy uses the PID of an exited child instead of the live test runner. A new state reached within Node recovery is added to the same queue. A separate [test suite](../test/journal.test.mjs) kills actual processes, checks stale recovery claims and tests live ownership and external edits.
+
+Run `make journal-interrupt` to test both directions. A [test-only Blood layer](../test/journal_probe.blood) forwards real filesystem operations and can terminate its own process after a selected call, return an I/O error before one, or pause while another process acts. The [cross-host tests](../test/journal-native.mjs) cover ten stops during writing and seven during recovery for each direction, plus 17 injected I/O failures. They also check a delayed recovery encountering a replacement journal and a configuration edit between planning and installation.
 
 The expected result comes from the initial files, the specified edits and whether the commit marker was linked. Every state with the lock released must expose all old files or all new files as appropriate. The check includes permissions, an unrelated record and the absence of hard links to live files. Empty directories and hidden retired or preparing files can remain.
 

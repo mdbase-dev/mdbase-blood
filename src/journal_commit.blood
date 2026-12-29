@@ -1,0 +1,154 @@
+namespace mdbase
+
+priv struct DirectoryWrite {
+    journal: NativeJournal
+    staging: str
+    created: Vec<str> = []
+    published: bool = false
+    touched: bool = false
+}
+
+// Include the source of every read, even if only one record is being
+// written. A changed link, default or uniqueness constraint invalidates
+// the plan. Directory traversal is sorted, so this comparison is linear.
+priv fn journal_recheck(root: str,prior: Value) needs { std.sys.Fs } fails { CliError } {
+    let current = directory_snapshot(root,true)?
+    if current.keys.len() != prior.keys.len() { fail journal_conflict(root) }
+    for i in 0..prior.keys.len() {
+        if current.keys[i] != prior.keys[i] || current.items[i].text != prior.items[i].text {
+            fail journal_conflict(prior.keys[i])
+        }
+    }
+}
+priv fn changed_paths(prior: Value,changes: Value) -> Vec<str> fails { CliError } {
+    let names: Vec<str> = []
+    let total = 0u64
+    let count = prior.keys.len()
+    for v in prior.items { total += v.text.len() }
+    for i in 0..changes.keys.len() {
+        let name = changes.keys[i]
+        let value = changes.items[i]
+        if !journal_name(name) || !(value.kind is .Null | .Text) { fail journal_invalid("unsupported path or contents") }
+        if prior.peek(name) is .Some(v) {
+            if value.strict(v) { continue }
+            total -= v.text.len()
+            count -= 1
+        } else if value.kind is .Null { continue }
+        if value.kind is .Text { total += value.text.len(); count += 1 }
+        names.push(name.clone())
+    }
+    if total > 67108864 || count > 50000 { fail cli_error("Change would exceed the collection size limit") }
+    names.sort_by(jcs_order)
+    names
+}
+priv fn DirectoryWrite.prepare(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let staging = tx.staging
+    let root = tx.journal.root
+    for i in 0..names.len() {
+        let name = names[i]
+        let parent = journal_parent_exists(root,name)?
+        let info: Option<std.sys.Stat> = if parent { journal_stat("$root/$name")? } else { .None }
+        let original = nil()
+        let mode = 384u32
+        if prior.peek(name) is .Some(old) {
+            let st = info ?? { fail journal_conflict(name) }
+            if !(st.kind is .File) || st.nlink != 1 { fail journal_conflict(name) }
+            mode = st.mode.to_u32() & 511
+            original = journal_data(old.text).with("mode",integer(mode.to_i64()))
+        } else if info.is_some() { fail journal_conflict(name) }
+        let next = nil()
+        let value = changes.get(name)
+        if value.kind is .Text {
+            next = journal_data(value.text)
+            journal_file("$staging/$i.new",value.text,mode)?
+        }
+        tx.journal.entries.push(JournalEntry {index:i,name:name.clone(),original:move original,next:move next})
+    }
+    let data = tx.journal.encode()
+    if data.len() > 67108864 { fail journal_invalid("manifest too large") }
+    journal_file("$staging/manifest.json",data,384)?
+    journal_sync(staging)?
+}
+priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<str>) needs { std.sys.Fs } fails { CliError } {
+    let name = entry.name
+    let i = entry.index
+    let dest = "$root/$name"
+    let _ = journal_parents(root,name,true,mut created)?
+    if entry.original.kind != .Null {
+        let before = journal_verify(dest,entry.original)?
+        if before.nlink != 1 || !journal_expected_mode(before,entry.original) { fail journal_conflict(name) }
+        let backup = "$dir/$i.old"
+        if journal_stat(backup)?.is_some() { fail journal_conflict(name) }
+        journal_move(dest,backup)?
+        journal_sync(dir)?
+        journal_sync(directory(dest))?
+        if !journal_same(before,journal_verify(backup,entry.original)?) { fail journal_conflict(name) }
+    } else if journal_stat(dest)?.is_some() { fail journal_conflict(name) }
+    if entry.next.kind != .Null {
+        journal_link("$dir/$i.new",dest)?
+        journal_sync(directory(dest))?
+    }
+}
+priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    tx.prepare(names,prior,changes)?
+    let dir = tx.journal.dir
+    let root = tx.journal.root
+    if journal_stat(dir)?.is_some() { fail journal_busy() }
+    // A competing writer's populated directory cannot be replaced by rename.
+    journal_move(tx.staging,dir)?
+    tx.published = true
+    journal_sync(root)?
+    journal_recheck(root,prior)?
+    tx.touched = true
+    for entry in tx.journal.entries { journal_install(root,dir,entry,mut tx.created)? }
+    journal_link("$dir/manifest.json","$dir/committed")?
+    tx.journal.committed = true
+    journal_sync(dir)?
+}
+priv fn DirectoryWrite.rollback(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
+    if !tx.published {
+        std.sys.Fs.remove_tree(tx.staging) ?? { fail cli_error("Cannot remove staging directory") }
+        return
+    }
+    if tx.touched {
+        let journal = journal_inspect(tx.journal.root,tx.journal.owner.field("host"))?
+        if journal.committed || journal.id != tx.journal.id { fail journal_invalid("journal changed") }
+        journal.repair()?
+        // Only try to remove empty directories we made ourselves.
+        let n = tx.created.len()
+        while n > 0 {
+            n -= 1
+            if (try std.sys.Fs.remove(tx.created[n])) is .Err(e) &&
+               !(e.kind is .NotEmpty | .Exists | .NotFound) { fail cli_error("Cannot remove empty parent") }
+        }
+    }
+    tx.journal.retire()?
+}
+priv fn journal_commit(root: str,prior: Value,changes: Value) -> Value
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
+    let names = changed_paths(prior,changes)?
+    if names.is_empty() { return list() }
+    let dir = "$root/.mdbase-blood-txn"
+    if journal_stat(dir)?.is_some() { fail journal_busy() }
+    let id = journal_id()?
+    let staging = "$root/.mdbase-blood-preparing-$id"
+    let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
+    let tx = DirectoryWrite {journal:move j,staging:move staging}
+    journal_mkdir(tx.staging)?
+    if (try tx.run(names,prior,changes)) is .Err(e) {
+        let why = e.message
+        if tx.journal.committed { fail cli_error("Commit recorded. Inspect cleanup at $dir. $why") }
+        if (try tx.rollback()) is .Err(problem) {
+            let detail = problem.message
+            fail cli_error("Rollback stopped. Inspect $dir. $why. $detail")
+        }
+        fail e
+    }
+    if (try tx.journal.retire()) is .Err(e) {
+        let why = e.message
+        fail cli_error("Commit recorded. Inspect journal cleanup at $root. $why")
+    }
+    texts(names)
+}

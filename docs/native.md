@@ -1,6 +1,6 @@
 # Standalone native CLI
 
-`make native` builds `build/mdbase`. Run it from a terminal or a child process. The directory commands open UTF-8 files, perform the operation in Blood and print compact JSON. They never commit to disk. Use the [Node host](recovery.md) to apply a change through its journal.
+`make native` builds `build/mdbase`. Run it from a terminal or a child process. The directory commands open UTF-8 files, perform the operation in Blood and print compact JSON. A mutation prints its preview unless `--apply` is specified. Session commands only change in-memory state.
 
 ## Read and query
 
@@ -34,6 +34,24 @@ JSON
 The second command returns **Check permits**. The query sees the update in memory. A fresh invocation still sees **Print maps**. The report contains `catalog`, `results`, `valid` and the complete proposed `changes`. Check `valid` before considering any changes. A later failure can leave earlier proposed replacements in the report.
 
 `run` accepts an operation object or an array of operations as inline JSON. Use `-` for standard input. The parser also accepts the replay format's compact mappings. Each invocation uses one wall clock instant and a fresh 32-byte seed per write unless supplied explicitly. `save PATH EDITED --base ORIGINAL` reads two additional files from the process working directory, with `-` allowed for one of them. See [editor saves](editor.md).
+
+## Apply a plan
+
+Use a disposable copy while testing. For example, run these from the project root.
+
+```sh
+mkdir -p build
+work=$(mktemp -d "$PWD/build/tasks-XXXXXXXX")
+cp -R examples/tasks/. "$work/"
+build/mdbase -C "$work" rename 'Tasks/Print maps.md' \
+  'Tasks/Print survey maps.md' --update-refs --apply
+build/mdbase -C "$work" read 'Tasks/Check permits.md'
+build/mdbase -C "$work" validate
+```
+
+`create`, `update`, `save`, `rename`, `delete` and `run` accept `--apply`. A batch is eligible only if all operations succeeded and the catalog is valid. The `applied` array lists the changed paths. A fresh command recalculates the preview, including time and generated defaults. Pass `--if-revision` with the revision from `read` to reject an intervening edit to that record. For reproducible batches, provide `clock` and `seed` in the write operations.
+
+The writer takes a lock, checks the bytes of every input again and installs the files. New files use mode 0600. Replacements preserve the previous permission bits. The host rejects symlinks, multiply linked originals and writes inside nested collections. Consult [recovery](recovery.md) after an interrupted write or cleanup error. A recorded commit can survive an error during cleanup.
 
 ## Keep a collection open
 

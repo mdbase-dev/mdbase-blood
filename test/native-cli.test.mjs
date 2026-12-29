@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
+import {chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,symlinkSync,truncateSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {loadEngine,openDirectory} from '../lib/node.mjs';
 
@@ -111,7 +111,7 @@ test('native CLI rejects malformed arguments, oversized or unreadable input and 
   assert.match(call(['--help']),/files unchanged/);
   const fail=(...args)=>call(['-C',dir,...args],'',2);
   for (const command of [['query','--limit','-2'],['update','a.md','[]'],['validate','--where','true'],
-    ['create','x.md','{bad'],['run','[]'],['delete','x.md','--apply'],['read'],['unknown']])
+    ['create','x.md','{bad'],['run','[]'],['delete','x.md','--apply=false'],['query','--apply'],['read'],['unknown']])
     assert.match(fail(...command),/mdbase-blood/);
   writeFileSync(join(dir,'bad.md'),Buffer.of(255));
   assert.match(fail('describe'),/UTF-8/);
@@ -122,4 +122,63 @@ test('native CLI rejects malformed arguments, oversized or unreadable input and 
   assert.match(fail('describe'),/64 MiB/);
   symlinkSync('bad.md',join(dir,'mdbase.yaml'));
   assert.match(fail('describe'),/regular file/);
+});
+
+test('native apply is explicit, fully validated and conditional on the supplied revision',t=>{
+  const dir=root(t);
+  const run=(args,code=0,input='')=>JSON.parse(call(['-C',dir,...args],input,code));
+  const path='Journal/🪴.md';
+  const file=join(dir,path);
+  const create=['create',path,'{"title":"Day one"}','--body','Contents\r\n'];
+  assert.deepEqual(run(create).applied,[]);
+  assert.equal(existsSync(file),false);
+  const made=run([...create,'--apply']);
+  assert.deepEqual(made.applied,[path]);
+  assert.equal(statSync(file).mode&0o777,0o600);
+  assert.equal(readFileSync(file,'utf8'),made.changes[path]);
+  const {revision}=run(['read',path]);
+  chmodSync(file,0o640);
+  const op=['update',path,'{"priority":3}','--if-revision',revision,'--apply'];
+  const changed=run(op);
+  assert.deepEqual(changed.applied,[path]);
+  assert.equal(statSync(file).mode&0o777,0o640);
+  const bytes=readFileSync(file);
+  assert.equal(run(op,1).valid,false);
+  const data=JSON.stringify([{op:'update',path,patch:{priority:9}},{op:'delete',path:'gone.md'}]);
+  const failure=run(['run','-','--apply'],1,data);
+  assert.equal(failure.valid,false);
+  assert.deepEqual(failure.applied,[]);
+  assert.deepEqual(readFileSync(file),bytes);
+  const edited=join(dir,'.edited');
+  writeFileSync(edited,bytes.toString().replace('Contents','Updated contents'));
+  const saved=run(['save',path,edited,'--base',file,'--apply']);
+  assert.match(readFileSync(file,'utf8'),/Updated contents\r\n/);
+  assert.deepEqual(saved.applied,[path]);
+  const renamed=run(['rename',path,'new.md','--apply']);
+  assert.deepEqual(renamed.applied,[path,'new.md']);
+  assert.equal(existsSync(file),false);
+  assert.deepEqual(run(['delete','new.md','--apply']).applied,['new.md']);
+  assert.equal(existsSync(join(dir,'new.md')),false);
+  assert.deepEqual(run(['recover','--apply']),{status:'clean',steps:[],applied:false});
+  assert.deepEqual(readdirSync(dir).filter(k=>k.startsWith('.mdbase-blood-')),[]);
+});
+
+test('native apply refuses links and nested collection destinations without leaving a lock',t=>{
+  const dir=root(t),other=root(t);
+  writeFileSync(join(other,'example.md'),'external');
+  symlinkSync(other,join(dir,'linked'));
+  symlinkSync(join(other,'example.md'),join(dir,'link.md'));
+  linkSync(join(other,'example.md'),join(dir,'shared.md'));
+  const invoke=(...args)=>call(['-C',dir,...args,'--apply'],'',2);
+  assert.match(invoke('create','linked/new.md','{}'),/unsafe/i);
+  assert.match(invoke('create','link.md','{}'),/unsafe/i);
+  assert.match(invoke('update','shared.md','{"x":"y"}'),/unsafe/i);
+  assert.equal(readFileSync(join(other,'example.md'),'utf8'),'external');
+  assert.equal(existsSync(join(other,'new.md')),false);
+  mkdirSync(join(dir,'nested'));
+  writeFileSync(join(dir,'nested/mdbase.yaml'),'spec_version: "0.3.0"\n');
+  const invalid=JSON.parse(call(['-C',dir,'create','nested/new.md','{}','--apply'],'',1));
+  assert.ok(invalid.error || invalid.valid===false);
+  assert.equal(existsSync(join(dir,'nested/new.md')),false);
+  assert.deepEqual(readdirSync(dir).filter(k=>k.startsWith('.mdbase-blood-')),[]);
 });

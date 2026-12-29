@@ -1,0 +1,167 @@
+// Cross-host recovery using the unmodified Node and native release paths.
+// The dedicated test root in journal_probe.blood intercepts actual host calls.
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {spawn,spawnSync} from 'node:child_process';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {chmodSync,cpSync,existsSync,mkdtempSync,readFileSync,readdirSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {loadEngine,nextFiles,openDirectory,recoverDirectory} from '../lib/node.mjs';
+import {edit,options,target} from './journal-operations.mjs';
+
+const engine=await loadEngine();
+const cli=process.env.MDBASE_DEV ? 'build/dev':'build/mdbase';
+const probe='build/journal-probe';
+const active='.mdbase-blood-txn';
+const writerStops=['published','backup-0','install-0','backup-1','install-1','backup-2','install-3','committed','release-new','retired'];
+const recoveryStops=['recovery-claimed','recovery-unlink','restore-2','restore-1','restore-0','release-old','retired'];
+const committed=cut=>['committed','release-new','retired'].includes(cut);
+const clean={status:'clean',steps:[],applied:false};
+function fixture(t) {
+  const root=mkdtempSync(join(process.env.MDBASE_TEST_DIR || 'build','native-recover-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  cpSync('examples/tasks',root,{recursive:true});
+  chmodSync(join(root,target),0o640);
+  const {files,plan}=openDirectory(engine,root,options);
+  const proposed=plan(edit);
+  assert.equal(proposed.valid,true);
+  assert.equal(Object.keys(proposed.changes).length,4);
+  return {root,prior:files,next:nextFiles(files,proposed)};
+}
+function run(cmd,args,env={}) {
+  const child=spawnSync(cmd,args,{encoding:'utf8',timeout:30000,
+    env:{...process.env,MDBASE_TEST_FAIL_BEFORE:'',MDBASE_TEST_KILL_AFTER:'',MDBASE_TEST_PAUSE:'',...env}});
+  if(child.error)throw child.error;
+  return child;
+}
+function argsFor(root,phase) {
+  return ['-C',root,...(phase==='recover'?['recover']:['run',JSON.stringify(edit.map(op=>({
+    ...op,clock:options.now(),seed:options.seed()
+  })))]),'--apply'];
+}
+function stop(writer,root,cut,phase='commit') {
+  const child=writer==='native'?run(probe,argsFor(root,phase),{MDBASE_TEST_KILL_AFTER:cut}):
+    run(process.execPath,['test/journal-child.mjs',root,cut,phase]);
+  assert.equal(child.signal,'SIGKILL',writer+' '+phase+' '+cut+' '+child.stderr);
+}
+function nativeRecover(root,apply=false) {
+  const child=run(cli,['-C',root,'recover',...(apply?['--apply']:[])]);
+  assert.equal(child.status,0,child.stderr);
+  return JSON.parse(child.stdout);
+}
+function recover(root,host,expected,kind) {
+  const preview=recoverDirectory(engine,root);
+  assert.equal(preview.status,kind);
+  assert.deepEqual(nativeRecover(root),preview);
+  const applied=host==='native'?nativeRecover(root,true):recoverDirectory(engine,root,{apply:true});
+  assert.deepEqual(applied,{...preview,applied:kind!=='clean'});
+  assert.equal(existsSync(join(root,active)),false);
+  assert.deepEqual(openDirectory(engine,root).files,expected);
+  assert.equal(statSync(join(root,target)).mode&0o777,0o640);
+  for(const path of Object.keys(expected)) assert.equal(statSync(join(root,path)).nlink,1);
+  assert.deepEqual(nativeRecover(root,true),clean);
+  assert.deepEqual(recoverDirectory(engine,root,{apply:true}),clean);
+}
+for (const [writer,other] of [['native','node'],['node','native']]) {
+  test(writer+' writer interrupted at 10 transitions, '+other+' recovery',t=>{
+    for(const cut of writerStops) {
+      const {root,prior,next}=fixture(t);
+      stop(writer,root,cut);
+      const expected=committed(cut)?next:prior;
+      const kind=cut==='retired'?'clean':committed(cut)?'committed':'interrupted';
+      recover(root,other,expected,kind);
+    }
+  });
+  test(writer+' writer then interrupted '+other+' recovery at 7 transitions',t=>{
+    for(const cut of recoveryStops) {
+      const {root,prior}=fixture(t);
+      stop(writer,root,'install-3');
+      stop(other,root,cut,'recover');
+      recover(root,writer,prior,cut==='retired'?'clean':'interrupted');
+    }
+  });
+}
+test('native rollback and cleanup after a rejected I/O operation',t=>{
+  for(const cut of writerStops) {
+    const {root,prior,next}=fixture(t);
+    const child=run(probe,argsFor(root,'commit'),{MDBASE_TEST_FAIL_BEFORE:cut});
+    assert.equal(child.status,2,cut+' '+child.stderr);
+    const recorded=cut==='retired'||cut==='release-new';
+    if(recorded) assert.match(child.stderr,/Commit recorded/);
+    else {
+      assert.doesNotMatch(child.stderr,/Rollback stopped/,cut+' '+child.stderr);
+      assert.equal(existsSync(join(root,'Z')),false,cut);
+      assert.deepEqual(readdirSync(root).filter(name=>name.startsWith('.mdbase-blood-')),[]);
+    }
+    recover(root,'node',recorded?next:prior,recorded?'committed':'clean');
+  }
+});
+test('native process can resume after an ordinary recovery I/O failure',t=>{
+  for(const cut of recoveryStops) {
+    const {root,prior}=fixture(t);
+    stop('native',root,'install-3');
+    const child=run(probe,argsFor(root,'recover'),{MDBASE_TEST_FAIL_BEFORE:cut});
+    assert.equal(child.status,2,cut+' '+child.stderr);
+    recover(root,'native',prior,'interrupted');
+  }
+});
+test('only the separate probe executable wires the interruption layer',t=>{
+  for(const key of ['MDBASE_TEST_KILL_AFTER','MDBASE_TEST_FAIL_BEFORE','MDBASE_TEST_PAUSE']) {
+    assert.ok(!readFileSync(cli).includes(key),key);
+  }
+  const {root,next}=fixture(t);
+  const result=run(cli,argsFor(root,'commit'),{MDBASE_TEST_KILL_AFTER:'published',MDBASE_TEST_FAIL_BEFORE:'committed'});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(JSON.parse(result.stdout).applied.length,4);
+  recover(root,'native',next,'clean');
+});
+
+async function duringPause(root,phase,point,callback) {
+  const child=spawn(probe,argsFor(root,phase),{timeout:30000,env:{
+    ...process.env,MDBASE_TEST_KILL_AFTER:'',MDBASE_TEST_FAIL_BEFORE:'',MDBASE_TEST_PAUSE:point
+  }});
+  const closed=once(child,'close');
+  let stderr='';
+  child.stderr.setEncoding('utf8').on('data',chunk=>stderr+=chunk);
+  try {
+    const response=await Promise.race([once(child.stdout,'data'),closed]);
+    assert.equal(String(response[0]),'paused\n',point+' '+stderr);
+    callback();
+  } finally {
+    child.stdin.end('continue\n');
+    await closed;
+  }
+  assert.equal(child.exitCode,2,point+' '+stderr);
+  return stderr;
+}
+for(const wait of ['pending','claim']) {
+  test('native recovery paused at '+wait+' refuses a replacement transaction',async t=>{
+    const {root,prior}=fixture(t);
+    stop('node',root,'install-1');
+    const initial=nativeRecover(root);
+    let next;
+    await duringPause(root,'recover',wait,()=>{
+      recoverDirectory(engine,root,{apply:true});
+      stop('node',root,'backup-0');
+      next=recoverDirectory(engine,root);
+    });
+    assert.notEqual(next.id,initial.id);
+    assert.deepEqual(nativeRecover(root),next);
+    assert.deepEqual(readdirSync(join(root,active)).filter(name=>/^(recover|pending)-/.test(name)),[]);
+    recover(root,'node',prior,'interrupted');
+  });
+}
+test('native writer rechecks the whole collection once published',async t=>{
+  const {root,prior}=fixture(t);
+  const config=prior['mdbase.yaml']+'\n# Changed while acquiring the lock.\n';
+  const reason=await duringPause(root,'commit','published',()=>{
+    assert.throws(()=>openDirectory(engine,root),/Busy/);
+    assert.throws(()=>recoverDirectory(engine,root,{apply:true}),/Busy/);
+    assert.equal(run(cli,['-C',root,'recover','--apply']).status,2);
+    assert.equal(run(cli,argsFor(root,'commit')).status,2);
+    writeFileSync(join(root,'mdbase.yaml'),config);
+  });
+  assert.match(reason,/changed/);
+  const expected=Object.assign(Object.create(null),prior,{'mdbase.yaml':config});
+  recover(root,'native',expected,'clean');
+});

@@ -1,6 +1,6 @@
 namespace mdbase
 
-// Native, read-only directory host. All paths handed to the engine remain
+// Native directory scanner. All paths handed to the engine remain
 // relative. Do not normalize document text, BOMs or newline spelling.
 pub struct CliError { message: str }
 priv fn cli_error(message: str) -> CliError { CliError {message:message.clone()} }
@@ -33,7 +33,7 @@ priv fn root_stat(root: str) -> std.sys.Stat needs { std.sys.Fs } fails { CliErr
 priv fn root_idle(entries: Vec<std.sys.DirEntry>) fails { CliError } {
     for e in entries {
         if e.name == ".mdbase-blood-txn" {
-            fail cli_error("Active or interrupted transaction. Inspect it with the Node CLI recover command.")
+            fail cli_error("Active or interrupted transaction. Inspect it with recover.")
         }
     }
 }
@@ -79,11 +79,18 @@ priv fn DirectoryCut.visit(mut cut: DirectoryCut,root: str,prefix: str,entries: 
     }
 }
 
-pub fn directory_files(directory: str) -> Value needs { std.sys.Fs } fails { CliError } {
+priv fn directory_root(directory: str) -> str needs { std.sys.Fs } fails { CliError } {
     let root = std.sys.Fs.resolve(directory) ?? { fail cli_error("Cannot resolve directory: $directory") }
+    let _ = root_stat(root)?
+    root
+}
+pub fn directory_files(directory: str) -> Value needs { std.sys.Fs } fails { CliError } {
+    directory_snapshot(directory_root(directory)?,false)?
+}
+priv fn directory_snapshot(root: str,locked: bool) -> Value needs { std.sys.Fs } fails { CliError } {
     let before = root_stat(root)?
     let entries = entries_in(root,false)?
-    root_idle(entries)?
+    if !locked { root_idle(entries)? }
     let cut = DirectoryCut {}
     for e in entries {
         if e.name == "mdbase.yaml" {
@@ -100,7 +107,7 @@ pub fn directory_files(directory: str) -> Value needs { std.sys.Fs } fails { Cli
         let children = entries_in("$root/$prefix",true)?
         cut.visit(root,prefix,children,mut pending)?
     }
-    root_idle(entries_in(root,false)?)?
+    if !locked { root_idle(entries_in(root,false)?)? }
     let after = root_stat(root)?
     if before.changed.ns != after.changed.ns || before.inode != after.inode || before.dev != after.dev {
         fail cli_error("Collection root changed during the scan. Retry.")

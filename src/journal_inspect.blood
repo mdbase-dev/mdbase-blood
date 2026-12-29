@@ -1,0 +1,177 @@
+namespace mdbase
+
+// Version 2 is shared with lib/journal.mjs. A pin is the extra hard link
+// remaining in the transaction directory while a user file is installed.
+pub struct JournalEntry {
+    index: u64
+    name: str
+    original: Value
+    next: Value
+}
+pub struct NativeJournal {
+    root: str
+    dir: str
+    id: str
+    owner: Value
+    entries: Vec<JournalEntry> = []
+    claims: Vec<Value> = []
+    steps: Vec<str> = []
+    digest: str = ""
+    committed: bool = false
+}
+priv fn journal_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+priv fn journal_owner_matches(owner: Value,host: str) -> bool {
+    let pid = owner.get("pid")
+    pid.kind is .Int && pid.i() >= 1 && pid.i() <= 2147483647 && !host.is_empty() && owner.field("host") == host
+}
+priv fn journal_digest(item: Value,original: bool) -> bool {
+    if item.kind is .Null { return true }
+    let n = item.get("bytes")
+    let hash = item.field("hash")
+    if n.kind != .Int || n.i() < 0 || n.i() > 67108864 || !hash_string("sha256:$hash") { return false }
+    let mode = item.get("mode")
+    !original || (mode.kind is .Int && mode.i() >= 0 && mode.i() <= 511)
+}
+priv fn journal_expected_mode(info: std.sys.Stat,data: Value) -> bool {
+    (info.mode.to_u64() & 511) == data.get("mode").u()
+}
+priv fn JournalEntry.json_value(entry: JournalEntry) -> Value {
+    let result = single("index",integer(entry.index.to_i64())).with("name",string(entry.name))
+    result.with("original",entry.original.clone()).with("next",entry.next.clone())
+}
+pub fn NativeJournal.encode(j: NativeJournal) -> str {
+    let rows = list()
+    for entry in j.entries { rows.items.push(entry.json_value()) }
+    let manifest = single("version",integer(2)).with("id",string(j.id)).with("owner",j.owner.clone())
+    manifest.with("entries",move rows).json()
+}
+pub fn NativeJournal.plan(j: NativeJournal) -> Value {
+    let steps = list()
+    for i in 0..j.entries.len() {
+        steps.items.push(single("name",string(j.entries[i].name)).with("action",string(j.steps[i])))
+    }
+    let state = if j.committed { "committed" } else { "interrupted" }
+    single("status",string(state)).with("id",string(j.id)).with("steps",move steps).with("applied",boolean(false))
+}
+pub fn NativeJournal.require_dead(j: NativeJournal) needs { std.sys.Process } fails { CliError } {
+    journal_dead(j.owner)?
+    for claim in j.claims { journal_dead(claim)? }
+}
+
+// A recovery can itself stop between unlink and link. Recompute the next
+// action from the files, their exact contents and their inode relationships.
+pub fn NativeJournal.action(j: NativeJournal,entry: JournalEntry) -> str needs { std.sys.Fs } fails { CliError } {
+    let index = entry.index
+    let name = entry.name
+    let dir = j.dir
+    let root = j.root
+    let dest = "$root/$name"
+    let backup = "$dir/$index.old"
+    let staged = "$dir/$index.new"
+    let existed = entry.original.kind != .Null
+    let replacement = entry.next.kind != .Null
+    let parent = journal_parent_exists(root,name)?
+    if existed && !parent { fail journal_conflict(name) }
+    let current: Option<std.sys.Stat> = if parent { journal_stat(dest)? } else { .None }
+    let old = journal_stat(backup)?
+    let pin: Option<std.sys.Stat> = if replacement && (!j.committed || journal_stat(staged)?.is_some()) {
+        .Some(journal_verify(staged,entry.next)?)
+    } else { .None }
+    if old.is_some() {
+        if !existed { fail journal_invalid("unexpected backup") }
+        if !journal_expected_mode(journal_verify(backup,entry.original)?,entry.original) { fail journal_conflict(name) }
+    }
+    if j.committed {
+        if existed != old.is_some() || (!replacement && current.is_some()) { fail journal_conflict(name) }
+        if replacement {
+            let live = current ?? { fail journal_conflict(name) }
+            if pin is .Some(info) {
+                if !journal_same(live,info) { fail journal_conflict(name) }
+            } else { let _ = journal_verify(dest,entry.next)? }
+        }
+        return "keep"
+    }
+    if existed && old.is_none() {
+        if !journal_expected_mode(journal_verify(dest,entry.original)?,entry.original) { fail journal_conflict(name) }
+        return "unchanged"
+    }
+    let live = current ?? { return if old.is_some() { "restore" } else { "unchanged" } }
+    if old is .Some(backup_info) && journal_same(live,backup_info) { return "unchanged" }
+    let info = pin ?? { fail journal_conflict(name) }
+    if !journal_same(live,info) || live.nlink != 2 { fail journal_conflict(name) }
+    if old.is_some() { "replace" } else { "remove" }
+}
+
+priv fn NativeJournal.read_claims(mut j: NativeJournal,allowed: Set<str>,host: str) needs { std.sys.Fs } fails { CliError } {
+    let dir = j.dir
+    let claims: Map<u64,Value> = Map.new()
+    for item in entries_in(dir,false)? {
+        let file = item.name
+        if allowed.contains(file) { continue }
+        if !(item.kind is .File) { fail journal_invalid("unexpected directory or symlink") }
+        if file.starts_with("pending-") && journal_uuid(tail(file,8)) { continue }
+        if !file.starts_with("recover-") { fail journal_invalid("unrecognized file") }
+        let suffix = tail(file,8)
+        let n = std.num.parse_u64(suffix) ?? { fail journal_invalid("bad recovery number") }
+        if std.text.show(n) != suffix { fail journal_invalid("bad recovery number") }
+        let record = strict_json(journal_read("$dir/$file",1024)?) ?? { fail journal_invalid("recovery owner") }
+        if record.field("id") != j.id || !journal_owner_matches(record,host) { fail journal_invalid("wrong recovery owner") }
+        claims.insert(n,move record)
+    }
+    for i in 0..claims.len() {
+        let record = claims.remove(i) ?? { fail journal_invalid("recovery history") }
+        j.claims.push(move record)
+    }
+}
+priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs } fails { CliError } {
+    let dir = "$root/.mdbase-blood-txn"
+    let info = journal_stat(dir)? ?? { fail journal_invalid("missing journal") }
+    if !(info.kind is .Dir) { fail journal_invalid("expected a journal directory") }
+    let path = "$dir/manifest.json"
+    let data = journal_read(path,67108864)?
+    let manifest = strict_json(data) ?? { fail journal_invalid("bad manifest JSON") }
+    let id = manifest.field("id")
+    let owner = manifest.get("owner")
+    if !manifest.get("version").strict(integer(2)) || !journal_uuid(id) { fail journal_invalid("unknown manifest version") }
+    if !journal_owner_matches(owner,host) { fail journal_invalid("unknown writer or different host") }
+    let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:move owner,digest:journal_hash(data)}
+    if journal_stat("$dir/committed")? is .Some(marker) {
+        let source = journal_stat(path)? ?? { fail journal_invalid("missing manifest") }
+        if !journal_same(marker,source) { fail journal_invalid("invalid commit marker") }
+        j.committed = true
+    }
+    let rows = manifest.get("entries")
+    if rows.kind != .List || rows.items.is_empty() || rows.items.len() > 100000 { fail journal_invalid("file count") }
+    let names: Set<str> = Set.new()
+    let allowed: Set<str> = Set.new()
+    allowed.insert("manifest.json")
+    allowed.insert("committed")
+    for i in 0..rows.items.len() {
+        let row = rows.items[i]
+        let name = row.field("name")
+        if !journal_name(name) || !names.insert(name.clone()) { fail journal_invalid("bad or duplicate path") }
+        let original = row.get("original")
+        let next = row.get("next")
+        if !row.get("index").strict(integer(i.to_i64())) || (original.kind is .Null && next.kind is .Null) {
+            fail journal_invalid("invalid entry")
+        }
+        if !journal_digest(original,true) || !journal_digest(next,false) { fail journal_invalid("bad file digest or mode") }
+        if original.kind != .Null { allowed.insert("$i.old") }
+        if next.kind != .Null { allowed.insert("$i.new") }
+        let entry = JournalEntry {index:i,name:move name,original:move original,next:move next}
+        let action = j.action(entry)?
+        j.steps.push(move action)
+        j.entries.push(move entry)
+    }
+    j.read_claims(allowed,host)?
+    j
+}

@@ -1,7 +1,7 @@
 namespace mdbase
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host,std.os.Libc } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--session" {
             serve(Session {})?

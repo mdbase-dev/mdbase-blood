@@ -1,7 +1,7 @@
 namespace mdbase
 
-// Command syntax mirrors the JS host for shared commands. The native host
-// has no disk mutation path. Even 'run' and 'session' own only a snapshot.
+// Command syntax mirrors the JS host. Only valid plans with an explicit
+// --apply can reach the disk journal. Sessions stay entirely in memory.
 priv struct Invocation {
     root: str = "."
     name: str = ""
@@ -10,7 +10,7 @@ priv struct Invocation {
 }
 priv fn usage() -> str {
     let out = "mdbase [-C DIRECTORY] COMMAND [OPTIONS]\n\n"
-    out.push("Open a local Markdown collection. All commands leave files unchanged.\n")
+    out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | types | read PATH | validate [PATH]\n")
     out.push("  query [--where CEL] [--type LIST] [--select LIST] [--sort LIST]\n")
     out.push("        [--offset N] [--limit N] [--body-in-results]\n")
@@ -18,9 +18,10 @@ priv fn usage() -> str {
     out.push("  base PATH [INDEX] [--property-types JSON] [--timezone ZONE] [--clock ISO]\n")
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
     out.push("  rename FROM TO [--update-refs] | save PATH EDITED --base ORIGINAL [--to PATH]\n")
-    out.push("  run JSON_OR_DASH     Preview one operation or a list from JSON or stdin\n")
+    out.push("  run JSON_OR_DASH     One operation or a list from JSON or stdin\n")
+    out.push("  recover              Inspect an interrupted write, --apply to recover\n")
     out.push("  session              Open directory and accept session commands on stdin\n\n")
-    out.push("Use --if-revision HASH on an edit. Use the Node CLI for journaled disk writes.\n")
+    out.push("Use --if-revision HASH on an edit. Add --apply to commit a valid plan.\n")
     out.push("Without arguments: replay NDJSON. --session starts an empty in-memory session.\n")
     out
 }
@@ -30,11 +31,12 @@ priv fn cli_options(name: str) -> Vec<str> {
         "query" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision"]
         "eval" | "view" => ["clock"]
-        "create" => ["body"]
-        "update" => ["body","if-revision"]
-        "delete" => ["if-revision"]
-        "rename" => ["update-refs","if-revision"]
-        "save" => ["base","base-path","to","update-refs","if-revision"]
+        "recover" | "run" => ["apply"]
+        "create" => ["body","apply"]
+        "update" => ["body","if-revision","apply"]
+        "delete" => ["if-revision","apply"]
+        "rename" => ["update-refs","if-revision","apply"]
+        "save" => ["base","base-path","to","update-refs","if-revision","apply"]
         _ => []
     }
 }
@@ -52,8 +54,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            if key == "apply" { fail cli_error("Disk writes require the Node CLI and its recovery journal") }
-            let flag = key == "body-in-results" || key == "update-refs" || key == "compact"
+            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -81,7 +82,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "types" | "query" | "views" | "bases" | "session" => n == 0
+        "help" | "describe" | "types" | "query" | "views" | "bases" | "session" | "recover" => n == 0
         "validate" => n <= 1
         "read" | "delete" | "run" => n == 1
         "base" => n == 1 || n == 2
@@ -188,7 +189,7 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     request
 }
 priv fn cli_seed() -> str needs { std.sys.Random } fails { CliError } {
-    let bytes = std.sys.Random.bytes(32) ?? { fail cli_error("Unable to generate a seed for this preview") }
+    let bytes = std.sys.Random.bytes(32) ?? { fail cli_error("Unable to generate a random seed") }
     let digits = "0123456789abcdef"
     let result = ""
     for byte in bytes {
@@ -229,10 +230,14 @@ priv fn cli_output(value: Value) needs { std.sys.Stdio } fails { CliError } {
     std.sys.Stdio.write_out(text) ?? { fail cli_error("Failed to write stdout") }
 }
 
-priv fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { CliError } {
+pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Env,std.os.Libc } fails { CliError } {
     let cmd = invocation(args)?
     if cmd.name == "help" {
         std.sys.Stdio.write_out(usage()) ?? { fail cli_error("Failed to write help") }
+        return 0
+    }
+    if cmd.name == "recover" {
+        cli_output(journal_recover(directory_root(cmd.root)?,cmd.options.has("apply"))?)?
         return 0
     }
     if cmd.name == "session" {
@@ -244,7 +249,10 @@ priv fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,
         return 0
     }
     let operation = cmd.prepare()?
-    let files = directory_files(cmd.root)?
+    let root = directory_root(cmd.root)?
+    let files = directory_snapshot(root,false)?
+    let apply = cmd.options.has("apply")
+    let prior = if apply { files.clone() } else { missing() }
     let collection = open_collection(single("files",move files))
     let catalog = collection.describe()
     let results = list()
@@ -261,7 +269,10 @@ priv fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,
         report.put("catalog",move catalog)
         report.put("results",move results)
         report.put("changes",collection.changes.clone())
-        if edits { report.put("applied",list()) }
+        if edits {
+            let applied = if valid && apply { journal_commit(root,prior,collection.changes)? } else { list() }
+            report.put("applied",move applied)
+        }
         cli_output(report)?
     }
     if valid { 0 } else { 1 }

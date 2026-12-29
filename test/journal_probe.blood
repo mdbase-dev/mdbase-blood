@@ -1,0 +1,84 @@
+namespace mdbase.journal_probe
+
+// Test executable only. Forward filesystem operations to the actual host
+// and interrupt this process immediately AFTER selected durable transitions.
+// Normal CLI and library entry points do not install this layer.
+priv fn probe_stop(step: str,cut: str) needs { std.sys.Process } {
+    if step.is_empty() || cut != step { return }
+    std.sys.Process.kill(std.sys.Process.pid().to_u64(),9) ?? { std.sys.Process.exit(96) }
+    std.sys.Process.exit(97)
+}
+priv fn probe_deny(step: str,path: str,deny: str) fails { std.sys.IoError } {
+    if !step.is_empty() && deny == step {
+        fail std.sys.IoError {kind:.Denied,path:path.clone()}
+    }
+}
+priv fn probe_link(from: str,to: str) -> str {
+    let file = mdbase.basename(from)
+    let dest = mdbase.basename(to)
+    let index = mdbase.part(file,0,file.find(".") ?? file.len())
+    if file.ends_with(".new") { return "install-$index" }
+    if file.ends_with(".old") { return "restore-$index" }
+    if dest == "committed" { return "committed" }
+    if dest.starts_with("recover-") { return "recovery-claimed" }
+    ""
+}
+priv fn probe_pause(step: str,pause: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if step.is_empty() || pause != step { return }
+    std.sys.Stdio.write_out("paused\n")?
+    let reply = std.bytes.Bytes.new()
+    if std.sys.Stdio.read_in(mut reply)? == 0 { fail std.sys.IoError {kind:.UnexpectedEof,path:step.clone()} }
+}
+priv layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.Fs
+    needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } {
+    fn open_mode_os(path: std.path.OsPath,how: std.sys.OpenHow,mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        if mdbase.basename(path.to_str_lossy()).starts_with("pending-") { probe_pause("pending",pause)? }
+        std.sys.Fs.open_mode_os(path,how,mode)?
+    }
+    fn rename(from: str,to: str) fails { std.sys.IoError } {
+        let file = mdbase.basename(to)
+        let index = mdbase.part(file,0,file.find(".") ?? file.len())
+        let step = if file == ".mdbase-blood-txn" { "published" }
+            else if file.ends_with(".old") { "backup-$index" }
+            else if file.starts_with(".mdbase-blood-retired-") { "retired" }
+            else { "" }
+        probe_deny(step,to,deny)?
+        std.sys.Fs.rename(from,to)?
+        if step == "published" { probe_pause("published",pause)? }
+        probe_stop(step,cut)
+    }
+    fn link_os(from: std.path.OsPath,to: std.path.OsPath) fails { std.sys.IoError } {
+        let step = probe_link(from.to_str_lossy(),to.to_str_lossy())
+        probe_deny(step,to.to_str_lossy(),deny)?
+        if step == "recovery-claimed" { probe_pause("claim",pause)? }
+        std.sys.Fs.link_os(from,to)?
+        probe_stop(step,cut)
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        let step = if path.ends_with("/0.new") { "release-new" }
+            else if path.ends_with("/0.old") { "release-old" }
+            else if path.ends_with(".md") { "recovery-unlink" }
+            else { "" }
+        probe_deny(step,path,deny)?
+        std.sys.Fs.remove(path)?
+        probe_stop(step,cut)
+    }
+    ..
+}
+pub fn main() {
+    provide { std.sys.Host,std.os.Libc } {
+        let cut = std.sys.Env.var("MDBASE_TEST_KILL_AFTER") ?? ""
+        let deny = std.sys.Env.var("MDBASE_TEST_FAIL_BEFORE") ?? ""
+        let pause = std.sys.Env.var("MDBASE_TEST_PAUSE") ?? ""
+        provide { JournalProbe(move cut,move deny,move pause) } {
+            let code = match try mdbase.native_directory(std.os.args()) {
+                .Ok(n) => n
+                .Err(problem) => {
+                    std.sys.Stdio.eprintln(problem.message)
+                    2u8
+                }
+            }
+            if code != 0 { std.sys.Process.exit(code) }
+        }
+    }
+}

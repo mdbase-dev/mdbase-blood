@@ -100,6 +100,10 @@ test('recovery checks every path before undoing any edit',t=>{
     }
     if (how==='extra') writeFileSync(join(root,active,'unrelated'),'hands off');
     if (how==='damage') writeFileSync(join(root,active,'0.old'),'truncated');
+    const binary=process.env.MDBASE_DEV?'build/dev':'build/mdbase';
+    const native=spawnSync(binary,['-C',root,'recover','--apply'],{encoding:'utf8',timeout:10000});
+    assert.equal(native.status,2,how+' '+native.stderr);
+    assert.match(native.stderr,/changed|Busy|Unsafe/,how);
     assert.throws(()=>recoverDirectory(engine,root,{apply:true}),/changed|Busy|Unsafe/,how);
     assert.deepEqual(readFileSync(restored),unaffected,how);
     assert.ok(existsSync(join(root,active,'0.old')));

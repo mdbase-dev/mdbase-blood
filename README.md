@@ -1,6 +1,6 @@
 # mdbase-blood
 
-A working port of the [mdbase](https://mdbase.dev) Markdown database engine to [Blood](https://github.com/anomalyco/blood). One implementation builds a native executable and a freestanding WebAssembly module. It can open a directory of Markdown, validate typed records, run CEL queries and saved views, and plan edits to the original files.
+A working port of the [mdbase](https://mdbase.dev) Markdown database engine to [Blood](https://github.com/anomalyco/blood). One implementation builds a native executable and a freestanding WebAssembly module. It can open a directory of Markdown, validate typed records, run CEL queries and saved views, and preview or commit edits to the original files.
 
 This is an **experimental implementation**. Use a disposable copy of a collection for write testing. Blood is pre-alpha. Keep your source files and backups independent of the binary.
 
@@ -15,7 +15,7 @@ build/mdbase -C examples/tasks query \
   --where 'status == "open"' --select title,priority --sort priority
 ```
 
-The [native CLI](docs/native.md) can validate files, evaluate CEL, execute views, preview edits and keep an interactive collection open. It leaves the files on disk unchanged.
+The [native CLI](docs/native.md) can validate files, evaluate CEL, execute views and keep an interactive collection open. Edits are previews by default. On a disposable copy you can add `--apply` to commit a valid plan through the [local journal](docs/recovery.md).
 
 With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.
 
@@ -48,7 +48,7 @@ The Node CLI runs WASM by default. Add `--native` to use the native executable. 
 
 For a [three-way editor save](docs/editor.md), keep the version you opened. `bin/mdbase-blood.mjs -C notes save entry.md edited.md --base original.md` previews a merge with the current file. Conflicts leave the collection unchanged.
 
-If an interruption leaves a journal, inspect it with `bin/mdbase-blood.mjs -C DIRECTORY recover`. [Recovery](docs/recovery.md) explains how the lock, backups, preview and commit marker work.
+If an interruption leaves a journal, inspect it with `build/mdbase -C DIRECTORY recover` or `bin/mdbase-blood.mjs -C DIRECTORY recover`. The two hosts share the same journal format. [Recovery](docs/recovery.md) explains how the lock, backups, preview and commit marker work.
 
 ## Embed it
 
@@ -117,7 +117,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 
 ## What is implemented
 
-- YAML frontmatter and Markdown bodies, path and type matching, read defaults, schema validation, lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
+- YAML frontmatter and Markdown bodies, path and type matching, read defaults, [schema validation](docs/schema.md), lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
 - CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of Obsidian Bases has its own parser and execution path.
 - Three-way Markdown and field merges, text edits, type packs, data contracts, collection setup, and a dry-run path for migrating a legacy type. The test suite exercises the TaskNotes contract.
 - Deterministic workflow and interop state transitions. A separate Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.

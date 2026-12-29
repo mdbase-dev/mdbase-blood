@@ -1,0 +1,122 @@
+namespace mdbase
+
+// POSIX directory transactions. Only the native CLI reaches these helpers.
+// The collection, replay engine, shared-library entry and WASM target do no I/O.
+priv fn journal_busy() -> CliError {
+    cli_error("Busy or interrupted transaction. Inspect with recover.")
+}
+priv fn journal_conflict(name: str) -> CliError {
+    cli_error("Collection changed or file is unsafe: $name")
+}
+priv fn journal_invalid(reason: str) -> CliError {
+    cli_error("Unsafe or incomplete transaction: $reason")
+}
+priv fn journal_hash(text: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text))) }
+priv fn journal_data(text: str) -> Value {
+    single("bytes",integer(text.len().to_i64())).with("hash",string(journal_hash(text)))
+}
+priv fn journal_id() -> str needs { std.sys.Random } fails { CliError } {
+    let stream = id_stream(single("seed",string(cli_seed()?)))
+    stream.uuid().text
+}
+priv fn journal_owner() -> Value needs { std.sys.Process,std.sys.Env } fails { CliError } {
+    let host = std.sys.Env.hostname() ?? { fail cli_error("Cannot identify this host") }
+    single("pid",integer(std.sys.Process.pid().to_i64())).with("host",string(host))
+}
+priv fn journal_dead(owner: Value) needs { std.sys.Process } fails { CliError } {
+    match try std.sys.Process.kill(owner.get("pid").u(),0) {
+        .Ok(_) => fail journal_busy()
+        .Err(e) => if e.code != std.os.ESRCH { fail cli_error("Cannot establish whether the journal owner is alive") }
+    }
+}
+priv fn journal_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { CliError } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(info) => .Some(move info)
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            fail cli_error("Cannot inspect $path")
+        }
+    }
+}
+priv fn journal_same(a: std.sys.Stat,b: std.sys.Stat) -> bool {
+    a.kind is .File && b.kind is .File && a.inode == b.inode && a.inode_hi == b.inode_hi && a.dev == b.dev
+}
+priv fn journal_read(path: str,limit: u64) -> str needs { std.sys.Fs } fails { CliError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,limit) ?? { fail journal_conflict(path) }
+    bytes.to_str() ?? { fail journal_conflict(path) }
+}
+priv fn journal_verify(path: str,expected: Value) -> std.sys.Stat needs { std.sys.Fs } fails { CliError } {
+    let st = journal_stat(path)? ?? { fail journal_conflict(path) }
+    if !(st.kind is .File) || st.len != expected.get("bytes").u() { fail journal_conflict(path) }
+    let contents = journal_read(path,st.len)?
+    if contents.len() != st.len || journal_hash(contents) != expected.field("hash") { fail journal_conflict(path) }
+    st
+}
+priv fn journal_sync(path: str) needs { std.sys.Fs } fails { CliError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path)) ?? { fail cli_error("Cannot sync directory $path") }
+}
+priv fn journal_write(fd: std.os.Fd,data: str,mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    std.sys.Fs.write_all(fd,data) ?? { fail cli_error("Cannot write transaction file") }
+    std.os.fchmod(fd.borrow().raw_fd(),mode) ?? { fail cli_error("Cannot set transaction file permissions") }
+    std.sys.Fs.sync(fd,.Stable) ?? { fail cli_error("Cannot sync transaction file") }
+}
+priv fn journal_file(path: str,data: str,mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) ?? {
+        fail cli_error("Cannot create transaction file $path")
+    }
+    let result = try journal_write(fd,data,mode)
+    let closed = try std.sys.Fs.close(move fd)
+    if result is .Err(e) { fail e }
+    if closed is .Err { fail cli_error("Cannot close transaction file $path") }
+}
+priv fn journal_link(source: str,dest: str) needs { std.sys.Fs } fails { CliError } {
+    let src = std.path.OsPath.from_str(source)
+    let target = std.path.OsPath.from_str(dest)
+    std.sys.Fs.link_os(src,target) ?? { fail cli_error("Cannot install exclusive link at $dest") }
+}
+priv fn journal_move(source: str,dest: str) needs { std.sys.Fs } fails { CliError } {
+    std.sys.Fs.rename(source,dest) ?? { fail cli_error("Cannot rename $source to $dest") }
+}
+priv fn journal_unlink(path: str) needs { std.sys.Fs } fails { CliError } {
+    std.sys.Fs.remove(path) ?? { fail cli_error("Cannot remove $path") }
+}
+priv fn journal_mkdir(path: str) needs { std.sys.Fs } fails { CliError } {
+    std.sys.Fs.create_dir_mode(path,448) ?? { fail cli_error("Cannot create private directory $path") }
+}
+priv fn journal_name(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") || check_path(name) != "ok" { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || std.text.ascii_lower_str(part) == "node_modules" { return false }
+    }
+    true
+}
+priv fn journal_parents(root: str,name: str,create: bool,mut created: Vec<str>) -> bool needs { std.sys.Fs } fails { CliError } {
+    let path = root.clone()
+    let parts = name.split("/")
+    for i in 0..parts.len()-1 {
+        let part = parts[i]
+        let child = "$path/$part"
+        if journal_stat(child)? is .Some(info) {
+            if !(info.kind is .Dir) || journal_stat("$child/mdbase.yaml")?.is_some() { fail journal_conflict(name) }
+        } else {
+            if !create { return false }
+            journal_mkdir(child)?
+            created.push(child.clone())
+            journal_sync(path)?
+        }
+        path = move child
+    }
+    true
+}
+priv fn journal_parent_exists(root: str,name: str) -> bool needs { std.sys.Fs } fails { CliError } {
+    let unused: Vec<str> = []
+    journal_parents(root,name,false,mut unused)?
+}
+
+test "journal names reject sentinels, hidden paths, device names and dot segments" {
+    assert journal_name("A/Notes/été.md")
+    for name in [".mdbase-blood-txn/0.old",".git/x.md","node_modules/a.md","a//b.md","../escape.md",
+                 "a/../b.md","a/./b.md","/tmp.md","x\\.md","a/aux.md"] {
+        assert !journal_name(name)
+    }
+}

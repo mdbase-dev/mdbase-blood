@@ -33,12 +33,16 @@ compare: all
 clean:
 	rm -rf build
 
-.PHONY: offline conformance host journal-model
+.PHONY: offline conformance host journal-model journal-interrupt
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
+build/journal-probe: $(SOURCES) test/journal_probe.blood | build
+	$(BLOOD) build mdbase.journal_probe.main --dev -o $@
+journal-interrupt: all build/journal-probe
+	node --test --test-concurrency=1 test/journal-native.mjs
 journal-model: all
 	node scripts/journal-model.mjs
-offline: check test compare host
+offline: check test compare host journal-interrupt
 conformance: offline embedding journal-model
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	node scripts/replays.mjs

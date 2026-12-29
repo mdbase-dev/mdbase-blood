@@ -4,15 +4,21 @@
 // save enough state to replay a stop at that point, including hard links.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {join,basename} from 'node:path';
 import {loadEngine, openDirectory, recoverDirectory} from '../lib/node.mjs';
 import {transaction} from '../lib/files.mjs';
 
 const engine = await loadEngine();
+const binary = process.env.MDBASE_DEV?'build/dev':'build/mdbase';
+// Native recovery's real kill(pid,0) must observe a dead owner. A reaped
+// child supplies the PID for these snapshots without modifying the native CLI.
+const exited = spawnSync(process.execPath,['-e','']);
+assert.equal(exited.status,0);
 const dir = fs.mkdtempSync(join(process.env.MDBASE_TEST_DIR || 'build','journal-model-'));
 const root = join(dir,'collection');
-const stats = {scenarios:0, writerCuts:0, recoveryCuts:0, states:0, rollbacks:0, committed:0, clean:0};
+const stats = {nativeRecoveries:0, scenarios:0, writerCuts:0, recoveryCuts:0, states:0, rollbacks:0, committed:0, clean:0};
 const saw = new Set();
 const calls = ['openSync','writeFileSync','fchmodSync','mkdirSync','linkSync','renameSync','unlinkSync','rmSync','rmdirSync'];
 const real = Object.fromEntries(calls.map(key=>[key,fs[key]]));
@@ -105,6 +111,27 @@ function finalFiles(rows) {
   return visible;
 }
 
+function nativeRecovery(rows,preview,expected) {
+  const input = rows.map(row=>{
+    if (!row.data || !row.path.startsWith(transaction+'/')) return row;
+    const name=basename(row.path);
+    if (name==='manifest.json' || name==='committed' || /^(recover-|pending-)/.test(name)) {
+      const data=JSON.parse(row.data);
+      (data.owner??data).pid=exited.pid;
+      return {...row,data:JSON.stringify(data)};
+    }
+    return row;
+  });
+  restore(input);
+  const result=spawnSync(binary,['-C',root,'recover','--apply'],{encoding:'utf8',timeout:10000});
+  assert.equal(result.status,0,result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout),{...preview,applied:true});
+  const done=capture();
+  assert.ok(!done.some(row=>row.path===transaction));
+  assert.deepEqual(finalFiles(done),expected);
+  stats.nativeRecoveries++;
+}
+
 function run(pattern) {
   stats.scenarios++;
   fs.rmSync(root,{recursive:true,force:true});
@@ -183,6 +210,7 @@ function run(pattern) {
     assert.deepEqual(finalFiles(done),cut.committed?next:prior);
     assert.deepEqual(recoverDirectory(engine,root,{apply:true}),{status:'clean',steps:[],applied:false});
     assert.deepEqual(capture(),done,'recovery should be idempotent');
+    nativeRecovery(cut.rows,preview,cut.committed?next:prior);
   }
   console.log(pattern,stats.states-scenarioStart,'active states');
 }
@@ -191,6 +219,7 @@ try {
   install();
   for (const pattern of ['U','D','C','UDC','UCD','DUC','DCU','CUD','CDU']) run(pattern);
   assert.deepEqual([...saw].sort(),['keep','remove','replace','restore','unchanged']);
+  assert.equal(stats.nativeRecoveries,stats.states);
   console.log('Journal process-exit model',JSON.stringify(stats));
 } finally {
   observe = undefined;
