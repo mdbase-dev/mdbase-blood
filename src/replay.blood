@@ -50,6 +50,9 @@ pub fn replay(input: str) -> str {
 
 pub fn dispatch(args: Value) -> Value {
     match args.field("op") {
+        "parse" if args.get("path").kind is .Text && args.get("source").kind is .Text => parse_document(args.field("path"),args.field("source")).result()
+        "body_edits" => body_edits(args)
+        "merge_body" if args.get("base").kind is .Text && args.get("first").kind is .Text && args.get("second").kind is .Text => match merge_body(args.field("base"),args.field("first"),args.field("second")) { .Some(s) => string(s), .None => nil() }
         "path_key" if args.get("path").kind is .Text => string(path_key(args.field("path")))
         "check_path" if args.get("path").kind is .Text => string(check_path(args.field("path")))
         "equivalence_groups" => groups(args.get("paths").strings())

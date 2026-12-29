@@ -1,0 +1,90 @@
+namespace mdbase
+
+// Offsets in Entry refer to the original YAML, never to a normalized copy.
+// Standalone comments and blank lines between entries stay outside those spans.
+pub struct Entry {
+    key: str
+    spelling: str
+    start: u64
+    stop: u64
+    indent: u64
+    gap: str = " "
+    comment: str = ""
+    style: u8 = 0
+    nested: u64 = 2
+}
+
+pub struct Document {
+    yaml_file: bool = false
+    bom: str = ""
+    opening: str = ""
+    closing: str = ""
+    eol: str = "\n"
+    yaml: str = ""
+    body: str = ""
+    fields: Value = obj()
+    problem: str = ""
+    entries: Vec<Entry> = []
+}
+
+pub fn Document.block(d: Document) -> str {
+    let out = d.opening.clone()
+    out.push(d.yaml)
+    out.push(d.closing)
+    out
+}
+
+pub fn Document.result(d: Document) -> Value {
+    let out = single("frontmatter",d.fields.clone())
+    out.put("body",string(d.body))
+    out.put("problem", if d.problem.is_empty() { nil() } else { string(d.problem) })
+    out
+}
+pub fn frame(path: str, raw: str) -> Document {
+    let doc = Document { yaml_file: path.ends_with(".base"), eol: line_ending(raw) }
+    if raw.starts_with("\u{feff}") { doc.bom = "\u{feff}" }
+    let src = tail(raw,doc.bom.len())
+    if doc.yaml_file { doc.yaml = move src; return doc }
+    if src.starts_with("---\n") || src.starts_with("---\r\n") {
+        let start = 3 + doc.eol.len()
+        let pos = start
+        while pos < src.len() {
+            let next = src.find_from("\n",pos) ?? src.len()
+            let stop = if next < src.len() { next+1 } else { next }
+            if stop-pos >= 3 && stop-pos <= 5 {
+                let delimiter = part(src,pos,stop)
+                if delimiter == "---\n" || delimiter == "---\r\n" || delimiter == "---" {
+                    doc.opening = part(src,0,start)
+                    doc.closing = move delimiter
+                    doc.yaml = part(src,start,pos)
+                    doc.body = tail(src,stop)
+                    return doc
+                }
+            }
+            pos = stop
+        }
+    }
+    doc.body = move src
+    doc
+}
+
+pub fn parse_document(path: str, source: str) -> Document {
+    let doc = frame(path,source)
+    if doc.yaml.is_empty() { return doc }
+    let layout: Vec<Entry> = []
+    match try parse_yaml(doc.yaml,mut layout) {
+        .Ok(v) => {
+            if v.kind is .Object { doc.fields = move v; doc.entries = move layout }
+            else if v.kind != .Missing { doc.problem = "non_mapping_frontmatter" }
+        }
+        .Err(_) => doc.problem = "yaml_syntax"
+    }
+    doc
+}
+
+test "delimiters keep document framing separate from YAML" {
+    let m = frame("a.md","\u{feff}---\r\nn: 1\r\n---\r\n\r\nbody")
+    assert m.yaml == "n: 1\r\n" && m.body == "\r\nbody"
+    assert frame("a.md","---\nno end").body == "---\nno end"
+    assert frame("a.base","views: []").body.is_empty()
+}

@@ -1,0 +1,300 @@
+namespace mdbase
+
+priv struct YLine {
+    text: str
+    indent: u64
+    start: u64
+    stop: u64
+    ended: bool
+}
+
+priv fn spaces_before(s: str, start: u64) -> u64 {
+    let i = start
+    while at(s,i) == ' ' { i += 1 }
+    i
+}
+
+priv fn yaml_lines(src: str) -> Vec<YLine> fails { YamlError } {
+    let result: Vec<YLine> = []
+    let start = 0u64
+    for line in split_lines(src) {
+        let stop = start + line.len()
+        let ended = line.ends_with("\n")
+        let end = if line.ends_with("\r\n") { line.len()-2 } else if ended { line.len()-1 } else { line.len() }
+        let text = part(line,0,end)
+        if text.contains("\r") || text.contains("\u{0}") { fail YamlError {} }
+        let indent = spaces_before(text,0)
+        result.push(YLine { text: move text, indent, start, stop, ended })
+        start = stop
+    }
+    result
+}
+
+priv fn next_data(lines: Vec<YLine>, start: u64) -> u64 {
+    let i = start
+    while i < lines.len() {
+        let c = at(lines[i].text,lines[i].indent)
+        if c != 0 && c != '#' { break }
+        i += 1
+    }
+    i
+}
+
+priv fn dash(s: str, pos: u64) -> bool {
+    at(s,pos) == '-' && (white(at(s,pos+1)) || pos+1 == s.len())
+}
+
+// Return the first block mapping separator and the start of a comment.
+// Hash signs inside plain words and colons in timestamps are literal.
+priv fn separators(s: str, offset: u64) -> (u64,u64) {
+    let i = offset
+    let colon = s.len()
+    let level = 0u64
+    let q = 0u8
+    let start = true
+    while i < s.len() {
+        let c = s.byte(i)
+        if q != 0 {
+            if c == '\\' && q == '"' && i+1 < s.len() { i += 1 }
+            else if c == q {
+                if q == '\'' && at(s,i+1) == '\'' { i += 1 }
+                else { q = 0 }
+            }
+        } else if c == '#' && (i == offset || white(at(s,i-1))) {
+            return (colon,i)
+        } else if (c == '"' || c == '\'') && start {
+            q = c
+            start = false
+        } else if (c == '[' || c == '{') && start {
+            level += 1
+            start = true
+        } else if level != 0 && (c == '}' || c == ']') {
+            level -= 1
+        } else if c == ':' && (white(at(s,i+1)) || i+1 == s.len()) {
+            if level == 0 && colon == s.len() { colon = i }
+            start = true
+        } else if c == ',' && level > 0 { start = true }
+        else if !white(c) { start = false }
+        i += 1
+    }
+    (colon,s.len())
+}
+
+priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) -> Value fails { YamlError } {
+    let folded = at(header,0) == '>'
+    let indent = 0u64
+    let chomp = 0u8
+    for i in 1..header.len() {
+        let c = header.byte(i)
+        if c >= '1' && c <= '9' && indent == 0 { indent = parent + (c-'0').to_u64() }
+        else if (c == '-' || c == '+') && chomp == 0 { chomp = c }
+        else { fail YamlError {} }
+    }
+    if indent == 0 {
+        let i = row
+        while i < lines.len() && lines[i].text.len() == lines[i].indent { i += 1 }
+        indent = if i < lines.len() && lines[i].indent > parent { lines[i].indent } else { parent+1 }
+    }
+    let result = ""
+    let blanks = 0u64
+    let had_text = false
+    let more = false
+    let ended = false
+    while row < lines.len() {
+        let l = lines[row]
+        if l.text.len() == l.indent && l.indent <= indent {
+            if l.ended { blanks += 1 }
+            row += 1
+            continue
+        }
+        if l.indent < indent { break }
+        let indented = l.indent > indent || at(l.text,indent) == '\t'
+        if had_text {
+            if folded && !more && !indented {
+                if blanks == 0 { result.push(" ") }
+            } else { result.push("\n") }
+        }
+        for _ in 0..blanks { result.push("\n") }
+        blanks = 0
+        result.push(l.text[indent..l.text.len()])
+        more = indented
+        had_text = true
+        ended = l.ended
+        row += 1
+    }
+    if chomp != '-' && had_text && ended { result.push("\n") }
+    if chomp == '+' { for _ in 0..blanks { result.push("\n") } }
+    string(result)
+}
+
+priv fn decode_key(s: str) -> str fails { YamlError } {
+    if s.starts_with("'") || s.starts_with("\"") {
+        let pos = 0u64
+        let key = quoted(s,mut pos)?
+        if pos != s.len() { fail YamlError {} }
+        return key
+    }
+    if s.is_empty() || s.starts_with("? ") || s.starts_with("[") || s.starts_with("{") ||
+        s.starts_with("*") || s.starts_with("&") || s.starts_with("!") || s.starts_with("@") ||
+        s.starts_with("%") || s.starts_with("\u{60}") || dash(s,0) { fail YamlError {} }
+    s.clone()
+}
+
+priv fn tagged(tag: str, raw: str, v: Value) -> Value fails { YamlError } {
+    if tag.is_empty() { return v.clone() }
+    let t = if tag.starts_with("!<tag:yaml.org,2002:") && tag.ends_with(">") {
+        let name = part(tag,"!<tag:yaml.org,2002:".len(),tag.len()-1)
+        "!!$name"
+    } else { tag.clone() }
+    if t == "!!str" || t == "!" {
+        if v.kind is .Text { return v.clone() }
+        if v.kind is .List | .Object { fail YamlError {} }
+        return string(raw)
+    }
+    if t == "!!seq" && v.kind is .List { return v.clone() }
+    if t == "!!map" && v.kind is .Object { return v.clone() }
+    let check = if v.kind is .Text { plain(v.text) } else { v.clone() }
+    if (t == "!!bool" && check.kind is .Bool) || (t == "!!null" && check.kind is .Null) ||
+       (t == "!!int" && check.kind is .Int) || (t == "!!float" && check.kind is .Float) { return check }
+    if t == "!!float" && check.kind is .Int { return number(std.num.parse_f64(check.text) ?? 0.0) }
+    fail YamlError {}
+}
+
+priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
+                  parent: u64, source: str, allow_dashes: bool) -> Value fails { YamlError } {
+    if depth > 100 { fail YamlError {} }
+    let s = source.clone()
+    let anchor = ""
+    let tag = ""
+    while s.starts_with("&") || s.starts_with("!") {
+        let end = 1u64
+        while end < s.len() && !white(s.byte(end)) { end += 1 }
+        if s.starts_with("&") {
+            if !anchor.is_empty() || end == 1 { fail YamlError {} }
+            anchor = part(s,1,end)
+        } else {
+            if !tag.is_empty() { fail YamlError {} }
+            tag = part(s,0,end)
+        }
+        s = tail(s,end).trim()
+    }
+    let v = nil()
+    if s.is_empty() {
+        let n = next_data(lines,row)
+        if n < lines.len() && (lines[n].indent > parent || (allow_dashes && lines[n].indent == parent && dash(lines[n].text,parent))) {
+            row = n
+            let discard: Vec<Entry> = []
+            v = block(lines,mut row,mut anchors,depth+1,lines[n].indent,mut discard)?
+        }
+    } else if s.starts_with("|") || s.starts_with(">") {
+        v = block_scalar(lines,mut row,parent,s)?
+    } else if s.starts_with("[") || s.starts_with("{") || s.starts_with("\"") || s.starts_with("'") {
+        // Flow collections and quoted scalars may span physical lines.
+        let parsed = try inline_value(s,mut anchors)
+        while parsed.is_err() && row < lines.len() && (lines[row].indent > parent || lines[row].text.trim().starts_with("]") || lines[row].text.trim().starts_with("}")) {
+            let line = lines[row].text.trim()
+            s.push(" ")
+            s.push(line)
+            row += 1
+            parsed = try inline_value(s,mut anchors)
+        }
+        let .Ok(content) = parsed else { fail YamlError {} }
+        v = move content
+    } else {
+        if s.starts_with("%") || s.starts_with("@") || s.starts_with("\u{60}") ||
+           s.starts_with(",") || s.starts_with("]") || s.starts_with("}") ||
+           s.starts_with("? ") || dash(s,0) || separators(s,0).0 < s.len() { fail YamlError {} }
+        while row < lines.len() {
+            let n = next_data(lines,row)
+            if n == lines.len() || lines[n].indent <= parent { break }
+            let l = lines[n].text
+            let sep = separators(l,lines[n].indent)
+            if sep.0 != l.len() || dash(l,lines[n].indent) { fail YamlError {} }
+            if n == row { s.push(" ") }
+            else { for _ in row..n { s.push("\n") } }
+            s.push(part(l,lines[n].indent,sep.1).trim())
+            row = n+1
+        }
+        v = inline_value(s,mut anchors)?
+    }
+    if !tag.is_empty() { v = tagged(tag,s,v)? }
+    if !anchor.is_empty() { anchors.table.insert(anchor,v.clone()) }
+    v
+}
+
+// "offset" may follow a sequence marker, as in "- name: task".
+priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
+              offset: u64, mut layout: Vec<Entry>) -> Value fails { YamlError } {
+    if depth > 100 || row >= lines.len() { fail YamlError {} }
+    let sequence = dash(lines[row].text,offset)
+    let out = if sequence { list() } else { obj() }
+    let first = true
+    while row < lines.len() {
+        let n = next_data(lines,row)
+        if n >= lines.len() || (!first && lines[n].indent != offset) { break }
+        let line = lines[n].text
+        if at(line,offset) == '\t' { fail YamlError {} }
+        if dash(line,offset) != sequence { break }
+        if !first && offset == 0 && line.trim() == "..." { break }
+        row = n+1
+        if sequence {
+            let begin = spaces_before(line,offset+1)
+            let sep = separators(line,begin)
+            if dash(line,begin) || sep.0 < sep.1 {
+                row = n
+                let unused: Vec<Entry> = []
+                out.items.push(block(lines,mut row,mut anchors,depth+1,begin,mut unused)?)
+            } else {
+                out.items.push(read_node(lines,mut row,mut anchors,depth,offset,part(line,begin,sep.1).trim(),false)?)
+            }
+        } else {
+            let sep = separators(line,offset)
+            if sep.0 >= sep.1 {
+                if !first { fail YamlError {} }
+                return read_node(lines,mut row,mut anchors,depth,offset,part(line,offset,sep.1).trim(),false)?
+            }
+            let spelling = part(line,offset,sep.0).trim_end()
+            let key = decode_key(spelling)?
+            if out.has(key) { fail YamlError {} }
+            let start = sep.0+1
+            let begin = start
+            while begin < sep.1 && white(at(line,begin)) { begin += 1 }
+            let s = part(line,begin,sep.1).trim_end()
+            let child = next_data(lines,row)
+            let v = read_node(lines,mut row,mut anchors,depth,offset,s,true)?
+            if depth == 0 {
+                let gap = if begin > start && !s.is_empty() { part(line,start,begin) } else { " " }
+                let comment = if sep.1 == line.len() { "" } else { tail(line,if s.is_empty() { start } else { begin+s.len() }) }
+                let nested = if child < row && lines[child].indent >= offset { lines[child].indent-offset } else { 2u64 }
+                let style = if s.is_empty() && (v.kind is .List | .Object) { 1u8 } else { at(s,0) }
+                layout.push(Entry { key: key.clone(), spelling: move spelling, start: lines[n].start, stop: lines[row-1].stop,
+                    indent: offset, gap: move gap, comment: move comment, style, nested })
+            }
+            out.put(key,move v)
+        }
+        first = false
+    }
+    out
+}
+
+pub fn parse_yaml(s: str, mut layout: Vec<Entry>) -> Value fails { YamlError } {
+    let lines = yaml_lines(s)?
+    let row = next_data(lines,0)
+    if row < lines.len() && lines[row].text.trim() == "---" { row = next_data(lines,row+1) }
+    if row == lines.len() || (lines[row].text.trim() == "..." && next_data(lines,row+1) == lines.len()) { return missing() }
+    let anchors = Anchors {}
+    let offset = lines[row].indent
+    let v = block(lines,mut row,mut anchors,0,offset,mut layout)?
+    row = next_data(lines,row)
+    if row < lines.len() && lines[row].text.trim() == "..." { row = next_data(lines,row+1) }
+    if row != lines.len() { fail YamlError {} }
+    v
+}
+
+test "block mapping, compact sequence, unindented list, aliases, folding" {
+    let doc = parse_document("x.base","title: &v 'hi'\nseq:\n- name: *v\n  active: true\ntext: >-\n  a\n  b\n\n  c\n")
+    assert doc.problem == ""
+    assert doc.fields.json() == "{\"title\":\"hi\",\"seq\":[{\"name\":\"hi\",\"active\":true}],\"text\":\"a b\\nc\"}"
+    assert doc.entries.len() == 3
+    assert parse_document("x.base","a: 2\na: 3").problem == "yaml_syntax"
+}

@@ -1,0 +1,210 @@
+namespace mdbase
+
+/// Lines include their original terminators. An empty last fragment is omitted.
+pub fn split_lines(s: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start = 0u64
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            lines.push(part(s,start,i+1))
+            start = i + 1
+        }
+    }
+    if start < s.len() { lines.push(tail(s,start)) }
+    lines
+}
+
+pub fn line_ending(s: str) -> str {
+    let i = s.find("\n") ?? { return "\n" }
+    if i > 0 && s.byte(i-1) == '\r' { "\r\n" } else { "\n" }
+}
+
+priv fn starts_line(s: str) -> bool { s.starts_with("\n") || s.starts_with("\r\n") }
+
+// Myers, bisecting at the first overlap of forward and reverse frontiers.
+// Diagonal order and the strict inequality on ties affect observable merges.
+@derive(Copy)
+priv struct Span { a: u64, end_a: u64, b: u64, end_b: u64 }
+
+priv fn bisect(a: Vec<str>, b: Vec<str>, r: Span) -> Option<(u64,u64)> {
+    let n = (r.end_a - r.a).to_i64()
+    let m = (r.end_b - r.b).to_i64()
+    let limit = (n+m+1)/2
+    let count = 2*limit+2
+    let front = Vec.filled<i64>(count.to_u64(), -1)
+    let back = Vec.filled<i64>(count.to_u64(), -1)
+    front[(limit+1).to_u64()] = 0
+    back[(limit+1).to_u64()] = 0
+    let delta = n-m
+    let odd = delta % 2 != 0
+    let f_low = 0i64
+    let f_high = 0i64
+    let b_low = 0i64
+    let b_high = 0i64
+    let d = 0i64
+    while d < limit {
+        let k = f_low - d
+        while k <= d - f_high {
+            let idx = (limit+k).to_u64()
+            let x = if k == -d || (k != d && front[idx-1] < front[idx+1]) { front[idx+1] } else { front[idx-1]+1 }
+            let y = x - k
+            while x < n && y < m && a[r.a+x.to_u64()] == b[r.b+y.to_u64()] { x += 1; y += 1 }
+            front[idx] = x
+            if x > n { f_high += 2 }
+            else if y > m { f_low += 2 }
+            else if odd {
+                let other = limit + delta - k
+                if other >= 0 && other < count && back[other.to_u64()] >= 0 && x >= n-back[other.to_u64()] {
+                    return .Some((r.a+x.to_u64(),r.b+y.to_u64()))
+                }
+            }
+            k += 2
+        }
+        k = b_low - d
+        while k <= d - b_high {
+            let idx = (limit+k).to_u64()
+            let x = if k == -d || (k != d && back[idx-1] < back[idx+1]) { back[idx+1] } else { back[idx-1]+1 }
+            let y = x - k
+            while x < n && y < m && a[r.end_a-1-x.to_u64()] == b[r.end_b-1-y.to_u64()] { x += 1; y += 1 }
+            back[idx] = x
+            if x > n { b_high += 2 }
+            else if y > m { b_low += 2 }
+            else if !odd {
+                let other = limit + delta - k
+                if other >= 0 && other < count {
+                    let ax = front[other.to_u64()]
+                    if ax >= 0 && ax >= n-x {
+                        return .Some((r.a+ax.to_u64(),r.b+(limit+ax-other).to_u64()))
+                    }
+                }
+            }
+            k += 2
+        }
+        d += 1
+    }
+    .None
+}
+
+priv fn alignment(base: Vec<str>, side: Vec<str>) -> Vec<u64> {
+    let match_at = Vec.filled<u64>(base.len(), std.u64.MAX)
+    let work: Vec<Span> = [Span { a: 0, end_a: base.len(), b: 0, end_b: side.len() }]
+    while !work.is_empty() {
+        let r = work.pop() ?? { break }
+        while r.a < r.end_a && r.b < r.end_b && base[r.a] == side[r.b] {
+            match_at[r.a] = r.b
+            r.a += 1
+            r.b += 1
+        }
+        while r.a < r.end_a && r.b < r.end_b && base[r.end_a-1] == side[r.end_b-1] {
+            r.end_a -= 1
+            r.end_b -= 1
+            match_at[r.end_a] = r.end_b
+        }
+        if r.a == r.end_a || r.b == r.end_b { continue }
+        if bisect(base,side,r) is .Some(pair) {
+            work.push(Span { a: pair.0, end_a: r.end_a, b: pair.1, end_b: r.end_b })
+            work.push(Span { a: r.a, end_a: pair.0, b: r.b, end_b: pair.1 })
+        }
+    }
+    match_at
+}
+
+priv fn chunk(lines: Vec<str>, start: u64, stop: u64) -> str {
+    let text = ""
+    for i in start..stop { text.push(lines[i]) }
+    text
+}
+
+/// None means overlapping changes. The input order defines concurrent append order.
+pub fn merge_body(base: str, first: str, second: str) -> Option<str> {
+    if first == second || second == base { return .Some(first.clone()) }
+    if first == base { return .Some(second.clone()) }
+    if first.starts_with(base) && second.starts_with(base) {
+        let left = tail(first,base.len())
+        let right = tail(second,base.len())
+        if !base.is_empty() && !base.ends_with("\n") && starts_line(left) && starts_line(right) {
+            right = tail(right,if right.starts_with("\r\n") { 2 } else { 1 })
+        }
+        let out = first.clone()
+        if !left.is_empty() && !left.ends_with("\n") && !starts_line(right) {
+            out.push(if first.contains("\n") { line_ending(first) } else { line_ending(right) })
+        }
+        out.push(right)
+        return .Some(out)
+    }
+    let b = split_lines(base)
+    let f = split_lines(first)
+    let s = split_lines(second)
+    let left = alignment(b,f)
+    let right = alignment(b,s)
+    let bi = 0u64
+    let fi = 0u64
+    let si = 0u64
+    let out = ""
+    for i in 0..=b.len() {
+        if i < b.len() && (left[i] == std.u64.MAX || right[i] == std.u64.MAX) { continue }
+        let fend = if i == b.len() { f.len() } else { left[i] }
+        let send = if i == b.len() { s.len() } else { right[i] }
+        let bc = chunk(b,bi,i)
+        let fc = chunk(f,fi,fend)
+        let sc = chunk(s,si,send)
+        if fc == sc || sc == bc { out.push(fc) }
+        else if fc == bc { out.push(sc) }
+        else { return .None }
+        if i < b.len() { out.push(b[i]) }
+        bi = i + 1
+        fi = fend + 1
+        si = send + 1
+    }
+    .Some(out)
+}
+
+priv fn edit_error(code: str, reason: str) -> Value {
+    let result = failure(code)
+    result.put("reason",string(reason))
+    result
+}
+
+pub fn body_edits(args: Value) -> Value {
+    if args.get("current").kind != .Text { return missing() }
+    let edits = args.get("edits")
+    let base = args.get("base")
+    let current = args.field("current")
+    let bounds: Vec<u64> = []
+    for i in 0..base.text.len() {
+        if base.text.is_char_boundary(i) { bounds.push(i) }
+    }
+    bounds.push(base.text.len())
+    let edited = ""
+    let prev = 0u64
+    let inserted = false
+    if edits.kind is .List {
+        for e in edits.items {
+            if e.kind != .List || e.items.len() < 3 || e.items[0].kind != .Int || e.items[1].kind != .Int || e.items[2].kind != .Text { return missing() }
+            let start = std.num.parse_u64(e.items[0].text) ?? { return missing() }
+            let end = std.num.parse_u64(e.items[1].text) ?? { return missing() }
+            if base.kind != .Text { continue }
+            if end >= bounds.len() || start > end { return edit_error("invalid_request","offset_out_of_range") }
+            if start < prev || (inserted && start == prev && start == end) { return edit_error("invalid_request","edits_overlap_or_unordered") }
+            edited.push(base.text[bounds[prev]..bounds[start]])
+            edited.push(e.items[2].text)
+            prev = end
+            inserted = start == end
+        }
+    }
+    if base.kind != .Text { return edit_error("concurrent_modification","body_base_unavailable") }
+    edited.push(base.text[bounds[prev]..base.text.len()])
+    if merge_body(base.text,current,edited) is .Some(text) { return single("body",string(text)) }
+    edit_error("concurrent_modification","body_conflict")
+}
+
+test "diff3 aligns repeated lines, rebases disjoint edits and detects conflicts" {
+    assert merge_body("a\nb\nc\n","x\nb\nc\n","a\nb\ny\n") == .Some("x\nb\ny\n")
+    assert merge_body("a\nb\n","x\nb\n","a\ny\n").is_none()
+    assert merge_body("a","a\r\nb","a\r\nc") == .Some("a\r\nb\r\nc")
+    assert merge_body("a\nb\na\nb\n","a\nx\na\nb\n","a\nb\na\ny\n") == .Some("a\nx\na\ny\n")
+}
+test "Unicode scalar offsets" {
+    let v = flow("{current: 'a😀é',base: 'a😀é',edits: [[1,2,xxx]]}")?
+    assert body_edits(v).field("body") == "axxxé"
+}
