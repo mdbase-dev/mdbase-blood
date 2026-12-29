@@ -77,7 +77,9 @@ pub fn persisted_or_null(x: Value) -> Value {
     result
 }
 pub fn Collection.sort_key(c: Collection, col: Column, ctx: Activation, names: Vec<str>, aliases: Value) -> SortKey {
-    let v = query_field(col.field,ctx,names,aliases)
+    c.sort_value(col,query_field(col.field,ctx,names,aliases),names,aliases.has(col.field))
+}
+pub fn Collection.sort_value(c: Collection,col: Column,move v: Value,names: Vec<str>,aliased: bool) -> SortKey {
     if v.kind is .Missing { v = nil() }
     let value = persisted_or_null(v)
     let rank = match value.kind {
@@ -91,7 +93,7 @@ pub fn Collection.sort_key(c: Collection, col: Column, ctx: Activation, names: V
     let key = SortKey {native:move v,value:move value,rank,desc:col.desc}
     if rank == 3 {
         let instant = if key.native.kind is .Timestamp { key.native.clone() }
-            else if aliases.has(col.field) { missing() }
+            else if aliased { missing() }
             else { temporal_sort_value(key.value,c.field_format(names,col.field),c.timezone) }
         if instant.kind is .Timestamp {
             key.rank = 2

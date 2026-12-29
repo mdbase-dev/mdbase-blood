@@ -2,6 +2,7 @@ namespace mdbase
 
 pub struct QueryRow {
     path: str
+    position: u64 = 0
     values: Value = obj()
     body: Value = missing()
     order: Vec<SortKey> = []
@@ -92,17 +93,23 @@ pub fn Collection.query_records(c: Collection,args: Value,records: Vec<Record>) 
     let diagnostics = list()
     let grouped = !plan.groups.is_empty() || !plan.summaries.is_empty()
     let budget = MetadataBudget {}
+    let n = 0u64
+    let keep = plan.window(c.files.keys.len())
+    let plain = !records.is_empty() && plan.plain_page()
     for i in 0..c.files.keys.len() {
         let candidate = if records.is_empty() {
             let r = c.record(c.files.keys[i],c.files.items[i].text)
             c.query_row(plan,r,clock,context,mut diagnostics)
+        } else if plain {
+            c.page_candidate(plan,records[i],i,clock,mut diagnostics)
         } else { c.query_row(plan,records[i],clock,context,mut diagnostics) }
         let row = candidate ?? { continue }
         if grouped && (rows.len() >= 1000 || !budget.admit(row)) { return query_budget() }
-        rows.push(move row)
+        n += 1
+        if keep == c.files.keys.len() { rows.push(move row) }
+        else { admit_row(mut rows,move row,keep) }
     }
     rows.sort_by(row_order)
-    let n = rows.len()
     let start = if plan.offset > n { n } else { plan.offset }
     let end = if plan.limit >= n-start { n } else { start+plan.limit }
     let meta = single("total_count",integer(n.to_i64()))
@@ -117,8 +124,14 @@ pub fn Collection.query_records(c: Collection,args: Value,records: Vec<Record>) 
     for i in start..end {
         let row = rows[i]
         let result = single("path",string(row.path))
-        if !plan.select.is_empty() { result.put("values",row.values.clone()) }
-        if plan.body { result.put("body",row.body.clone()) }
+        if !plan.select.is_empty() {
+            let values = if plain { page_values(plan,records[row.position]) } else { row.values.clone() }
+            result.put("values",move values)
+        }
+        if plan.body {
+            let body = if plain { string(records[row.position].doc.body) } else { row.body.clone() }
+            result.put("body",move body)
+        }
         paths.items.push(string(row.path))
         results.items.push(move result)
     }

@@ -1,0 +1,100 @@
+namespace mdbase
+
+// Preserve the total count and all diagnostics, but keep only the smallest
+// offset+limit rows when grouping does not require the entire result set.
+// The root of the max-heap is the worst retained candidate.
+pub fn QueryPlan.window(plan: QueryPlan,count: u64) -> u64 {
+    if !plan.groups.is_empty() || !plan.summaries.is_empty() { return count }
+    if plan.offset >= count || plan.limit == 0 { return 0 }
+    if plan.limit >= count-plan.offset { return count }
+    plan.offset+plan.limit
+}
+
+pub fn admit_row(mut rows: Vec<QueryRow>,move candidate: QueryRow,keep: u64) {
+    if keep == 0 { return }
+    if rows.len() < keep {
+        let i = rows.len()
+        rows.push(move candidate)
+        while i > 0 {
+            let parent = (i-1)/2
+            if row_order(rows[parent],rows[i]) != .Less { break }
+            rows.swap(i,parent)
+            i = parent
+        }
+        return
+    }
+    if row_order(candidate,rows[0]) != .Less { return }
+    rows[0] = move candidate
+    let i = 0u64
+    while 2*i+1 < keep {
+        let child = 2*i+1
+        if child+1 < keep && row_order(rows[child],rows[child+1]) is .Less { child += 1 }
+        if row_order(rows[i],rows[child]) != .Less { break }
+        rows.swap(i,child)
+        i = child
+    }
+}
+
+// The inexpensive path uses the same CEL interpreter, typed values and sort
+// comparison as the general one. Never defer an expression that could emit
+// diagnostics, even for rows outside the requested page.
+priv fn simple_predicate(e: Expr) -> bool {
+    match e.kind {
+        .Literal => true
+        .Ident => match e.name {
+            "file" | "this" | "projection" | "record" | "raw" => false
+            _ => true
+        }
+        .Binary | .Unary | .Conditional | .Regex => {
+            for arg in e.args { if !simple_predicate(arg) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+pub fn QueryPlan.plain_page(plan: QueryPlan) -> bool {
+    if !plan.projections.is_empty() || !plan.groups.is_empty() || !plan.summaries.is_empty() || plan.context.kind != .Missing { return false }
+    for col in plan.select { if col.expr is .Some { return false } }
+    for col in plan.order { if col.field.contains(".") { return false } }
+    if plan.predicate is .Some(expr) { return simple_predicate(expr) }
+    true
+}
+
+pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,position: u64,clock: EvalClock,mut diagnostics: Value) -> Option<QueryRow> {
+    if !plan.accepts(r.names) { return .None }
+    if plan.predicate is .Some(e) {
+        let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective),clock:clock.clone()}
+        let answer = c.evaluate(e,ctx)
+        if answer.kind is .Fault { query_warning(mut diagnostics,r.path,"where",answer.text) }
+        if !answer.yes() { return .None }
+    }
+    let row = QueryRow {path:r.path.clone(),position}
+    for col in plan.order {
+        let v = if col.field == "types" { texts(r.names) } else { r.effective.get(col.field) }
+        row.order.push(c.sort_value(col,move v,r.names,false))
+    }
+    .Some(move row)
+}
+
+pub fn page_values(plan: QueryPlan,r: Record) -> Value {
+    let fields = Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:r.file()}
+    fields.file.put("body",string(r.doc.body))
+    let values = obj()
+    for col in plan.select {
+        values.put(col.name,persisted_or_null(query_field(col.field,fields,r.names,obj())))
+    }
+    values
+}
+
+test "bounded query heap retains the same prefix as sorting all paths" {
+    let rows: Vec<QueryRow> = []
+    for path in ["y","q","s","e","c","a","z","w","v","d","b"] {
+        admit_row(mut rows,QueryRow {path:path.clone()},4)
+    }
+    rows.sort_by(row_order)
+    assert rows.len() == 4
+    assert rows[0].path == "a" && rows[1].path == "b" && rows[2].path == "c" && rows[3].path == "d"
+    assert QueryPlan {limit:0,offset:6}.window(8) == 0
+    assert QueryPlan {offset:std.u64.MAX}.window(8) == 0
+    assert QueryPlan {limit:std.u64.MAX,offset:2}.window(8) == 8
+}
