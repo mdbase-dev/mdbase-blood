@@ -3,6 +3,7 @@ namespace mdbase
 // Rank candidate moves by explicit record ID, byte identity, file identity,
 // then name. Exact fractions keep ties stable across native and Wasm.
 priv struct Observation {
+    ordinal: u64
     path: str
     name: str
     id: str
@@ -25,6 +26,22 @@ pub fn basename(path: str) -> str {
     if (try path.rfind("/")) is .Ok(i) { return tail(path,i+1) }
     path.clone()
 }
+// str.trim() omits non-ASCII spaces. Similarity uses Unicode White_Space.
+priv fn line_value(s: str) -> str {
+    let start = s.len()
+    let end = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let ch = std.text.decode_char(s,i)
+        if !std.text.is_whitespace(ch.c) {
+            if start == s.len() { start = i }
+            end = i+ch.len
+        }
+        i += ch.len
+    }
+    if end == 0 { return "" }
+    part(s,start,end)
+}
 priv fn observed(input: Value, field: Value) -> Option<Vec<Observation>> {
     let out: Vec<Observation> = []
     if input.kind != .List { return .Some(move out) }
@@ -35,14 +52,19 @@ priv fn observed(input: Value, field: Value) -> Option<Vec<Observation>> {
         let id = if field.kind is .Text { parse_document(path,content).fields.field(field.text) } else { "" }
         let lines: Set<str> = Set.new()
         for line in content.lines() {
-            let s = line.trim()
+            let s = line_value(line)
             if !s.is_empty() { let _ = lines.insert(s) }
         }
         let name = basename(path)
-        out.push(Observation { path:move path, name:move name, id:move id, content:move content,
+        out.push(Observation { ordinal:out.len(),path:move path, name:move name, id:move id, content:move content,
             file_id:file.get("file_id"), lines:move lines })
     }
+    out.sort_by(observation_order)
     .Some(move out)
+}
+priv fn observation_order(a: Observation,b: Observation) -> std.Ordering {
+    if a.path != b.path { return std.text.cmp(a.path,b.path) }
+    a.ordinal.cmp(b.ordinal)
 }
 
 priv fn by_path(a: Candidate, b: Candidate) -> std.Ordering {
@@ -69,48 +91,22 @@ pub fn detect_moves(args: Value) -> Value {
     let field = args.get("id_field")
     let before = observed(args.get("disappeared"),field) ?? { return missing() }
     let after = observed(args.get("appeared"),field) ?? { return missing() }
-    let options: Vec<Candidate> = []
-    for i in 0..before.len() {
-        let a = before[i]
-        for j in 0..after.len() {
-            let b = after[j]
-            let both_ids = !a.id.is_empty() && !b.id.is_empty()
-            if both_ids && a.id != b.id { continue }
-            let same_file = a.file_id.kind is .Text && a.file_id.equal(b.file_id)
-            let identical = a.content == b.content
-            if !both_ids && !identical && !same_file && a.name != b.name { continue }
-            let hits = 0u64
-            for s in a.lines.items_view() { if b.lines.contains(s) { hits += 1 } }
-            let total = a.lines.len()+b.lines.len()-hits
-            if total == 0 { hits = 1; total = 1 }
-            let rank = if both_ids { 0u64 } else if identical { 1u64 }
-                else if same_file && hits*2 >= total { 2u64 }
-                else if a.name == b.name && hits*5 >= total*4 { 3u64 }
-                else { continue }
-            options.push(Candidate {src:i, dst:j, from_path:a.path.clone(), to_path:b.path.clone(), rank, hits, total})
-        }
+    let state = Matching {}
+    for rank in 0..4u64 {
+        if state.selected.len() == before.len() || state.selected.len() == after.len() { break }
+        state.choose(rank,before,after)
     }
-    options.sort_by(by_rank)
-    let used_before: Set<u64> = Set.new()
-    let used_after: Set<u64> = Set.new()
-    let selected: Vec<Candidate> = []
-    for pair in move options {
-        if used_before.contains(pair.src) || used_after.contains(pair.dst) { continue }
-        let _ = used_before.insert(pair.src)
-        let _ = used_after.insert(pair.dst)
-        selected.push(move pair)
-    }
-    selected.sort_by(by_path)
+    state.selected.sort_by(by_path)
     let moves = list()
-    for pair in selected {
+    for pair in state.selected {
         let row = single("from",string(pair.from_path))
         row.put("to",string(pair.to_path))
         moves.items.push(move row)
     }
     let deleted: Vec<str> = []
     let created: Vec<str> = []
-    for i in 0..before.len() { if !used_before.contains(i) { deleted.push(before[i].path.clone()) } }
-    for j in 0..after.len() { if !used_after.contains(j) { created.push(after[j].path.clone()) } }
+    for i in 0..before.len() { if !state.sources.contains(i) { deleted.push(before[i].path.clone()) } }
+    for j in 0..after.len() { if !state.targets.contains(j) { created.push(after[j].path.clone()) } }
     deleted.sort()
     created.sort()
     let out = single("moves",move moves)
@@ -122,4 +118,123 @@ pub fn detect_moves(args: Value) -> Value {
 test "move threshold is inclusive, ties use paths" {
     let a = flow("{disappeared:[{path:a.md,content:\"1\\n2\\n3\\n4\"}], appeared:[{path:z/a.md,content:\"1\\n2\\n3\\n4\\n5\"},{path:b/a.md,content:\"1\\n2\\n3\\n4\\n5\"}]}")?
     assert detect_moves(a).json() == "{\"moves\":[{\"from\":\"a.md\",\"to\":\"b/a.md\"}],\"deleted\":[],\"created\":[\"z/a.md\"]}"
+}
+
+// Work one rank at a time. At each rank the key partitions all candidates
+// into independent groups. Generate only the best remaining edge per source.
+// A consumed destination makes a queued edge stale, never more attractive.
+priv struct Matching {
+    sources: Set<u64> = Set.new()
+    targets: Set<u64> = Set.new()
+    selected: Vec<Candidate> = []
+}
+
+priv struct MoveRound {
+    rank: u64
+    lookup: Postings = Postings {}
+    start: Vec<u64> = []
+    heap: Vec<Candidate> = []
+}
+
+priv fn observation_key(a: Observation,rank: u64) -> Option<str> {
+    match rank {
+        0 => if a.id.is_empty() { .None } else { .Some(a.id.clone()) }
+        1 => .Some(a.content.clone())
+        2 => if a.file_id.kind is .Text { .Some(a.file_id.text.clone()) } else { .None }
+        _ => .Some(a.name.clone())
+    }
+}
+
+priv fn MoveRound.propose(mut round: MoveRound,taken: Set<u64>,src: u64,a: Observation,after: Vec<Observation>) {
+    let key = observation_key(a,round.rank) ?? { return }
+    let slot = round.lookup.slots.get(key) ?? { return }
+    let found = round.lookup.entries[slot]
+    let pos = round.start[slot]
+    while pos < found.len() && taken.contains(found[pos]) { pos += 1 }
+    round.start[slot] = pos
+    let best = after.len()
+    let hits = 0u64
+    let total = 1u64
+    for k in pos..found.len() {
+        let j = found[k]
+        if taken.contains(j) { continue }
+        let b = after[j]
+        if !a.id.is_empty() && !b.id.is_empty() && a.id != b.id { continue }
+        if a.content == b.content {
+            best = j
+            hits = 1
+            total = 1
+            break
+        }
+        let common = 0u64
+        for s in a.lines.items_view() { if b.lines.contains(s) { common += 1 } }
+        let all = a.lines.len()+b.lines.len()-common
+        if all == 0 { common = 1; all = 1 }
+        if round.rank == 2 && common*2 < all { continue }
+        if round.rank == 3 && common*5 < all*4 { continue }
+        if best != after.len() && common*total <= hits*all { continue }
+        best = j
+        hits = common
+        total = all
+        if hits == total { break }
+    }
+    if best == after.len() { return }
+    let i = round.heap.len()
+    round.heap.push(Candidate {src,dst:best,from_path:a.path.clone(),to_path:after[best].path.clone(),rank:round.rank,hits,total})
+    while i > 0 {
+        let parent = (i-1)/2
+        if by_rank(round.heap[i],round.heap[parent]) != .Less { break }
+        round.heap.swap(parent,i)
+        i = parent
+    }
+}
+
+priv fn MoveRound.pop(mut round: MoveRound) -> Option<Candidate> {
+    let n = round.heap.len()
+    if n == 0 { return .None }
+    round.heap.swap(0,n-1)
+    let best = round.heap.try_pop() ?? { return .None }
+    let i = 0u64
+    while 2*i+1 < n-1 {
+        let child = 2*i+1
+        if child+1 < n-1 && by_rank(round.heap[child+1],round.heap[child]) is .Less { child += 1 }
+        if by_rank(round.heap[child],round.heap[i]) != .Less { break }
+        round.heap.swap(i,child)
+        i = child
+    }
+    .Some(move best)
+}
+
+priv fn Matching.drain(mut state: Matching,mut round: MoveRound,before: Vec<Observation>,after: Vec<Observation>,perfect: bool) {
+    while !round.heap.is_empty() {
+        if perfect && round.heap[0].hits != round.heap[0].total { return }
+        let best = round.pop() ?? { return }
+        if state.targets.contains(best.dst) {
+            round.propose(state.targets,best.src,before[best.src],after)
+            continue
+        }
+        let _ = state.sources.insert(best.src)
+        let _ = state.targets.insert(best.dst)
+        state.selected.push(move best)
+    }
+}
+
+priv fn Matching.choose(mut state: Matching,rank: u64,before: Vec<Observation>,after: Vec<Observation>) {
+    let round = MoveRound {rank}
+    for j in 0..after.len() {
+        if state.targets.contains(j) { continue }
+        let key = observation_key(after[j],rank) ?? { continue }
+        round.lookup.add(move key,j)
+    }
+    if round.lookup.entries.is_empty() { return }
+    for _ in round.lookup.entries { round.start.push(0) }
+    for i in 0..before.len() {
+        if !state.sources.contains(i) { round.propose(state.targets,i,before[i],after) }
+        // The next source path cannot beat a perfect score on this one.
+        // All observations with the same path must enter before this step.
+        if i+1 == before.len() || before[i].path != before[i+1].path {
+            state.drain(mut round,before,after,true)
+        }
+    }
+    state.drain(mut round,before,after,false)
 }

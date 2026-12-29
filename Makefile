@@ -41,6 +41,7 @@ conformance: offline
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	node scripts/replays.mjs
 	node scripts/differential.mjs
+	node scripts/moves.mjs
 	node scripts/collections.mjs
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
