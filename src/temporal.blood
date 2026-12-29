@@ -197,7 +197,7 @@ pub fn Collection.type_cells(c: Collection,names: Vec<str>,mut fields: Value) {
 pub fn Collection.timezone_warnings(c: Collection,r: Record,mut issues: Value) {
     if !c.timezone.is_empty() || r.names.is_empty() || !c.local_times { return }
     let path: Vec<str> = []
-    let copy = r.effective.clone()
+    let copy = r.effective().to_owned()
     c.walk_times(r.names,mut copy,mut path,"",true,mut issues)
 }
 pub fn contains_local_format(v: Value) -> bool {

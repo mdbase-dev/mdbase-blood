@@ -47,8 +47,8 @@ pub fn Collection.snapshot(c: Collection,changes: Value) -> Value {
     out
 }
 
-priv fn Session.replace(mut s: Session,move files: Value,watch: Value) -> Value {
-    let next = open_collection(single("files",move files))
+priv fn Session.replace(mut s: Session,files: Value,watch: Value) -> Value {
+    let next = catalog_files(obj(),files)
     let catalog = next.describe()
     if !catalog.get("valid").yes() { return reject("collection_invalid").with("catalog",move catalog) }
     if s.version == std.i64.MAX { return reject("version_exhausted") }
@@ -84,7 +84,7 @@ priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
                 continue
             }
             let next = s.current.snapshot(delta)
-            return s.replace(move next,watch)
+            return s.replace(next,watch)
         }
     }
     let events = list()
@@ -169,9 +169,9 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
     }
     let action = args.field("action")
     if action == "open" {
-        let files = args.get("files")
+        let .Some(files) = args.peek("files") else { return reject("invalid_files") }
         if !check_files(files,false) { return reject("invalid_files") }
-        return s.replace(move files,missing())
+        return s.replace(files,missing())
     }
     if s.version == 0 { return reject("collection_not_open") }
     match action {

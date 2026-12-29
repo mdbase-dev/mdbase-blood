@@ -98,3 +98,25 @@ Each document links to itself and its successor. The query keeps rows with exact
 | 10,000 | WASM | 134.18 | 82.07 | 81.12 |
 
 Before the reverse index, the same 96-note first query at `5706d3e` took 251 ms native and 405 ms in WASM. The measurements are indicative. Load varied on this shared Linux x86-64 host. Dense graphs, especially many notes with the same target name, have different costs.
+
+## Saved view timings and WASM memory
+
+```sh
+node scripts/bench-bases.mjs --size 10000 --runs 5
+node scripts/bench-bases.mjs --size 50000 --runs 1
+```
+
+A saved Kanban view filters on status and tag, sorts on due date and title, groups by priority, evaluates a formula and displays 25 rows. The benchmark checks order, cells, effective properties and positions within each group against expectations computed separately in JavaScript. It measures session opens after WASM compilation, a first page, another page, then the first page after importing one edit. Import and verification time are excluded. The test uses in-memory notes plus resources. A directory's 50,000-file limit counts resources too.
+
+These release samples on a shared Linux x86-64 host with Node 22.22.0 show wall time in milliseconds. The 10,000-note rows are five-run medians. Larger rows are single observations. Linear memory is the size of the WASM addressable buffer at the end, including unused capacity. It excludes JS heap and runtime overhead.
+
+| Notes | Backend | Open | First page | Other page | After edit | Linear MiB |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | Native | 189.35 | 156.03 | 1.91 | 37.27 | — |
+| 10,000 | WASM | 223.42 | 221.38 | 1.94 | 53.53 | 62.63 |
+| 32,000 | Native | 710.01 | 611.95 | 2.25 | 463.54 | — |
+| 32,000 | WASM | 1007.01 | 858.99 | 2.35 | 682.54 | 191.56 |
+| 50,000 | Native | 890.26 | 794.87 | 2.08 | 762.42 | — |
+| 50,000 | WASM | 1287.12 | 1357.51 | 2.26 | 1775.12 | 297.00 |
+
+Before compacting indexed records and reserving pages, one 50,000-note run took 58.1 s to open and 15.4 s for the first page in V8. In a separate 32,000-note profile the garbage collector took 13,142 of 15,034 sampled ticks. With compact records alone the 32,000-note WASM session reached 166.44 MiB of linear memory and took 13.7 s to open. The [reservation](architecture.md#webassembly) trades a little extra space for fewer growth events. The 100-note sample used 2.25 MiB. Use a worker for expensive operations and measure on the actual target device.

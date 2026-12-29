@@ -27,7 +27,7 @@ pub fn basic_file(path: str) -> Value {
 pub fn Record.file(r: Record) -> Value {
     let file = basic_file(r.path)
     let tags: Vec<str> = []
-    for s in r.persisted.get("tags").array().strings() { tags.push(strip_hash(s)) }
+    for s in r.persisted().get("tags").array().strings() { tags.push(strip_hash(s)) }
     if r.doc.body.contains("#") { for t in body_facts(r.doc.body).tags { tags.push(t.clone()) } }
     file.put("tags",texts(tags))
     file
@@ -42,8 +42,8 @@ pub fn Collection.cel_record(c: Collection, names: Vec<str>, path: str, fields: 
 }
 pub fn Collection.candidate(c: Collection, r: Record) -> Value {
     // Object text is the CEL map's origin. Value.persist removes it.
-    let record = c.cel_record(r.names,r.path,r.effective)
-    let raw = c.cel_record(r.names,r.path,r.persisted)
+    let record = c.cel_record(r.names,r.path,r.effective())
+    let raw = c.cel_record(r.names,r.path,r.persisted())
     let out = single("record",record.clone())
     out.text = r.path.clone()
     out.put("raw",move raw)
@@ -52,7 +52,7 @@ pub fn Collection.candidate(c: Collection, r: Record) -> Value {
     out
 }
 pub fn Collection.activation(c: Collection, r: Record, clock: EvalClock) -> Activation {
-    Activation {record:c.cel_record(r.names,r.path,r.effective),raw:c.cel_record(r.names,r.path,r.persisted),file:r.file(),clock:clock.clone(),links:true}
+    Activation {record:c.cel_record(r.names,r.path,r.effective()),raw:c.cel_record(r.names,r.path,r.persisted()),file:r.file(),clock:clock.clone(),links:true}
 }
 pub fn Collection.file_member(c: Collection, path: str, name: str,idx: RecordIndex) -> Value {
     if idx.refs.active {

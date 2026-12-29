@@ -78,11 +78,13 @@ pub fn BaseEval.display_columns(mut ctx: BaseEval,plan: BaseView) -> Value fails
     cells
 }
 pub fn BaseView.select(plan: BaseView,rows: Vec<BaseRow>,order: BaseOrder,mut m: BaseMeter,limit: u64) -> BaseSelection fails { BaseError } {
-    let keys = list()
-    for row in rows { keys.items.push(row.sort.clone()) }
+    let keys = Value {kind:.List,items:Vec.with_capacity<Value>(rows.len())}
+    for row in rows {
+        keys.items.push(row.sort.clone())
+    }
     let selected = BaseSelection {order:order.permutation(mut m,keys,plan.directions)?}
     if plan.group == "" { return selected }
-    let values = list()
+    let values = Value {kind:.List,items:Vec.with_capacity<Value>(rows.len())}
     for index in selected.order {
         if values.items.len() >= limit { break }
         values.items.push(rows[index].group.clone())

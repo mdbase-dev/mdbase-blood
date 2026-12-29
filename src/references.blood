@@ -59,7 +59,7 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
         let before = if path == draft.to_path { draft.from_path } else { path }
         let pos = current.paths.get(path) ?? { fail rejection("not_found") }
         let record = c.record(path,c.files.items[pos].text)
-        let fields = record.persisted.clone()
+        let fields = record.persisted().to_owned()
         let body = ""
         let cursor = 0u64
         let changed = false
@@ -94,7 +94,7 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
         if !changed { continue }
         body.push(tail(record.doc.body,cursor))
         let warnings = list()
-        let assigned = document_delta(record.persisted,fields)
+        let assigned = document_delta(record.persisted(),fields)
         let values = c.normalize_assigned(record.names,fields,assigned,mut warnings)?
         let target = c.stored_target(record.names,path,values)?
         if path != target {
@@ -103,9 +103,9 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
             c.check_stored(record.names,target,values)?
         }
         let raw = values.except(c.stored_fields(record.names))
-        let source = reassemble(record.doc,raw,body)?
+        let source = reassemble(record.editable(),raw,body)?
         plan.drafts.push(Draft {from_path:path.clone(),to_path:move target,source:move source,
-            previous:record.persisted.clone(),diagnostics:move warnings})
+            previous:record.persisted().to_owned(),diagnostics:move warnings})
     }
     plan
 }

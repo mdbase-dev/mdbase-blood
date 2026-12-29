@@ -27,7 +27,7 @@ pub struct RecordIndex {
 }
 
 pub fn Collection.record_index(c: Collection) -> RecordIndex {
-    let result = RecordIndex {unique:c.unique_index(),duplicates:groups(c.files.keys),
+    let result = RecordIndex {records:Vec.with_capacity<Record>(c.files.keys.len()),unique:c.unique_index(),duplicates:groups(c.files.keys),
         refs:LinkIndex {id:c.settings.field("id_field"),active:true}}
     for i in 0..result.duplicates.items.len() {
         for name in result.duplicates.items[i].items { result.collisions.insert(name.text.clone(),i) }
@@ -35,7 +35,7 @@ pub fn Collection.record_index(c: Collection) -> RecordIndex {
     for i in 0..c.files.keys.len() {
         let r = c.record(c.files.keys[i],c.files.items[i].text)
         result.refs.add_path(c,i)
-        result.refs.add_identity(r.persisted,i)
+        result.refs.add_identity(r.persisted(),i)
         result.unique.add(r,i)
         result.records.push(move r)
     }
@@ -45,9 +45,9 @@ pub fn Collection.record_index(c: Collection) -> RecordIndex {
 pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) {
     let before = idx.records[pos]
     let id = idx.refs.id
-    if !id.is_empty() && before.persisted.field(id) != r.persisted.field(id) {
-        idx.refs.ids.remove_hit(before.persisted.field(id),pos)
-        idx.refs.add_identity(r.persisted,pos)
+    if !id.is_empty() && before.persisted().field(id) != r.persisted().field(id) {
+        idx.refs.ids.remove_hit(before.persisted().field(id),pos)
+        idx.refs.add_identity(r.persisted(),pos)
         // Changing an ID may redirect edges from any other source.
         idx.graph = LinkGraph {}
     } else { idx.graph.changed(pos) }

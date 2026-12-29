@@ -99,10 +99,10 @@ priv fn direct_test(e: Expr,record: Value) -> Option<bool> {
 pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,position: u64,clock: EvalClock,mut diagnostics: Value) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
     if plan.predicate is .Some(e) {
-        if direct_test(e,r.effective) is .Some(matches) {
+        if direct_test(e,r.effective()) is .Some(matches) {
             if !matches { return .None }
         } else {
-            let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective),clock:clock.clone()}
+            let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective()),clock:clock.clone()}
             let answer = c.evaluate(e,ctx)
             if answer.kind is .Fault { query_warning(mut diagnostics,r.path,"where",answer.text) }
             if !answer.yes() { return .None }
@@ -113,14 +113,14 @@ pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,positio
 pub fn Collection.order_row(c: Collection,plan: QueryPlan,r: Record,position: u64) -> QueryRow {
     let row = QueryRow {path:r.path.clone(),position}
     for col in plan.order {
-        let v = if col.field == "types" { texts(r.names) } else { r.effective.get(col.field) }
+        let v = if col.field == "types" { texts(r.names) } else { r.effective().get(col.field) }
         row.order.push(c.sort_value(col,move v,r.names,false))
     }
     row
 }
 
 pub fn page_values(plan: QueryPlan,r: Record) -> Value {
-    let fields = Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:r.file()}
+    let fields = Activation {record:r.effective().to_owned(),raw:r.persisted().to_owned(),file:r.file()}
     fields.file.put("body",string(r.doc.body))
     let values = obj()
     for col in plan.select {

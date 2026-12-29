@@ -83,7 +83,7 @@ pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStre
             checked_arg(!args.has(k))?
         }
     } else { checked_arg(replacement.kind is .Missing)? }
-    let d = if document { parse_document(r.path,replacement.text) } else { r.doc.clone() }
+    let d = if document { parse_document(r.path,replacement.text) } else { r.editable() }
     valid_document(d)?
     let draft = edit_fields(d.fields,args)?
     let body = edit_body(d,args)?
@@ -93,7 +93,7 @@ pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStre
     }
     let names = c.names_for(r.path,draft.except(old_keys))
     let values = c.path_draft(r.path,names,draft)
-    let changed = c.lifecycle("on_update",names,r.path,values,r.persisted,clock,mut ids)?
+    let changed = c.lifecycle("on_update",names,r.path,values,r.persisted(),clock,mut ids)?
     let stored = c.stored_fields(names)
     c.retain_membership(names,r.path,changed.except(stored),true)?
     let warnings = list()
@@ -108,7 +108,7 @@ pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStre
         c.retain_membership(names,target,raw,false)?
     }
     let source = reassemble(d,raw,body)?
-    Draft {from_path:r.path.clone(),to_path:move target,source:move source,previous:r.persisted.clone(),
+    Draft {from_path:r.path.clone(),to_path:move target,source:move source,previous:r.persisted().to_owned(),
         update_refs:args.get("update_refs").or_bool(true),diagnostics:move warnings}
 }
 
@@ -126,12 +126,13 @@ pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> 
     if kind != "rename" { fail rejection("invalid_request") }
     let target = args.field("to")
     c.write_path(target,path)?
-    valid_document(r.doc)?
+    let layout = r.editable()
+    valid_document(layout)?
     checked_arg(frame(target,"").yaml_file == r.doc.yaml_file)?
     c.check_stored(r.names,target,obj())?
     let raw = r.doc.fields.except(c.stored_fields(r.names))
     c.retain_membership(r.names,target,raw,false)?
-    let content = reassemble(r.doc,raw,r.doc.body)?
-    Draft {from_path:move path,to_path:move target,previous:r.persisted.clone(),source:move content,
+    let content = reassemble(layout,raw,r.doc.body)?
+    Draft {from_path:move path,to_path:move target,previous:r.persisted().to_owned(),source:move content,
         update_refs:args.get("update_refs").yes()}
 }

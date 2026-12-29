@@ -83,7 +83,7 @@ pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStre
     }
     let names = c.names_for(proposal.path,d.fields)
     let values = c.path_draft(proposal.path,names,d.fields)
-    let changed = c.lifecycle("on_update",names,proposal.path,values,r.persisted,clock,mut ids)?
+    let changed = c.lifecycle("on_update",names,proposal.path,values,r.persisted(),clock,mut ids)?
     let stored = c.stored_fields(names)
     c.retain_membership(names,proposal.path,changed.except(stored),true)?
     let warnings = list()
@@ -100,7 +100,7 @@ pub fn Collection.save_draft(c: Collection,r: Record,args: Value,mut ids: IdStre
     let raw = fields.except(stored)
     if target != r.path { c.retain_membership(assigned,target,raw,false)? }
     let content = reassemble(d,raw,d.body)?
-    Draft {from_path:r.path.clone(),to_path:move target,source:move content,previous:r.persisted.clone(),
+    Draft {from_path:r.path.clone(),to_path:move target,source:move content,previous:r.persisted().to_owned(),
         update_refs:args.get("update_refs").yes(),diagnostics:move warnings,conflict:move conflict}
 }
 

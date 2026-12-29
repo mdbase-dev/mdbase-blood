@@ -49,7 +49,7 @@ pub fn equality_key(v: Value) -> str {
 pub fn UniqueIndex.add(mut index: UniqueIndex,r: Record,pos: u64) {
     for rule in mut index.rules {
         if !rule.applies(r) { continue }
-        for item in select_fields(r.persisted,rule.selector).items {
+        for item in select_fields(r.persisted(),rule.selector).items {
             if item.kind != .Null { rule.values.add(equality_key(item),pos) }
         }
     }
@@ -57,7 +57,7 @@ pub fn UniqueIndex.add(mut index: UniqueIndex,r: Record,pos: u64) {
 pub fn UniqueIndex.remove_record(mut index: UniqueIndex,r: Record,pos: u64) {
     for rule in mut index.rules {
         if !rule.applies(r) { continue }
-        for item in select_fields(r.persisted,rule.selector).items {
+        for item in select_fields(r.persisted(),rule.selector).items {
             if item.kind != .Null { rule.values.remove_hit(equality_key(item),pos) }
         }
     }
@@ -79,7 +79,7 @@ pub fn UniqueIndex.filtered(index: UniqueIndex,r: Record,files: Value,enforce: s
             if !enforce.is_empty() && rule.enforce != enforce { continue }
             let paths: Vec<str> = []
             let reported: Set<u64> = Set.new()
-            for item in select_fields(r.persisted,rule.selector).items {
+            for item in select_fields(r.persisted(),rule.selector).items {
                 if item.kind is .Null { continue }
                 let slot = rule.values.slots.get(equality_key(item)) ?? { continue }
                 for pos in rule.values.entries[slot] {

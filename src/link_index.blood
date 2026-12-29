@@ -60,7 +60,7 @@ pub fn Collection.link_index(c: Collection) -> LinkIndex {
         index.add_path(c,i)
         if index.id != "" {
             let r = c.record(c.files.keys[i],c.files.items[i].text)
-            index.add_identity(r.persisted,i)
+            index.add_identity(r.persisted(),i)
         }
     }
     index
@@ -120,7 +120,7 @@ pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkInd
             for i in 0..c.files.keys.len() {
                 let path = c.files.keys[i]
                 let r = c.record(path,c.files.items[i].text)
-                if r.persisted.field(id) == target { hits.push(path.clone()) }
+                if r.persisted().field(id) == target { hits.push(path.clone()) }
             }
         }
         if hits.len() == 1 { return Resolution {path:hits[0].clone(),by_id:true} }

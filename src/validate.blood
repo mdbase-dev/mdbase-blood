@@ -20,7 +20,7 @@ pub fn Collection.unique_issues(c: Collection, r: Record, enforce: str) -> Value
             let scope = rule.get("scope").or_text("type")
             let pattern = rule.field("path_glob")
             if scope == "path_glob" && !glob(pattern,r.path) { continue }
-            let values = select_fields(r.persisted,field)
+            let values = select_fields(r.persisted(),field)
             if values.items.is_empty() { continue }
             let paths: Vec<str> = []
             for i in 0..c.files.keys.len() {
@@ -28,7 +28,7 @@ pub fn Collection.unique_issues(c: Collection, r: Record, enforce: str) -> Value
                 if path == r.path || (scope == "path_glob" && !glob(pattern,path)) { continue }
                 let other = c.record(path,c.files.items[i].text)
                 if scope == "type" && !other.names.contains(name) { continue }
-                for v in select_fields(other.persisted,field).items {
+                for v in select_fields(other.persisted(),field).items {
                     if v.kind != .Null && values.includes(v) { paths.push(path.clone()); break }
                 }
             }
@@ -64,7 +64,7 @@ pub fn Collection.single_issues(c: Collection, r: Record) -> Value {
         let key = std.text.ascii_lower_str(name)
         let schema = c.schemas.get(key)
         let root = c.roots.get(key)
-        issues.extend(validate_schema_at(root,schema,r.persisted,name,c.schema_entries.field(key),false))
+        issues.extend(validate_schema_at(root,schema,r.persisted(),name,c.schema_entries.field(key),false))
     }
     issues
 }

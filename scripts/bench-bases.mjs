@@ -4,7 +4,9 @@ import {parseArgs} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {performance} from 'node:perf_hooks';
 import assert from 'node:assert/strict';
-import {openNativeSession,wasmSessions} from '../lib/node.mjs';
+import {openNativeSession} from '../lib/node.mjs';
+import {instantiate} from '../lib/wasm.mjs';
+import {sessionFactory} from '../lib/session.mjs';
 import {snapshot,path} from './bench-data.mjs';
 
 const {values}=parseArgs({options:{
@@ -14,7 +16,8 @@ const {values}=parseArgs({options:{
 const n=Number(values.size),runs=Number(values.runs);
 assert.ok(Number.isInteger(n) && n>=100 && n<=50000 && Number.isInteger(runs) && runs>=1 && runs<=25);
 const binary=values.binary ?? (values.dev?'build/dev':'build/mdbase');
-const engines={native:files=>openNativeSession(files,{executable:binary}),wasm:await wasmSessions(readFileSync(binary+'.wasm'))};
+const runtime=await instantiate(readFileSync(binary+'.wasm'));
+const engines={native:files=>openNativeSession(files,{executable:binary}),wasm:sessionFactory(runtime)};
 const base='Views/Board.base';
 const files=snapshot(n,false);
 for (const resource of ['mdbase.yaml','_types/base.md','_contracts/base.md']) {
@@ -74,5 +77,6 @@ for(const [backend,open] of Object.entries(engines)) {
     } finally {await db.close();}
   }
   console.log(JSON.stringify({backend,n,runs,matched:before.length,rows:limit,
+    ...(backend==='wasm' ? {linear_mib:runtime.e.memory.buffer.byteLength / 1048576} : {}),
     open_ms:median(opening),first_ms:median(times.first),scroll_ms:median(times.scroll),after_edit_ms:median(times.edit)}));
 }

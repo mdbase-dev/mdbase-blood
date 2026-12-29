@@ -55,7 +55,7 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
     let row = QueryRow {path:r.path.clone()}
     if plan.body { row.body = string(r.doc.body) }
     let aliases = obj()
-    let fields = Activation {record:r.effective.clone(),raw:r.persisted.clone(),file:ctx.file.clone(),bindings:ctx.bindings.clone()}
+    let fields = Activation {record:r.effective().to_owned(),raw:r.persisted().to_owned(),file:ctx.file.clone(),bindings:ctx.bindings.clone()}
     for col in plan.select {
         let name = col.name
         if col.expr is .Some(e) {

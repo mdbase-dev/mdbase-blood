@@ -69,8 +69,11 @@ priv fn setup_resources(mut c: Collection, folder: str, data: Value) {
     }
 }
 pub fn open_collection(input: Value) -> Collection {
+    if input.peek("files") is .Some(files) { return catalog_files(input,files) }
+    catalog_files(input,missing())
+}
+pub fn catalog_files(input: Value,files: Value) -> Collection {
     let c = Collection {resources:input.get("resources").or_empty()}
-    let files = input.get("files")
     let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
     if config.kind is .Text { c.resources.put("mdbase.yaml",config.clone()) }
     c.configure(config)

@@ -1,20 +1,46 @@
 namespace mdbase
 
+// Only an edit needs spans, indentation and original spelling. Keep the
+// exact source for that operation and the smaller read shape for the index.
+pub struct RecordContents {
+    yaml_file: bool
+    body: str
+    fields: Value
+    problem: str
+}
+
+pub fn Document.contents(move d: Document) -> RecordContents {
+    RecordContents {yaml_file:d.yaml_file,body:move d.body,fields:move d.fields,problem:move d.problem}
+}
+
 pub struct Record {
     path: str
     source: str
-    doc: Document
+    doc: RecordContents
     names: Vec<str> = []
     explicit: bool = false
-    persisted: Value = obj()
-    effective: Value = obj()
+    path_fields: Value = missing()
+    read_fields: Value = missing()
     issues: Value = list()
 }
+
+// Most records need just the parsed mapping. Borrow it until a
+// path rule or a read default actually supplies a different value.
+pub fn Record.persisted(r: Record) -> view Value from { r } {
+    if r.path_fields.kind is .Missing { return r.doc.fields }
+    r.path_fields
+}
+pub fn Record.effective(r: Record) -> view Value from { r } {
+    if r.read_fields.kind is .Missing { return r.persisted() }
+    r.read_fields
+}
+
+pub fn Record.editable(r: Record) -> Document { parse_document(r.path,r.source) }
 
 pub fn Record.result(r: Record) -> Value {
     let result = single("path",string(r.path))
     result.put("frontmatter",r.doc.fields.clone())
-    result.put("effective_frontmatter",r.effective.clone())
+    result.put("effective_frontmatter",r.effective().to_owned())
     result.put("body",string(r.doc.body))
     result.put("document",string(r.source))
     result.put("revision",string(revision(r.source)))
@@ -70,12 +96,17 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
 }
 
 pub fn Collection.path_values(c: Collection, path: str, names: Vec<str>, raw: Value, mut issues: Value) -> Value {
-    let data = raw.clone()
+    let path_fields = c.path_overlay(path,names,raw,mut issues)
+    if path_fields.kind is .Missing { raw.clone() } else { move path_fields }
+}
+priv fn Collection.path_overlay(c: Collection,path: str,names: Vec<str>,raw: Value,mut issues: Value) -> Value {
+    let data = missing()
     let seen: Vec<str> = []
     for name in names {
         let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
         let policy = path_policy(t) ?? { continue }
         if policy.fields.is_empty() { continue }
+        if data.kind is .Missing { data = raw.clone() }
         let decoded = policy.decode(path)
         for key in policy.fields {
             if raw.has(key) && !seen.contains(key) {
@@ -101,14 +132,20 @@ pub fn Collection.path_values(c: Collection, path: str, names: Vec<str>, raw: Va
     data
 }
 pub fn Collection.defaults(c: Collection, names: Vec<str>, data: Value) -> Value {
-    let out = data.clone()
+    let read_fields = c.default_overlay(names,data)
+    if read_fields.kind is .Missing { data.clone() } else { move read_fields }
+}
+priv fn Collection.default_overlay(c: Collection,names: Vec<str>,data: Value) -> Value {
+    let out = missing()
     for name in names {
         let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
         let .Some(rules) = t.peek("collection") else { continue }
         let .Some(defaults) = rules.peek("read_defaults") else { continue }
         for i in 0..defaults.keys.len() {
             let key = defaults.keys[i].clone()
-            if !out.has(key) { out.put(key,defaults.items[i].clone()) }
+            if data.has(key) || out.has(key) { continue }
+            if out.kind is .Missing { out = data.clone() }
+            out.put(key,defaults.items[i].clone())
         }
     }
     out
@@ -117,15 +154,16 @@ pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
     let doc = parse_document(path,source)
     let issues = list()
     let (names,explicit) = c.match_types(path,doc.fields,mut issues)
-    let persisted = c.path_values(path,names,doc.fields,mut issues)
-    let effective = c.defaults(names,persisted)
+    let persisted = c.path_overlay(path,names,doc.fields,mut issues)
+    let effective = if persisted.kind is .Missing { c.default_overlay(names,doc.fields) }
+        else { c.default_overlay(names,persisted) }
     if !doc.problem.is_empty() {
         let err = diagnostic("invalid_frontmatter","error","The frontmatter must be a YAML mapping")
         err.put("details",single("reason",string(doc.problem)))
         issues = err.array()
     }
-    Record {path:path.clone(),source:source.clone(),doc:move doc,names:move names,explicit,
-        persisted:move persisted,effective:move effective,issues:move issues}
+    Record {path:path.clone(),source:source.clone(),doc:doc.contents(),names:move names,explicit,
+        path_fields:move persisted,read_fields:move effective,issues:move issues}
 }
 pub fn Collection.get_types(c: Collection, args: Value) -> Value {
     let path = args.field("path")
@@ -173,9 +211,9 @@ test "path overlay precedes defaults, explicit null and raw values remain visibl
     let c = open_collection(single("types",single("note.md",string(type_src))))
     let r = c.record("Day.md","---\ncolor: null\ntitle: Old\n---\nBody")
     assert r.doc.fields.field("title") == "Old"
-    assert r.effective.field("title") == "Day"
-    assert r.effective.get("color").kind is .Null
-    assert r.effective.get("count").i() == 2
-    assert !r.persisted.has("count")
+    assert r.effective().field("title") == "Day"
+    assert r.effective().get("color").kind is .Null
+    assert r.effective().get("count").i() == 2
+    assert !r.persisted().has("count")
     assert r.issues.items[0].field("code") == "path_field_in_frontmatter"
 }

@@ -5,10 +5,16 @@ namespace mdbase
 pub struct BaseSource {
     path: str
     index: u64
-    record: Value
+    // Cold calls keep the parse result here. Sessions lend it from
+    // their record index for the duration of each evaluation.
+    record: Value = missing()
     tags: SourceTags
     observations: Value
     cost: BaseContribution = BaseContribution {}
+}
+pub fn BaseSource.fields(s: BaseSource,idx: RecordIndex) -> view Value from { s, idx } {
+    if idx.refs.active { return idx.records[s.index].doc.fields }
+    s.record
 }
 priv fn source_order(a: BaseSource,b: BaseSource) -> std.Ordering { std.text.cmp(a.path,b.path) }
 priv fn base_issue(e: BaseError) -> Value { issue(e.code).with("detail",string(e.detail)) }
@@ -72,15 +78,15 @@ priv fn Collection.base_inventory(c: Collection,inventory: Value,mut meter: Base
     }
     indices
 }
-pub fn Document.base_source(doc: Document,path: str,i: u64,move facts: Value,mut meter: BaseMeter) -> BaseSource fails { BaseError } {
+pub fn RecordContents.base_source(doc: RecordContents,path: str,i: u64,move facts: Value,mut meter: BaseMeter) -> BaseSource fails { BaseError } {
     if doc.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
     let tags = source_tags(doc.fields,doc.body,mut meter)?
-    BaseSource {path:path.clone(),index:i,record:doc.fields.clone(),tags:move tags,observations:move facts}
+    BaseSource {path:path.clone(),index:i,tags:move tags,observations:move facts}
 }
 priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Value,inventory: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
-    let sources: Vec<BaseSource> = []
     if meter.windowed && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
+    let sources = Vec.with_capacity<BaseSource>(c.files.keys.len())
     for i in c.base_inventory(inventory,mut meter)? {
         let path = c.files.keys[i]
         let text = c.files.items[i].text
@@ -91,8 +97,10 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
         let source = if idx.refs.active {
             idx.records[i].doc.base_source(path,i,observations.get(path),mut meter)?
         } else {
-            let doc = parse_document(path,text)
-            doc.base_source(path,i,observations.get(path),mut meter)?
+            let doc = parse_document(path,text).contents()
+            let entry = doc.base_source(path,i,observations.get(path),mut meter)?
+            entry.record = move doc.fields
+            entry
         }
         if !source.tags.exact { caps.tags = false }
         let facts = source.observations
@@ -106,7 +114,7 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
     if inventory.kind is .Missing { sources.sort_by(source_order) }
     sources
 }
-pub fn Collection.bind_source(c: Collection,source: BaseSource,index: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
+pub fn Collection.bind_source(c: Collection,source: BaseSource,fields: Value,index: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
     let path = source.path
     let size = c.files.items[source.index].text.len()
     let file = source.observations.only(["created_ms","created_origin","modified_ms"])
@@ -116,15 +124,15 @@ pub fn Collection.bind_source(c: Collection,source: BaseSource,index: LinkIndex,
     file.put("bounded_tags",boolean(!source.tags.exact))
     ctx.capture_file(file)?
     ctx.captured = true
-    ctx.record = source.record.clone()
+    ctx.record = fields.clone()
     ctx.links = obj()
     ctx.cache = obj()
-    c.bind_base_links(mut ctx,path,source.record,index,1)?
+    c.bind_base_links(mut ctx,path,fields,index,1)?
 }
-pub fn Collection.base_key(c: Collection,source: BaseSource,slot: u64,plan: BaseView,index: LinkIndex,mut ctx: BaseEval)
+pub fn Collection.base_key(c: Collection,source: BaseSource,fields: Value,slot: u64,plan: BaseView,index: LinkIndex,mut ctx: BaseEval)
     -> Option<BaseRow> fails { BaseError } {
     ctx.meter.begin_projection()
-    c.bind_source(source,index,mut ctx)?
+    c.bind_source(source,fields,index,mut ctx)?
     let projected = ctx.project(plan,source.path,!ctx.meter.windowed)?
     ctx.meter.end_item()
     let .Some(row) = projected else { return .None }
@@ -138,13 +146,13 @@ pub fn Collection.base_key(c: Collection,source: BaseSource,slot: u64,plan: Base
     keep.index = slot
     .Some(move keep)
 }
-priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,index: LinkIndex,
+priv fn Collection.project_sources(c: Collection,idx: RecordIndex,sources: Vec<BaseSource>,plan: BaseView,index: LinkIndex,
                                    mut edits: BaseEdits,mut ctx: BaseEval) -> Vec<BaseRow> fails { BaseError } {
     let rows: Vec<BaseRow> = []
     for i in 0..sources.len() {
         let source = sources[i]
         let before = ctx.meter
-        let projected = c.base_key(source,i,plan,index,mut ctx)?
+        let projected = c.base_key(source,source.fields(idx),i,plan,index,mut ctx)?
         if projected is .Some(row) { rows.push(move row) }
         edits.note(source,before.used_before(ctx.meter))
     }
@@ -223,8 +231,8 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let links = if indexed { LinkIndex {} } else { c.link_index() }
     let edits = BaseEdits {}
     if indexed { edits.prepare(key,caps,sources.len()) }
-    let rows = if indexed { c.project_sources(sources,plan,idx.refs,mut edits,mut ctx)? }
-        else { c.project_sources(sources,plan,links,mut edits,mut ctx)? }
+    let rows = if indexed { c.project_sources(idx,sources,plan,idx.refs,mut edits,mut ctx)? }
+        else { c.project_sources(idx,sources,plan,links,mut edits,mut ctx)? }
     let before_order = ctx.meter
     let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
     let selected = plan.select(rows,order,mut ctx.meter,plan.limit)?
@@ -244,7 +252,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let result = BaseOutput {}
     for i in start..end {
         let row = rows[selected.order[i]]
-        result.append(c,sources[row.index],window,plan,row.cells,links,mut ctx)?
+        result.append(c,sources[row.index],sources[row.index].fields(idx),window,plan,row.cells,links,mut ctx)?
     }
     result.finish(move header,window,plan,rows.len(),selected.groups,summaries,mut ctx)?
 }

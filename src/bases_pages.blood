@@ -36,7 +36,7 @@ pub struct BaseOutput {
     rows: Value = list()
     properties: Value = list()
 }
-pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,window: BaseWindow,plan: BaseView,
+pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,fields: Value,window: BaseWindow,plan: BaseView,
                          cells: Value,links: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
     let path = source.path
     let text = c.files.items[source.index].text
@@ -44,11 +44,11 @@ pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,wi
     let item = single("path",string(path)).with("revision",string(revision(text)))
     ctx.meter.begin_item()
     if window.enabled {
-        c.bind_source(source,links,mut ctx)?
+        c.bind_source(source,fields,links,mut ctx)?
         item.put("cells",ctx.display_columns(plan)?)
     } else { item.put("cells",cells.clone()) }
     if window.properties {
-        out.properties.items.push(c.base_properties(path,source.record,window.fields,mut ctx.meter)?)
+        out.properties.items.push(c.base_properties(path,fields,window.fields,mut ctx.meter)?)
     }
     ctx.meter.end_item()
     out.rows.items.push(move item)
@@ -77,7 +77,7 @@ pub fn BasePageOrder.show(saved: BasePageOrder,c: Collection,idx: RecordIndex,wi
         // The first pass admitted the same tags under the request meter.
         let scratch = BaseMeter {}
         let source = record.doc.base_source(record.path,pos,observations.get(record.path),mut scratch)?
-        result.append(c,source,window,saved.plan,missing(),idx.refs,mut ctx)?
+        result.append(c,source,record.doc.fields,window,saved.plan,missing(),idx.refs,mut ctx)?
     }
     result.finish(move header,window,saved.plan,saved.positions.len(),saved.groups,saved.summaries,mut ctx)?
 }

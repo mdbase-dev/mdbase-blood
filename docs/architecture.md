@@ -18,6 +18,10 @@ For deterministic writes, inject a `clock` (ISO 8601 instant or an object with `
 
 `build/mdbase.wasm` targets `wasm32-unknown-unknown`. It exports its own memory. [lib/wasm.mjs](../lib/wasm.mjs) verifies that the module has no imports, calls initializers, allocates aligned buffers and frees them even on errors. A caller using `mdbase_replay(inputPtr, inputLen, outputPtr, capacity)` gets the required output length. Reissue the deterministic call with a larger buffer if necessary. A zero length signals invalid UTF-8. Memory growth invalidates any previously acquired JavaScript views.
 
+In a session, [records](../src/record.blood) own their original bytes and a parsed mapping. Path-derived values and read defaults borrow that mapping until a rule needs an overlay. An edit reparses only its target to recover exact YAML formatting. A saved view borrows indexed frontmatter as it evaluates each row.
+
+The [JavaScript session adapter](../lib/session.mjs) also helps V8 avoid repeated garbage collections as [Blood 0.0.26 grows the heap](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/llvm/runtime/wasm.blood#L32-L49). From 2,048 files across live opening snapshots it requests 4 MiB plus 6 KiB per file, rounded up to a page, capped at 320 MiB. Small snapshots use normal growth. If the hint is refused, allocation falls back to the runtime. The estimate is made once per open. Edits, unusual documents and concurrent requests may require more memory. Closing a session releases its allocations for reuse. Create a new module instance to reset the high-water mark. Raw ABI callers choose their own reservation.
+
 ## Read and write paths
 
 1. [collection.blood](../src/collection.blood) builds a catalog from `mdbase.yaml`, types and data contracts. A real configuration file requires `spec_version: "0.3.0"`. In memory, the engine also accepts a partial settings object for hosts constructing their own snapshots.

@@ -24,14 +24,14 @@ priv fn Collection.check_write(c: Collection, r: Record, previous: Value, index:
     diagnostics.extend(issues)
     for duplicate in c.duplicates_for(r,"write",index).items {
         let field = duplicate.field("field")
-        if select_fields(previous,"/$field").equal(select_fields(r.persisted,"/$field")) { continue }
+        if select_fields(previous,"/$field").equal(select_fields(r.persisted(),"/$field")) { continue }
         let details = duplicate.get("details").with("reason",string("duplicate_value"))
         fail WriteError {error:issue("duplicate_value").with("details",move details),issues:duplicate.array()}
     }
     if c.level == "off" { return }
     let resolved = obj()
     let id = index.refs.id
-    let links = if index.refs.active && (id.is_empty() || r.persisted.field(id) == previous.field(id)) {
+    let links = if index.refs.active && (id.is_empty() || r.persisted().field(id) == previous.field(id)) {
         c.link_issues_in(r,mut resolved,index.refs)
     } else { c.link_issues(r,mut resolved) }
     diagnostics.extend(level_issues(links,"warn",false))
@@ -47,7 +47,7 @@ priv fn Collection.review(c: Collection,r: Record,draft: Draft,changed: bool,ind
     if changed { c.check_write(r,draft.previous,index,mut diagnostics)? }
     if draft.conflict is .Some(err) { fail err.clone() }
     let out = valid_result(true).overlay(r.result())
-    out.put("frontmatter_changed",texts(document_delta(draft.previous,r.persisted).keys))
+    out.put("frontmatter_changed",texts(document_delta(draft.previous,r.persisted()).keys))
     write_result(move out,move diagnostics,refs)
 }
 
@@ -66,7 +66,7 @@ pub fn Collection.review_update(c: Collection,index: RecordIndex,args: Value,mut
     if draft.to_path != path { return .None }
     let r = c.record(path,draft.source)
     let id = index.refs.id
-    if !id.is_empty() && old.persisted.field(id) != r.persisted.field(id) { return .None }
+    if !id.is_empty() && old.persisted().field(id) != r.persisted().field(id) { return .None }
     let changed = old.source != draft.source
     let result = c.review(r,draft,changed,index,draft.diagnostics.clone(),References {})?
     if args.get("dry_run").yes() { result.put("dry_run",boolean(true)) }

@@ -5,7 +5,8 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {openNativeSession, wasmSessions, plan, nativeEngine} from '../lib/node.mjs';
-import {instantiate} from '../lib/wasm.mjs';
+import {instantiate,reserveSessionPages} from '../lib/wasm.mjs';
+import {sessionFactory} from '../lib/session.mjs';
 
 const binary = process.env.MDBASE_DEV ? 'build/dev' : 'build/mdbase';
 const wasm = readFileSync(binary + '.wasm');
@@ -21,6 +22,22 @@ const files = {
 const opts = {now:()=> '2026-01-01T00:00:00Z', seed:()=> '00'.repeat(32)};
 
 for (const [name, create] of Object.entries(open)) {
+  test(name + ' repeated indexed edits restore layout from the current bytes',async t=>{
+    const raw="\ufeff---\r\n# heading\r\ntitle:   'One'    # in place\r\npriority: 3 # manual\r\ncolors: [red, blue]\r\n---\r\n\r\n本文 💐\r\n";
+    const db=await create({'n.md':raw},opts);
+    t.after(()=>db.close());
+    const update=patch=>db.run({op:'update',path:'n.md',patch});
+    const first=raw.replace("'One'","'Two''s'");
+    assert.deepEqual((await update({title:"Two's"})).changes,{'n.md':first});
+    assert.deepEqual((await update({priority:2})).changes,{'n.md':first.replace('3 #','2 #')});
+    const next=raw.replace("'One'",'"Quoted"').replace('# in place','# external');
+    assert.ok((await db.sync({'n.md':next})).valid);
+    const desired=next.replace('"Quoted"','"Retitled"');
+    assert.deepEqual((await update({title:'Retitled'})).changes,{'n.md':desired});
+    assert.deepEqual(await db.snapshot(),{'n.md':desired});
+    assert.deepEqual((await db.read('n.md')).frontmatter,{title:'Retitled',priority:3,colors:['red','blue']});
+  });
+
   test(name + ' session plans, version checks and atomic writes', async t => {
     const db = await create(files, opts);
     t.after(() => db.close());
@@ -96,6 +113,40 @@ for (const [name, create] of Object.entries(open)) {
     await assert.rejects(create({'x.md':false}),/invalid_files/);
   });
 }
+
+test('WASM session sizing leaves small snapshots alone and handles refused growth',()=>{
+  const pages=[];
+  const memory={buffer:{byteLength:65536*20},grow(n){pages.push(n);throw new RangeError('limit');}};
+  reserveSessionPages(memory,2047);
+  assert.deepEqual(pages,[]);
+  reserveSessionPages(memory,2048);
+  reserveSessionPages(memory,1e7);
+  assert.deepEqual(pages,[64+192-20,5120-20]);
+  memory.buffer.byteLength=5120*65536;
+  reserveSessionPages(memory,1e7);
+  assert.equal(pages.length,2);
+});
+
+test('WASM reuses the working set after normal closes and rejected opens',async t=>{
+  const runtime=await instantiate(wasm);
+  const create=sessionFactory(runtime);
+  const sample=Object.fromEntries(Array.from({length:2048},(_,i)=>['t/'+i+'.md','---\npriority: '+(i%4)+'\n---\nText.']));
+  const keeper=await create({'keep.md':'Kept.'});
+  t.after(()=>keeper.close());
+  const cycle=async()=>{
+    const session=await create(sample);
+    try {
+      assert.equal(session.catalog.records,2048);
+      assert.equal((await session.query({where:'priority == 2',limit:7})).paths.length,7);
+      assert.equal((await keeper.read('keep.md')).document,'Kept.');
+    } finally { await session.close(); await session.close(); }
+    await assert.rejects(create({...sample,'mdbase.yaml':'spec_version: 404'}),/open failed/);
+  };
+  await cycle();
+  const size=runtime.e.memory.buffer.byteLength;
+  for(let i=0;i<5;i++) await cycle();
+  assert.equal(runtime.e.memory.buffer.byteLength,size);
+});
 
 test('raw wasm handle cannot be reused, lost to a short buffer or clobbered by another request', async () => {
   const {e,alloc} = await instantiate(wasm);

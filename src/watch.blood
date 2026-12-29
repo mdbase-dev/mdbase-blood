@@ -7,7 +7,7 @@ priv fn notification(kind: str,path: str) -> Value {
     single("kind",string(kind)).with("path",string(path))
 }
 priv fn record_notification(kind: str,r: Record) -> Value {
-    notification(kind,r.path).with("frontmatter",r.effective.clone())
+    notification(kind,r.path).with("frontmatter",r.effective().to_owned())
 }
 
 priv fn changed_keys(a: Value,b: Value,mut keys: Vec<str>) {
@@ -28,7 +28,7 @@ pub fn watch_record(a: Record,b: Record,mut events: Value) {
     // without changing its path value, so compare both representations.
     let keys: Vec<str> = []
     changed_keys(a.doc.fields,b.doc.fields,mut keys)
-    changed_keys(a.persisted,b.persisted,mut keys)
+    changed_keys(a.persisted(),b.persisted(),mut keys)
     if keys.is_empty() && a.source == b.source { return }
     keys.sort()
     let event = record_notification("record_modified",b)
@@ -89,7 +89,7 @@ pub fn Session.notifications(s: Session,next: Collection,index: RecordIndex,watc
     let remaining: Vec<str> = []
     for r in s.index.records {
         if (try index.refs.paths.get(r.path)) is .Ok(pos) {
-            if r.source != index.records[pos].source || !r.persisted.equal(index.records[pos].persisted) {
+            if r.source != index.records[pos].source || !r.persisted().equal(index.records[pos].persisted()) {
                 remaining.push(r.path.clone())
             }
         } else { removed.items.push(observed_record(r,old_ids)) }

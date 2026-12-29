@@ -61,7 +61,7 @@ pub fn Collection.contract_view(c: Collection, r: Record, id: str, version: str)
     let contract = c.lookup_contract(id,binding.field("version"))
     let schema = contract.get("record_schema")
     if schema.kind is .Missing { return nil() }
-    let view = mapped_record(binding.get("fields"),r.effective)
+    let view = mapped_record(binding.get("fields"),r.effective())
     if view.kind is .Missing || has_errors(validate_schema(schema,schema,view,id)) { return nil() }
     view
 }

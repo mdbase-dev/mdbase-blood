@@ -47,7 +47,7 @@ pub fn frontmatter_links(fields: Value, rules: Value) -> Vec<Link> {
     links
 }
 pub fn Collection.record_links(c: Collection, r: Record) -> Vec<Link> {
-    let links = frontmatter_links(r.persisted,c.link_rules(r.names))
+    let links = frontmatter_links(r.persisted(),c.link_rules(r.names))
     let body = body_facts(r.doc.body)
     for link in body.links { links.push(link.clone()) }
     links
