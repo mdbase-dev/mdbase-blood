@@ -12,7 +12,7 @@ pub struct BaseSelection { order: Vec<u64>, groups: Value = list() }
 priv fn BaseEval.display_issue(mut ctx: BaseEval,v: Value,property: bool,depth: u64) -> str fails { BaseError } {
     if depth > 32 { fail exhausted("value_depth") }
     ctx.meter.charge(1,0)?
-    if property && v.kind is .Text && v.text.starts_with("[[") && v.text.ends_with("]]") && ctx.links.kind is .Missing {
+    if property && v.kind is .Text && v.text.starts_with("[[") && v.text.ends_with("]]") && !ctx.links.has(v.text) {
         return "link_property"
     }
     if v.kind is .Object && v.field("type") == "Link" { return "link_value" }

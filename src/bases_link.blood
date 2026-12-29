@@ -102,3 +102,71 @@ test "Bases link resolution distinguishes missing metadata from explicit misses"
     assert (try m.link_operation(args,"link_resolve")) is .Err
     assert m.link_operation(args.with("resolved",nil()),"link_resolve")?.kind is .Null
 }
+
+// Link resolution is scoped to one immutable collection snapshot. Retain the
+// spelling for rendering, even when two spellings have the same identity.
+pub fn base_wikilink(text: str) -> Option<Link> {
+    if !text.starts_with("[[") || !text.ends_with("]]") { return .None }
+    let link = parse_link(text,false) ?? { return .None }
+    if link.embed || link.target.contains(":") || !tail(text,2).starts_with(link.target) { return .None }
+    let c = at(text,2+link.target.len())
+    if c != '#' && c != '|' && c != ']' { return .None }
+    .Some(move link)
+}
+pub fn Collection.bind_base_links(c: Collection,mut ctx: BaseEval,path: str,values: Value,depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("value_depth") }
+    for item in values.items {
+        if item.kind is .List { c.bind_base_links(mut ctx,path,item,depth+1)? }
+        if !(item.kind is .Text) || !item.text.starts_with("[[") || ctx.links.has(item.text) { continue }
+        let link = base_wikilink(item.text) ?? { continue }
+        ctx.meter.charge(64,128+item.text.len())?
+        let resolution = c.resolve(link,path)
+        let target = if !resolution.candidates.is_empty() { missing() }
+            else if resolution.path.is_empty() { nil() } else { string(resolution.path) }
+        ctx.links.put(item.text,move target)
+    }
+}
+pub fn BaseEval.link_value(mut ctx: BaseEval,text: str) -> Value fails { BaseError } {
+    if !(ctx.links.kind is .Object) || !ctx.links.has(text) { fail unsupported("link_property") }
+    let args = single("target",string(text)).with("resolved",ctx.links.get(text))
+    let link = ctx.meter.capture_link(args)?
+    let result = single("target",string(link.target)).with("display",link.display.clone()).with("resolved",link.resolved.clone())
+    result.kind = .BaseLink
+    result.text = link.source()
+    result
+}
+pub fn BaseEval.link_contains(mut ctx: BaseEval,values: Value,needle: Value) -> Value fails { BaseError } {
+    if !(needle.kind is .Text) || (needle.text.starts_with("[[") && needle.text.ends_with("]]")) {
+        fail unsupported("link_property")
+    }
+    let matched = false
+    for value in values.items {
+        ctx.meter.charge(1,0)?
+        let target = match value.kind {
+            .Text => value.text.clone()
+            .BaseLink => {
+                let alias = value.field("display")
+                let path = value.field("target")
+                if (try alias.rfind("|")) is .Ok(i) {
+                    let extra = part(alias,0,i)
+                    "$path|$extra"
+                } else { path.clone() }
+            }
+            _ => fail unsupported("link_property")
+        }
+        if target == needle.text { matched = true }
+    }
+    boolean(matched)
+}
+
+test "Bases links group by resolved path, display aliases, and contain the written target" {
+    let ctx = BaseEval {links:single("[[Work|Label]]",string("Work.md")).with("[[Work.md]]",string("Work.md"))}
+    let a = ctx.link_value("[[Work|Label]]")?
+    let b = ctx.link_value("[[Work.md]]")?
+    assert a.base_plain().text == "[[Work|Label]]"
+    let items = Value {kind:.List,items:[a.clone(),b.clone()]}
+    assert ctx.link_contains(items,string("Work"))?.yes()
+    assert !ctx.link_contains(items,string("Label"))?.yes()
+    let o = BaseOrder {}
+    assert o.groups(mut ctx.meter,items)?.items.len() == 1
+}

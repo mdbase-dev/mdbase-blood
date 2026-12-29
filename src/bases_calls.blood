@@ -77,14 +77,23 @@ pub fn BaseEval.call(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value) -
     match name {
         "isTruthy" => return boolean(v.base_truth())
         "isEmpty" => return boolean(v.base_empty())
-        "toString" => return string(ctx.render(v)?)
+        "toString" => {
+            if v.kind is .BaseLink { ctx.meter.cost(v,1,true)?; return string(v.text) }
+            return string(ctx.render(v)?)
+        }
         "isType" => {
             let expected = ctx.argument(p,call,scope,0)?
             return boolean(std.text.ascii_lower_str(ctx.render(expected)?) == std.text.ascii_lower_str(v.base_type()))
         }
         _ => {}
     }
-    if ctx.meter.has_link(v)? { fail unsupported("link_property") }
+    if ctx.meter.has_link(v)? {
+        if v.kind is .List && name == "contains" && call.args.len() == 2 {
+            let needle = ctx.eval(p,call.args[1],scope)?
+            return ctx.link_contains(v,needle)?
+        }
+        fail unsupported("link_property")
+    }
     if v.kind is .Null { return nil() }
     if v.kind is .List { return ctx.list_method(p,call,scope,v,name)? }
     if v.kind is .Object && (name == "keys" || name == "values") {

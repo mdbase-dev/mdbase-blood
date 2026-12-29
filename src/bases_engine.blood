@@ -40,7 +40,7 @@ pub fn BaseEval.convert(mut ctx: BaseEval,v: Value,property: bool,depth: u64) ->
             number(v.f())
         }
         .Text => {
-            if property && v.text.starts_with("[[") && v.text.ends_with("]]") { fail unsupported("link_property") }
+            if property && v.text.starts_with("[[") && v.text.ends_with("]]") { return ctx.link_value(v.text)? }
             ctx.meter.text(v.text.len(),1)?
             v.clone()
         }
@@ -85,12 +85,12 @@ pub fn BaseEval.date_text(mut ctx: BaseEval, text: str) -> Value fails { BaseErr
     parse_base_date(text,ctx.zone)?.value()
 }
 pub fn BaseEval.render(mut ctx: BaseEval, v: Value) -> str fails { BaseError } {
-    if v.kind is .BaseLink { fail unsupported("link_property") }
+    if ctx.meter.has_link(v)? { fail unsupported("link_property") }
     ctx.meter.cost(v,1,true)?
     v.base_string()
 }
 pub fn BaseEval.equal(mut ctx: BaseEval, a: Value,b: Value) -> bool fails { BaseError } {
-    if a.kind is .BaseLink || b.kind is .BaseLink { fail unsupported("link_property") }
+    if ctx.meter.has_link(a)? || ctx.meter.has_link(b)? { fail unsupported("link_property") }
     if a.base_nonfinite() || b.base_nonfinite() { fail unsupported("non_finite_comparison") }
     if a.kind is .BaseDate && b.kind is .BaseDate { return a.items[0].i() == b.items[0].i() }
     ctx.meter.cost(a,1,true)?
@@ -99,7 +99,7 @@ pub fn BaseEval.equal(mut ctx: BaseEval, a: Value,b: Value) -> bool fails { Base
 }
 pub fn BaseEval.property(mut ctx: BaseEval, v: Value,key: str) -> Value fails { BaseError } {
     ctx.meter.text(key.len(),6)?
-    if v.kind is .BaseLink { fail unsupported("link_property") }
+    if !(key == "length" && v.kind is .List) && ctx.meter.has_link(v)? { fail unsupported("link_property") }
     if v.kind is .Null | .Fault { return v.clone() }
     if v.kind is .BaseDate {
         let date = v.as_base_date(ctx.zone)?
@@ -125,6 +125,7 @@ pub fn BaseEval.property(mut ctx: BaseEval, v: Value,key: str) -> Value fails { 
     fault("Cannot find $q on type $kind")
 }
 pub fn BaseEval.as_number(mut ctx: BaseEval, v: Value) -> Value fails { BaseError } {
+    if ctx.meter.has_link(v)? { fail unsupported("link_property") }
     match v.kind {
         .Int | .Float => v.clone()
         .Null => number(0.0)
