@@ -29,7 +29,7 @@ const compact=reply=>reply.valid?reply:{valid:false,index:reply.index,
 const count=(o,k)=>o[k]=(o[k]??0)+1;
 export function comparison(name){
   const pending=[], diffs=[], errors={}, effects={}, labels={}, cases={};
-  const stats={traces:0,accepted:0,rejected:0,steps:0,operations:0,restored:0,conflicts:0,rewrites:0,broken:0,issues:0};
+  const stats={traces:0,accepted:0,rejected:0,steps:0,operations:0,restored:0,fills:0,conflicts:0,rewrites:0,broken:0,issues:0};
   const add=(label,state,...mutations)=>pending.push([label,ordered({op:'record_history',state,mutations})]);
   function compare(){
     while(pending.length){
@@ -52,6 +52,7 @@ export function comparison(name){
             stats.rewrites+=receipt.details?.link_rewrites.length??0;
             stats.broken+=receipt.details?.broken_links.length??0;
             stats.issues+=receipt.details?.issues.length??0;
+            stats.fills+=receipt.details?.base_text_fills.length??0;
             for(const effect of receipt.effects) count(effects,effect.kind);
           }
           if(request.mutations.length>1&&same(expected,actual)) resumes.push([i,Math.ceil(request.mutations.length/2)]);

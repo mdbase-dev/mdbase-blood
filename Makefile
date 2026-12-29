@@ -69,6 +69,7 @@ conformance: offline embedding journal-model
 	node scripts/plans.mjs
 	node scripts/resource-history.mjs
 	node scripts/lifecycle-plans.mjs
+	node scripts/retained.mjs
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/inventory.mjs

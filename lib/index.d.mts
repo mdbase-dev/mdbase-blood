@@ -629,6 +629,8 @@ export interface FileHolder {
 }
 export interface ObservedFile extends FileHolder { id:string }
 export interface HistoryState {
+  /** Exact prior Markdown bodies keyed by sha256: of the body bytes alone. */
+  retained_bodies?: Record<string,string>;
   pinned_roles?: true;
   objects?: Record<string,FileHolder>;
   file_tombstones?: Record<string,FileHolder>;

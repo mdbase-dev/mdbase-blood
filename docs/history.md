@@ -113,6 +113,22 @@ console.log(log.current('diary').document);
 
 Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `local_date`. Pass a fresh 32-byte `seed` encoded as 64 hex digits to generate IDs. All operations in the mutation share a stream. A retry of the same mutation must carry the original inputs. The pure engine never samples the machine clock or random device.
 
+### Rebase using prior Markdown bodies
+
+A host with older body versions can supply `retained_bodies` on the initial state. Each key is `sha256:` followed by 64 lowercase hex digits over the UTF-8 Markdown body, excluding the frontmatter and BOM. Each value is the exact body. The history rejects mismatched digests before applying any operation.
+
+When an update names a `body_base`, the planner looks first at the current body, then at `body_base_text` on the operation, then in the retained bodies. The receipt reports store hits with their original zero-based operation positions. To send an accepted edit to another host without the same store, copy the recovered text into the outgoing mutation.
+
+```js
+const ops = structuredClone(pendingEdits);
+const receipt = log.submit(ops, {details:true});
+for (const {op_index, text} of receipt.details.base_text_fills) {
+  ops[op_index].body_base_text = text;
+}
+```
+
+The in-memory history preserves the supplied store in its checkpoints and archives. It does not save additional bodies automatically. Pass only versions you intend to include in those copies. Original receipts and input edits remain unchanged.
+
 ### Decisions
 
 - `submit` can reject a new API change for a record error at validation level `error`. Use `warn` or `off` to change schema admission. Enforced uniqueness still applies. Detailed receipts include [affected paths, IDs, issues and link changes](files.md#preview-metadata).

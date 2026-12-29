@@ -170,3 +170,30 @@ for(const [label,engine,peer] of [['WASM',wasm,native],['native',native,wasm]]){
     assert.equal(write.results[0].error.code,'invalid_path');
   });
 }
+
+for(const [name,engine,other] of [['native',native,wasm],['wasm',wasm,native]]){
+  test(name+' verifies a retained body, fills the second edit and replays without a store',()=>{
+    const base='red\nblue\ngreen\n';
+    const token=hash(base);
+    const state={files:{'note.md':'---\nkey: yes\n---\nred\nblue\nGREEN\n'}};
+    const log=new RecordHistory(engine,{...state,retained_bodies:{[token]:base}});
+    const ops=[{op:'create',id:'next',path:'next.md',body:'ok'},
+      {op:'update',id:'note.md',body_base:token,body_edits:[{start:0,end:3,insert:'RED'}]}];
+    const missing=new RecordHistory(engine,state);
+    assert.throws(()=>missing.submit(ops,api),e=>e.cause.error.details.reason==='body_base_unavailable');
+    const preview=log.preview(ops,api);
+    assert.deepEqual(preview.details.base_text_fills,[{op_index:1,text:base}]);
+    assert.deepEqual(log.submit(ops,api),preview);
+    assert.equal(log.current('note.md').document,'---\nkey: yes\n---\nRED\nblue\nGREEN\n');
+    const portable=structuredClone(ops);
+    for(const {op_index,text} of preview.details.base_text_fills) portable[op_index].body_base_text=text;
+    assert.deepEqual(missing.submit(portable,api).effects,preview.effects);
+    assert.deepEqual(RecordHistory.replay(other,log.serialize()).checkpoint(),log.checkpoint());
+    assert.equal(ops[1].body_base_text,undefined);
+    assert.throws(()=>new RecordHistory(engine,{...state,retained_bodies:{[token]:'other'}}),
+      e=>e.cause.error.details.reason==='retained_body_mismatch');
+    const archive=log.archive();
+    archive.initial.retained_bodies[token]+='!';
+    assert.throws(()=>RecordHistory.replay(other,archive),e=>e.cause.error.details.reason==='retained_body_mismatch');
+  });
+}

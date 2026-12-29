@@ -11,6 +11,69 @@ use mdbn_core::{
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+// The default memory view has no body store. Supply the caller's retained
+// versions at the same boundary as a replica, without rewriting the edits.
+struct BodyView<'a> {
+    inner: &'a MemState,
+    bodies: &'a Value,
+}
+
+use mdbn_core::{
+    intent::FileInclusion,
+    links::LinkKey,
+    state::{PathHolder, StoredFile, StoredRecord},
+    types::Catalog,
+};
+use std::sync::Arc;
+
+impl StateView for BodyView<'_> {
+    fn retained_body(&self, hash: &Hash) -> Option<String> {
+        self.bodies[hash.to_string()].as_str().map(str::to_owned)
+    }
+    fn catalog(&self) -> Arc<Catalog> {
+        self.inner.catalog()
+    }
+    fn record(&self, id: &Uuid) -> Option<StoredRecord> {
+        self.inner.record(id)
+    }
+    fn file(&self, id: &Uuid) -> Option<StoredFile> {
+        self.inner.file(id)
+    }
+    fn tombstone(&self, id: &Uuid) -> Option<Tombstone> {
+        self.inner.tombstone(id)
+    }
+    fn at_path_key(&self, key: &str) -> Option<PathHolder> {
+        self.inner.at_path_key(key)
+    }
+    fn records_at_path_key(&self, key: &str) -> Vec<Uuid> {
+        self.inner.records_at_path_key(key)
+    }
+    fn alias(&self, key: &str) -> Option<Uuid> {
+        self.inner.alias(key)
+    }
+    fn resource(&self, path: &str) -> Option<Arc<str>> {
+        self.inner.resource(path)
+    }
+    fn resource_paths(&self) -> Vec<String> {
+        self.inner.resource_paths()
+    }
+    fn settings(&self) -> FileInclusion {
+        self.inner.settings()
+    }
+    fn referrers(&self, keys: &[LinkKey]) -> Vec<Uuid> {
+        self.inner.referrers(keys)
+    }
+    fn link_targets(&self, keys: &[LinkKey]) -> Vec<Uuid> {
+        self.inner.link_targets(keys)
+    }
+    fn with_value(&self, field: &str, v: &mdbn_core::value::Value) -> Vec<Uuid> {
+        self.inner.with_value(field, v)
+    }
+    fn record_ids(&self) -> Vec<Uuid> {
+        self.inner.record_ids()
+    }
+}
+
 fn side(value: &ConflictValue) -> Value {
     match value {
         ConflictValue::Missing => json!({"missing":true}),
@@ -44,6 +107,15 @@ pub fn history(input: &Value) -> Value {
     let mut entries = vec![];
     let mut files = input["state"]["files"].clone();
     let mut inclusion = !input["state"]["inclusion"].is_null();
+    let bodies = &input["state"]["retained_bodies"];
+    if let Some(retained) = bodies.as_object() {
+        for (hash, text) in retained {
+            assert_eq!(
+                Hash::of(text.as_str().unwrap().as_bytes()).to_string(),
+                *hash
+            );
+        }
+    }
     crate::planner::initialize(&input["state"], &mut state, &mut names, &mut aliases);
     crate::files::initialize(&input["state"], &mut state, &mut names);
     for (name, path) in input["state"]["ids"].as_object().unwrap() {
@@ -124,7 +196,11 @@ pub fn history(input: &Value) -> Value {
         } else {
             Stage::Head
         };
-        let p = match mdbn_core::plan(&mutation, &state, &PlanOptions { stage }) {
+        let view = BodyView {
+            inner: &state,
+            bodies,
+        };
+        let p = match mdbn_core::plan(&mutation, &view, &PlanOptions { stage }) {
             Ok(v) => v,
             Err(e) => {
                 return json!({"valid":false,"index":index,"error":{"code":e.code.as_str(),"reason":e.reason}});
@@ -220,6 +296,11 @@ pub fn history(input: &Value) -> Value {
         old[&key] = json!(names[&state.alias(&key).unwrap()]);
     }
     let mut result = json!({"files":files,"ids":ids,"aliases":old,"tombstones":deleted});
+    if let Some(m) = bodies.as_object()
+        && !m.is_empty()
+    {
+        result["retained_bodies"] = bodies.clone();
+    }
     if pinned {
         result["pinned_roles"] = json!(true);
     }
