@@ -286,6 +286,12 @@ class _Resident:
     def profile(self, **query: Any) -> Json:
         return self._inspect({**query, "op": "query_profile"})
 
+    def index_manifest(self, **options: Any) -> Json:
+        return self._inspect({**options, "op": "index_manifest"})
+
+    def index_rows(self, **options: Any) -> Json:
+        return self._inspect({**options, "op": "index_rows"})
+
     def index_keys(self, entries: Sequence[Operation], *, max_bytes: int | None = None) -> Json:
         request = {"op": "index_keys", "entries": list(entries)}
         if max_bytes is not None:

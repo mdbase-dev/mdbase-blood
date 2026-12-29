@@ -136,3 +136,26 @@ try {
 For [history](history.md), include `mtimes: {}` in the initial state to track future confirmed writes or supply the existing times. On a change of bytes each record takes the mutation's `clock_ms`. A missing clock leaves a changed record without an observation. Renames and identical writes preserve the previous time, even with a different mutation clock. Rewritten references get their own updates. Previews and failed batches roll back. The times survive checkpoints, verified log replay and SQLite restarts. A history without this optional map retains its original wire shape. Attachment descriptors have separate semantics.
 
 `node scripts/modified.mjs` calls Rust's provider-facing `QueryPlan::evaluate` and `compare_evaluated` with real `QueryRecord.mtime` inputs. The fixture convenience runner always supplies `None`. The comparison checks 440 queries over ten changing inventories, including diagnostics, computed summaries, offset boundaries, missing values and both signed 64-bit endpoints.
+
+## Projecting record metadata
+
+`indexManifest()` returns an ordered list of effective fields, the record count, budget and generation. `indexRows()` supplies exactly those columns in the same order for every row. Both work on collections, sessions, histories and SQLite-backed histories. The corresponding Python calls are `index_manifest` and `index_rows`.
+
+```js
+const spec = {fields:['status','due','priority'], body:false};
+const {generation} = await db.indexManifest(spec);
+for (let offset=0; offset!==null;) {
+  const batch = await db.indexRows({...spec, generation, offset, limit:128});
+  for (const {path,types,fields,mtime} of batch.rows) {
+    console.log(path, types, fields, mtime);
+  }
+  offset = batch.next_offset;
+}
+```
+
+* Leaving out `fields` selects `priority`, `points` and up to 14 more top-level schema properties. `preferred` replaces the initial list and `max_fields` can lower the cap. Explicit field lists keep the supplied order. Each name is one literal segment, even if it contains periods. The maximum is 16 fields.
+* A field contains a kind, hexadecimal key and temporal hint. A missing field or a null sorts with kind 255. A cell that exceeds `max_bytes` (default and maximum 8,192) has `{error:'too_wide'}`. The body is folded for substring search with NUL replaced by U+FFFD and is omitted with the same error above 1 MiB. A consumer must decline queries that need unrepresented data.
+* `paths` may provide an explicit list of up to 65,536 exact paths. Missing inputs are returned in `absent`. The limit is 1–512 positions and the default is 128. Large responses can end early. Always follow `next_offset` until it is null.
+* The generation is the SHA-256 fingerprint of the length-framed resource paths and digests, field identities, semantic version 1.3, key codec 2 and projection version 5, using Connect's framing. Changing just a record keeps this identity stable. Capture the session version together with the generation and coverage settings. A stale generation produces `stale_index`. A host still has to serialize writes against row projection or detect and retry any change of version.
+
+[Projection checks](../scripts/index-rows.mjs) compare 4,522 projected rows with Connect's Core in UTC and Melbourne across both builds. These include 576 unrepresentable cells, raw byte digests, repeated paths, nullable fields, large integers, temporal hints, read defaults and path fields.

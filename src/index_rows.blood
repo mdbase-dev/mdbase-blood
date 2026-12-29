@@ -1,0 +1,118 @@
+namespace mdbase
+
+// Project disjoint windows from the same inventory. A host may omit a wide
+// column, but cannot substitute NULL for a value which could not be indexed.
+priv struct CellHints {
+    names: Vec<str> = []
+    formats: Vec<CalendarType> = []
+    bytes: u64 = 0
+}
+priv fn Collection.project_row(c: Collection,r: Record,spec: IndexSpec,mut hints: CellHints) -> Value fails { KeyError } {
+    if hints.formats.len() != spec.names.len() || hints.names != r.names {
+        hints.names = r.names.clone()
+        hints.formats.clear()
+        for key in spec.names { hints.formats.push(c.index_format(r.names,[key.clone()])) }
+    }
+    let cells = list()
+    let fields = r.effective()
+    hints.bytes += r.path.len()+128
+    for t in r.names { hints.bytes += t.len()+8 }
+    for i in 0..spec.names.len() {
+        let hint = hints.formats[i]
+        let found = if fields.peek(spec.names[i]) is .Some(v) { try c.typed_atom(v,hint,spec.width) }
+            else { try c.typed_atom(missing(),hint,spec.width) }
+        let cell = match found {
+            .Ok(atom) => {
+                hints.bytes += 64+atom.bytes.len()*2
+                atom.describe().with("temporal",integer(c.index_hint(hint)))
+            }
+            .Err(e) => {
+                if e.code != "too_wide" { fail e }
+                single("error",string(e.code))
+            }
+        }
+        cells.items.push(move cell)
+    }
+    let row = single("path",string(r.path)).with("types",texts(r.names)).with("fields",move cells)
+    let stamp = if r.mtime is .Some(ms) { integer(ms) } else { nil() }
+    row.put("mtime",mtime_atom(stamp).describe())
+    if spec.body {
+        let body = query_fold(r.doc.body).replace("\u{0}","\u{fffd}")
+        if body.len() > KEY_LIMIT { row.put("body",single("error",string("too_wide"))) }
+        else { hints.bytes += body.len(); row.put("body",string(body)) }
+    }
+    row
+}
+pub fn Collection.index_rows(c: Collection,args: Value,idx: RecordIndex) -> Value {
+    if has_errors(c.diagnostics) { return reject("collection_invalid") }
+    let spec = match try c.index_spec(args) {
+        .Ok(config) => config
+        .Err(e) => return reject(if e.code == "too_wide" { "index_key_too_wide" } else { "invalid_request" })
+    }
+    let paths = args.get("paths")
+    let subset = paths.kind != .Missing
+    if subset && (paths.kind != .List || paths.items.len() > 65536) { return reject("invalid_request") }
+    for item in paths.items { if item.kind != .Text { return reject("invalid_request") } }
+    if args.has("generation") && args.field("generation") != spec.generation { return reject("stale_index") }
+    let total = if subset { paths.items.len() } else { c.files.keys.len() }
+    let start = args.get("offset")
+    let count = args.get("limit")
+    if start.kind != .Missing && (start.kind != .Int || start.i() < 0 || start.u() > total) { return reject("invalid_request") }
+    if count.kind != .Missing && (count.kind != .Int || count.i() < 1 || count.u() > 512) { return reject("invalid_request") }
+    let limit = if count.kind is .Int { count.u() } else { 128u64 }
+    let at = if start.kind is .Int { start.u() } else { 0u64 }
+    let batch = list()
+    let absent = list()
+    let hints = CellHints {}
+    let used = 0u64
+    while at < total && used < limit && hints.bytes < 4194304 {
+        let i = at
+        at += 1
+        used += 1
+        let path = if subset { paths.items[i].text.clone() } else { c.files.keys[i].clone() }
+        let attempt = if idx.refs.active {
+            let slot = if !subset { i } else {
+                idx.refs.paths.get(path) ?? { absent.items.push(string(path)); continue }
+            }
+            try c.project_row(idx.records[slot],spec,mut hints)
+        } else {
+            let source = if !subset { c.files.items[i].clone() } else { c.files.get(path) }
+            if source.kind != .Text { absent.items.push(string(path)); continue }
+            let record = c.record(path,source.text)
+            try c.project_row(record,spec,mut hints)
+        }
+        match attempt {
+            .Ok(row) => batch.items.push(move row)
+            .Err(_) => return reject("invalid_request")
+        }
+    }
+    let out = spec.manifest(c.files.keys.len())
+    out.put("rows",move batch)
+    out.put("absent",move absent)
+    out.put("next_offset",if at < total { integer(at.to_i64()) } else { nil() })
+    out
+}
+
+test "project columns preserve literal dots, nulls, body text and per-field refusal" {
+    let files = single("a.md",string("---\na.b: works\npriority: 9007199254740993\n---\nΣς\u{0}"))
+    let c = open_collection(single("files",move files))
+    let req = flow("{fields:['a.b',missing,priority],max_bytes:24}")?
+    let cold = c.index_rows(req,RecordIndex {})
+    let rows = cold.get("rows")
+    assert rows.items.len() == 1
+    assert rows.items[0].field("body") == "σσ\u{fffd}"
+    assert rows.items[0].get("fields").items[0].field("key") == "776f726b73"
+    assert rows.items[0].get("fields").items[1].get("kind").i() == 255
+    assert cold.strict(c.index_rows(req,c.record_index()))
+    let subset = req.with("paths",texts(["dead.md","a.md"])).with("limit",integer(1))
+    let first = c.index_rows(subset,c.record_index())
+    assert first.get("absent").strings() == ["dead.md"] && first.get("next_offset").i() == 1
+    let next = c.index_rows(subset.with("offset",integer(1)),c.record_index())
+    assert rows.strict(next.get("rows"))
+    assert !c.index_manifest(flow("{fields:[same,same]}")?).get("valid").yes()
+    let wide = open_collection(single("files",single("x.md",string("---\nx: an unexpectedly long value\ny: y\n---\n"))))
+    let result = wide.index_rows(flow("{fields:[x,y],max_bytes:10}")?,RecordIndex {})
+    let values = result.get("rows").items[0].get("fields")
+    assert values.items[0].field("error") == "too_wide"
+    assert values.items[1].field("key") == "79"
+}

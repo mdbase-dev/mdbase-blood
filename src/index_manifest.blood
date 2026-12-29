@@ -1,0 +1,118 @@
+namespace mdbase
+
+// The projection identity is separate from any host storage layout or log
+// head. Its input order and byte framing follow Connect's query generation.
+pub const PROJECTION_VERSION: u64 = 5
+pub const COLUMN_COUNT: u64 = 16
+pub const COLUMN_LIMIT: u64 = 8192
+
+pub struct IndexSpec {
+    names: Vec<str> = []
+    columns: Value = list()
+    width: u64 = COLUMN_LIMIT
+    body: bool = true
+    generation: str = ""
+}
+priv fn column_order(a: str,b: str) -> std.Ordering {
+    // A top-level path key begins with a constant segment count, then
+    // unsigned big-endian length and the exact bytes of the field name.
+    if a.len() != b.len() { return a.len().cmp(b.len()) }
+    std.text.cmp(a,b)
+}
+priv fn generation_number(mut h: std.crypto.Sha256,n: u64) {
+    let bytes: Vec<u8> = []
+    key_word(mut bytes,n,8)
+    h.update(bytes)
+}
+pub fn Collection.index_spec(c: Collection,args: Value) -> IndexSpec fails { KeyError } {
+    let spec = IndexSpec {}
+    if args.has("body") {
+        if args.get("body").kind != .Bool { fail KeyError {} }
+        spec.body = args.get("body").yes()
+    }
+    if args.has("max_bytes") {
+        let n = args.get("max_bytes")
+        if n.kind != .Int || n.i() < 0 || n.u() > COLUMN_LIMIT { fail KeyError {} }
+        spec.width = n.u()
+    }
+    let auto = !args.has("fields")
+    let cap = COLUMN_COUNT
+    if !auto && (args.has("preferred") || args.has("max_fields")) { fail KeyError {} }
+    if args.has("max_fields") {
+        let n = args.get("max_fields")
+        if n.kind != .Int || n.i() < 0 || n.u() > cap { fail KeyError {} }
+        cap = n.u()
+    }
+    let initial = if !auto { args.get("fields") } else if args.has("preferred") { args.get("preferred") }
+        else { texts(["priority","points"]) }
+    if initial.kind != .List || initial.items.len() > cap { fail KeyError {} }
+    for name in initial.items {
+        if name.kind != .Text || spec.names.contains(name.text) { fail KeyError {} }
+        spec.names.push(name.text.clone())
+    }
+    if auto {
+        let types = c.types.keys.clone()
+        types.sort()
+        for key in types {
+            if spec.names.len() >= cap { break }
+            let fields = declared_properties(c.roots.get(key),c.schemas.get(key),c.schema_entries.field(key))
+            let names = fields.keys()
+            names.sort()
+            for name in names {
+                if spec.names.len() >= cap { break }
+                add_unique(mut spec.names,name)
+            }
+        }
+        spec.names.sort_by(column_order)
+    }
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str("mdbase/v1/query-index-generation\u{0}"))
+    let version: Vec<u8> = [INDEX_VERSION.to_u8()]
+    h.update(version)
+    generation_number(mut h,PROJECTION_VERSION)
+    generation_number(mut h,1)
+    generation_number(mut h,3)
+    let resources = c.resources.keys.clone()
+    resources.sort()
+    generation_number(mut h,resources.len())
+    for path in resources {
+        feed_stamp(mut h,path)
+        let .Some(source) = c.resources.peek(path) else { fail KeyError {} }
+        if source.kind != .Text { fail KeyError {} }
+        generation_number(mut h,source.text.len())
+        let hash = std.crypto.sha256(std.bytes.of_str(source.text))
+        h.update(hash)
+    }
+    generation_number(mut h,spec.names.len())
+    for name in spec.names {
+        let key = index_path(texts([name.clone()]),spec.width)?
+        let source: Vec<u8> = [0]
+        h.update(source)
+        generation_number(mut h,key.len())
+        h.update(key)
+        let column = single("name",string(name)).with("source",integer(0)).with("path_key",string(std.enc.hex_str(key)))
+        spec.columns.items.push(move column)
+    }
+    spec.generation = std.enc.hex_32(h.finish())
+    spec
+}
+
+pub fn IndexSpec.manifest(spec: IndexSpec,records: u64) -> Value {
+    let result = valid_result(true)
+    result.put("version",integer(INDEX_VERSION))
+    result.put("projection_version",integer(PROJECTION_VERSION.to_i64()))
+    result.put("sem",Value {kind:.List,items:[integer(1),integer(3)]})
+    result.put("generation",string(spec.generation))
+    result.put("columns",spec.columns.clone())
+    result.put("max_bytes",integer(spec.width.to_i64()))
+    result.put("body",boolean(spec.body))
+    result.put("records",integer(records.to_i64()))
+    result
+}
+pub fn Collection.index_manifest(c: Collection,args: Value) -> Value {
+    if has_errors(c.diagnostics) { return reject("collection_invalid") }
+    match try c.index_spec(args) {
+        .Ok(spec) => spec.manifest(c.files.keys.len())
+        .Err(e) => reject(if e.code == "too_wide" { "index_key_too_wide" } else { "invalid_request" })
+    }
+}

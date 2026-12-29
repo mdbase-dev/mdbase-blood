@@ -313,6 +313,10 @@ class EmbeddingTests(unittest.TestCase):
             self.assertEqual(first["paths"]+[path for page in rest for path in page["paths"]],
                              db.query(order_by=order, clock=OBSERVED)["paths"])
             self.assertEqual(db.snapshot_with_times(), {"files": files, "mtimes": times})
+            manifest = db.index_manifest(fields=["n"])
+            batch = db.index_rows(fields=["n"], generation=manifest["generation"], limit=3)
+            self.assertEqual(batch["next_offset"], 3)
+            self.assertEqual([row["fields"][0]["kind"] for row in batch["rows"]], [2, 2, 2])
             self.assertEqual(db.index_keys([{"mtime": -1}])["keys"][0]["key"], "7fffffffffffffff3b8b87c0")
             self.assertTrue(db.profile(where="has(file.mtime)")["supported"])
             self.assertTrue(db.explain(where="has(file.mtime)")["requirements"]["mtime"])

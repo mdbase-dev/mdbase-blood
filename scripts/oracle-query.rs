@@ -264,3 +264,93 @@ pub fn timed(setup: &Value, op: &Value) -> Value {
     }
     result
 }
+
+// Exercise the same projection API that Connect uses for its materialized
+// record metadata. Pass paths in a separate column, never as dotted text.
+pub fn project(setup: &Value, op: &Value) -> Value {
+    let state = collection::build(setup);
+    let catalog = state.catalog();
+    let max = op["max_bytes"].as_u64().unwrap_or(8192) as usize;
+    let project_body = op["body"].as_bool().unwrap_or(true);
+    let auto = op.get("fields").is_none();
+    let mut names: Vec<String> = if auto {
+        op["preferred"]
+            .as_array()
+            .map(|xs| xs.iter().map(|x| x.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_else(|| vec!["priority".to_owned(), "points".to_owned()])
+    } else {
+        op["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+    if auto {
+        let cap = op["max_fields"].as_u64().unwrap_or(16) as usize;
+        for ty in catalog.types() {
+            for name in ty.schema.0.top_level_properties() {
+                if names.len() >= cap {
+                    break;
+                }
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_by_key(|name| (name.len(), name.clone()));
+    }
+    let fields: Vec<_> = names
+        .iter()
+        .map(|name| FieldRef::Effective(vec![name.to_owned()]))
+        .collect();
+    let columns:Vec<_>=fields.iter().map(|field|{
+        let spec=IndexFieldSpec::effective_top_level(field).unwrap();
+        json!({"source":spec.source as u8,"name":spec.path[0],"path_key":hex_key(&spec.path_key(max).unwrap())})
+    }).collect();
+    let mut rows = Vec::new();
+    for id in state.record_ids() {
+        let record = state.record(&id).unwrap();
+        let doc = mdbn_core::doc::Document::parse_at(&record.path, &*record.source);
+        let types = catalog.membership(&record.path, doc.frontmatter()).types;
+        let input = q::QueryRecord {
+            path: &record.path,
+            types: &types,
+            frontmatter: doc.frontmatter(),
+            body: None,
+            mtime: setup["mtimes"][&record.path].as_i64(),
+        };
+        let values: Vec<_> = fields
+            .iter()
+            .map(|field| {
+                match indexed::project_index_fields(
+                    &catalog,
+                    &input,
+                    std::slice::from_ref(field),
+                    max,
+                ) {
+                    Ok(mut pair) => {
+                        let (spec, cell) = pair.pop().unwrap();
+                        let mut out = atom(&cell);
+                        out["temporal"] = json!(spec.temporal.code());
+                        out
+                    }
+                    Err(IndexKeyError::TooWide) => json!({"error":"too_wide"}),
+                    Err(error) => panic!("{error:?}"),
+                }
+            })
+            .collect();
+        let mut row = json!({"path":record.path,"types":types,"fields":values,"mtime":atom(&SortAtom::from_mtime(input.mtime))});
+        if project_body {
+            let body = q::body_index_text(doc.body());
+            row["body"] = if body.len() > 1048576 {
+                json!({"error":"too_wide"})
+            } else {
+                json!(body)
+            };
+        }
+        rows.push(row);
+    }
+    rows.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    json!({"columns":columns,"rows":rows})
+}

@@ -346,6 +346,44 @@ export type IndexEntry =
   | {segments:readonly string[]}
   | {kind:number;key:string};
 export type IndexKeys = {valid:true;version:2;keys:IndexKey[]};
+export interface IndexOptions {
+  fields?: readonly string[];
+  preferred?: readonly string[];
+  max_fields?: number;
+  max_bytes?: number;
+  body?: boolean;
+}
+export interface IndexRowsOptions extends IndexOptions {
+  offset?: number;
+  limit?: number;
+  paths?: readonly string[];
+  generation?: string;
+}
+export interface IndexManifest {
+  valid: true;
+  generation: string;
+  version: 2;
+  projection_version: 5;
+  sem: [1,3];
+  columns: {name:string; source:0; path_key:string}[];
+  body: boolean;
+  max_bytes: number;
+  records: number;
+}
+export type IndexAtom = Extract<IndexKey,{kind:number}>;
+export type OmittedCell = {error:'too_wide'};
+export interface ProjectedRow {
+  path: string;
+  types: string[];
+  fields: (IndexAtom|OmittedCell)[];
+  mtime: IndexAtom;
+  body?: string | OmittedCell;
+}
+export interface IndexRows extends IndexManifest {
+  rows: ProjectedRow[];
+  absent: string[];
+  next_offset: number | null;
+}
 export type IndexColumn = {source:'path'|'mtime'}|{source:'effective';keys:[string]};
 export type IndexPredicate =
   | {kind:'all'|'none'}
@@ -484,6 +522,8 @@ export interface ResultsByOp {
   explain_query: QueryExplanation;
   query_profile: QueryProfile;
   index_keys: IndexKeys;
+  index_manifest: IndexManifest;
+  index_rows: IndexRows;
   query_candidates: {valid:true; paths:string[]; exact:boolean};
   list_resources: ResourceList;
   read_resource: Resource;
@@ -602,6 +642,8 @@ export class Collection {
   explain(query?: Query): QueryExplanation;
   profile(query?: Query): QueryProfile;
   indexKeys(entries:readonly IndexEntry[],maxBytes?:number): IndexKeys;
+  indexManifest(options?: IndexOptions): IndexManifest;
+  indexRows(options?: IndexRowsOptions): IndexRows;
   query(query?: Query): QueryResult;
   page(query?:Query, after?:QueryCursor): QueryPage;
   pages(query?:Query): AsyncGenerator<QueryPage>;
@@ -647,6 +689,8 @@ export interface Session {
   explain(query?: Query): Promise<QueryExplanation>;
   profile(query?: Query): Promise<QueryProfile>;
   indexKeys(entries:readonly IndexEntry[],maxBytes?:number): Promise<IndexKeys>;
+  indexManifest(options?: IndexOptions): Promise<IndexManifest>;
+  indexRows(options?: IndexRowsOptions): Promise<IndexRows>;
   query(query?: Query): Promise<QueryResult>;
   page(query?:Query, after?:QueryCursor): Promise<QueryPage>;
   pages(query?:Query): AsyncGenerator<QueryPage>;
@@ -833,7 +877,7 @@ export type SourceFootprint =
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
-export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'page'|'pages'|'explain'|'profile'|'indexKeys'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'page'|'pages'|'explain'|'profile'|'indexKeys'|'indexRows'|'indexManifest'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
   checkpoint(options?: CheckVersion): Promise<HistoryState>;
   holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
   deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;

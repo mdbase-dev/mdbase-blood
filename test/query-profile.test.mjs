@@ -66,3 +66,35 @@ test('profile CLI agrees with the portable API',()=>{
     assert.deepEqual(JSON.parse(res.stdout),expected);
   }
 });
+
+for(const [name,open] of Object.entries(create)){
+  test(name+' projects ordered index columns with generation checks, sparse reads and bounded bodies',async t=>{
+    const db=await open();
+    t.after(()=>db.close?.());
+    const settings={fields:['status','priority','title','missing'],max_bytes:16};
+    const first=await db.indexManifest(settings);
+    assert.equal(first.records,0);
+    assert.deepEqual(first.columns.map(c=>c.name),settings.fields);
+    assert.match(first.generation,/^[a-f0-9]{64}$/u);
+    const reverse=await db.indexManifest({...settings,fields:settings.fields.toReversed()});
+    assert.notEqual(reverse.generation,first.generation);
+    const other=await db.indexManifest({...settings,body:false,max_bytes:20});
+    assert.equal(other.generation,first.generation);
+    if(name==='cold')return;
+    const raw='---\ntype: task\nstatus: open\ntitle: A rather long title\n---\nİßΣς\0\n';
+    const change=await db.sync({'n.md':raw},{mtimes:{'n.md':-1}});
+    assert.ok(change.valid);
+    const sample=await db.indexRows({...settings,paths:['q.md','n.md'],generation:first.generation});
+    assert.equal(sample.records,1);
+    assert.deepEqual(sample.absent,['q.md']);
+    assert.equal(sample.rows[0].body,'i\u0307ßσσ\ufffd\n');
+    const {keys}=await db.indexKeys([{value:'open'},{value:3},{value:null},{mtime:-1}]);
+    assert.deepEqual(sample.rows[0].fields,[{...keys[0],temporal:0},{...keys[1],temporal:0},
+      {error:'too_wide'},{...keys[2],temporal:0}]);
+    assert.deepEqual(sample.rows[0].mtime,keys[3]);
+    const changed=await db.sync({'mdbase.yaml':files['mdbase.yaml']+'\n# new snapshot\n'});
+    assert.ok(changed.valid);
+    await assert.rejects(db.indexRows({...settings,generation:first.generation}),e=>e.cause?.results?.[0]?.error?.code==='stale_index');
+    assert.notEqual((await db.indexManifest(settings)).generation,first.generation);
+  });
+}

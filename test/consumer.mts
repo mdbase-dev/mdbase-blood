@@ -36,6 +36,9 @@ if (cold.query(query).results[0]?.values?.double !== 6) throw Error('query');
 if (cold.read(path).body !== 'body') throw Error('body');
 for (const backend of ['native','wasm'] as const) {
   const session = await openSession(files,{backend});
+  const manifest = await session.indexManifest({fields:['priority']});
+  const projection = await session.indexRows({fields:['priority'], generation:manifest.generation});
+  if(projection.rows.length!==manifest.records) throw Error('projection');
   try {
     const {version:ifVersion} = session;
     const op = {op:'update',path,patch:{priority:12}} as const;

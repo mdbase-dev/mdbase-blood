@@ -267,6 +267,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     if op == "index_keys" {
         return query::index_keys(setup, operation);
     }
+    if op == "index_rows" {
+        return query::project(setup, operation);
+    }
     if op == "timed_query" {
         return query::timed(setup, operation);
     }
