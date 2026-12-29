@@ -19,6 +19,7 @@ pub fn bases_dispatch(args: Value) -> Value fails { BaseError } {
         "bases_slice1" => base_expression(args,.Slice)?
         "bases_file_values" => base_file_values(args)?
         "bases_ordering" => base_ordering(args)?
+        "bases_discovery" => base_discovery(args)?
         "bases_filter" => base_filter(args)?
         "bases_capture" => base_capture(args)?
         "bases_raw" => base_raw(args)?

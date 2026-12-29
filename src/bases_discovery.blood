@@ -1,0 +1,141 @@
+namespace mdbase
+
+// Structural discovery and executable admission are separate. Unknown plugin
+// renderer options belong to the document and do not hide the view.
+pub struct DiscoveredBase {
+    implementations: Value = list()
+    views: Value = list()
+    fields: Value = obj()
+}
+pub fn DiscoveredBase.describe(base: DiscoveredBase) -> Value {
+    single("implementations",base.implementations.clone()).with("views",base.views.clone()).with("projection",base.fields.without("views"))
+}
+pub fn BaseMeter.project_value(mut m: BaseMeter,v: Value,depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("base_projection_depth") }
+    m.charge(1,0)?
+    if v.kind is .Text { m.charge(v.text.len(),0)? }
+    for key in v.keys { m.charge(key.len(),0)? }
+    for child in v.items { m.project_value(child,depth+1)? }
+}
+priv fn BaseMeter.project_field(mut m: BaseMeter,raw: Value,selector: str) -> Value fails { BaseError } {
+    if selector.len() > 1024 { fail exhausted("base_field_reference") }
+    m.charge(selector.len(),selector.len())?
+    let steps = selector_parts(selector)
+    if steps.len() > 32 { fail exhausted("base_field_reference") }
+    for step in steps {
+        m.charge(1,0)?
+        if !selector.starts_with("/") {
+            if step.ends_with("[]") { fail unsupported("base_field_fanout") }
+            if !field_name(step) { fail unsupported("base_field_reference") }
+        }
+    }
+    select_one(raw,selector)
+}
+priv fn BaseMeter.project_base(mut m: BaseMeter,raw: Value,fields: Value) -> Value fails { BaseError } {
+    let out = obj()
+    for name in ["views","filters","formulas","properties"] {
+        let mapped = false
+        let selected = missing()
+        for i in 0..fields.keys.len() {
+            m.charge(1,0)?
+            let steps = selector_parts(fields.keys[i])
+            if steps.len() != 1 || steps[0] != name { continue }
+            let value = m.project_field(raw,fields.items[i].text)?
+            if mapped {
+                m.project_value(selected,0)?
+                m.project_value(value,0)?
+                if !selected.strict(value) { fail unsupported("ambiguous_base_contract_fields") }
+            }
+            mapped = true
+            selected = move value
+        }
+        if !(selected.kind is .Missing) { out.put(name,move selected) }
+        else if name == "views" { fail unsupported("base_views_missing") }
+    }
+    out
+}
+pub fn BaseMeter.descriptors(mut m: BaseMeter,views: Value) -> Value fails { BaseError } {
+    if !(views.kind is .List) { fail unsupported("base_views_shape") }
+    if views.items.is_empty() { fail unsupported("base_views_empty") }
+    if views.items.len() > 128 { fail exhausted("base_views_count") }
+    m.charge(views.items.len(),views.items.len()*128)?
+    let result = list()
+    for i in 0..views.items.len() {
+        let v = views.items[i]
+        if !(v.kind is .Object) { fail unsupported("base_view_shape") }
+        if !(v.get("type").kind is .Text) { fail unsupported("base_view_type") }
+        if v.has("name") && !(v.get("name").kind is .Text) { fail unsupported("base_view_name") }
+        if v.field("type").len() > 1024 || v.field("name").len() > 4096 { fail exhausted("base_view_descriptor_bytes") }
+        let item = single("index",integer(i.to_i64())).with("type",v.get("type"))
+        item.put("name",if v.has("name") { v.get("name") } else { nil() })
+        result.items.push(move item)
+    }
+    result
+}
+pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
+    meter.charge(1,0)?
+    if source.len() > 1048576 { fail exhausted("base_record_bytes") }
+    if has_errors(c.diagnostics) { fail unavailable("bases_catalog_invalid") }
+    let installed = false
+    for def in c.contracts.items { if def.field("id") == "obsidian.base" { installed = true; break } }
+    if !installed { fail unavailable("bases_contract_not_installed") }
+    if c.types.keys.len() > 4096 || c.implementors.items.len() > 4096 { fail exhausted("base_catalog_count") }
+    meter.charge(c.types.keys.len(),128*c.types.keys.len())?
+    for t in c.types.items { let n = t.field("name").len(); meter.charge(n,n)? }
+    let doc = parse_document(match format { "markdown" => "row.md", "yaml" => "row.base", _ => path.clone() },source)
+    if doc.problem != "" { fail unavailable("base_raw_frontmatter_unavailable") }
+    meter.charge(source.len(),0)?
+    let issues = list()
+    let (names,_) = c.match_types(path,doc.fields,mut issues)
+    if !issues.items.is_empty() { fail unavailable("record_types_unresolved") }
+    let result = DiscoveredBase {}
+    for implementation in c.implementors.items {
+        if implementation.field("contract") != "obsidian.base" || !names.contains(implementation.field("type")) { continue }
+        if result.implementations.items.len() >= 16 { fail exhausted("base_implementations") }
+        meter.charge(1,128)?
+        let version = parse_version(implementation.field("version")) ?? { fail unsupported("base_contract_version") }
+        if version.major != 1 || version.minor != 0 || version.patch != 0 || !version.pre.is_empty() {
+            fail unsupported("base_contract_version")
+        }
+        meter.charge(source.len(),0)?
+        let fields = meter.project_base(doc.fields,implementation.get("fields"))?
+        if !result.implementations.items.is_empty() {
+            meter.project_value(fields,0)?
+            meter.project_value(result.fields,0)?
+            if !fields.strict(result.fields) { fail unsupported("ambiguous_base_implementations") }
+        }
+        result.fields = move fields
+        result.implementations.items.push(single("type",implementation.get("type")).with("version",implementation.get("version")))
+    }
+    if result.implementations.items.is_empty() { return .None }
+    result.views = meter.descriptors(result.fields.get("views"))?
+    .Some(move result)
+}
+pub fn base_discovery(args: Value) -> Value fails { BaseError } {
+    let path = args.field("path")
+    let source = args.field("source")
+    let resources = args.get("resources")
+    let total = source.len()
+    if total > 1048576 || path.len() > 1024 || resources.items.len() > 16 { fail exhausted("base_witness_inputs") }
+    let files = obj()
+    for resource in resources.items {
+        total += resource.field("path").len()+resource.field("source").len()
+        if total > 1048576 { fail exhausted("base_witness_inputs") }
+        files.put(resource.field("path"),resource.get("source"))
+    }
+    let meter = BaseMeter {}
+    meter.charge(total,total)?
+    let c = open_collection(single("resources",move files))
+    let base = c.discover_base(path,source,args.field("format"),mut meter)? ?? { return single("value",nil()) }
+    let result = base.describe()
+    for value in result.get("projection").items { meter.project_value(value,0)? }
+    single("value",move result)
+}
+
+test "Bases discovery requires an installed contract and accepts opaque renderer names" {
+    let m = BaseMeter {}
+    let c = Collection {}
+    assert (try c.discover_base("views.base","views: []","",mut m)) is .Err(err) && err.detail == "bases_contract_not_installed"
+    let views = m.descriptors(single("type",string("another-plugin")).array())?
+    assert views.items[0].get("name").kind is .Null
+}
