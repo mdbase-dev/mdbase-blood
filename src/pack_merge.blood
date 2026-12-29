@@ -1,0 +1,85 @@
+namespace mdbase
+
+// A seed is the user's file after installation. Use the publisher's version
+// as the third side of the merge, never the last bytes written by the host.
+pub fn same_seed(a: str, b: str) -> bool {
+    let x = parse_document("seed.md",a)
+    let y = parse_document("seed.md",b)
+    x.problem.is_empty() && y.problem.is_empty() && !x.opening.is_empty() && !y.opening.is_empty() &&
+        x.fields.strict(y.fields) && x.body == y.body
+}
+pub fn seed_distance(a: Value, b: Value) -> u64 {
+    let total = 0u64
+    if a.kind is .Object && b.kind is .Object {
+        for k in a.keys { total += seed_distance(a.get(k),b.get(k)) }
+        for k in b.keys { if !a.has(k) { total += 1 } }
+        return total
+    }
+    if a.kind is .List && b.kind is .List && a.items.len() == b.items.len() {
+        for i in 0..a.items.len() { total += seed_distance(a.items[i],b.items[i]) }
+        return total
+    }
+    if a.strict(b) { 0 } else { 1 }
+}
+
+priv fn merge_seed_values(base: Value, live: Value, desired: Value, path: str) -> Value fails { WriteError } {
+    if live.strict(base) { return desired.clone() }
+    if desired.strict(base) || live.strict(desired) { return live.clone() }
+    if (base.kind is .Missing | .Object) && live.kind is .Object && desired.kind is .Object {
+        let result = obj()
+        let keys = live.keys.clone()
+        for key in desired.keys { add_unique(mut keys,key) }
+        for key in keys {
+            let piece = pointer_encode(key)
+            let value = merge_seed_values(base.get(key),live.get(key),desired.get(key),"$path/$piece")?
+            if value.kind != .Missing { result.put(key,move value) }
+        }
+        return result
+    }
+    if base.kind is .List && live.kind is .List && desired.kind is .List &&
+        base.items.len() == live.items.len() && live.items.len() == desired.items.len() {
+        let result = list()
+        for i in 0..live.items.len() {
+            result.items.push(merge_seed_values(base.items[i],live.items[i],desired.items[i],"$path/$i")?)
+        }
+        return result
+    }
+    fail contract_failure("type_pack_conflict","Competing changes at $path")
+}
+pub fn merge_seed(base: str, live: str, desired: str) -> str fails { WriteError } {
+    let b = parse_document("seed.md",base)
+    let l = parse_document("seed.md",live)
+    let d = parse_document("seed.md",desired)
+    if !b.problem.is_empty() || !l.problem.is_empty() || !d.problem.is_empty() ||
+        b.opening.is_empty() || l.opening.is_empty() || d.opening.is_empty() {
+        fail contract_failure("type_pack_conflict","Cannot read type frontmatter")
+    }
+    for k in ["kind","name"] {
+        if !l.fields.get(k).strict(d.fields.get(k)) { fail contract_failure("type_pack_conflict","The type $k differs") }
+    }
+    for k in b.fields.keys {
+        if !d.fields.has(k) && l.fields.has(k) { fail contract_failure("type_pack_conflict","Removing $k needs review") }
+    }
+    let merged = merge_seed_values(b.fields,l.fields,d.fields,"")?
+    let patch = Patch {fields:document_delta(l.fields,merged)}
+    if patch.fields.keys.is_empty() { return live.clone() }
+    let keys = patch.fields.keys.clone()
+    for k in keys {
+        if d.fields.has(k) && patch.fields.get(k).strict(d.fields.get(k)) { patch.copy_entry(k,d,l.indent()) }
+    }
+    let yaml = patch_yaml(l,patch,merged) ?? { fail contract_failure("type_pack_conflict","Cannot render merged seed") }
+    l.assemble(l.bom,yaml,l.body)
+}
+
+test "publisher upgrades retain independent schema edits, source comments and the live body" {
+    let b = "---\nname: my_note\nkind: mdbase.type\nversion: 1\noptions: {theme: blue, priority: 10}\n---\n"
+    let l = b.replace("blue","grey").replace("name:", "# user\nname:")
+    let d = b.replace("10","20").replace("version: 1","version: 2 # v2")
+    let out = merge_seed(b,"$l\nMy local instructions.\n",d)?
+    assert out.contains("# v2") && out.contains("# user") && out.ends_with("My local instructions.\n")
+    let fields = parse_document("t.md",out).fields
+    assert fields.get("options").equal(flow("{theme: grey, priority: 20}")?)
+    assert (try merge_seed(b,l,d.replace("blue","red"))) is .Err
+    assert (try merge_seed(b,l,d.replace("version: 2 # v2\n",""))) is .Err
+}
+

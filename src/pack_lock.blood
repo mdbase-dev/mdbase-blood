@@ -1,0 +1,104 @@
+namespace mdbase
+
+pub fn pack_lock(source: Value) -> Value fails { WriteError } {
+    if source.kind is .Missing { return obj() }
+    let parsed = load_yaml(source.text)
+    if parsed.field("kind") != "mdbase.type-pack-lock" || !parsed.get("lock_version").strict(integer(1)) || parsed.get("packs").kind != .List {
+        fail invalid_pack("Invalid mdbase.lock.yaml")
+    }
+    let receipts = obj()
+    for p in parsed.get("packs").items {
+        let id = p.field("id")
+        if id.is_empty() || receipts.has(id) || (parse_version(p.field("version")) is .None) ||
+            !hash_string(p.field("digest")) || p.field("installed_by").is_empty() || p.get("resources").kind != .List {
+            fail invalid_pack("Invalid pack receipt")
+        }
+        let seen: Set<str> = Set.new()
+        for r in p.get("resources").items {
+            let target = r.field("target")
+            let mode = r.field("mode")
+            if !hash_string(r.field("digest")) || check_path(r.field("source")) != "ok" || check_path(target) != "ok" ||
+                (mode != "seed" && mode != "managed") || !seen.insert(path_key(target)) ||
+                (r.has("origin_digest") && !hash_string(r.field("origin_digest"))) {
+                fail invalid_pack("Invalid resource receipt")
+            }
+        }
+        receipts.put(id,p.clone())
+    }
+    receipts
+}
+pub fn render_lock(receipts: Value) -> str fails { WriteError } {
+    let ids = receipts.keys.clone()
+    ids.sort()
+    let packs = list()
+    for id in ids { packs.items.push(receipts.get(id)) }
+    let lock = single("kind",string("mdbase.type-pack-lock")).with("lock_version",integer(1)).with("packs",move packs)
+    let source = emit_mapping(lock,"\n",false)
+    if !load_yaml(source).strict(lock) { fail invalid_pack("Cannot render lock file") }
+    source
+}
+pub struct PackOptions {
+    installer: str
+    overrides: Value
+    adopt: Value
+    preserve: Vec<str>
+    downgrade: bool
+}
+pub fn pack_options(args: Value) -> PackOptions fails { WriteError } {
+    let installer = args.get("installed_by").or_text("dev.mdbase.blood")
+    if installer.len() > 150 || !regex_match("^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$$",installer).yes() {
+        fail invalid_pack("Invalid installer identity")
+    }
+    for key in ["adopt","target_overrides"] {
+        if args.has(key) && args.get(key).kind != .Object { fail invalid_pack("Expected mapping for $key") }
+    }
+    let preserve = args.get("preserve_seed_targets").strings()
+    preserve.sort()
+    PackOptions {installer:move installer,adopt:args.get("adopt").or_empty(),overrides:args.get("target_overrides").or_empty(),
+        preserve:move preserve,downgrade:args.get("allow_downgrade").yes()}
+}
+pub fn TypePack.identity(p: TypePack) -> Value {
+    single("id",string(p.id)).with("version",string(p.version)).with("digest",string(p.hash))
+}
+pub fn resource_receipt(r: Value) -> Value { r.only(["kind","mode","source","target","digest"]) }
+
+// Bind the plan to every desired source and baseline, every affected live
+// resource (including absence), the lock bytes and all caller choices.
+pub fn assessment_hash(pack: TypePack, opts: PackOptions, receipt: Value, revisions: Value) -> str {
+    let desired = list()
+    for r in pack.resources.items {
+        let item = resource_receipt(r).with("document_digest",r.get("digest"))
+        let bases = list()
+        for b in r.get("baselines").items {
+            let meta = single("digest",b.get("digest")).with("document_digest",b.get("digest")).with("version",b.get("version"))
+            bases.items.push(move meta)
+        }
+        item.put("baselines",move bases)
+        desired.items.push(move item)
+    }
+    let input = single("pack",pack.identity())
+    input.put("desired_resources",move desired)
+    input.put("lock_entry",receipt.clone())
+    input.put("targets",revisions.clone())
+    input.put("installed_by",string(opts.installer))
+    input.put("target_overrides",opts.overrides.clone())
+    input.put("adopt",opts.adopt.clone())
+    input.put("preserve_seed_targets",texts(opts.preserve))
+    input.put("allow_downgrade",boolean(opts.downgrade))
+    digest(input)
+}
+pub fn pack_status(pack: TypePack, prior: Value, changed: bool, opts: PackOptions) -> str {
+    if prior.kind is .Missing { return "install" }
+    let previous = parse_version(prior.field("version")) ?? { return "conflict" }
+    let next = parse_version(pack.version) ?? { return "conflict" }
+    if version_order(next,previous) is .Less { return if opts.downgrade { "downgrade" } else { "conflict" } }
+    if pack.hash == prior.field("digest") { return if changed { "reconfigure" } else { "current" } }
+    "upgrade"
+}
+test "a lock survives a YAML round trip, with target origins" {
+    let h = revision("type")
+    let p = flow("{id: a.b, version: 1.0.0, digest: '$h', installed_by: dev.app, resources: [{kind: type, mode: seed, source: t.md, target: _types/t.md, digest: '$h', origin_digest: '$h'}]}")?
+    let receipts = single("a.b",move p)
+    assert pack_lock(string(render_lock(receipts)?))?.strict(receipts)
+}
+

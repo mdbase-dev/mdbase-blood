@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import yaml
+from pack_cases import run_pack, check_pack_field
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / '.reference/runtime/conformance/spec'
@@ -129,6 +130,10 @@ def has_pointer(data, ptr):
 def matches(expected, actual):
     if isinstance(expected, dict) and isinstance(actual, dict):
         for k, e in expected.items():
+            if k in ("target_matches_source", "lock_origin", "target_body_contains", "target_frontmatter"):
+                if "targets" not in actual or not check_pack_field(k, e, actual, SPEC, matches):
+                    return False
+                continue
             if k in ("has", "not_has") and "documents" in actual:
                 docs = actual["documents"]
                 if not docs or not actual["valid"] or not all(has_pointer(x, ptr) == (k == "has")
@@ -196,14 +201,29 @@ def matches(expected, actual):
 
 
 def evaluate(batch, backend):
-    payload = ''.join(json.dumps(request(c), ensure_ascii=False, separators=(',', ':'))+'\n' for c in batch).encode()
+    results, pending = [], []
+    for c in batch:
+        if c.op in ('assess_type_pack','apply_type_pack'):
+            if pending:
+                results.extend(execute(pending, backend))
+                pending = []
+            def invoke(entry):
+                return execute([(c.id, entry)], backend)[0]
+            results.append(run_pack(c, invoke, artifact_inputs, Loader))
+        else:
+            pending.append((c.id, request(c)))
+    return results + (execute(pending, backend) if pending else [])
+
+
+def execute(batch, backend):
+    payload = ''.join(json.dumps(entry, ensure_ascii=False, separators=(',', ':'))+'\n' for _, entry in batch).encode()
     cmd = ['node','scripts/run-wasm.mjs'] if backend == 'wasm' else ['build/'+backend]
     proc = subprocess.run(cmd,cwd=ROOT,input=payload,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     if proc.returncode != 0:
         if len(batch) == 1:
-            raise RuntimeError(f'{batch[0].id} exited {proc.returncode} {proc.stderr[:600]!r}')
+            raise RuntimeError(f'{batch[0][0]} exited {proc.returncode} {proc.stderr[:600]!r}')
         half = len(batch)//2
-        return evaluate(batch[:half],backend)+evaluate(batch[half:],backend)
+        return execute(batch[:half],backend)+execute(batch[half:],backend)
     results = json.loads(proc.stdout)['results']
     assert len(results) == len(batch)
     return results

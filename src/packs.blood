@@ -1,0 +1,189 @@
+namespace mdbase
+
+priv fn Collection.check_target(c: Collection, target: str, kind: str) fails { WriteError } {
+    let tf = c.types_folder
+    let cf = c.contracts_folder
+    if check_path(target) != "ok" || c.files.has(target) || target == "mdbase.yaml" || target == "mdbase.lock.yaml" ||
+        target == "mdbase.provisions.yaml" { fail invalid_pack("Invalid resource target $target") }
+    match kind {
+        "type" => if !target.starts_with("$tf/") || !target.ends_with(".md") { fail invalid_pack("Invalid type path $target") }
+        "contract" => if !target.starts_with("$cf/") || !target.ends_with(".md") { fail invalid_pack("Invalid contract path $target") }
+        "schema" => if !target.ends_with(".json") { fail invalid_pack("Invalid schema path $target") }
+        _ => fail invalid_pack("Unknown resource kind")
+    }
+}
+priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions, receipts: Value) -> Value fails { WriteError } {
+    let used: Set<str> = Set.new()
+    let original: Vec<str> = []
+    let seeds: Vec<str> = []
+    let targets = obj()
+    for r in pack.resources.items {
+        let from = r.field("target")
+        let target = opts.overrides.get(from).or_text(from)
+        c.check_target(target,r.field("kind"))?
+        if !used.insert(path_key(target)) { fail invalid_pack("Duplicate pack target $target") }
+        original.push(from.clone())
+        if r.field("mode") == "seed" { seeds.push(target.clone()) }
+        targets.put(target,r.with("target",string(target)))
+    }
+    for key in opts.overrides.keys {
+        if !original.contains(key) || opts.overrides.get(key).kind != .Text { fail invalid_pack("Unknown override or invalid path") }
+    }
+    for target in opts.preserve {
+        if !seeds.contains(target) { fail invalid_pack("Only seed targets may be preserved") }
+    }
+    for key in opts.adopt.keys {
+        if !targets.has(key) || !hash_string(opts.adopt.field(key)) { fail invalid_pack("Invalid adoption target or digest") }
+    }
+    for receipt in receipts.items {
+        if receipt.field("id") == pack.id { continue }
+        for entry in receipt.get("resources").items {
+            if used.contains(path_key(entry.field("target"))) { fail rejection("type_pack_conflict") }
+        }
+    }
+    for path in c.resources.keys {
+        if !targets.has(path) && used.contains(path_key(path)) { fail rejection("type_pack_conflict") }
+    }
+    targets
+}
+
+priv struct Plan {
+    entries: Value = list()
+    actions: Value = list()
+    updates: Value = obj()
+    revisions: Value = obj()
+    receipts: Value = list()
+    conflict: bool = false
+}
+priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, retired: bool) {
+    let target = r.field("target")
+    let rev = if live.kind is .Text { string(revision(live.text)) } else { nil() }
+    plan.revisions.put(target,rev.clone())
+    if item.content.kind != .Missing { plan.updates.put(target,item.content.clone()) }
+    if item.action == "conflict" { plan.conflict = true }
+    plan.actions.items.push(string(item.action))
+    let info = r.only(["kind","mode","source","target"])
+    info.put("action",string(item.action))
+    info.put("live",rev.clone())
+    info.put("result",if item.content.kind is .Text { string(revision(item.content.text)) } else if item.content.kind is .Null { nil() } else { rev.clone() })
+    info.put("reason",boolean(!item.message.is_empty()))
+    if !item.message.is_empty() { info.put("message",string(item.message)) }
+    if item.baseline.kind is .Object {
+        info.put("upgrade_baseline_digest",item.baseline.get("digest"))
+        info.put("upgrade_baseline_version",item.baseline.get("version"))
+    }
+    let entry = resource_receipt(r)
+    if item.origin.kind is .Text {
+        info.put("origin_digest",item.origin.clone())
+        entry.put("origin_digest",item.origin.clone())
+    }
+    if !retired { plan.receipts.items.push(move entry) }
+    plan.entries.items.push(move info)
+}
+priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value, opts: PackOptions) -> Plan fails { WriteError } {
+    let plan = Plan {}
+    let scope = c.resources.clone()
+    let old = obj()
+    for entry in previous.get("resources").items { old.put(entry.field("target"),entry.clone()) }
+    for r in targets.items {
+        if r.field("mode") == "managed" { scope.put(r.field("target"),r.get("document")) }
+    }
+    for r in targets.items {
+        let target = r.field("target")
+        let entry = old.get(target)
+        let live = c.resources.get(target)
+        let adopt = opts.adopt.get(target)
+        let item = if r.field("mode") == "seed" {
+            c.plan_seed(scope,r,live,entry,adopt,opts.preserve.contains(target))
+        } else { plan_managed(r,live,entry,adopt) }
+        plan.add(item,r,live,false)
+    }
+    for entry in old.items {
+        let target = entry.field("target")
+        if targets.has(target) { continue }
+        c.check_target(target,entry.field("kind"))?
+        let live = c.resources.get(target)
+        plan.add(plan_retirement(entry,live),entry,live,true)
+    }
+    plan
+}
+
+pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { WriteError } {
+    let pack = load_pack(args.get("assets"),args.field("pack"))?
+    let opts = pack_options(args)?
+    let lock = c.resources.get("mdbase.lock.yaml")
+    let receipts = pack_lock(lock)?
+    let prior = receipts.get(pack.id)
+    let targets = c.pack_targets(pack,opts,receipts)?
+    let plan = c.plan_resources(targets,prior,opts)?
+    let changed = false
+    for r in targets.items {
+        let known = false
+        for entry in prior.get("resources").items {
+            if entry.field("source") == r.field("source") && entry.field("target") == r.field("target") { known = true; break }
+        }
+        if !known { changed = true; break }
+    }
+    let status = if plan.conflict { "conflict" } else { pack_status(pack,prior,changed,opts) }
+    let receipt = pack.identity()
+    receipt.put("installed_by",string(prior.get("installed_by").or_text(opts.installer)))
+    receipt.put("resources",plan.receipts.clone())
+    receipts.put(pack.id,move receipt)
+    let lock_text = render_lock(receipts)?
+    let lock_action = if lock.kind is .Missing { "create" } else if lock.text == lock_text { "unchanged" } else { "update" }
+    if lock_action != "unchanged" { plan.updates.put("mdbase.lock.yaml",string(lock_text)) }
+    plan.revisions.put("mdbase.lock.yaml",if lock.kind is .Text { string(revision(lock.text)) } else { nil() })
+    let hash = assessment_hash(pack,opts,prior,plan.revisions)
+    let resources = c.resources.clone()
+    for i in 0..plan.updates.keys.len() {
+        let target = plan.updates.keys[i]
+        if plan.updates.items[i].kind is .Null { resources = resources.without(target) }
+        else { resources.put(target,plan.updates.items[i].clone()) }
+    }
+    let staged = c.with_resources(resources)
+    let ok = status != "conflict" && !has_errors(staged.diagnostics)
+    let out = valid_result(true)
+    out.put("pack",pack.identity())
+    out.put("assessment_digest",string(hash))
+    out.put("applicable",boolean(ok))
+    out.put("status",string(status))
+    out.put("resources",plan.entries.clone())
+    out.put("actions",plan.actions.clone())
+    out.put("lock_action",string(lock_action))
+    out.put("lock_digest",string(revision(lock_text)))
+    out.put("issues",staged.diagnostics.clone())
+    if args.field("op") == "apply_type_pack" {
+        if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
+        if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }
+        if !ok {
+            let code = if status == "conflict" { "type_pack_conflict" } else { "invalid_type_pack" }
+            fail WriteError {error:issue(code),issues:staged.diagnostics.clone()}
+        }
+        out.put("implementations",integer(staged.implementors.items.len().to_i64()))
+        if !args.get("dry_run").yes() {
+            staged.changes = c.changes.overlay(plan.updates)
+            c = move staged
+        }
+    }
+    out
+}
+
+test "supplied assessment binds file bytes, application is atomic, and a second assessment sees the changes" {
+    let body = "---\nkind: mdbase.type\nname: note\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"
+    let hash = revision(body)
+    let manifest = "kind: mdbase.type-pack\nid: example.notes\nversion: 1.0.0\nresources:\n  - kind: type\n    mode: managed\n    source: t.md\n    target: _types/note.md\n    digest: $hash\n"
+    let files = single("pack.yaml",string(manifest)).with("t.md",string(body))
+    let args = single("pack",string("pack.yaml")).with("assets",move files).with("op",string("assess_type_pack"))
+    let c = Collection {}
+    let plan = c.type_pack(args)?
+    assert plan.field("status") == "install" && plan.get("applicable").yes() && c.changes.keys.is_empty()
+    let apply = args.with("op",string("apply_type_pack")).with("assessment_digest",plan.get("assessment_digest"))
+    let changed = c.clone()
+    changed.resources.put("_types/note.md",string("edited"))
+    assert changed.execute(apply).get("error").field("code") == "concurrent_modification"
+    assert changed.changes.keys.is_empty()
+    assert c.type_pack(apply)?.get("valid").yes()
+    assert c.type_named("note").field("name") == "note" && c.changes.keys.len() == 2
+    assert c.type_pack(args)?.field("status") == "current"
+}
+

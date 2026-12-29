@@ -90,7 +90,7 @@ pub fn open_collection(input: Value) -> Collection {
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind != .Text { continue }
-        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") {
+        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") || path == "mdbase.lock.yaml" {
             c.resources.put(path,files.items[i].clone())
         }
     }
@@ -147,6 +147,11 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             .Ok(result) => result
             .Err(e) => e.result()
         }
+        "assess_type_pack" | "apply_type_pack" => match try c.type_pack(args) {
+            .Ok(result) => result
+            .Err(e) => e.result()
+        }
+        "type_pack_resources_validate" => validate_pack(args)
         "inspect_yaml" | "json_document_valid" | "json_schema_meta_validate" |
         "json_document_schema_validate" | "yaml_document_schema_validate" |
         "markdown_frontmatter_schema_validate" | "embedded_json_schema_validate" => artifact_validate(args)

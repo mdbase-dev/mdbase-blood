@@ -1,0 +1,126 @@
+namespace mdbase
+
+pub struct ResourcePlan {
+    action: str
+    message: str = ""
+    content: Value = missing()
+    baseline: Value = missing()
+    origin: Value = missing()
+}
+pub fn pack_conflict(message: str) -> ResourcePlan { ResourcePlan {action:"conflict",message:message.clone()} }
+pub fn plan_managed(r: Value, live: Value, entry: Value, adopt: Value) -> ResourcePlan {
+    if live.kind is .Missing { return ResourcePlan {action:"create",content:r.get("document")} }
+    if live.text == r.field("document") {
+        return ResourcePlan {action:if entry.kind is .Missing { "adopt" } else { "unchanged" }}
+    }
+    let hash = revision(live.text)
+    if hash == entry.field("digest") || hash == adopt.text {
+        return ResourcePlan {action:"update",content:r.get("document")}
+    }
+    if adopt.kind != .Missing { return pack_conflict("The adoption digest is stale") }
+    if entry.kind is .Missing { return pack_conflict("An unmanaged target has different bytes") }
+    pack_conflict("The managed resource was modified")
+}
+pub fn plan_retirement(entry: Value, live: Value) -> ResourcePlan {
+    if live.kind is .Missing { return ResourcePlan {action:"unchanged"} }
+    if entry.field("mode") == "seed" { return ResourcePlan {action:"preserve",origin:entry.get("origin_digest")} }
+    if revision(live.text) == entry.field("digest") { return ResourcePlan {action:"delete",content:nil()} }
+    pack_conflict("The retired managed resource was modified")
+}
+pub fn Collection.with_resources(c: Collection, resources: Value) -> Collection {
+    let config = if resources.has("mdbase.yaml") { resources.get("mdbase.yaml") }
+        else { single("settings",c.settings.clone()) }
+    let snapshot = single("resources",resources.clone()).with("config",move config)
+    let next = open_collection(snapshot)
+    next.files = c.files.clone()
+    next.bindings = c.bindings.clone()
+    next.changes = c.changes.clone()
+    next
+}
+priv fn Collection.seed_fits(c: Collection, scope: Value, target: str, desired: str, candidate: str, anywhere: bool) -> bool {
+    let proposed = c.with_resources(scope.with(target,string(candidate)))
+    let name = parse_document(target,candidate).fields.field("name")
+    if name.is_empty() || !proposed.types.has(std.text.ascii_lower_str(name)) { return false }
+    for d in proposed.diagnostics.items {
+        if d.field("severity") == "error" && (d.field("path") == target || d.field("type") == name) { return false }
+    }
+    let wanted = parse_document(target,desired).fields.get("implements")
+    for impl_entry in wanted.items {
+        let id = impl_entry.field("contract")
+        let def = proposed.lookup_contract(id,impl_entry.field("version"))
+        if def.kind is .Missing { return false }
+        let ok = false
+        for binding in proposed.for_contract(id,def.field("version")).items {
+            if anywhere || binding.field("type") == name { ok = true; break }
+        }
+        if !ok { return false }
+    }
+    true
+}
+priv fn upgrade_plan(r: Value, b: Value, live: str, merged: str) -> ResourcePlan {
+    if merged == live { return ResourcePlan {action:"preserve",origin:r.get("digest")} }
+    ResourcePlan {action:"update",content:string(merged),origin:r.get("digest"),baseline:b.clone()}
+}
+pub fn Collection.plan_seed(c: Collection, scope: Value, r: Value, live: Value, entry: Value, adopt: Value, preserve: bool) -> ResourcePlan {
+    let keep = ResourcePlan {action:"preserve",origin:entry.get("origin_digest")}
+    if adopt.kind != .Missing {
+        if live.kind is .Missing || revision(live.text) != adopt.text { return pack_conflict("The adoption digest is stale") }
+        return ResourcePlan {action:"update",content:r.get("document"),origin:r.get("digest")}
+    }
+    if live.kind is .Missing {
+        if entry.kind is .Missing && !preserve { return ResourcePlan {action:"create",content:r.get("document"),origin:r.get("digest")} }
+        return keep
+    }
+    let desired = r.field("document")
+    let target = r.field("target")
+    if same_seed(live.text,desired) || live.text == desired {
+        keep.origin = r.get("digest")
+        return keep
+    }
+    if preserve { return keep }
+    let bases = r.get("baselines")
+    for b in bases.items {
+        if same_seed(live.text,b.field("document")) { return upgrade_plan(r,b,live.text,desired) }
+    }
+    let declared = r.field("kind") == "type" && parse_document(target,desired).fields.has("implements")
+    if entry.kind is .Missing && declared && !c.seed_fits(scope,target,desired,live.text,true) {
+        return pack_conflict("The existing type does not implement the pack's contracts")
+    }
+    if bases.items.is_empty() || keep.origin.text == r.field("digest") { return keep }
+    for b in bases.items {
+        if keep.origin.text != b.field("digest") { continue }
+        match try merge_seed(b.field("document"),live.text,desired) {
+            .Ok(merged) => return upgrade_plan(r,b,live.text,merged)
+            .Err(e) => {
+                if declared && c.seed_fits(scope,target,desired,live.text,false) { return keep }
+                return pack_conflict(e.error.field("message"))
+            }
+        }
+    }
+    // With no receipt, prefer the closest publisher baseline that yields
+    // an unambiguous merge and a conforming implementation.
+    let fields = parse_document(target,live.text).fields
+    let distance = std.u64.MAX
+    for b in bases.items {
+        let document = b.field("document")
+        let score = seed_distance(fields,parse_document(target,document).fields)
+        if score >= distance { continue }
+        let merged = merge_seed(document,live.text,desired) ?? { continue }
+        if !c.seed_fits(scope,target,desired,merged,false) { continue }
+        keep = upgrade_plan(r,b,live.text,merged)
+        distance = score
+    }
+    if distance == std.u64.MAX && !(declared && c.seed_fits(scope,target,desired,live.text,false)) {
+        keep.message = "No upgrade baseline applies to this type's origin"
+    }
+    keep
+}
+test "managed resources require a hash matching the actual adoption bytes" {
+    let r = single("document",string("new"))
+    let x = string("edited")
+    assert plan_managed(r,x,missing(),string(revision("old"))).action == "conflict"
+    assert plan_managed(r,x,missing(),string(revision("edited"))).action == "update"
+    assert plan_managed(r,string("new"),missing(),missing()).action == "adopt"
+    assert plan_retirement(single("mode",string("seed")),x).action == "preserve"
+}
+

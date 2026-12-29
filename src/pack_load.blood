@@ -1,0 +1,102 @@
+namespace mdbase
+
+pub struct TypePack {
+    id: str
+    version: str
+    hash: str
+    resources: Value
+}
+
+pub fn invalid_pack(message: str) -> WriteError { contract_failure("invalid_type_pack",message) }
+
+pub fn hash_string(s: str) -> bool {
+    if s.len() != 71 || !s.starts_with("sha256:") { return false }
+    for i in 7..s.len() {
+        if !digit(s.byte(i)) && !(s.byte(i) >= 'a' && s.byte(i) <= 'f') { return false }
+    }
+    true
+}
+
+priv fn baselines(resource: Value, desired: str) -> Value fails { WriteError } {
+    if !resource.has("upgrade_from") { return list() }
+    if resource.field("mode") != "seed" || resource.field("kind") != "type" {
+        fail invalid_pack("Only seed types can specify upgrade baselines")
+    }
+    let items = resource.get("upgrade_from").array()
+    if items.items.is_empty() { fail invalid_pack("Empty upgrade baseline list") }
+    let seen: Vec<str> = [resource.field("digest")]
+    let path = resource.field("target")
+    let target = parse_document(path,desired)
+    if !target.problem.is_empty() || target.opening.is_empty() { fail invalid_pack("Invalid seed document") }
+    for entry in items.items {
+        if !entry.except(["document","digest","version"]).keys.is_empty() { fail invalid_pack("Unknown baseline member") }
+        let hash = entry.field("digest")
+        let raw = entry.field("document")
+        if seen.contains(hash) || hash != revision(raw) { fail invalid_pack("Invalid or duplicated baseline digest") }
+        seen.push(hash.clone())
+        let doc = parse_document(path,raw)
+        if !doc.problem.is_empty() || doc.opening.is_empty() || doc.fields.field("name") != target.fields.field("name") ||
+            doc.fields.field("kind") != target.fields.field("kind") { fail invalid_pack("Wrong seed type in upgrade baseline") }
+        if entry.has("version") {
+            let version = entry.get("version")
+            if version.kind != .Int || version.i() <= 0 || !version.strict(doc.fields.get("version")) {
+                fail invalid_pack("Baseline version differs from its document")
+            }
+        }
+    }
+    items
+}
+pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
+    if !assets.has(path) { fail invalid_pack("Missing pack manifest") }
+    let manifest = load_yaml(assets.field(path))
+    if manifest.field("kind") != "mdbase.type-pack" { fail invalid_pack("Expected an mdbase.type-pack manifest") }
+    for key in manifest.keys {
+        if key.starts_with("x-") { continue }
+        match key {
+            "kind" | "id" | "version" | "name" | "description" | "resources" => {}
+            _ => fail invalid_pack("Unknown manifest member $key")
+        }
+    }
+    let id = manifest.field("id")
+    if id.len() > 128 || !regex_match("^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$$",id).yes() { fail invalid_pack("Invalid pack id") }
+    let version = parse_version(manifest.field("version")) ?? { fail invalid_pack("Invalid pack version") }
+    let declared = manifest.get("resources")
+    if declared.kind != .List || declared.items.is_empty() { fail invalid_pack("Expected a nonempty resources list") }
+    let resources = list()
+    let seen: Set<str> = Set.new()
+    for r in declared.items {
+        if !r.except(["kind","mode","source","target","digest","upgrade_from"]).keys.is_empty() { fail invalid_pack("Unknown resource member") }
+        let mode = r.field("mode")
+        let kind = r.field("kind")
+        let source = r.field("source")
+        let target = r.field("target")
+        if (mode != "managed" && mode != "seed") || (kind != "contract" && kind != "type" && kind != "schema") ||
+            check_path(source) != "ok" || check_path(target) != "ok" || !seen.insert(path_key(target)) {
+            fail invalid_pack("Invalid resource or duplicate target $target")
+        }
+        let file = assets.get(join_path(directory(path),source))
+        if file.kind != .Text || r.field("digest") != revision(file.text) { fail invalid_pack("Missing source or digest mismatch for $source") }
+        let upgrade = baselines(r,file.text)?
+        let item = r.without("upgrade_from")
+        item.put("baselines",move upgrade)
+        item.put("document",move file)
+        resources.items.push(move item)
+    }
+    TypePack {id:move id,version:version.normalized(),hash:digest(manifest),resources:move resources}
+}
+pub fn validate_pack(args: Value) -> Value {
+    match try load_pack(args.get("assets"),args.field("path")) {
+        .Ok(p) => valid_result(true).with("digest",string(p.hash))
+        .Err(e) => e.result()
+    }
+}
+test "type packs are rooted at the manifest and reject bad bytes and unsafe targets" {
+    let body = "{}\n"
+    let hash = revision(body)
+    let manifest = "kind: mdbase.type-pack\nid: test.meta\nversion: 1.0.0\nresources:\n  - kind: schema\n    mode: managed\n    source: info.json\n    target: schemas/info.json\n    digest: $hash\n"
+    let files = single("bundle/mdbase-pack.yaml",string(manifest)).with("bundle/info.json",string(body))
+    assert load_pack(files,"bundle/mdbase-pack.yaml")?.id == "test.meta"
+    assert (try load_pack(files.with("bundle/info.json",string("{}")),"bundle/mdbase-pack.yaml")) is .Err
+    assert (try load_pack(files.with("bundle/mdbase-pack.yaml",string(manifest.replace("schemas/","../"))),"bundle/mdbase-pack.yaml")) is .Err
+}
+
