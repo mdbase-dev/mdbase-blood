@@ -35,3 +35,17 @@ for(const [host,exe,flags] of [
   assert.equal(result.status,0,result.stderr);
   assert.deepEqual(parse(result.stdout).frontmatter,expected);
 });
+
+test('parse preserves unsafe integer literals in every JSON position',()=>{
+  const wide=['-9223372036854775808','-9007199254740992','9007199254740993','18446744073709551615'];
+  for(const raw of wide) {
+    const n=BigInt(raw),s='x'+raw;
+    assert.equal(parse(raw),n);
+    assert.deepEqual(parse(' \n'+raw+'\t'),n);
+    assert.deepEqual(parse('['+raw+',0,'+raw+']'),[n,0,n]);
+    assert.deepEqual(parse('{"a":'+raw+',"b": [\r'+raw+'\t]}'),{a:n,b:[n]});
+    assert.deepEqual(parse('["'+s+'",'+raw+'.0,'+raw+'e0]'),[s,Number(raw),Number(raw)]);
+  }
+  assert.deepEqual(parse('[9007199254740991, -9007199254740991]'),[Number.MAX_SAFE_INTEGER,Number.MIN_SAFE_INTEGER]);
+  assert.throws(()=>parse('{"n":9007199254740993_}'),SyntaxError);
+});
