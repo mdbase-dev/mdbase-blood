@@ -52,6 +52,8 @@ pub fn RecordHistory.install(mut h: RecordHistory,move holder: ObservedRecord) f
     if !h.free(holder.path,holder.id) { fail file_conflict_error("path_taken") }
     let slot = h.by_id.get(holder.id) ?? { h.adopt(move holder)?; return }
     h.remember(slot)
+    if holder.file() { h.cache.replacing(h.records[slot],"","") }
+    else { h.cache.replacing(h.records[slot],holder.path,holder.document) }
     if h.records[slot].live { let _ = h.by_path.remove(path_key(h.records[slot].path)) }
     h.by_path.insert(path_key(holder.path),slot)
     h.records[slot] = move holder

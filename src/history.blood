@@ -15,6 +15,7 @@ pub struct RecordHistory {
     catalog: Collection
     assets: Value = obj()
     retained: Value = obj()
+    cache: BodyCache = BodyCache {}
     undo: HistoryUndo = HistoryUndo {}
     snapshot: Collection = Collection {}
     index: RecordIndex = RecordIndex {}
@@ -84,6 +85,7 @@ pub fn open_history(input: Value) -> RecordHistory fails { WriteError } {
     let pinned = input.get("pinned_roles").yes()
     let h = RecordHistory {catalog:if pinned { Collection {} } else { open_collection(input.only(["files"])) },check_roles:pinned}
     if input.has("inclusion") { h.inclusion = file_settings(input.get("inclusion"))? }
+    if input.has("body_cache") { h.cache = open_body_cache(input.get("body_cache"))? }
     if input.has("retained_bodies") {
         let bodies = input.get("retained_bodies")
         checked_arg(bodies.kind is .Object)?
@@ -174,6 +176,7 @@ pub fn RecordHistory.state(h: RecordHistory) -> Value {
     if !objects.keys.is_empty() { state.put("objects",move objects) }
     if !tombstones.keys.is_empty() { state.put("file_tombstones",move tombstones) }
     if h.inclusion.kind is .Object { state.put("inclusion",h.inclusion.clone()) }
+    if h.cache.max_entries > 0 { state.put("body_cache",h.cache.state()) }
     if !h.retained.keys.is_empty() { state.put("retained_bodies",h.retained.clone()) }
     if h.check_roles && h.reclassified() { state.put("pinned_roles",boolean(true)) }
     state
@@ -207,6 +210,7 @@ pub fn RecordHistory.remove(mut h: RecordHistory,i: u64,base: Value,mut receipt:
     }
     receipt.effects.items.push(single("kind",string("remove_record")).with("id",string(r.id)).with("path",string(r.path)))
     h.remember(i)
+    h.cache.replacing(r,"","")
     let _ = h.by_path.remove(path_key(r.path))
     h.records[i].live = false
 }
@@ -275,6 +279,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     h.finish_resources(mut stage,mode,mut receipt)?
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
     if guard { admit_effects(receipt.effects,admission == "synced")? }
+    h.keep_bodies()
     receipt.result()
 }
 

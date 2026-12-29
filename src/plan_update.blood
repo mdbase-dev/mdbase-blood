@@ -40,19 +40,19 @@ priv fn apply_lists(doc: Document,op: Value) -> str fails { WriteError } {
     }
     reassemble(doc,fields,doc.body)?
 }
-priv fn update_text(doc: Document,op: Value,retained: Value,mut r: Receipt) -> str fails { WriteError } {
+priv fn update_text(doc: Document,op: Value,h: RecordHistory,mut r: Receipt) -> str fails { WriteError } {
     if doc.yaml_file { fail file_metadata_error("invalid_request") }
     let incoming = op.field("body")
     if !op.has("body_base") { return incoming }
     let token = op.field("body_base")
     let base = if token == revision(doc.body) { doc.body.clone() }
         else if op.has("body_base_text") { op.field("body_base_text") }
-        else if retained.peek(token) is .Some(found) {
+        else if h.prior_body(token) is .Some(found) {
             // The submitting host may inline this exact text before publishing
             // the edit. Keep the supplied operation immutable for conflict sides.
-            let fill = single("op_index",integer(r.position.to_i64())).with("text",string(found.text))
+            let fill = single("op_index",integer(r.position.to_i64())).with("text",string(found))
             r.fills.items.push(move fill)
-            found.text.clone()
+            found
         }
         else { fail file_conflict_error("body_base_unavailable") }
     if base != doc.body { r.merged = true }
@@ -71,8 +71,8 @@ priv fn update_text(doc: Document,op: Value,retained: Value,mut r: Receipt) -> s
     if !result.has("body") { fail file_conflict_error("body") }
     result.field("body")
 }
-priv fn history_body(id: str,doc: Document,op: Value,mode: HistoryMode,retained: Value,mut r: Receipt) -> str fails { WriteError } {
-    match try update_text(doc,op,retained,mut r) {
+priv fn history_body(id: str,doc: Document,op: Value,mode: HistoryMode,h: RecordHistory,mut r: Receipt) -> str fails { WriteError } {
+    match try update_text(doc,op,h,mut r) {
         .Ok(body) => reassemble(doc,doc.fields,body)?
         .Err(err) => {
             if !mode.recover || err.error.field("code") != "conflict" { fail err }
@@ -128,7 +128,7 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
         source = apply_lists(parse_document(path,source),op)?
     }
     if op.has("body") || !op.get("body_edits").items.is_empty() {
-        source = history_body(old.id,parse_document(path,source),op,mode,h.retained,mut r)?
+        source = history_body(old.id,parse_document(path,source),op,mode,h,mut r)?
     }
     let doc = parse_document(path,source)
     let types = before.names.clone()

@@ -146,6 +146,19 @@ Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `loc
 
 A host with older body versions can supply `retained_bodies` on the initial state. Each key is `sha256:` followed by 64 lowercase hex digits over the UTF-8 Markdown body, excluding the frontmatter and BOM. Each value is the exact body. The history rejects mismatched digests before applying any operation.
 
+To keep recent bodies automatically, add a window to the initial state. Both limits are positive integers. With no `body_cache` there is no automatic retention.
+
+```js
+const state = {
+  files: {'Note.md':'one\ntwo\nthree\n'},
+  body_cache: {max_entries:64, max_bytes:4 * 1024 * 1024}
+};
+```
+
+After a mutation succeeds, the window takes the previous body of each changed or deleted Markdown record. It ignores unchanged text, already stored versions and individual bodies larger than the byte limit. Entries leave in insertion order until both limits hold. The next mutation in a batch can use a newly retained version. Previews and rejected batches restore the old window, including any evictions. The `oldest_first` array on a checkpoint preserves the order. Each version is checked against its digest at open. Versions pinned separately in `retained_bodies` stay available outside this budget.
+
+This limits the planner’s body lookup. A full archive also contains the initial state and past mutations, which may include old or deleted text.
+
 When an update names a `body_base`, the planner looks first at the current body, then at `body_base_text` on the operation, then in the retained bodies. The receipt reports store hits with their original zero-based operation positions. To send an accepted edit to another host without the same store, copy the recovered text into the outgoing mutation.
 
 ```js

@@ -10,6 +10,7 @@ pub struct HistoryUndo {
     active: bool = false
     count: u64 = 0
     saved: Vec<SavedHolder> = []
+    bodies: BodyUndo = BodyUndo {}
     touched: Set<u64> = Set.new()
     aliases: Value = missing()
     inclusion: Value = missing()
@@ -54,6 +55,7 @@ priv fn RecordHistory.restore(mut h: RecordHistory) {
         h.catalog = staged_assets(h.assets)
         h.schemas = h.catalog.resource_schemas()
     }
+    h.cache.restore(move undo.bodies)
     h.check_roles = undo.check_roles
     h.inclusion = undo.inclusion
 }
@@ -140,7 +142,8 @@ priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Val
     if mutations.kind != .List { return reject("invalid_request") }
     let count = mutations.items.len().to_i64()
     if std.i64.MAX-s.version < count { return reject("version_exhausted") }
-    h.undo = HistoryUndo {active:true,count:h.records.len(),inclusion:h.inclusion.clone(),check_roles:h.check_roles}
+    let bodies = BodyUndo {kept:h.cache.stored.len(),bytes:h.cache.bytes}
+    h.undo = HistoryUndo {active:true,count:h.records.len(),bodies:move bodies,inclusion:h.inclusion.clone(),check_roles:h.check_roles}
     let entries = list()
     for i in 0..mutations.items.len() {
         match try s.plan_step(mut h,mutations.items[i],count == 1) {

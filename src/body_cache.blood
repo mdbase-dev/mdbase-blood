@@ -1,0 +1,137 @@
+namespace mdbase
+
+// A host may pin a map of known versions indefinitely. This separate,
+// opt-in window records *superseded* bodies, in mutation order, so a
+// checkpoint and a full replay agree even when the window has wrapped.
+pub struct BodyCache {
+    max_entries: u64 = 0
+    max_bytes: u64 = 0
+    bytes: u64 = 0
+    order: std.VecDeque<str> = std.VecDeque.new()
+    stored: Map<str,str> = Map.new()
+    pending: Vec<str> = []
+}
+pub struct BodyUndo {
+    kept: u64 = 0
+    bytes: u64 = 0
+    expired: Vec<BodyVersion> = []
+}
+
+pub struct BodyVersion {
+    token: str
+    text: str
+}
+
+pub fn open_body_cache(state: Value) -> BodyCache fails { WriteError } {
+    history_fields(state,["max_entries","max_bytes","oldest_first"])?
+    for name in ["max_entries","max_bytes"] {
+        let n = state.get(name)
+        checked_arg(n.kind is .Int && n.i() > 0)?
+    }
+    let c = BodyCache {max_entries:state.get("max_entries").u(),max_bytes:state.get("max_bytes").u()}
+    let prior = state.get("oldest_first")
+    checked_arg(prior.kind is .Missing | .List && prior.items.len() <= c.max_entries)?
+    for item in prior.items {
+        history_fields(item,["revision","text"])?
+        checked_arg(item.get("text").kind is .Text)?
+        let body = item.field("text")
+        let token = item.field("revision")
+        if token != revision(body) { fail file_metadata_error("retained_body_mismatch") }
+        checked_arg(!c.stored.contains(token) && body.len() <= c.max_bytes-c.bytes)?
+        c.bytes += body.len()
+        c.order.push_back(token.clone())
+        c.stored.insert(move token,move body)
+    }
+    c
+}
+
+pub fn BodyCache.state(c: BodyCache) -> Value {
+    let out = single("max_entries",integer(c.max_entries.to_i64())).with("max_bytes",integer(c.max_bytes.to_i64()))
+    let versions = list()
+    for i in 0..c.order.len() {
+        let .Some(token) = c.order.get(i) else { continue }
+        let key = token.to_owned()
+        let text = c.stored.get(key) ?? { continue }
+        versions.items.push(single("revision",string(key)).with("text",string(text)))
+    }
+    out.with("oldest_first",move versions)
+}
+
+pub fn RecordHistory.prior_body(h: RecordHistory,token: str) -> Option<str> {
+    if h.retained.peek(token) is .Some(body) { return .Some(body.text.clone()) }
+    h.cache.stored.get_cloned(token)
+}
+
+// Collect candidates during planning. They become visible at the next
+// mutation boundary, never to siblings within the current mutation.
+pub fn BodyCache.replacing(mut c: BodyCache,old: ObservedRecord,path: str,document: str) {
+    if c.max_entries == 0 || !old.live || old.file() || old.path.ends_with(".base") { return }
+    let before = frame(old.path,old.document)
+    if before.body.len() > c.max_bytes { return }
+    if path != "" && !path.ends_with(".base") && before.body == frame(path,document).body { return }
+    c.pending.push(move before.body)
+}
+pub fn RecordHistory.keep_bodies(mut h: RecordHistory) {
+    if h.cache.pending.is_empty() { return }
+    let pending = std.mem.replace(mut h.cache.pending,[])
+    for text in move pending {
+        let token = revision(text)
+        if h.cache.stored.contains(token) || h.retained.has(token) { continue }
+        while h.cache.order.len() >= h.cache.max_entries || h.cache.max_bytes-h.cache.bytes < text.len() {
+            let .Some(key) = h.cache.order.pop_front() else { break }
+            let .Some(expired) = h.cache.stored.remove(key) else { break }
+            h.cache.bytes -= expired.len()
+            if h.undo.active && h.undo.bodies.kept > 0 {
+                h.undo.bodies.kept -= 1
+                h.undo.bodies.expired.push(BodyVersion {token:move key,text:move expired})
+            }
+        }
+        h.cache.bytes += text.len()
+        h.cache.order.push_back(token.clone())
+        h.cache.stored.insert(move token,move text)
+    }
+}
+
+// Only evicted originals need an undo record. Drop insertions and
+// prepend the evictions without copying the rest of the body store.
+pub fn BodyCache.restore(mut c: BodyCache,move before: BodyUndo) {
+    c.pending = []
+    if c.max_entries == 0 { return }
+    while c.order.len() > before.kept {
+        let .Some(token) = c.order.pop_back() else { break }
+        let _ = c.stored.remove(token)
+    }
+    c.bytes = before.bytes
+    let prior = move before.expired
+    while !prior.is_empty() {
+        let .Some(item) = prior.try_pop() else { break }
+        c.order.push_front(item.token.clone())
+        c.stored.insert(move item.token,move item.text)
+    }
+}
+
+test "the body window follows accepted mutations and evicts by both budgets" {
+    let q = flow("{state:{files:{n.md:one},body_cache:{max_bytes:6,max_entries:2}},mutations:[]}")?
+    let changes = flow("[{ops:[{id:n.md,new:{path:n.md,document:two}}]},{ops:[{id:n.md,new:{path:n.md,document:three}}]},{ops:[{id:n.md,new:{path:n.md,document:four}}]}]")?
+    q.put("mutations",move changes)
+    let reply = record_history(q)
+    assert reply.get("valid").yes()
+    let bodies = reply.get("state").get("body_cache").get("oldest_first")
+    assert bodies.items.len() == 1
+    assert bodies.items[0].field("text") == "three" && bodies.items[0].field("revision") == revision("three")
+}
+
+test "restoring a wrapped window keeps order even after its insertions expired" {
+    let seed = flow("{files:{},body_cache:{max_entries:2,max_bytes:12}}")?
+    let h = open_history(seed)?
+    h.cache.pending = ["one","two"]
+    h.keep_bodies()
+    let before = h.cache.state()
+    h.undo = HistoryUndo {active:true,bodies:BodyUndo {kept:2,bytes:6}}
+    h.cache.pending = ["three","four","five","six","seven"]
+    h.keep_bodies()
+    assert h.cache.stored.len() == 2
+    assert h.cache.stored.contains(revision("six"))
+    h.cache.restore(move h.undo.bodies)
+    assert h.cache.state().strict(before) && h.cache.bytes == 6
+}

@@ -70,6 +70,7 @@ conformance: offline embedding journal-model
 	node scripts/resource-history.mjs --resident
 	node scripts/lifecycle-plans.mjs --resident
 	node scripts/retained.mjs --resident
+	node scripts/body-cache.mjs
 	node scripts/evolving-planner.mjs
 	node scripts/bench-history.mjs --size 1024 --rounds 4
 	node scripts/temporal.mjs
