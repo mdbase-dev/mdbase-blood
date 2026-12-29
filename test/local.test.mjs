@@ -1,0 +1,170 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import {join,resolve} from 'node:path';
+import {Collection,MdbaseError} from 'mdbase-blood/local';
+import {Collection as Wire} from 'mdbase-blood/local-adapter';
+
+const folder=t=>{
+  const root=fs.mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','local-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  return root;
+};
+const problem=code=>error=>error instanceof MdbaseError && error.name==='MdbaseError' && error.code===code;
+const file=(dir,name)=>fs.readFileSync(join(dir,name),'utf8');
+const start=(root,backend)=>Collection.init(root,{name:'Notes',timezone:'UTC'},{backend});
+
+for(const backend of ['native','wasm']) {
+  const other=backend==='native'?'wasm':'native';
+  test(backend+' full lifecycle, catalog, conditional writes, aliases, disposal and reopen',async t=>{
+    const root=folder(t);
+    await assert.rejects(Collection.open(root,{backend}),problem('not_a_collection'));
+    const c=await start(root,backend);
+    t.after(()=>c.close());
+    assert.equal(c.root,resolve(root));
+    assert.match(file(root,'mdbase.yaml'),/name: "Notes"/);
+    await assert.rejects(Collection.open(root,{backend:other,takeOver:true}),problem('already_hosted'));
+    const cursor=(await c.changes()).cursor;
+    const [a,b]=await c.batch([
+      {op:'create',path:'A.md',frontmatter:{n:42,tags:['old']},body:'alpha\n'},
+      {op:'create',path:'B.md',frontmatter:{n:33},body:'beta [[A]]\n'},
+    ]);
+    assert.match(a.revision,/^sha256:[0-9a-f]{64}$/);
+    assert.match(a.id,/^[0-9a-f]{8}-.{4}-7.{3}-[89ab].{3}-.{12}$/);
+    assert.deepEqual((await c.changes(cursor)).changes,[
+      {id:a.id,path:'A.md',kind:'put'},{id:b.id,path:'B.md',kind:'put'},
+    ].sort((l,r)=>l.id.localeCompare(r.id)));
+    assert.equal(await c.document(a),file(root,'A.md'));
+    assert.equal((await c.get({id:b.id})).body,'beta [[A]]\n');
+    assert.deepEqual((await c.links(a)).backlinks,[b.id]);
+    assert.deepEqual((await c.links(b)).outgoing,[{target:'A',resolved:a.id}]);
+    const page=await c.query({where:'n > 10',include_body:true,order_by:[{field:'n',direction:'asc'}]});
+    assert.deepEqual(page.records,[b,a]);
+    assert.equal(page.complete,true);
+    assert.equal((await c.query({where:'n == 33'})).records[0].body,null);
+    await assert.rejects(c.query({where:'n <'}),problem('invalid_query'));
+    const changed=await c.update(a,{set:{n:11},add:{tags:['new']},remove:{tags:['old']},ifRevision:a.revision});
+    assert.deepEqual(changed.frontmatter,{n:11,tags:['new']});
+    await assert.rejects(c.rename(a,'X.md',{ifRevision:a.revision}),problem('conflict'));
+    const moved=await c.rename(changed,'C.md',{ifRevision:changed.revision});
+    assert.equal(moved.id,a.id);
+    assert.equal((await c.get('A.md')).path,'C.md');
+    assert.equal(file(root,'B.md').endsWith('beta [[C]]\n'),true);
+    const before=await c.changes();
+    const immutable=await c.document(changed);
+    await assert.rejects(c.batch([
+      {op:'replace',target:a,document:'dirty\n'},
+      {op:'create',path:'B.md',body:'duplicate'},
+    ]),MdbaseError);
+    assert.equal(await c.document('C.md'),immutable);
+    assert.equal(file(root,'C.md'),immutable);
+    assert.deepEqual((await c.changes(before.cursor)).changes,[]);
+    assert.deepEqual(await c.validateOne(a),[]);
+    assert.deepEqual(await c.validate(),[]);
+    assert.deepEqual(await c.types(),[]);
+    assert.equal((await c.catalog()).spec_version,'0.3.0');
+    assert.deepEqual(await c.status(),{pending:0,holds:0,unresolved:0});
+    assert.deepEqual(await c.holds(),[]);
+    await assert.rejects(c.resolveHold('bad',{how:'delete'}),problem('invalid_input'));
+    await c[Symbol.asyncDispose]();
+    await c.close();
+    await assert.rejects(c.get(a),problem('closed'));
+    const next=await Collection.open(root,{backend:other});
+    try {
+      assert.equal((await next.get('A.md')).id,a.id);
+      assert.equal((await next.changes(before.cursor)).reset,true);
+      assert.equal((await next.links(a)).backlinks[0],b.id);
+      const replaced=await next.replace(a,'final\n',{ifRevision:moved.revision});
+      assert.equal(replaced.body,'final\n');
+      const cut=(await next.changes()).cursor;
+      await next.delete(replaced,{ifRevision:replaced.revision});
+      assert.equal(await next.get(a),null);
+      assert.equal(await next.document('A.md'),null);
+      assert.deepEqual((await next.changes(cut)).changes,[{id:a.id,path:'C.md',kind:'remove'}]);
+      assert.equal(fs.existsSync(join(root,'C.md')),false);
+    } finally { await next.close(); }
+  });
+
+  test(backend+' worker orders concurrent calls and drains work before close',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    const tasks=[c.create({path:'One.md',body:'first\n'}),c.get('One.md'),
+      c.update('One.md',{body:'second\n'}),c.document('One.md'),c.close(),c.close()];
+    const denied=assert.rejects(c.query(),problem('closed'));
+    const [first,read,,doc]=await Promise.all(tasks);
+    await denied;
+    assert.deepEqual(read,first);
+    assert.equal(doc,file(root,'One.md'));
+    assert.ok(doc.endsWith('second\n'));
+    const next=await Collection.open(root,{backend:other});
+    try { assert.equal((await next.get(first)).body,'second\n'); }
+    finally { await next.close(); }
+  });
+
+  test(backend+' rechecks dependencies on disk and reconciles outside edits and moves',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    try {
+      const a=await c.create({path:'A.md',body:'A\n'});
+      const b=await c.create({path:'B.md',body:'B\n'});
+      const cursor=(await c.changes()).cursor;
+      fs.writeFileSync(join(root,'B.md'),'outside\n');
+      await assert.rejects(c.replace(a,'attempt'),problem('conflict'));
+      assert.equal(file(root,a.path),'A\n');
+      assert.equal((await c.get(b)).body,'outside\n');
+      assert.deepEqual((await c.changes(cursor)).changes,[{id:b.id,kind:'put',path:b.path}]);
+      fs.renameSync(join(root,'A.md'),join(root,'Elsewhere.md'));
+      fs.writeFileSync(join(root,'Elsewhere.md'),'new\n');
+      await c.rescan();
+      assert.equal((await c.get(a)).path,'Elsewhere.md');
+      assert.equal((await c.get('A.md')).id,a.id);
+      assert.equal((await c.get(a)).body,'new\n');
+      fs.renameSync(join(root,'Elsewhere.md'),join(root,'.pending'));
+      await c.rescan();
+      assert.equal((await c.get(a)).body,'new\n');
+      assert.equal(await c.settle(0),false);
+      await assert.rejects(c.delete(a),problem('conflict'));
+      fs.renameSync(join(root,'.pending'),join(root,'Back.md'));
+      await c.rescan();
+      assert.equal((await c.get(a)).path,'Back.md');
+      assert.equal(await c.settle(0),true);
+    } finally { await c.close(); }
+  });
+
+  test(backend+' preserves wide integers and explicit path targets across rescans',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    try {
+      const value=9223372036854775806n;
+      const r=await c.create({path:'Unicode/題.md',frontmatter:{wide:value}});
+      assert.equal(r.frontmatter.wide,value);
+      await c.rescan();
+      assert.equal((await c.get({path:r.path})).frontmatter.wide,value);
+      assert.match(file(root,r.path),/9223372036854775806/);
+    } finally { await c.close(); }
+  });
+}
+
+test('state directories are bound to one folder, with no redirects through symlinks',async t=>{
+  const top=folder(t),a=join(top,'A'),b=join(top,'B'),stateDir=join(top,'cache','private');
+  const create=async root=>Collection.init(root,{},{stateDir});
+  const c=await create(a);
+  const original=await c.create({path:'One.md',body:'one\n'});
+  await c.close();
+  await assert.rejects(create(b),problem('store'));
+  const reopen=await Collection.open(a,{stateDir});
+  try { assert.equal((await reopen.get('One.md')).id,original.id); }
+  finally { await reopen.close(); }
+  fs.symlinkSync(stateDir,join(top,'link'));
+  await assert.rejects(Collection.open(a,{stateDir:join(top,'link','child')}),problem('invalid_path'));
+  assert.equal(fs.existsSync(join(stateDir,'child')),false);
+});
+
+test('wire transport attaches only once, rejects malformed JSON and keeps serving',async t=>{
+  const root=folder(t);
+  const token=JSON.parse(await Wire.init(root,'{}','{}')).__channel;
+  const a=Wire.attach(token),b=Wire.attach(token);
+  try {
+    assert.equal(JSON.parse(await b.call('status','{}')).error.code,'closed');
+    assert.equal(JSON.parse(await a.call('status','{')).error.code,'invalid_json');
+    assert.equal(JSON.parse(await a.call('root','{}')).ok,resolve(root));
+    assert.equal(JSON.parse(await a.call('unknown','{}')).error.code,'unknown_op');
+  } finally { await a.close(); }
+});

@@ -2,6 +2,7 @@
 import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
 import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { openIndexedSession } from 'mdbase-blood/indexed';
+import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
 
@@ -127,7 +128,29 @@ const edit = history.append({id:path,base:original,new:{path:'Tasks/Moved.md',do
 if (edit.status !== 'applied') throw Error('move');
 const resumed = RecordHistory.replay(engine,history.serialize());
 if (resumed.lookup(path)?.path !== 'Tasks/Moved.md') throw Error('alias');
+const folder=await Local.init('hosted',{name:'Offline',timezone:'UTC'},{backend:'native'});
+let saved:Note;
+try {
+  const created=await folder.create({path:'Paths.md',frontmatter:{name:'A'},body:'Text'});
+  saved=await folder.rename(created,'Moved.md',{ifRevision:created.revision});
+  if(created.id!==saved.id || (await folder.query({where:'name == "A"'})).records[0]?.id!==created.id)
+    throw Error('hosted identity');
+} finally { await folder.close(); }
+const opened=await Local.open('hosted',{backend:'wasm'});
+try {
+  if((await opened.get(saved))?.path!=='Moved.md')throw Error('reopen');
+  try {
+    await opened.delete('missing.md');
+    throw Error('missing delete');
+  } catch(e) { if(!(e instanceof MdbaseError) || e.code!=='not_found')throw e; }
+  await opened.update(saved,{set:{title:'New'}});
+} finally { await opened.close(); }
+
 if (false) {
+  // @ts-expect-error the public API takes revision strings
+  opened.delete(saved,{ifRevision:7});
+  // @ts-expect-error a rename requires a destination
+  opened.batch([{op:'rename',target:'A.md'}]);
   // @ts-expect-error deletion requires an explicit null for the new version
   resumed.append({id:path,base:original});
 }

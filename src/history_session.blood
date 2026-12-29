@@ -204,6 +204,22 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
             s.refresh_plan_reads(h)
             s.local_read(h,args)
         }
+        "local_times" => {
+            let observed = args.get("mtimes")
+            if !valid_mtimes(observed) { return reject("invalid_mtimes") }
+            for i in 0..observed.keys.len() {
+                let key = path_key(observed.keys[i])
+                if (try h.by_path.get(key)) is .Ok(slot) {
+                    h.records[slot].mtime = if observed.items[i].kind is .Int { .Some(observed.items[i].i()) } else { .None }
+                }
+            }
+            if s.index.refs.active {
+                let version = s.version
+                if !s.patch_timed(obj(),missing(),observed).get("valid").yes() { s.invalidate_plan_reads() }
+                s.version = version
+            }
+            valid_result(true)
+        }
         "local_attach" => {
             if s.version != 0 { return reject("concurrent_modification") }
             h.attach_local(args)

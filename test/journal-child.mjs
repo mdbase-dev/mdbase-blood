@@ -26,11 +26,37 @@ fs.linkSync = (from,to)=>{
 };
 fs.unlinkSync = path=>{
   unlinkSync(path);
-  if (path.endsWith('0.new')) stop('release-new');
+  if (typeof path!=='string')return;
+  if (path.endsWith(phase==='local'?'1.new':'0.new')) stop('release-new');
   if (path.endsWith('0.old')) stop('release-old');
   if (path.endsWith('.md')) stop('recovery-unlink');
 };
 syncBuiltinESMExports();
+
+if(phase==='local') {
+  const {LocalFolder}=await import('../lib/local-folder.mjs');
+  const {LocalState}=await import('../lib/local-state.mjs');
+  const {prepare,finish}=LocalState.prototype;
+  LocalState.prototype.prepare=function(...args){
+    stop('before-prepare');
+    prepare.apply(this,args);
+    stop('prepared');
+  };
+  LocalState.prototype.finish=function(id,delta){
+    if(id)stop('before-identity');
+    finish.call(this,id,delta);
+    if(id)stop('identity');
+  };
+  const folder=await LocalFolder.open(root,null,{backend:process.argv[5]});
+  try {
+    const result=await folder.call('batch',{ops:[
+      {op:'rename',target:'A.md',to:'C.md'},
+      {op:'delete',target:'D.md'},
+    ]});
+    if(!result.ok)throw Error(JSON.stringify(result.error));
+    throw Error('Missing crash point '+cut);
+  } finally { await folder.close(); }
+}
 
 const {loadEngine,openDirectory,recoverDirectory} = await import('../lib/node.mjs');
 const {edit,options} = await import('./journal-operations.mjs');

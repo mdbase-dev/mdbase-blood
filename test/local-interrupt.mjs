@@ -1,0 +1,98 @@
+import {test} from 'node:test';
+import {spawnSync} from 'node:child_process';
+import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,lstatSync} from 'node:fs';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import assert from 'node:assert/strict';
+import {LocalFolder} from '../lib/local-folder.mjs';
+
+const child=fileURLToPath(new URL('./journal-child.mjs',import.meta.url));
+const before=['before-prepare','prepared','published','backup-0','backup-1','install-1','install-2','backup-3'];
+const after=['committed','release-new','retired','before-identity','identity'];
+const folder=()=>mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','local-crash-'));
+const open=(root,backend)=>LocalFolder.open(root,null,{backend});
+function kill(root,phase,backend) {
+  const result=spawnSync(process.execPath,['--no-warnings',child,root,phase,'local',backend],
+    {encoding:'utf8',timeout:30000});
+  assert.equal(result.error,undefined);
+  assert.equal(result.signal,'SIGKILL',phase+' '+result.stderr);
+}
+async function initial(root,backend) {
+  const c=await LocalFolder.open(root,{timezone:'UTC'},{backend});
+  try {
+    const res=await c.call('batch',{ops:[
+      {op:'create',path:'A.md',body:'original\n'},
+      {op:'create',path:'B.md',body:'hello [[A]]\n'},
+      {op:'create',path:'D.md',body:'to delete\n'},
+    ]});
+    assert.ok(res.ok,JSON.stringify(res));
+    return res.ok;
+  } finally { await c.close(); }
+}
+function inspect(root) {
+  const db=new DatabaseSync(join(root,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
+  try {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    return db.prepare('SELECT * FROM pending').all();
+  } finally { db.close(); }
+}
+
+for(const backend of ['wasm','native']) {
+  const other=backend==='wasm'?'native':'wasm';
+  test(backend+' SIGKILL and open with '+other+' preserves record IDs and backlink bytes',async t=>{
+    for(const phase of [...before,...after]) {
+      const root=folder();
+      const committed=after.includes(phase);
+      const file=path=>join(root,path);
+      try {
+        const [a,b,d]=await initial(root,other);
+        kill(root,phase,backend);
+        const pending=inspect(root);
+        assert.equal(pending.length,['before-prepare','identity'].includes(phase)?0:1,phase);
+        if(pending.length)assert.doesNotMatch(pending[0].payload,/hello|to delete/);
+        for(const side of [other,backend]){
+          const c=await open(root,side);
+          try {
+            const get=async target=>(await c.call('get',{target})).ok;
+            const name=committed?'C.md':'A.md', removed=committed?'A.md':'C.md';
+            const ref=committed?'hello [[C]]\n':'hello [[A]]\n';
+            assert.equal((await get(name)).id,a.id,phase);
+            assert.equal((await get('A.md')).path,name,phase);
+            assert.equal((await get({id:a.id})).revision,a.revision,phase);
+            assert.equal((await get(b)).id,b.id,phase);
+            assert.equal((await get(b)).body,ref,phase);
+            assert.equal((await get(d))?.id,committed?undefined:d.id,phase);
+            assert.equal((await c.call('links',{target:a})).ok.backlinks[0],b.id,phase);
+            assert.equal(existsSync(file(removed)),false,phase);
+            assert.equal(existsSync(file('D.md')),!committed,phase);
+            assert.equal(readFileSync(file('B.md'),'utf8'),ref,phase);
+            assert.equal(readFileSync(file(name),'utf8'),'original\n',phase);
+            for(const path of ['B.md',name])assert.equal(lstatSync(file(path)).nlink,1,phase);
+            assert.equal(existsSync(file('.mdbase-blood-txn')),false,phase);
+          } finally { await c.close(); }
+        }
+        assert.deepEqual(inspect(root),[],phase);
+      } finally { rmSync(root,{recursive:true,force:true}); }
+    }
+    t.diagnostic((before.length+after.length)+' process deaths across publication, rollback and metadata commit');
+  });
+
+  test(backend+' refuses to infer a commit from unrelated file edits',async t=>{
+    const root=folder();
+    t.after(()=>rmSync(root,{recursive:true,force:true}));
+    const [a]=await initial(root,other);
+    kill(root,'before-identity',backend);
+    const file=join(root,'B.md');
+    const intended=readFileSync(file,'utf8');
+    writeFileSync(file,'outside edit');
+    await assert.rejects(open(root,other),/neither side/);
+    assert.equal(readFileSync(file,'utf8'),'outside edit');
+    assert.equal(inspect(root).length,1);
+    writeFileSync(file,intended);
+    const c=await open(root,other);
+    try { assert.equal((await c.call('get',{target:a})).ok.path,'C.md'); }
+    finally { await c.close(); }
+    assert.deepEqual(inspect(root),[]);
+  });
+}

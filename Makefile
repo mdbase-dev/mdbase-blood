@@ -33,7 +33,7 @@ compare: all
 clean:
 	rm -rf build
 
-.PHONY: offline conformance host journal-model journal-interrupt store-interrupt store-race
+.PHONY: offline conformance host journal-model journal-interrupt store-interrupt store-race local-interrupt
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
 build/journal-probe: $(SOURCES) test/journal_probe.blood | build
@@ -46,7 +46,9 @@ store-race: all
 	node --no-warnings scripts/store-race.mjs
 store-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/store-interrupt.mjs
-offline: check test compare host journal-interrupt store-interrupt
+local-interrupt: all
+	node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
+offline: check test compare host journal-interrupt store-interrupt local-interrupt
 conformance: offline embedding journal-model store-race
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	$(MAKE) helpers
