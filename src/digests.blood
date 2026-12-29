@@ -12,17 +12,26 @@ pub fn jcs_order(a: str, b: str) -> std.Ordering {
     }
     left.len().cmp(right.len())
 }
+// Keep the original slot with the sortable key. Large objects (especially
+// path -> source snapshots) must not search all earlier keys after sorting.
+priv struct CanonicalField { name: str, slot: u64 }
+priv fn canonical_field_order(a: CanonicalField, b: CanonicalField) -> std.Ordering {
+    jcs_order(a.name,b.name)
+}
 priv fn write_canonical(mut out: str, value: Value) {
     match value.kind {
         .Object => {
             out.push("{")
-            let keys = value.keys.clone()
-            keys.sort_by(jcs_order)
-            for i in 0..keys.len() {
+            let fields: Vec<CanonicalField> = []
+            for i in 0..value.keys.len() {
+                fields.push(CanonicalField {name:value.keys[i].clone(),slot:i})
+            }
+            fields.sort_by(canonical_field_order)
+            for i in 0..fields.len() {
                 if i != 0 { out.push(",") }
-                out.push(std.json.encode(keys[i]))
+                out.push(std.json.encode(fields[i].name))
                 out.push(":")
-                write_canonical(mut out,value.get(keys[i]))
+                write_canonical(mut out,value.items[fields[i].slot])
             }
             out.push("}")
         }
