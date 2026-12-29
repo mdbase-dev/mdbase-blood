@@ -272,6 +272,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     let ids = id_stream(mutation)
     let receipt = Receipt {details:mode.details,recovering:mode.recover}
     for i in 0..ops.items.len() {
+        if h.undo.active { h.undo.position = i }
         receipt.position = i
         let edit = ops.items[i]
         let needs_catalog = !resource_edit(edit.field("op")) && edit.field("op") != "conflict_dismiss"

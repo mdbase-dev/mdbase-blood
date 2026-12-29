@@ -1,0 +1,79 @@
+namespace mdbase
+
+// JSON envelopes used by the package's local Node transport. The stable
+// data for the caller is the code, reason, issue list and target.
+pub fn local_ok(move result: Value) -> Value { valid_result(true).with("ok",move result) }
+pub fn local_error(code: str,message: str,help: str) -> Value {
+    single("code",string(code)).with("message",string(message)).with("help",string(help))
+}
+pub fn local_bad(message: str,help: str) -> WriteError {
+    WriteError {error:local_error("invalid_input",message,help)}
+}
+pub fn local_missing(target: str) -> Value {
+    let help = "Check the path (it is exact and case-sensitive) or create the record."
+    local_error("not_found","no record at $target. $help",help).with("target",string(target))
+}
+pub fn local_engine_error(code: str,message: str) -> Value {
+    let help = "Unexpected engine error; report it with the code and message."
+    local_error(code,"engine error ($code): $message. $help",help)
+}
+pub fn local_diagnostic(d: Value,wire: bool) -> Value {
+    let info = helper_diagnostic(d,"single_record")
+    let out = info.only(["code","message","severity"])
+    let details = info.get("details")
+    for key in ["location","type"] {
+        let item = info.get(key)
+        if wire {
+            if item.kind is .Text {
+                if details.kind != .Object { details = obj() }
+                details.put(key,item.clone())
+            }
+            out.put(key,nil())
+        } else { out.put(key,helper_nullable_string(item)) }
+    }
+    out.put("details",if details.kind is .Missing { nil() } else { move details })
+    out
+}
+pub fn local_rejection(code: str,reason: str,message: str,issues: Value) -> Value {
+    if code == "not_found" { return local_missing("?") }
+    if code == "conflict" {
+        let help = match reason {
+            "revision" => "The record changed since you read it. Read it again and retry with the new revision, or drop the `if_revision` guard."
+            "path_taken" => "A record already holds that path. Pick another path or update that record."
+            _ => "Read the record again and retry."
+        }
+        return local_error(code,"conflict ($reason): $message. $help",help).with("reason",string(reason))
+    }
+    let help = "Check the operation's arguments against the docs."
+    let report = list()
+    if code == "invalid_record" {
+        let lines: Vec<str> = []
+        for issue in issues.items {
+            let item = local_diagnostic(issue,true)
+            let msg = item.field("message")
+            let name = item.field("code")
+            lines.push("$msg ($name)")
+            report.items.push(move item)
+        }
+        help = "Fix the record: "
+        help.push(join_text(lines,"; "))
+    }
+    let error = local_error(code,"rejected ($code): $message. $help",help)
+    error.put("reason",if reason.is_empty() { nil() } else { string(reason) })
+    error.put("issues",move report)
+    error
+}
+pub fn local_query_error(error: Value) -> Value {
+    let code = error.field("code")
+    let text = error.field("message")
+    if code != "invalid_query" {
+        return local_rejection("invalid_request",code,text,list())
+    }
+    let help = "Fix the query object (see `Query` and spec 11)."
+    let at = error.get("location")
+    let location = at.json()
+    let where_text = if at.kind is .Text { "Some($location)" } else { "None" }
+    let quoted = string(text).json()
+    let message = "invalid query (invalid_query): QueryError { code: \"invalid_query\", message: $quoted, location: $where_text }. $help"
+    local_error("invalid_query",message,help).with("location",nil())
+}

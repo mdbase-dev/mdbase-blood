@@ -8,6 +8,7 @@ pub struct SavedHolder {
 }
 pub struct HistoryUndo {
     active: bool = false
+    position: u64 = 0
     count: u64 = 0
     saved: Vec<SavedHolder> = []
     bodies: BodyUndo = BodyUndo {}
@@ -147,12 +148,36 @@ priv fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alon
     }
 }
 
+priv fn RecordHistory.begin_change(mut h: RecordHistory) {
+    let bodies = BodyUndo {kept:h.cache.stored.len(),bytes:h.cache.bytes}
+    h.undo = HistoryUndo {active:true,count:h.records.len(),bodies:move bodies,inclusion:h.inclusion.clone(),check_roles:h.check_roles}
+}
+
+priv fn Session.local_write(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
+    let batch = match try h.prepare_local(args) {
+        .Ok(value) => value
+        .Err(e) => return invalid(e.error.clone())
+    }
+    if batch.paths.is_empty() { return local_ok(list()).with("effects",list()) }
+    if s.version == std.i64.MAX { return reject("version_exhausted") }
+    h.begin_change()
+    let result = match try s.plan_step(mut h,batch.change,true) {
+        .Ok(receipt) => h.local_result(batch,receipt)
+        .Err(e) => invalid(batch.failure(h.undo.position,e))
+    }
+    if result.get("valid").yes() {
+        s.commit_plan_reads(h)
+        h.undo = HistoryUndo {}
+        s.version += 1
+    } else { h.restore() }
+    result
+}
+
 priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Value,commit: bool) -> Value {
     if mutations.kind != .List { return reject("invalid_request") }
     let count = mutations.items.len().to_i64()
     if std.i64.MAX-s.version < count { return reject("version_exhausted") }
-    let bodies = BodyUndo {kept:h.cache.stored.len(),bytes:h.cache.bytes}
-    h.undo = HistoryUndo {active:true,count:h.records.len(),bodies:move bodies,inclusion:h.inclusion.clone(),check_roles:h.check_roles}
+    h.begin_change()
     let entries = list()
     for i in 0..mutations.items.len() {
         match try s.plan_step(mut h,mutations.items[i],count == 1) {
@@ -174,6 +199,11 @@ priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Val
 priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
     let action = args.field("action")
     match action {
+        "local_call" => {
+            if args.field("name") == "apply" || args.field("name") == "batch" { return s.local_write(mut h,args) }
+            s.refresh_plan_reads(h)
+            s.local_read(h,args)
+        }
         "local_attach" => {
             if s.version != 0 { return reject("concurrent_modification") }
             h.attach_local(args)

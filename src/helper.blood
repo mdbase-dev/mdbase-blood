@@ -21,7 +21,7 @@ priv fn helper_info() -> Value {
 
 // The package walks JSON object keys in UTF-8 byte order, including schema
 // declaration order. This is distinct from the UTF-16 order used by JCS.
-priv fn helper_order(input: Value,decode: bool) -> Value {
+pub fn helper_order(input: Value,decode: bool) -> Value {
     if decode && input.kind is .Float { return helper_decimal(input) }
     if input.kind is .Object {
         let sorted = obj()

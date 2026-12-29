@@ -1,0 +1,147 @@
+namespace mdbase
+
+pub struct LocalTarget {
+    id: str
+    path: str
+    display: str
+    by_id: bool
+    live: bool
+}
+
+pub fn RecordHistory.local_id(h: RecordHistory,path: str) -> str {
+    let key = path_key(path)
+    if (try h.by_path.get(key)) is .Ok(slot) { return h.records[slot].id.clone() }
+    h.aliases.field(key)
+}
+pub fn RecordHistory.local_target(h: RecordHistory,target: Value) -> LocalTarget fails { WriteError } {
+    let by_id = target.get("id").kind is .Text
+    let path = if target.kind is .Text { target.clone() } else { target.get("path") }
+    if !by_id && path.kind != .Text { fail local_bad("a target is a path string or {id} / {path}","") }
+    let id = if by_id { parsed_uuid(target.field("id")) } else { h.local_id(path.text) }
+    if by_id && id.is_empty() { fail local_bad("`id` is not a UUID","Pass a record ID from a previous read.") }
+    let out = LocalTarget {id:id.clone(),path:"",display:if by_id { id.clone() } else { path.text.clone() },by_id,live:false}
+    if (try h.by_id.get(id)) is .Ok(slot) {
+        let row = h.records[slot]
+        if row.live && row.file_kind.is_empty() { out.path = row.path.clone(); out.live = true }
+    }
+    out
+}
+pub fn Record.local_row(r: Record,id: str,body: bool) -> Value {
+    let row = single("id",string(id)).with("path",string(r.path))
+    row.put("revision",string(revision(r.source)))
+    row.put("frontmatter",r.doc.fields.clone())
+    row.put("types",texts(r.names))
+    row.put("body",if body { string(r.doc.body) } else { nil() })
+    row.put("document",nil())
+    row.put("effective",nil())
+    row.put("issues",list())
+    row
+}
+priv fn Collection.local_catalog(c: Collection) -> Value {
+    let out = valid_result(c.config_valid)
+    out.put("spec_version",helper_nullable_string(c.config.get("spec_version")))
+    let types = list()
+    for i in 0..c.types.keys.len() {
+        let entry = c.types.items[i]
+        let path = c.type_sources.get(c.types.keys[i]).items[0]
+        let item = single("name",entry.get("name")).with("path",path.clone())
+        item.put("version",if entry.has("version") { entry.get("version") } else { nil() })
+        types.items.push(move item)
+    }
+    out.put("types",move types)
+    let contracts = list()
+    for i in 0..c.contracts.keys.len() {
+        let def = c.contracts.items[i]
+        let item = def.only(["id","version","contract_type"])
+        item.put("digest",string(digest(def)))
+        item.put("path",c.contract_sources.get(c.contracts.keys[i]))
+        contracts.items.push(move item)
+    }
+    out.put("contracts",move contracts)
+    let issues = list()
+    for d in c.diagnostics.items {
+        let entry = local_diagnostic(d,false)
+        issues.items.push(entry.only(["code","message","location","type"]))
+    }
+    out.put("issues",move issues)
+    out
+}
+priv fn Collection.local_validation(c: Collection,r: Record) -> Value {
+    let diagnostics = level_issues(c.single_issues(r),c.level,true)
+    let issues = list()
+    for d in diagnostics.items { issues.items.push(local_diagnostic(d,false)) }
+    issues
+}
+priv fn local_path_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
+
+priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: Value) -> Value {
+    let query = if input.has("query") { input.get("query") } else { obj() }
+    if (try query_shape(query,false)) is .Err(e) { return invalid(local_query_error(e.result().get("error"))) }
+    if !query.has("timezone") && args.has("timezone") { query.put("timezone",args.get("timezone")) }
+    query.put("clock",args.get("clock"))
+    let result = s.current.query_records(query,mut s.index,mut s.pages)
+    if result.has("error") { return invalid(local_query_error(result.get("error"))) }
+    if query.has("limit") && query.get("limit").u() == 0 {
+        return invalid(local_engine_error("unavailable","invalid keyset page; restart query"))
+    }
+    let rows = list()
+    let body = query.get("include_body").yes()
+    for path in result.get("paths").items {
+        let slot = s.index.refs.paths.get(path.text) ?? { return reject("missing_record") }
+        rows.items.push(s.index.records[slot].local_row(h.local_id(path.text),body))
+    }
+    local_ok(single("records",move rows).with("complete",boolean(true)).with("issues",list()))
+}
+priv fn Session.local_links(mut s: Session,h: RecordHistory,pos: u64) -> Value {
+    s.index.prepare_links(s.current,LinkNeeds {records:true,edges:true})
+    let r = s.index.records[pos]
+    let links = list()
+    for l in s.current.record_links(r) {
+        let match_result = s.current.resolve_in(l,r.path,s.index.refs)
+        let id = if match_result.path.is_empty() { "" } else { h.local_id(match_result.path) }
+        let entry = single("target",string(l.target))
+        entry.put("resolved",if id.is_empty() { nil() } else { string(id) })
+        links.items.push(move entry)
+    }
+    let incoming: Vec<str> = []
+    for p in s.index.graph.incoming[pos] {
+        if p != pos { incoming.push(h.local_id(s.index.records[p].path)) }
+    }
+    incoming.sort()
+    local_ok(single("outgoing",move links).with("backlinks",texts(incoming)))
+}
+
+pub fn Session.local_read(mut s: Session,h: RecordHistory,args: Value) -> Value {
+    let name = args.field("name")
+    let input = helper_order(args.get("input"),true)
+    match name {
+        "catalog" => return local_ok(s.current.local_catalog())
+        "types" => return local_ok(texts(s.current.type_names()))
+        "query" => return s.local_query(h,input,args)
+        "validate" => {
+            let reports = list()
+            for r in s.index.records {
+                let issues = s.current.local_validation(r)
+                if !issues.items.is_empty() { reports.items.push(single("path",string(r.path)).with("issues",move issues)) }
+            }
+            reports.items.sort_by(local_path_order)
+            return local_ok(move reports)
+        }
+        "get" | "document" | "links" | "validate_one" => {}
+        _ => return invalid(local_error("unknown_op","unknown operation `$name`","Update the mdbase package."))
+    }
+    let target = match try h.local_target(input.get("target")) {
+        .Ok(t) => t
+        .Err(e) => return invalid(e.error.clone())
+    }
+    if !target.live {
+        if name == "get" || name == "document" { return local_ok(nil()) }
+        return invalid(local_missing(target.display))
+    }
+    let pos = s.index.refs.paths.get(target.path) ?? { return reject("missing_record") }
+    if name == "links" { return s.local_links(h,pos) }
+    let r = s.index.records[pos]
+    if name == "document" { return local_ok(string(r.source)) }
+    if name == "validate_one" { return local_ok(s.current.local_validation(r)) }
+    local_ok(r.local_row(target.id,true))
+}

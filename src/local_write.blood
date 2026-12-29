@@ -1,0 +1,182 @@
+namespace mdbase
+
+// Resolve the entire batch against the same pre-write view. Field semantics,
+// lifecycle actions, validation and link rewrites stay in the Core planner.
+pub struct LocalBatch {
+    change: Value
+    writes: Vec<str> = []
+    paths: Vec<str> = []
+}
+
+priv fn local_revision(value: Value) -> str fails { WriteError } {
+    if value.kind is .Missing | .Null { return "" }
+    if value.kind != .Text { fail local_bad("`ifRevision` must be a string","") }
+    let hex = if value.text.starts_with("sha256:") { tail(value.text,7) } else { value.text.clone() }
+    if hex.len() != 64 || (try std.enc.hex_decode_vec(hex)) is .Err {
+        fail local_bad("`ifRevision` is not a `sha256:` revision","Pass `record.revision` from a previous read.")
+    }
+    let digest = std.text.ascii_lower_str(hex)
+    "sha256:$digest"
+}
+priv fn local_creation(arg: Value,id: str) -> Value {
+    let op = single("op",string("create")).with("id",string(id))
+    for key in ["path","type","body","document"] {
+        if arg.get(key).kind is .Text { op.put(key,arg.get(key)) }
+    }
+    let fields = arg.get("frontmatter").or_empty()
+    if !fields.keys.is_empty() || !op.has("document") { op.put("frontmatter",move fields) }
+    op
+}
+priv fn local_patch(mut op: Value,arg: Value) {
+    let patch = arg.get("set")
+    if patch.kind is .Object && !patch.keys.is_empty() { op.put("patch",move patch) }
+    let unset = arg.get("unset").strings()
+    if !unset.is_empty() { op.put("unset",texts(unset)) }
+    for key in ["add","remove"] {
+        let map = arg.get(key)
+        if map.kind != .Object || map.keys.is_empty() { continue }
+        let out = obj()
+        for i in 0..map.keys.len() { out.put(map.keys[i],map.items[i].or_list()) }
+        op.put(key,move out)
+    }
+    if arg.get("body").kind is .Text { op.put("body",arg.get("body")) }
+}
+
+pub fn RecordHistory.prepare_local(h: RecordHistory,args: Value) -> LocalBatch fails { WriteError } {
+    let input = helper_order(args.get("input").get("ops"),true)
+    if input.kind != .List { fail local_bad("`ops` must be an array","") }
+    let change = args.only(["clock_ms","timezone","local_date","seed"])
+    change.put("source",string("api"))
+    change.put("stage",string("submit"))
+    let batch = LocalBatch {change:move change}
+    let ops = list()
+    // Keep frontmatter generators independent from internal record IDs.
+    let ids = id_stream(single("seed",args.get("identity_seed")))
+    let ms = args.get("clock_ms").i()
+    for arg in input.items {
+        if arg.get("op").kind != .Text { fail local_bad("an operation needs `op`","") }
+        let kind = arg.field("op")
+        if kind == "create" {
+            let id = ids.uuid_v7(ms)
+            if id.is_empty() { fail local_bad("Missing identity entropy","Supply a 32-byte identity seed.") }
+            ops.items.push(local_creation(arg,id))
+            batch.writes.push(move id)
+            batch.paths.push(arg.field("path"))
+            continue
+        }
+        if kind != "update" && kind != "rename" && kind != "replace" && kind != "delete" {
+            fail local_bad("unknown operation `$kind`","Operations are create, update, replace, delete and rename.")
+        }
+        let target = h.local_target(arg.get("target"))?
+        let token = local_revision(arg.get("ifRevision"))?
+        if !target.live && (!target.by_id || kind == "rename") {
+            fail WriteError {error:local_missing(target.display)}
+        }
+        let path = if target.by_id { target.path.clone() } else { target.display.clone() }
+        let op = single("id",string(target.id))
+        if !token.is_empty() { op.put("if_revision",string(token)) }
+        if kind != "delete" { batch.writes.push(target.id.clone()) }
+        batch.paths.push(if kind == "rename" { arg.field("to") } else { path.clone() })
+        op.put("op",string(if kind == "replace" { "document" } else { kind.clone() }))
+        if kind == "rename" {
+            op.put("from",string(path))
+            op.put("to",string(arg.field("to")))
+            op.put("update_refs",boolean(arg.get("updateRefs").or_bool(true)))
+        } else if kind == "replace" {
+            op.put("new",single("path",string(path)).with("document",string(arg.field("document"))))
+        } else if kind == "update" { local_patch(mut op,arg) }
+        ops.items.push(move op)
+    }
+    batch.change.put("ops",move ops)
+    batch
+}
+
+pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Value {
+    let code = e.error.field("code")
+    let reason = e.error.get("details").field("reason")
+    let path = if position < batch.paths.len() { batch.paths[position].clone() } else { "" }
+    let ops = batch.change.get("ops")
+    let op = if position < ops.items.len() { ops.items[position].clone() } else { obj() }
+    let typ = op.field("type")
+    let message = match reason {
+        "revision" => "the record changed since it was read"
+        "path_taken" => "`$path` is taken"
+        "path_traversal" => "`$path` escapes the collection"
+        "not_a_record_path" => "`$path` is not a record path"
+        "path_required" => "no path and no path policy"
+        "unknown_type" => "unknown type `$typ`"
+        "duplicate_batch_path" => "the batch repeats a record or path"
+        "invalid_request" if op.has("document") => "`document` cannot be combined with `frontmatter` or `body`"
+        _ if code == "invalid_record" => "`$path` would not be valid"
+        _ if e.error.has("message") => e.error.field("message")
+        _ if !reason.is_empty() => reason.replace("_"," ")
+        _ => code.replace("_"," ")
+    }
+    for field in op.get("unset").strings() {
+        if op.get("patch").has(field) { message = "`$field` is both patched and unset" }
+    }
+    local_rejection(code,reason,message,e.issues)
+}
+
+// The caller stages only final versions for the file journal. The same ID
+// can occur in an automatic rewrite and an explicit operation in one batch.
+pub fn RecordHistory.local_result(h: RecordHistory,batch: LocalBatch,receipt: Value) -> Value {
+    let rows = list()
+    for id in batch.writes {
+        let holder = h.holder(id)
+        if !holder.live { return invalid(local_missing("?")) }
+        let record = h.catalog.record(holder.path,holder.document)
+        rows.items.push(record.local_row(id,true))
+    }
+    let touched: Set<str> = Set.new()
+    let effects = list()
+    for change in receipt.get("effects").items {
+        let id = change.field("id")
+        if !touched.insert(id.clone()) { continue }
+        let holder = h.holder(id)
+        let item = single("id",string(id)).with("path",string(holder.path))
+        if holder.live {
+            item.put("document",string(holder.document))
+            item.put("revision",string(revision(holder.document)))
+        }
+        effects.items.push(move item)
+    }
+    let result = local_ok(move rows).with("effects",move effects)
+    if !receipt.get("aliases").items.is_empty() { result.put("aliases",h.aliases.clone()) }
+    result
+}
+
+test "package batch returns human diagnostics without retaining earlier drafts" {
+    let s = Session {}
+    let req = flow("{action:history_open,policy:local,state:{files:{'a.md':'A','b.md':'[[a]]'},ids:{'11111111-1111-1111-1111-111111111111':a.md,'22222222-2222-2222-2222-222222222222':b.md}}}")?
+    assert s.command(req).get("valid").yes()
+    let read = flow("{action:local_call,name:get,input:{target:a.md}}")?
+    let old = s.command(read)
+    let args = flow("{action:local_call,name:batch,input:{ops:[{op:update,target:a.md,set:{title:'edited'}},{op:rename,target:b.md,to:a.md}]}}")?
+    let rejected = s.command(args)
+    assert rejected.get("error").field("reason") == "path_taken"
+    assert s.command(read).strict(old)
+    let move_a = flow("{action:local_call,name:apply,input:{ops:[{op:rename,target:a.md,to:c.md}]}}")?
+    let next = s.command(move_a)
+    assert next.get("valid").yes() && next.get("effects").items.len() == 2
+    let alias = s.command(read).get("ok")
+    assert alias.field("path") == "c.md" && alias.field("id") == old.get("ok").field("id")
+    let links = s.command(flow("{action:local_call,name:links,input:{target:b.md}}")?).get("ok")
+    assert links.get("outgoing").items[0].field("resolved") == alias.field("id")
+    assert s.version == 1
+}
+
+test "package queries use the planner's current view and validation keeps structured locations" {
+    let s = Session {}
+    let req = flow("{action:history_open,policy:local,state:{files:{'a.md':'---\ntype: unresolved\n---\nnote'}}}")?
+    assert s.command(req).get("valid").yes()
+    let out = s.command(flow("{action:local_call,name:validate}")?).get("ok")
+    assert out.items.len() == 1
+    let bad = out.items[0].get("issues").items[0]
+    assert bad.field("location") == "/type" && bad.field("type") == "unresolved"
+    let query = flow("{action:local_call,name:query,input:{query:{include_body:true}}}")?
+    assert s.command(query).get("ok").get("records").items[0].field("body") == "note"
+    let invalid_call = flow("{action:local_call,name:query,input:{query:{where:'a +'}}}")?
+    let detail = s.command(invalid_call).get("error")
+    assert detail.field("code") == "invalid_query" && detail.field("message").contains("Some(\"where\")")
+}
