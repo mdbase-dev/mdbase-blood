@@ -49,8 +49,7 @@ pub fn RecordIndex.prepare_links(mut index: RecordIndex,c: Collection,needs: Lin
             index.graph.refresh(c,index.refs,index.records[i],i)
         }
     } else if !index.graph.edits.is_empty() {
-        let changes = index.graph.edits.clone()
-        index.graph.edits = []
+        let changes = std.mem.take(mut index.graph.edits)
         for i in changes { index.graph.refresh(c,index.refs,index.records[i],i) }
     }
 }
