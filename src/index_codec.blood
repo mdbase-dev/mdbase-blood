@@ -1,0 +1,133 @@
+namespace mdbase
+
+// A literal field named "a.b" and a nested path ["a","b"] are distinct.
+// Count and each component length are unsigned 32-bit big-endian byte counts.
+pub fn index_path(segments: Value,max_bytes: u64) -> Vec<u8> fails { KeyError } {
+    if segments.kind != .List { fail KeyError {} }
+    let total = 4u64
+    for item in segments.items {
+        if item.kind != .Text { fail KeyError {} }
+        total += 4 + item.text.len()
+    }
+    if total > max_bytes { fail KeyError {code:"too_wide"} }
+    let buf: Vec<u8> = []
+    key_word(mut buf,segments.items.len(),4)
+    for item in segments.items {
+        key_word(mut buf,item.text.len(),4)
+        for i in 0..item.text.len() { buf.push(item.text.byte(i)) }
+    }
+    buf
+}
+pub fn decode_atom(item: Value,max_bytes: u64) -> IndexAtom fails { KeyError } {
+    let code = item.get("kind")
+    let hex = item.get("key")
+    if code.kind != .Int || code.i() < 0 || code.i() > 255 || hex.kind != .Text || hex.text.len()%2 != 0 { fail KeyError {} }
+    for i in 0..hex.text.len() { if hex_value(hex.text.byte(i)) > 15 { fail KeyError {} } }
+    if hex.text.len()/2 > max_bytes { fail KeyError {code:"too_wide"} }
+    let bytes = std.enc.hex_decode_vec(hex.text) ?? { fail KeyError {} }
+    validated_atom(code.u(),move bytes,max_bytes)?
+}
+
+// Indexed ISO dates require a direct declaration after resolving the
+// local references. A date-time can also have separate offset/local arms.
+priv fn terminal_schema(root: Value,node: Value) -> Value {
+    let v = node.clone()
+    for i in 0..16u64 {
+        let ref = v.field("$$ref")
+        if !ref.starts_with("#") { return v }
+        v = schema_pointer(root,tail(ref,1))
+    }
+    missing()
+}
+pub fn Collection.indexed_date(c: Collection,name: str,path: Vec<str>) -> bool {
+    let key = type_key(name)
+    let .Some(root) = c.roots.peek(key) else { return false }
+    let .Some(schema) = c.schemas.peek(key) else { return false }
+    let node = terminal_schema(root,schema)
+    for key in path {
+        let child = if key == "[]" { node.get("items") } else { node.get("properties").get(key) }
+        node = terminal_schema(root,child)
+    }
+    node.field("format") == "date"
+}
+pub fn Collection.index_format(c: Collection,types: Vec<str>,path: Vec<str>) -> CalendarType {
+    let hint = c.date_formats(types,path)
+    if hint.offset || hint.local { return hint }
+    if types.is_empty() { return CalendarType {} }
+    for name in types {
+        if !c.indexed_date(name,path) { return CalendarType {} }
+    }
+    CalendarType {date:true}
+}
+pub fn Collection.index_hint(c: Collection,hint: CalendarType) -> i64 {
+    if hint.offset || (hint.local && !c.timezone.is_empty() && zone(c.timezone) is .Some(_)) { return 2 }
+    if hint.date { 1 } else { 0 }
+}
+pub fn Collection.typed_atom(c: Collection,v: Value,hint: CalendarType,max_bytes: u64) -> IndexAtom fails { KeyError } {
+    if v.kind is .Text && (hint.date || hint.local || hint.offset) {
+        let t = temporal_sort_value(v,hint,c.timezone)
+        if t.kind is .Timestamp { return scalar_atom(t,max_bytes)? }
+    }
+    scalar_atom(v,max_bytes)?
+}
+
+priv fn Collection.one_key(c: Collection,item: Value,max_bytes: u64) -> Value fails { KeyError } {
+    if item.kind != .Object { fail KeyError {} }
+    if item.has("segments") {
+        let bytes = index_path(item.get("segments"),max_bytes)?
+        return single("path_key",string(std.enc.hex_str(bytes)))
+    }
+    if item.has("mtime") {
+        let ms = item.get("mtime")
+        if !matches_mtime(ms) { fail KeyError {} }
+        let a = mtime_atom(ms)
+        if a.bytes.len() > max_bytes { fail KeyError {code:"too_wide"} }
+        return a.describe()
+    }
+    if item.has("kind") || item.has("key") { return decode_atom(item,max_bytes)?.describe() }
+    if item.has("path") {
+        let types = item.get("types")
+        let path = item.get("path")
+        if types.kind != .List || types.strings().len() != types.items.len() || path.kind != .List ||
+            path.strings().len() != path.items.len() { fail KeyError {} }
+        let hint = c.index_format(types.strings(),path.strings())
+        return c.typed_atom(item.get("value"),hint,max_bytes)?.describe().with("temporal",integer(c.index_hint(hint)))
+    }
+    scalar_atom(item.get("value"),max_bytes)?.describe()
+}
+priv fn matches_mtime(ms: Value) -> bool { ms.kind is .Null | .Int }
+
+pub fn Collection.index_keys(c: Collection,args: Value) -> Value {
+    let items = args.get("entries")
+    let limit = args.get("max_bytes")
+    if items.kind != .List || items.items.len() > 65536 ||
+        (args.has("max_bytes") && (limit.kind != .Int || limit.i() < 0 || limit.u() > KEY_LIMIT)) {
+        return rejection("invalid_request").result()
+    }
+    let max_bytes = if args.has("max_bytes") { limit.u() } else { KEY_LIMIT }
+    let keys = list()
+    let retained = 0u64
+    for item in items.items {
+        let answer = match try c.one_key(item,max_bytes) {
+            .Ok(x) => move x
+            .Err(e) => single("error",string(e.code))
+        }
+        retained += answer.field("key").len()+answer.field("path_key").len()
+        if retained > 33554432 { return rejection("query_budget_exceeded").result() }
+        keys.items.push(move answer)
+    }
+    valid_result(true).with("version",integer(INDEX_VERSION)).with("keys",move keys)
+}
+
+test "version two ordering uses exact mathematical magnitudes and byte lengths" {
+    assert numeric_key(integer(4))? == numeric_key(number(4.0))?
+    assert numeric_key(integer(9007199254740993))? != numeric_key(number(9007199254740992.0))?
+    assert numeric_key(integer(std.i64.MIN))? == numeric_key(number(-9223372036854775808.0))?
+    assert scalar_atom(integer(-4),11)?.describe().field("key") == "00fbcb7fffffffffffffff"
+    assert mtime_atom(integer(-1)).describe().field("key") == "7fffffffffffffff3b8b87c0"
+    assert std.enc.hex_str(index_path(texts(["a.b","é"]),17)?) == "0000000200000003612e6200000002c3a9"
+    assert (try scalar_atom(string("é"),1)) is .Err(_)
+    assert (try validated_atom(2,[0],1)) is .Err(_)
+    assert (try validated_atom(4,[255],1)) is .Err(_)
+    assert (try validated_atom(255,[],0)) is .Ok(_)
+}

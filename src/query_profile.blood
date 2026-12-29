@@ -1,0 +1,207 @@
+namespace mdbase
+
+// Physical membership and ordering are a stronger contract than the
+// conservative candidate tree. Decline the entire profile on any unknown
+// branch. The evaluator still owns projections and diagnostic generation.
+pub struct IndexUnsupported { reason: str = "expression" }
+priv struct ProfileBudget { terms: u64 = 0, bytes: u64 = 0 }
+priv struct ProfileTerm { node: Value, fallible: bool = false }
+priv fn ProfileBudget.charge(mut b: ProfileBudget,size: u64) fails { IndexUnsupported } {
+    b.bytes += size
+    if b.bytes > KEY_LIMIT { fail IndexUnsupported {reason:"budget"} }
+}
+priv fn ProfileBudget.visit(mut b: ProfileBudget) fails { IndexUnsupported } {
+    b.terms += 1
+    if b.terms > 64 { fail IndexUnsupported {reason:"budget"} }
+}
+priv fn condition(kind: str) -> Value { single("kind",string(kind)) }
+priv fn physical_column(name: str) -> Value {
+    single("source",string("effective")).with("keys",texts([name.clone()]))
+}
+priv fn physical_field(e: Expr) -> Value {
+    if e.kind is .Ident {
+        match e.name {
+            "raw" | "record" | "file" | "projection" | "this" | "types" | "now" | "today" => return missing()
+            _ => return physical_column(e.name)
+        }
+    }
+    if e.optional || (e.kind != .Field && e.kind != .Index) || e.args[0].kind != .Ident { return missing() }
+    let key = if e.kind is .Field { e.name.clone() }
+        else if e.args[1].kind is .Literal && e.args[1].value.kind is .Text { e.args[1].value.text.clone() }
+        else { return missing() }
+    if e.args[0].name == "record" && !key.is_empty() { return physical_column(key) }
+    if e.args[0].name == "file" && key == "path" { return single("source",string("path")) }
+    missing()
+}
+priv fn physical_literal(e: Expr) -> Value {
+    if e.kind is .Literal {
+        let v = e.value
+        if v.kind is .UInt && v.u() <= std.i64.MAX.to_u64() { return integer(v.u().to_i64()) }
+        if v.kind is .Null | .Bool | .Int | .Text || (v.kind is .Float && v.f().is_finite()) { return v.clone() }
+    }
+    if e.kind is .Unary && e.name == "-" {
+        let v = physical_literal(e.args[0])
+        if v.kind is .Int && v.i() != std.i64.MIN { return integer(-v.i()) }
+        if v.kind is .Float { return number(-v.f()) }
+    }
+    missing()
+}
+priv fn complement(move term: ProfileTerm) -> ProfileTerm fails { IndexUnsupported } {
+    if term.fallible { fail IndexUnsupported {} }
+    let node = match term.node.field("kind") {
+        "none" => condition("all")
+        "all" => condition("none")
+        "not" => term.node.get("term")
+        _ => condition("not").with("term",move term.node)
+    }
+    ProfileTerm {node:move node}
+}
+priv fn physical_test(move column: Value,op: str,a: IndexAtom) -> Value {
+    condition("compare").with("column",move column).with("operator",string(op)).with("value",a.describe())
+}
+priv fn Collection.index_test(c: Collection,op: str,a: Expr,b: Expr,mut budget: ProfileBudget) -> ProfileTerm fails { IndexUnsupported } {
+    let field = physical_field(a)
+    let value = physical_literal(b)
+    let flipped = field.kind is .Missing || value.kind is .Missing
+    if flipped { field = physical_field(b); value = physical_literal(a) }
+    if field.kind is .Missing || value.kind is .Missing { fail IndexUnsupported {} }
+    let symbol = match op {
+        "==" | "!=" => "eq"
+        "<" => if flipped { "gt" } else { "lt" }
+        "<=" => if flipped { "ge" } else { "le" }
+        ">" => if flipped { "lt" } else { "gt" }
+        ">=" => if flipped { "le" } else { "ge" }
+        _ => { fail IndexUnsupported {} }
+    }
+    let explicit = field.field("source") == "effective" && (if flipped { b.kind } else { a.kind }) != .Ident
+    if explicit && value.kind is .Null { fail IndexUnsupported {reason:"field"} }
+    let atom = scalar_atom(value,KEY_LIMIT) ?? { fail IndexUnsupported {reason:"budget"} }
+    if atom.code == 4 && field.field("source") == "effective" {
+        let keys = field.get("keys").strings()
+        for t in c.types.items {
+            if c.indexed_date(t.field("name"),keys) { fail IndexUnsupported {reason:"field"} }
+        }
+    }
+    let fallible = explicit || symbol != "eq"
+    if symbol != "eq" && atom.code != 2 && atom.code != 4 { fail IndexUnsupported {} }
+    let path = field.field("source") == "path"
+    let node = if path && atom.code != 4 { condition("none") }
+        else { budget.charge(atom.bytes.len())?; physical_test(move field,symbol,atom) }
+    let term = ProfileTerm {node:move node,fallible}
+    if op == "!=" { return complement(move term)? }
+    term
+}
+
+priv fn exact_lowered_body(e: Expr) -> Option<str> {
+    if e.kind != .Call || !e.method || e.name != "contains" || e.args.len() != 2 { return .None }
+    let lower = e.args[0]
+    let arg = e.args[1]
+    if lower.kind != .Call || !lower.method || lower.name != "lower" || lower.args.len() != 1 ||
+        arg.kind != .Literal || arg.value.kind != .Text { return .None }
+    let file = lower.args[0]
+    if file.kind != .Field || file.name != "body" || file.args[0].kind != .Ident || file.args[0].name != "file" { return .None }
+    let s = arg.value.text
+    if std.text.char_count(s) < 3 || query_fold(s) != s || s.contains("σ") || s.contains("\u{0}") || s.contains("\u{fffd}") { return .None }
+    .Some(s.clone())
+}
+priv fn Collection.profile_term(c: Collection,e: Expr,mut budget: ProfileBudget) -> ProfileTerm fails { IndexUnsupported } {
+    budget.visit()?
+    if e.kind is .Literal && e.value.kind is .Bool {
+        return ProfileTerm {node:condition(if e.value.yes() { "all" } else { "none" })}
+    }
+    if e.kind is .Unary && e.name == "!" {
+        let term = c.profile_term(e.args[0],mut budget)?
+        return complement(move term)?
+    }
+    if e.kind is .Binary {
+        if e.name == "&&" || e.name == "||" {
+            let a = c.profile_term(e.args[0],mut budget)?
+            let b = c.profile_term(e.args[1],mut budget)?
+            let fallible = a.fallible || b.fallible
+            let terms = list()
+            terms.items.push(move a.node)
+            terms.items.push(move b.node)
+            let node = condition(if e.name == "&&" { "and" } else { "or" }).with("terms",move terms)
+            return ProfileTerm {node:move node,fallible}
+        }
+        if e.name == "in" {
+            if e.args[1].kind != .List { fail IndexUnsupported {} }
+            let terms = list()
+            let fallible = false
+            for item in e.args[1].args {
+                budget.visit()?
+                let leaf = c.index_test("==",e.args[0],item,mut budget)?
+                fallible = fallible || leaf.fallible
+                terms.items.push(move leaf.node)
+            }
+            return ProfileTerm {node:condition("or").with("terms",move terms),fallible}
+        }
+        return c.index_test(e.name,e.args[0],e.args[1],mut budget)?
+    }
+    if e.kind is .Presence && !e.optional && e.name == "mtime" && e.args[0].kind is .Ident && e.args[0].name == "file" {
+        let check = physical_test(single("source",string("mtime")),"eq",IndexAtom {})
+        return ProfileTerm {node:condition("not").with("term",move check)}
+    }
+    if exact_lowered_body(e) is .Some(text) {
+        budget.charge(text.len())?
+        return ProfileTerm {node:condition("body_contains").with("text",string(text))}
+    }
+    fail IndexUnsupported {}
+}
+
+priv fn order_column(plan: QueryPlan,field: str) -> Value fails { IndexUnsupported } {
+    if field == "file.path" { return single("source",string("path")) }
+    if field == "file.mtime" { return single("source",string("mtime")) }
+    if field.contains(".") || field == "types" { fail IndexUnsupported {reason:"order"} }
+    for col in plan.select {
+        if col.name == field && col.expr is .Some(_) { fail IndexUnsupported {reason:"order"} }
+    }
+    physical_column(field)
+}
+pub fn Collection.physical_profile(c: Collection,plan: QueryPlan,types: Value) -> Value fails { IndexUnsupported } {
+    if plan.types.len() > 64 || plan.order.len() > 64 { fail IndexUnsupported {reason:"budget"} }
+    let names = list()
+    if !plan.types.is_empty() {
+        for name in types.items {
+            if !std.text.is_ascii(name.text) { fail IndexUnsupported {reason:"types"} }
+        }
+        for t in c.types.items {
+            let name = t.field("name")
+            if !std.text.is_ascii(name) { fail IndexUnsupported {reason:"types"} }
+            if plan.types.contains(type_key(name)) { names.items.push(string(name)) }
+        }
+    }
+    let budget = ProfileBudget {}
+    let term = if plan.predicate is .Some(pred) { c.profile_term(pred,mut budget)? }
+        else { ProfileTerm {node:condition("all")} }
+    if !plan.types.is_empty() && names.items.is_empty() { term.node = condition("none") }
+    let order = list()
+    for sort in plan.order {
+        let col = order_column(plan,sort.field)?
+        order.items.push(single("column",move col).with("direction",string(if sort.desc { "desc" } else { "asc" })))
+    }
+    let out = valid_result(true).with("supported",boolean(true)).with("types",move names)
+    out.put("predicate",move term.node)
+    out.put("diagnostics_exact",boolean(!term.fallible))
+    out.with("order",move order)
+}
+pub fn Collection.query_profile(c: Collection,args: Value) -> Value {
+    let plan = match try compile_query(args) {
+        .Ok(p) => p
+        .Err(e) => return e.result()
+    }
+    match try c.physical_profile(plan,args.get("types")) {
+        .Ok(output) => output
+        .Err(why) => valid_result(true).with("supported",boolean(false)).with("reason",string(why.reason))
+    }
+}
+
+test "physical filtering does not claim diagnostic equivalence or complement a fallible comparison" {
+    let c = open_collection(obj())
+    let first = c.query_profile(single("where",string("record.status == 'done' || priority >= 4")))
+    assert first.get("supported").yes() && !first.get("diagnostics_exact").yes()
+    let negated = c.query_profile(single("where",string("!(record.status == 'done')")))
+    assert !negated.get("supported").yes() && negated.field("reason") == "expression"
+    let dates = c.query_profile(single("where",string("has(file.mtime) && status in ['open','done']")))
+    assert dates.get("diagnostics_exact").yes() && dates.get("predicate").field("kind") == "and"
+}

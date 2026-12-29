@@ -34,6 +34,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
     --installed-by ID --adopt JSON --target-overrides JSON
     --preserve-seed-targets JSON --allow-downgrade
   validate [PATH]                   Check one record or the whole collection
+  profile [QUERY OPTIONS]            Check index eligibility for filtering and sorting
   explain [QUERY OPTIONS]            Show the candidate filter and data requirements
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
   watch [query | base PATH [INDEX]]  Stream ready and change batches as NDJSON
@@ -84,6 +85,7 @@ function operation(argv, options, engine) {
     'apply-setup':['review','records','adopt','collection-revision','assessment-digest'],
     'assess-pack':packFlags,'apply-pack':[...packFlags,'assessment-digest'],
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
+    profile:['type','where','select','sort','limit','offset','body-in-results','clock'],
     explain:['type','where','select','sort','limit','offset','body-in-results','clock'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
     base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
@@ -191,10 +193,11 @@ function operation(argv, options, engine) {
       return {op:'execute_base',path:a,index,...rev,window,row_properties,clock:options.clock ?? new Date().toISOString(),
         timezone:options.timezone,property_types:json(options['property-types'] ?? '{}')};
     }
+    case 'profile':
     case 'explain':
     case 'query': {
       check(0);
-      const q = {op:name==='explain'?'explain_query':'query', where:options.where, include_body:options['body-in-results']};
+      const q = {op:name==='explain'?'explain_query':name==='profile'?'query_profile':'query', where:options.where, include_body:options['body-in-results']};
       if (options.clock !== undefined) q.clock = options.clock;
       if (options.type) q.types = csv(options.type);
       if (options.select) q.select = csv(options.select);

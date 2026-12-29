@@ -116,6 +116,8 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
     match args.field("op") {
         "query" => .Some(c.query_records(args,mut s.index,mut s.pages))
         "explain_query" => .Some(c.explain_query(args))
+        "index_keys" => .Some(c.index_keys(args))
+        "query_profile" => .Some(c.query_profile(args))
         "query_candidates" => .Some(c.candidate_paths(args,s.index))
         "read" | "validate" => .Some(s.index.read(c,args))
         "preview_merge" | "record_merge_strategies" => .Some(c.merge_inspection(args))

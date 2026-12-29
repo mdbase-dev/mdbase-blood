@@ -1,0 +1,137 @@
+namespace mdbase
+
+// Connect index codec v2. Keep the sort domain independent of the host's
+// integer and float representations. SQL compares (kind, BLOB) in that order.
+pub const INDEX_VERSION: i64 = 2
+pub const KEY_LIMIT: u64 = 1048576
+pub struct KeyError { code: str = "invalid" }
+pub struct IndexAtom {
+    code: u64 = 255
+    bytes: Vec<u8> = []
+}
+pub fn IndexAtom.describe(a: IndexAtom) -> Value {
+    single("kind",integer(a.code.to_i64())).with("key",string(std.enc.hex_str(a.bytes)))
+}
+
+pub fn key_word(mut buf: Vec<u8>,word: u64,size: u64) {
+    for i in 0..size { buf.push(((word >> ((size-i-1)*8)) & 255).to_u8()) }
+}
+priv fn read_key_word(buf: Vec<u8>,at: u64,size: u64,neg: bool) -> u64 {
+    let word = 0u64
+    for i in at..at+size {
+        let x = buf[i].to_u64()
+        word = (word << 8) | (if neg { 255-x } else { x })
+    }
+    word
+}
+
+// Finite float and signed integer magnitudes are normalized into the same
+// 64-bit significand. Avoid a lossy trip through f64 for large integers.
+pub fn numeric_key(x: Value) -> Vec<u8> fails { KeyError } {
+    let magnitude = 0u64
+    let exponent = 0u64
+    let neg = false
+    if x.kind is .Int {
+        let n = x.i()
+        magnitude = n.unsigned_abs()
+        neg = n < 0
+        if magnitude != 0 { exponent = 1074 + (63-magnitude.leading_zeros()) }
+    } else {
+        let bits = x.f().to_bits()
+        neg = bits >> 63 != 0
+        let biased = (bits >> 52) & 2047
+        if biased == 2047 { fail KeyError {} }
+        magnitude = bits & ((1u64 << 52)-1)
+        if biased == 0 {
+            if magnitude != 0 { exponent = 63-magnitude.leading_zeros() }
+        } else {
+            magnitude = magnitude | (1u64 << 52)
+            exponent = biased + 51
+        }
+    }
+    let buf: Vec<u8> = []
+    if magnitude == 0 {
+        buf.push(1)
+        key_word(mut buf,0,2)
+        key_word(mut buf,0,8)
+    } else {
+        buf.push(if neg { 0 } else { 2 })
+        let fraction = magnitude << magnitude.leading_zeros()
+        key_word(mut buf,if neg { 65535-exponent } else { exponent },2)
+        key_word(mut buf,if neg { std.u64.MAX-fraction } else { fraction },8)
+    }
+    buf
+}
+
+priv fn valid_numeric_key(buf: Vec<u8>) -> bool {
+    if buf.len() != 11 || buf[0] > 2 { return false }
+    if buf[0] == 1 {
+        for i in 1..11u64 { if buf[i] != 0 { return false } }
+        return true
+    }
+    let neg = buf[0] == 0
+    let biased = read_key_word(buf,1,2,neg)
+    let frac = read_key_word(buf,3,8,neg)
+    if biased > 2097 || frac >> 63 != 1 { return false }
+    let shift = if biased < 52 { 63-biased } else { 11u64 }
+    if (frac & ((1u64 << shift)-1)) == 0 { return true }
+    if biased >= 1074 && biased <= 1136 {
+        return (frac & ((1u64 << (1137-biased))-1)) == 0
+    }
+    neg && biased == 1137 && frac == (1u64 << 63)
+}
+
+priv fn time_word(seconds: i64) -> u64 {
+    let sign = 1u64 << 63
+    if seconds < 0 { sign-seconds.unsigned_abs() } else { sign+seconds.to_u64() }
+}
+pub fn timestamp_atom(seconds: i64,nanos: i64) -> IndexAtom {
+    let buf: Vec<u8> = []
+    key_word(mut buf,time_word(seconds),8)
+    key_word(mut buf,nanos.to_u64(),4)
+    IndexAtom {code:3,bytes:move buf}
+}
+pub fn mtime_atom(ms: Value) -> IndexAtom {
+    if ms.kind != .Int || ms.i() < -62135596800000 || ms.i() > 253402300799999 { return IndexAtom {} }
+    timestamp_atom(floor_div(ms.i(),1000),modulo(ms.i(),1000)*1000000)
+}
+pub fn validated_atom(code: u64,move bytes: Vec<u8>,max_bytes: u64) -> IndexAtom fails { KeyError } {
+    if bytes.len() > max_bytes { fail KeyError {code:"too_wide"} }
+    let valid = match code {
+        1 => bytes.len() == 1 && bytes[0] < 2
+        2 => valid_numeric_key(bytes)
+        3 => {
+            if bytes.len() != 12 { fail KeyError {} }
+            let sec = read_key_word(bytes,0,8,false)
+            sec >= time_word(-62135596800) && sec <= time_word(253402300799) && read_key_word(bytes,8,4,false) < 1000000000
+        }
+        4 => (try std.text.from_utf8(bytes)) is .Ok(_)
+        5 | 6 => bytes.len() == 8
+        255 => bytes.is_empty()
+        _ => false
+    }
+    if !valid { fail KeyError {} }
+    IndexAtom {code,bytes:move bytes}
+}
+
+pub fn scalar_atom(v: Value,max_bytes: u64) -> IndexAtom fails { KeyError } {
+    let buf: Vec<u8> = []
+    let code = match v.kind {
+        .Missing | .Null => 255u64
+        .Bool => { buf.push(if v.yes() { 1 } else { 0 }); 1u64 }
+        .Int | .Float => { buf = numeric_key(v)?; 2u64 }
+        .Timestamp => {
+            if max_bytes < 12 { fail KeyError {code:"too_wide"} }
+            return timestamp_atom(v.items[0].i(),v.items[1].i())
+        }
+        .Text => {
+            if v.text.len() > max_bytes { fail KeyError {code:"too_wide"} }
+            buf = std.bytes.of_str(v.text)
+            4u64
+        }
+        .List | .Object => { key_word(mut buf,v.items.len(),8); if v.kind is .List { 5u64 } else { 6u64 } }
+        _ => { fail KeyError {} }
+    }
+    if buf.len() > max_bytes { fail KeyError {code:"too_wide"} }
+    IndexAtom {code,bytes:move buf}
+}

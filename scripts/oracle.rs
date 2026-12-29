@@ -264,6 +264,12 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     if matches!(op, "get_contract" | "map_contract_write") {
         return contracts::execute(setup, operation);
     }
+    if op == "index_keys" {
+        return query::index_keys(setup, operation);
+    }
+    if op == "query_profile" {
+        return query::profile(setup, operation);
+    }
     if op == "explain_query" {
         return query::execute(setup, operation);
     }

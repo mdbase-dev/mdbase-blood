@@ -57,6 +57,8 @@ conformance: offline embedding journal-model store-race
 	node scripts/schema-differential.mjs
 	node scripts/catalog.mjs
 	node scripts/membership.mjs
+	node scripts/index-keys.mjs
+	node scripts/query-profile.mjs
 	node scripts/query-candidates.mjs
 	node scripts/query-lookups.mjs
 	node scripts/resources.mjs

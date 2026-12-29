@@ -331,6 +331,28 @@ export type Candidate =
   | {kind:'folded_contains'; field:CandidateField; needle:string}
   | {kind:'body_contains'; text:string; case_insensitive:boolean}
   | {kind:'links_to'; keys:string[]};
+/** Version 2 uses lowercase hex for SQL BLOB bytes, separate from the kind. */
+export type IndexKey =
+  | {kind:1|2|3|4|5|6|255;key:string;temporal?:0|1|2}
+  | {path_key:string}
+  | {error:'invalid'|'too_wide'};
+export type IndexEntry =
+  | {value?:Value;path?:readonly string[];types?:readonly string[]}
+  | {mtime:Version|null}
+  | {segments:readonly string[]}
+  | {kind:number;key:string};
+export type IndexKeys = {valid:true;version:2;keys:IndexKey[]};
+export type IndexColumn = {source:'path'|'mtime'}|{source:'effective';keys:[string]};
+export type IndexPredicate =
+  | {kind:'all'|'none'}
+  | {kind:'and'|'or'; terms:IndexPredicate[]}
+  | {kind:'not'; term:IndexPredicate}
+  | {kind:'body_contains'; text:string}
+  | {kind:'compare'; column:IndexColumn; operator:'lt'|'le'|'gt'|'ge'|'eq';value:Extract<IndexKey,{kind:number}>};
+export type QueryProfile =
+  | {valid:true;supported:false;reason:'expression'|'types'|'field'|'budget'|'order'}
+  | {valid:true;supported:true;types:string[];predicate:IndexPredicate;diagnostics_exact:boolean;
+     order:{direction:'asc'|'desc';column:IndexColumn}[]};
 export interface QueryExplanation {
   valid:true;
   candidate:Candidate;
@@ -443,6 +465,8 @@ export interface ResultsByOp {
   delete: Deleted;
   query: QueryResult;
   explain_query: QueryExplanation;
+  query_profile: QueryProfile;
+  index_keys: IndexKeys;
   query_candidates: {valid:true; paths:string[]; exact:boolean};
   list_resources: ResourceList;
   read_resource: Resource;
@@ -557,6 +581,8 @@ export class Collection {
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): WrittenContract;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): WrittenContract;
   explain(query?: Query): QueryExplanation;
+  profile(query?: Query): QueryProfile;
+  indexKeys(entries:readonly IndexEntry[],maxBytes?:number): IndexKeys;
   query(query?: Query): QueryResult;
   assessSetup(declaration: SetupSource, options?: SetupOptions): SetupAssessment;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): DefinitionAssessment;
@@ -597,6 +623,8 @@ export interface Session {
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): Promise<WrittenContract>;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): Promise<WrittenContract>;
   explain(query?: Query): Promise<QueryExplanation>;
+  profile(query?: Query): Promise<QueryProfile>;
+  indexKeys(entries:readonly IndexEntry[],maxBytes?:number): Promise<IndexKeys>;
   query(query?: Query): Promise<QueryResult>;
   assessSetup(declaration: SetupSource, options?: SetupOptions): Promise<SetupAssessment>;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): Promise<DefinitionAssessment>;
@@ -779,7 +807,7 @@ export type SourceFootprint =
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
-export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'explain'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'explain'|'profile'|'indexKeys'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
   checkpoint(options?: CheckVersion): Promise<HistoryState>;
   holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
   deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;

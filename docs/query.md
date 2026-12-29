@@ -54,3 +54,30 @@ The four most recent columns are kept per session. Each has a limit of 65,536 re
 | WASM, indexed | 29.90 | 0.14 | 0.15 | 0.09 | 0.06 | 0.15 |
 
 The new run spent 437 ms and 584 ms opening the sessions respectively. Both are in memory. Transport scheduling, allocator state, compilation and host load vary. The query loop also checked that each old key disappeared on edit. No disk writes were timed.
+
+## Materialized keys and physical plans
+
+```sh
+build/mdbase -C examples/tasks profile \
+  --where 'priority >= 2 && !(status == "done")' --sort=-priority
+```
+
+`db.profile(query)` asks if an index with complete effective metadata can decide **all** of the membership test and every order term. `db.explain(query)` answers the separate question of what a provider can safely prune using persisted values. The two can differ because of read defaults. A supported profile describes the required columns, scalar kind checks, binary keys and sort directions. Append the ascending record path to break ties. A provider still needs a complete index for the same snapshot and catalog. This API does not run arbitrary predicates as SQL.
+
+A false `diagnostics_exact` means the evaluator still has to check for per-record warnings. For example, `record.priority == 2` can encounter a missing key. The physical test can identify matches, but complementing that test would turn missing-key errors into matches. `record.priority != 2` therefore returns `supported: false`. The complete evaluator remains available. The profile also declines ambiguous date comparisons, computed order aliases, unsafe name folding and oversized expressions.
+
+```js
+const { version, keys } = await db.indexKeys([
+  { value: 9007199254740993n },
+  { value: '2026-12-30', types: ['task'], path: ['due'] },
+  { segments: ['a.b'] },
+  { segments: ['a', 'b'] },
+  { kind: 4, key: 'eda080' }
+])
+```
+
+The portable operations are `query_profile` and `index_keys`. Version 2 stores a numeric kind and a binary key represented here in lowercase hex. Compare kind first and then bytes in unsigned lexicographic order. Booleans sort before numbers, then annotated times, plain strings, lists, maps and null. Lists and maps use length alone. Null and missing share an atom. Time keys store UTC seconds and nanoseconds. An invalid date stays text. Integer and floating values share an exact numeric order. Supply JavaScript `bigint` for large integers.
+
+An entry can encode a value, an epoch timestamp in `mtime` milliseconds, or a structural field path in `segments`. A supplied kind and key instead request wire validation. Invalid UTF-8, impossible times and noncanonical numeric encodings are rejected. A batch accepts at most 65,536 entries and 16 MiB of binary key material. The optional second argument to `indexKeys` limits individual keys to at most 1 MiB. Per-entry errors distinguish `invalid` from `too_wide`.
+
+[Codec checks](../scripts/index-keys.mjs) compare both builds with Connect on 23,332 entries, including arbitrary IEEE doubles passed to the Rust API by their exact bit patterns. [Profile checks](../scripts/query-profile.mjs) compare 4,848 decisions across four catalogs.

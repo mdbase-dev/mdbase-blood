@@ -65,3 +65,139 @@ pub fn execute(setup: &Value, op: &Value) -> Value {
         Err(e) => json!({"valid":false,"location":e.location}),
     }
 }
+
+use mdbn_core::query::indexed::{
+    self, FieldSource, IndexFieldSpec, IndexKeyError, SortAtom, TemporalHint,
+};
+use mdbn_core::query::profile::{self, Column, Predicate};
+use mdbn_core::types::Catalog;
+
+fn hex_key(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(s, "{b:02x}").unwrap();
+    }
+    s
+}
+fn atom(key: &SortAtom) -> Value {
+    json!({"kind":key.kind() as u8,"key":hex_key(key.key())})
+}
+
+fn key(catalog: &Catalog, item: &Value, max: usize) -> Result<Value, IndexKeyError> {
+    let bad = IndexKeyError::Invalid;
+    if let Some(segments) = item.get("segments") {
+        let spec = IndexFieldSpec {
+            source: FieldSource::Effective,
+            temporal: TemporalHint::None,
+            path: serde_json::from_value(segments.clone()).map_err(|_| bad)?,
+        };
+        return Ok(json!({"path_key":hex_key(&spec.path_key(max)?)}));
+    }
+    if let Some(stamp) = item.get("mtime") {
+        let key = SortAtom::from_mtime(if stamp.is_null() {
+            None
+        } else {
+            Some(stamp.as_i64().ok_or(bad)?)
+        });
+        return Ok(atom(&SortAtom::from_parts(
+            key.kind() as u8,
+            key.key(),
+            max,
+        )?));
+    }
+    if item.get("key").is_some() || item.get("kind").is_some() {
+        let kind = item["kind"]
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or(bad)?;
+        let key = item["key"].as_str().ok_or(bad)?;
+        if !key.is_ascii() || key.len() % 2 != 0 || key.chars().any(|c| !c.is_ascii_hexdigit()) {
+            return Err(bad);
+        }
+        let bytes: Vec<u8> = (0..key.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&key[i..i + 2], 16).unwrap())
+            .collect();
+        return Ok(atom(&SortAtom::from_parts(kind, &bytes, max)?));
+    }
+    let hint = if let Some(path) = item.get("path") {
+        let types: Vec<String> = serde_json::from_value(item["types"].clone()).map_err(|_| bad)?;
+        let segments: Vec<String> = serde_json::from_value(path.clone()).map_err(|_| bad)?;
+        indexed::temporal_hint(catalog, &types, &segments)
+    } else {
+        TemporalHint::None
+    };
+    // Keep the exact IEEE bits when the fixture intentionally supplies an
+    // f64. The general JSON adapter need not use round-trip float parsing.
+    let v = if let Some(raw) = item["oracle_f64"].as_str() {
+        let f = f64::from_bits(u64::from_str_radix(raw, 16).map_err(|_| bad)?);
+        Some(mdbn_core::value::Value::Float(f))
+    } else {
+        item.get("value").map(ops::to_core)
+    };
+    let a = SortAtom::from_value(v.as_ref(), hint, max)?;
+    let mut out = atom(&a);
+    if item.get("path").is_some() {
+        out["temporal"] = json!(hint.code());
+    }
+    Ok(out)
+}
+
+pub fn index_keys(setup: &Value, op: &Value) -> Value {
+    let state = collection::build(setup);
+    let catalog = state.catalog();
+    let max = op["max_bytes"].as_u64().unwrap_or(1 << 20) as usize;
+    let keys:Vec<_>=op["entries"].as_array().unwrap().iter().map(|r|key(&catalog,r,max).unwrap_or_else(|e|{
+        json!({"error":match e{IndexKeyError::TooWide=>"too_wide",IndexKeyError::Invalid=>"invalid",IndexKeyError::StaleCursor=>"stale_cursor"}})
+    })).collect();
+    json!({"valid":true,"version":indexed::KEY_VERSION,"keys":keys})
+}
+
+fn column(col: &Column) -> Value {
+    match col {
+        Column::Path => json!({"source":"path"}),
+        Column::Mtime => json!({"source":"mtime"}),
+        Column::Field(spec) => json!({"source":"effective","keys":spec.path}),
+    }
+}
+fn predicate(p: &Predicate) -> Value {
+    match p {
+        Predicate::All => json!({"kind":"all"}),
+        Predicate::None => json!({"kind":"none"}),
+        Predicate::And(terms) | Predicate::Or(terms) => json!({
+            "kind":if matches!(p,Predicate::And(_)){"and"}else{"or"},
+            "terms":terms.iter().map(predicate).collect::<Vec<_>>()
+        }),
+        Predicate::Not(inner) => json!({"kind":"not","term":predicate(inner)}),
+        Predicate::BodyContains(text) => json!({"kind":"body_contains","text":text}),
+        Predicate::Compare {
+            column: col,
+            op,
+            value,
+        } => json!({
+            "kind":"compare","column":column(col),"operator":format!("{op:?}").to_lowercase(),"value":atom(value)
+        }),
+    }
+}
+pub fn profile(setup: &Value, op: &Value) -> Value {
+    let state = collection::build(setup);
+    let mut input = op.clone();
+    input.as_object_mut().unwrap().remove("op");
+    let catalog = state.catalog();
+    let plan =
+        q::Query::from_value(&ops::to_core(&input)).and_then(|query| q::compile(&query, &catalog));
+    match plan {
+        Ok(p) => match profile::lower(&p, &catalog) {
+            Ok(profile) => json!({"valid":true,"supported":true,"types":profile.types,
+                "predicate":predicate(&profile.predicate),"diagnostics_exact":profile.diagnostics_exact,
+                "order":profile.order.iter().map(|t|json!({"direction":format!("{:?}",t.direction).to_lowercase(),
+                    "column":column(&t.column)})).collect::<Vec<_>>()
+            }),
+            Err(reason) => {
+                json!({"valid":true,"supported":false,"reason":format!("{reason:?}").to_lowercase()})
+            }
+        },
+        Err(e) => json!({"valid":false,"location":e.location}),
+    }
+}

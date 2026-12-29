@@ -132,7 +132,7 @@ pub fn Collection.date_formats(c: Collection,names: Vec<str>,path: Vec<str>) -> 
 pub fn Collection.field_format(c: Collection,names: Vec<str>,field: str) -> CalendarType {
     if field.starts_with("projection.") || field.starts_with("file.") { return CalendarType {} }
     let path = if field.starts_with("raw.") { tail(field,4) } else { field.clone() }
-    c.date_formats(names,path.split("."))
+    c.index_format(names,path.split("."))
 }
 
 pub fn temporal_sort_value(v: Value,hint: CalendarType,timezone: str) -> Value {
