@@ -150,6 +150,8 @@ make oracle
 make conformance
 # Optional. The newer mdbase-spec revision includes floating date-times.
 MDBASE_SPEC=../mdbase-spec make standalone
+# Optional read-only rehearsal on the 10,000-note fixture.
+MDBASE_TEST_VAULT=../mdbase-test-vault make test-vault
 node scripts/bench-history.mjs --size 50000 --rounds 15
 node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write
 node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links

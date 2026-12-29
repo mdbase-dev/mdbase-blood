@@ -1,0 +1,23 @@
+{
+  "source": {
+    "mdbase.yaml": "spec_version: \"0.2.1\"\n",
+    "_types/note.md": "---\nname: note\nfields:\n  memo: {type: string}\n---\n"
+  },
+  "review": {
+    "valid": true,
+    "mode": "analyze",
+    "confirmation": {
+      "source_revision": "sha256:ff27f94688139d5b7727717467acd356500ee550d58735a95f1d8e4555d736b8",
+      "target_revision": "sha256:54381b7d88d26df866c2ce1e828a21444c9c0dcbcbe3954f47aca0b2ab488b2a",
+      "backup_path": "_types/migration-backups/aa0216061d02b7029f1cc0c71fa7350b354750bb93d0c426e9dccc9e87562277.json",
+      "backup_revision": "sha256:aa0216061d02b7029f1cc0c71fa7350b354750bb93d0c426e9dccc9e87562277",
+      "catalog_revision": "sha256:54381b7d88d26df866c2ce1e828a21444c9c0dcbcbe3954f47aca0b2ab488b2a",
+      "assessment_digest": "sha256:d3ff56c4b34c9593a51e9281702943fed965fea630dd2c21e43753910f0640cd"
+    }
+  },
+  "changes": {
+    "mdbase.yaml": "spec_version: \"0.3.0\"\nsettings:\n  id_field: id\n  validation: warn\n  record_extensions:\n    - md\n",
+    "_types/note.md": "---\nkind: mdbase.type\nname: note\nversion: 1\nschema:\n  dialect: json-schema-2020-12\n  value:\n    $schema: https://json-schema.org/draft/2020-12/schema\n    type: object\n    additionalProperties: true\n    properties:\n      type:\n        const: note\n      memo:\n        type: string\n---\n",
+    "_types/migration-backups/aa0216061d02b7029f1cc0c71fa7350b354750bb93d0c426e9dccc9e87562277.json": "{\"kind\":\"mdbase-blood.migration-backup\",\"version\":1,\"source_version\":\"0.2.1\",\"target_version\":\"0.3.0\",\"files\":[{\"path\":\"mdbase.yaml\",\"action\":\"replace\",\"before\":\"sha256:7538796005b3af885e159ebe2e643e8f9ab90edec00ae60587997a6ffe6351cc\",\"after\":\"sha256:7c12d5ed41cb2524cf6a1c8532c42a3bd9fbd1f403d000765420bdc7b4e202ec\",\"original\":\"spec_version: \\\"0.2.1\\\"\\n\"},{\"path\":\"_types/note.md\",\"action\":\"replace\",\"before\":\"sha256:b4ddd604d18ac04ba6f80f294b8632c2ab19d736f3facf56b08c58eade4c29a8\",\"after\":\"sha256:b862945dbcfccfd7cfc09309cf199e9fb3cf6daa7bb43165c4f0ceaee1b2d40e\",\"original\":\"---\\nname: note\\nfields:\\n  memo: {type: string}\\n---\\n\"}]}\n"
+  }
+}

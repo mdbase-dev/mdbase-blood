@@ -105,6 +105,11 @@ embedding: shared
 standalone: all
 	spec="$$(scripts/spec-source)" && python3 scripts/spec.py --spec "$$spec"
 
+.PHONY: test-vault
+test-vault: all
+	@test -x build/mdbase-oracle || { echo 'Run make oracle first' >&2; exit 1; }
+	node scripts/test-vault.mjs
+
 .PHONY: legacy
 legacy: all
 	node scripts/migrations.mjs --legacy

@@ -27,6 +27,19 @@ Keep the review outside the collection. A review in a file discovered by the col
 
 The book has an effective `status` of `unread`. Its original frontmatter still omits the field. At this point a new book can use the generated UUID and timestamp rules.
 
+## Random ID generators
+
+The v0.2 generator `{random: 8}` produces short alphanumeric IDs. Connect has no identical lifecycle provider. Analysis blocks a migration that would discard that rule. If the application accepts a different format for future IDs, preview the replacement explicitly.
+
+```sh
+"$db" -C "$d/library" migrate --replace-random uuid > "$d/review.json"
+"$db" -C "$d/library" migrate --replace-random uuid --review "$d/review.json" --diff
+```
+
+Use the same option for `--apply`. Choose `ulid` for a ULID instead. Inspect each `random_generator_replaced` warning, including fields inherited from a parent. This option applies to all eligible legacy random fields. It refuses malformed lengths, non-string declarations and constraints such as a regular expression or maximum length. Pre-existing IDs and explicitly supplied values survive. External systems might still assume an eight-character ID.
+
+In JavaScript pass `{replace_random: 'uuid'}` and in Python pass `replace_random="uuid"`. Omit the option for restoration. Backup version 2 records the selected provider and uses the nullable schema rules. Restore still reconstructs version 1 with the earlier rules.
+
 ## Guarantees and limits
 
 - The same input yields the same report. The approval binds the source, the staged snapshot, the resulting catalog, the backup location and its exact SHA-256 revision. This catches accidental drift. A digest is not a signature. Only use a review you trust.
@@ -34,6 +47,12 @@ The book has an effective `status` of `unread`. Its original frontmatter still o
 - Analysis checks the proposed catalog and all discovered target records, including uniqueness and links. Existing incompatible records block the upgrade even if the collection ordinarily allows invalid writes with warnings. There is no partial mode.
 - Apply rebuilds the plan against current files and checks the approval. Replacing the proposed file map in the approval has no effect. The writer checks the snapshot again after acquiring its journal. Before marking a transaction committed, it reopens the directory and checks the exact expected snapshot and validation results. A discrepancy invokes rollback.
 - The host limits in [native.md](native.md#filesystem-scope) apply. The migrator also caps the input to 256 type files and 8 MiB of configuration and type text. The expanded type YAML, generated definitions and manifest each have a 16 MiB budget. A preview with large generated files can exceed a host budget. A failed transaction can require [recovery](recovery.md).
+
+## Rehearse a whole collection
+
+After `make oracle`, run `MDBASE_TEST_VAULT=../mdbase-test-vault make test-vault` with the synthetic vault generated from seed `20260224`. The [integration test](../scripts/test-vault.mjs) never calls the disk writer. It verifies the blocked conversion, approves the UUID variant in memory, compares native and WASM plans and checks the bytes of every file on restoration. The 10,000 notes cover 15 categories, including 4,200 tasks. The catalog has 17 definitions. Sixteen inherit or declare the same short ID rule.
+
+It then compares 42 operations on the converted collection with Connect. These cover all 15 category counts, link predicates, grouping, nested properties, time and date comparisons, read, validation and two writes. A new task receives a UUID. The test checks the note bytes after edits and revisits the indexes after each update. It also checks that 12 ID lookups evaluate at most one record each after selecting candidates. Building the first field index still scans the inventory.
 
 ## Restore
 
@@ -52,6 +71,7 @@ Keep the review as long as you may need to undo the migration. Restore deliberat
 
 - Type inheritance becomes explicit fields. Child field replacements override entire declarations. Strictness comes from the nearest explicit declaration or the collection default. The report lists ancestors. Future parent edits do not propagate. `strict: warn` becomes permissive with a warning.
 - Schema constraints include object members, list item uniqueness, enums, required fields, numeric bounds and dates. Scalar uniqueness becomes a collection rule. An unconstrained link gets no `target_type` restriction. A declared target and existence policy are carried over.
+- Optional fields allow an explicit null as well as omission. Only omission activates a read default. Required fields and list elements keep their own constraints, including nested object fields.
 - Static field defaults are represented in the schema and in `collection.read_defaults`. Supported generators include UUID, ULID, time, copy and slug actions. A missing-value guard preserves user input except for `now_on_write`. Sequences, computed fields, unsupported transforms, malformed declarations and incompatible options require review.
 - Legacy metadata is kept at its original key path within `x-legacy-v0.2`. Review preserved annotations before relying on behavior specific to another tool. Formatting and comments can change in regenerated YAML. Type Markdown bodies are preserved byte for byte. A byte order mark in the configuration is saved in the backup and removed with a warning from the target for compatibility with Connect.
 - TaskNotes roles require the exact local `tasknotes.task` record contract. Pass `--task-contract PATH` during analysis and again for the forward preview and apply. A different pre-existing contract blocks installation. Restore uses the installed contract. This operation migrates the legacy type grammar. Use the [pack installer](packs.md) to upgrade an existing v0.3 pack.

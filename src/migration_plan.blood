@@ -25,9 +25,10 @@ pub fn MigrationDraft.backup(d: MigrationDraft) -> MigrationBackup fails { Write
         operations.items.push(move op)
         diff.push(migration_diff(path,original,target))
     }
-    let manifest = single("kind",string("mdbase-blood.migration-backup")).with("version",integer(1))
+    let manifest = single("kind",string("mdbase-blood.migration-backup")).with("version",integer(if d.old_format { 1 } else { 2 }))
     manifest.put("source_version",string(d.version))
     manifest.put("target_version",string("0.3.0"))
+    if !d.replace_random.is_empty() { manifest.put("replace_random",string(d.replace_random)) }
     if d.uses_contract { manifest.put("task_contract",string(d.contract_path)) }
     manifest.put("files",move files)
     let text = manifest.json()
@@ -70,7 +71,7 @@ pub fn migration_output(move report: Value,confirmation: Value,diff: str,changes
 pub fn migration_plan(args: Value, files: Value) -> Value fails { WriteError } {
     let mode = args.get("mode").or_text("analyze")
     let selected = if mode == "apply" { migration_approved(args)? } else { obj() }
-    let draft = prepare_migration(files,args)?
+    let draft = prepare_migration(files,args,false)?
     let backup = draft.backup()?
     let before = open_collection(single("files",files.clone()))
     let key = path_key(backup.path)

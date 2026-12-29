@@ -112,7 +112,8 @@ class Library:
         return json.loads(self.replay_bytes(_encode(req)))["results"][0]
 
     def migration(self, files: Mapping[str, str], *, mode: str = "analyze",
-                  review: Mapping[str, Any] | None = None, task_contract: str | None = None) -> Json:
+                  review: Mapping[str, Any] | None = None, task_contract: str | None = None,
+                  replace_random: str | None = None) -> Json:
         """Plan a reviewed metadata upgrade or restoration. No filesystem access."""
         if mode not in ("analyze", "apply", "restore"):
             raise ValueError("Unknown migration mode")
@@ -127,6 +128,10 @@ class Library:
             if mode == "restore":
                 raise ValueError("Unexpected contract for restore")
             req["task_contract"] = task_contract
+        if replace_random is not None:
+            if mode == "restore" or replace_random not in ("uuid", "ulid"):
+                raise ValueError("Use replace_random uuid or ulid for analysis or apply")
+            req["replace_random"] = replace_random
         return self.replay(json.dumps(req, ensure_ascii=False, allow_nan=False))["results"][0]
 
     def replay_bytes(self, raw: bytes) -> bytes:

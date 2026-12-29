@@ -2,6 +2,8 @@ namespace mdbase
 
 pub struct Migration {
     generator: str = ""
+    old_format: bool = false
+    replace_random: str = ""
     ancestors: Vec<str> = []
     mappings: Value = list()
     unsupported: Value = list()
@@ -32,6 +34,34 @@ pub fn Migration.add_link(mut m: Migration, selector: str, spec: Value) {
     if !target.is_empty() { rule.put("target_type",string(target)) }
     rule.put("validate_exists",boolean(spec.get("validate_exists").yes()))
     m.links.put(selector,move rule)
+}
+// A v0.2 optional field can be absent or explicitly null. Missing values
+// still receive read defaults. Do not relax a list's item schema merely
+// because its containing property is optional.
+priv fn Migration.property(m: Migration,move schema: Value,field: Value) -> Value {
+    if m.old_format { return schema }
+    if field.get("required").yes() {
+        if schema.field("type") == "null" || (!schema.has("type") && (!schema.has("enum") || schema.get("enum").includes(nil()))) {
+            schema.put("not",single("type",string("null")))
+        }
+        return schema
+    }
+    let kind = schema.field("type")
+    if !kind.is_empty() && kind != "null" { schema.put("type",texts([kind.clone(),"null"])) }
+    if schema.has("enum") {
+        let options = schema.get("enum")
+        if !options.includes(nil()) { options.items.push(nil()) }
+        schema.put("enum",move options)
+    }
+    if schema.has("const") && schema.get("const").kind != .Null {
+        let choices = list()
+        if !schema.has("enum") || schema.get("enum").includes(schema.get("const")) {
+            choices.items.push(schema.get("const"))
+        }
+        choices.items.push(nil())
+        schema = schema.without("const").with("enum",move choices)
+    }
+    schema
 }
 priv fn Migration.convert_type(mut m: Migration, x: Value, selector: str, source: str, dest: str) -> Value {
     let t = if x.kind is .Text { x.text.clone() } else { x.get("type").or_text("string") }
@@ -71,7 +101,7 @@ priv fn Migration.convert_type(mut m: Migration, x: Value, selector: str, source
                     let v = fields.items[i]
                     if v.get("required").yes() { required.push(key.clone()) }
                     let child = m.convert_type(v,"$selector.$key","$source.fields.$key","$dest.properties.$key")
-                    properties.put(key,move child)
+                    properties.put(key,m.property(move child,v))
                 }
                 if !required.is_empty() { out.put("required",texts(required)) }
                 out.put("properties",move properties)
@@ -103,14 +133,34 @@ priv fn Migration.convert_type(mut m: Migration, x: Value, selector: str, source
     }
     out
 }
-priv fn Migration.lifecycle(mut m: Migration, field: str, gen: Value) {
+priv fn Migration.lifecycle(mut m: Migration, field: str, gen: Value, spec: Value) {
     let rule = if gen.kind is .Text { gen.text.clone() } else { gen.field("type") }
     let provider = obj()
     if gen.has("sequence") || rule == "sequence" {
         m.unsupported_field(field,"Use a generated ULID or UUID instead of a shared sequence")
         return
     }
-    if gen.has("from") {
+    if gen.has("random") {
+        let n = gen.get("random")
+        if gen.keys.len() != 1 || n.kind != .Int || n.i() < 1 || n.i() > 64 || spec.get("type").or_text("string") != "string" {
+            m.unsupported_field(field,"Expected a string generator with a random length from 1 to 64")
+            return
+        }
+        if m.replace_random.is_empty() {
+            m.unsupported_field(field,"No portable random string provider. Review a replacement with --replace-random uuid or ulid")
+            return
+        }
+        for constraint in ["pattern","format","const","values","min","max","min_length","max_length"] {
+            if spec.has(constraint) {
+                m.unsupported_field(field,"Review the constrained random string before replacing its generator")
+                return
+            }
+        }
+        rule = m.replace_random.clone()
+        let warning = issue("random_generator_replaced").with("field",string(field)).with("length",move n)
+        m.warnings.items.push(warning.with("replacement",string(rule)))
+        provider.put(rule,boolean(true))
+    } else if gen.has("from") {
         if !gen.except(["from","transform"]).keys.is_empty() || gen.field("from").is_empty() ||
             (gen.has("transform") && gen.get("transform").kind != .Text) || gen.field("from").starts_with("file.") {
             m.unsupported_field(field,"Use a field source and a supported transform")
@@ -154,7 +204,7 @@ pub fn Migration.convert_fields(mut m: Migration, fields: Value) -> Value {
         if x.has("computed") { m.unsupported_field(k,"Migrate the computed expression to a projection or a workflow") }
         if x.get("unique").yes() && x.field("type") != "list" && x.field("type") != "array" { m.unique.items.push(single("field",string(k))) }
         if x.get("required").yes() { required.push(k.clone()) }
-        if x.has("generated") { m.lifecycle(k,x.get("generated")) }
+        if x.has("generated") { m.lifecycle(k,x.get("generated"),x) }
         let dest = "schema.value.properties.$k"
         let nodes: Vec<str> = [dest.clone()]
         if m.generator == "tasknotes" && !role.is_empty() { nodes.push("implements.0.fields.$role") }
@@ -166,7 +216,7 @@ pub fn Migration.convert_fields(mut m: Migration, fields: Value) -> Value {
             if role == "status" || role == "priority" { loc.push("implements.0.binding.$role.default") }
             m.map_field("fields.$k.default",loc)
         }
-        properties.put(k,move prop)
+        properties.put(k,m.property(move prop,x))
     }
     let root = single("$$schema",string("https://json-schema.org/draft/2020-12/schema")).with("type",string("object"))
     if !required.is_empty() { root.put("required",texts(required)) }
@@ -179,5 +229,5 @@ test "legacy nested link selectors and field generators are built from the sourc
     let m = Migration {}
     let s = m.convert_fields(flow("{owner: {type: link}, friends: {type: list, items: {type: object, fields: {ref: {type: link}}}}, uid: {generated: ulid}}")?)
     assert m.links.has("owner") && m.links.has("friends[].ref") && m.create.items.len() == 1
-    assert s.get("properties").get("owner").field("type") == "string" && !m.links.get("owner").has("target_type")
+    assert s.get("properties").get("owner").get("type").strings() == ["string","null"] && !m.links.get("owner").has("target_type")
 }

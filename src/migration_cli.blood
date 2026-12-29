@@ -8,6 +8,11 @@ pub fn migration_options(name: str,flags: Value) -> Value fails { CliError } {
     if restore && flags.has("task-contract") { fail cli_error("Unexpected contract for restore") }
     let mode = if restore { "restore" } else if approved { "apply" } else { "analyze" }
     let args = single("op",string("migration")).with("mode",string(mode))
+    if flags.has("replace-random") {
+        let choice = flags.field("replace-random")
+        if restore || (choice != "uuid" && choice != "ulid") { fail cli_error("Use --replace-random uuid or ulid with migrate") }
+        args.put("replace_random",string(choice))
+    }
     if approved {
         let review = installer_json(flags.field("review"),"migration review")?
         if !review.get("valid").yes() || review.field("mode") != "analyze" || review.get("confirmation").kind != .Object {

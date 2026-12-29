@@ -12,7 +12,8 @@ priv fn restore_migration(args: Value,files: Value) -> Value fails { WriteError 
     if data.kind != .Text || data.text.len() > 16777216 || revision(data.text) != hash { fail invalid_migration_backup() }
     let backup = strict_json(data.text) ?? { fail invalid_migration_backup() }
     let rows = backup.get("files")
-    if backup.field("kind") != "mdbase-blood.migration-backup" || !backup.get("version").strict(integer(1)) ||
+    let old_format = backup.get("version").strict(integer(1))
+    if backup.field("kind") != "mdbase-blood.migration-backup" || (!old_format && !backup.get("version").strict(integer(2))) ||
         rows.kind != .List || rows.items.is_empty() || rows.items.len() > 258 { fail invalid_migration_backup() }
     let catalog = open_collection(single("files",files.clone()))
     if catalog.config.field("spec_version") != "0.3.0" || !catalog.config_valid ||
@@ -47,7 +48,8 @@ priv fn restore_migration(args: Value,files: Value) -> Value fails { WriteError 
         if backup.field("task_contract") != contract_path { fail invalid_migration_backup() }
         options.put("task_contract",files.get(contract_path))
     }
-    let regenerated = prepare_migration(staged,options) ?? { fail invalid_migration_backup() }
+    if !old_format && backup.has("replace_random") { options.put("replace_random",backup.get("replace_random")) }
+    let regenerated = prepare_migration(staged,options,old_format) ?? { fail invalid_migration_backup() }
     let witness = regenerated.backup() ?? { fail invalid_migration_backup() }
     if witness.source != data.text || witness.path != path { fail invalid_migration_backup() }
     for i in 0..regenerated.proposed.keys.len() {
@@ -76,7 +78,10 @@ priv fn migration_action(args: Value) -> Value fails { WriteError } {
             }
             result
         }
-        "restore" => restore_migration(args,files)?
+        "restore" => {
+            if args.has("replace_random") { fail rejected_field("invalid_request","replace_random") }
+            restore_migration(args,files)?
+        }
         "verify" => migration_verify(args,files)?
         _ => { fail rejection("unsupported_operation") }
     }

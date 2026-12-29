@@ -24,7 +24,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   create-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--body TEXT]
   update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]
        [--if-contract-digest HASH] [--if-implementation-digest HASH]
-  migrate [--task-contract FILE] [--diff | --review FILE [--apply]]
+  migrate [--task-contract FILE] [--replace-random uuid|ulid] [--diff | --review FILE [--apply]]
   restore-migration --review FILE [--diff | --apply]
   assess-setup APP [--records FILE] [--adopt JSON]
   apply-setup APP --review FILE [--records FILE] [--apply]
@@ -287,7 +287,7 @@ async function main() {
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
-    'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,diff:boolean,
+    'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,'replace-random':string,diff:boolean,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,
     base:string, 'base-path':string, to:string, resolution:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});
@@ -309,18 +309,19 @@ async function main() {
   }
   if (['migrate','restore-migration'].includes(positionals[0])) {
     const [name]=positionals;
-    if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact','review','task-contract','diff'].includes(k)))
+    if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact','review','task-contract','replace-random','diff'].includes(k)))
       throw Error('Unexpected migration options');
     if (values.review==='-' && values['task-contract']==='-') throw Error('Only one input can use stdin');
     const flags={};
     for(const key of ['apply','diff'])if (values[key]) flags[key]=true;
+    if(values['replace-random']!==undefined)flags['replace-random']=values['replace-random'];
     for(const key of ['review','task-contract'])if (values[key]!==undefined)
       flags[key]=new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(readFileSync(values[key]==='-'?0:values[key]));
     const [parsed]=engine({op:'collection',operations:[{op:'migration_options',name,flags}]}).results;
     if(!parsed.valid) throw Error(parsed.message);
-    const {mode,task_contract,confirmation}=parsed.options;
+    const {mode,task_contract,replace_random,confirmation}=parsed.options;
     const review=confirmation?{valid:true,mode:'analyze',confirmation}:undefined;
-    const {apply,...result}=openDirectory(engine,values.directory).migration({mode,review,task_contract});
+    const {apply,...result}=openDirectory(engine,values.directory).migration({mode,review,task_contract,replace_random});
     if (result.valid && values.apply) {
       result.applied=apply();
       result.report.post_apply_validation=mode==='restore'?'restored':'passed';

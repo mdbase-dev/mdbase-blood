@@ -20,7 +20,7 @@ priv fn usage() -> str {
     out.push("  create-contract PATH_OR_DASH ID@VERSION FIELDS [--body TEXT] [--type NAME]\n")
     out.push("  update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]\n")
     out.push("       [--if-contract-digest HASH] [--if-implementation-digest HASH]\n")
-    out.push("  migrate [--task-contract FILE] [--diff | --review FILE [--apply]]\n")
+    out.push("  migrate [--task-contract FILE] [--replace-random uuid|ulid] [--diff | --review FILE [--apply]]\n")
     out.push("  restore-migration --review FILE [--diff | --apply]\n")
     out.push("  assess-setup APP [--records FILE] [--adopt JSON]\n")
     out.push("  apply-setup APP --review FILE [--records FILE] [--apply]\n")
@@ -63,7 +63,7 @@ priv fn cli_options(name: str) -> Vec<str> {
         "map-contract" => ["type","unset","promote"]
         "create-contract" => ["type","body","if-contract-digest","if-implementation-digest","apply"]
         "update-contract" => ["type","body","unset","promote","if-revision","if-contract-digest","if-implementation-digest","apply"]
-        "migrate" => ["review","task-contract","apply","diff"]
+        "migrate" => ["review","task-contract","replace-random","apply","diff"]
         "restore-migration" => ["review","apply","diff"]
         "assess-setup" => ["records","adopt","clock"]
         "apply-setup" => ["review","records","adopt","collection-revision","assessment-digest","apply"]

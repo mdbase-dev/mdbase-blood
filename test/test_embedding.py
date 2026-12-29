@@ -78,6 +78,23 @@ class EmbeddingTests(unittest.TestCase):
             with self.assertRaises(MdbaseError):
                 db.apply_setup(app, r, records=records)
 
+    def test_migration_id_provider(self):
+        files = {
+            "mdbase.yaml": "spec_version: '0.2.1'\n",
+            "_types/task.md": "---\nname: task\nfields:\n  id: {type: string, generated: {random: 8}}\n---\n",
+        }
+        self.assertFalse(LIB.migration(files)["valid"])
+        review = LIB.migration(files, replace_random="ulid")
+        self.assertTrue(review["valid"])
+        wrong = LIB.migration(files, mode="apply", review=review, replace_random="uuid")
+        self.assertFalse(wrong["valid"])
+        migrated = LIB.migration(files, mode="apply", review=review, replace_random="ulid")
+        installed = {**files, **migrated["changes"]}
+        restored = LIB.migration(installed, mode="restore", review=review)
+        self.assertEqual(restored["changes"], files)
+        with self.assertRaises(ValueError):
+            LIB.migration(files, replace_random="random")
+
     def test_migration_review(self):
         root = ROOT / "examples/legacy"
         files = {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}

@@ -74,6 +74,8 @@ pub struct MigrationDraft {
     warnings: Value = list()
     contract: Value = missing()
     uses_contract: bool = false
+    old_format: bool = false
+    replace_random: str = ""
     target_bytes: u64 = 0
 }
 
@@ -99,7 +101,13 @@ pub fn MigrationDraft.convert(mut d: MigrationDraft, path: str, doc: Document, o
     d.proposed.put(path,string(output))
 }
 
-pub fn prepare_migration(files: Value,options: Value) -> MigrationDraft fails { WriteError } {
+pub fn replacement_provider(options: Value) -> str fails { WriteError } {
+    if !options.has("replace_random") { return "" }
+    let choice = options.field("replace_random")
+    if choice != "uuid" && choice != "ulid" { fail rejected_field("invalid_request","replace_random") }
+    choice
+}
+pub fn prepare_migration(files: Value,options: Value,old_format: bool) -> MigrationDraft fails { WriteError } {
     let config = migration_source(files,options)?
     let sought = migrate_config(config)
     let layout = open_collection(single("config",sought.clone()))
@@ -111,7 +119,7 @@ pub fn prepare_migration(files: Value,options: Value) -> MigrationDraft fails { 
     // key in mdbase.yaml. Keep it only in the backup, never in the target.
     let yaml = emit_mapping(sought,line_ending(source),false)
     if !load_yaml(yaml).strict(sought) { fail migration_path_error("invalid_config","mdbase.yaml") }
-    let d = MigrationDraft {version:config.field("spec_version"),folder:folder.clone(),contract_path:"$contracts/tasknotes.task.md",
+    let d = MigrationDraft {old_format,replace_random:replacement_provider(options)?,version:config.field("spec_version"),folder:folder.clone(),contract_path:"$contracts/tasknotes.task.md",
         source:files.clone(),proposed:single("mdbase.yaml",string(yaml)),target_bytes:0}
     if source.starts_with("\u{feff}") {
         d.warnings.items.push(issue("config_bom_removed").with("path",string("mdbase.yaml")))
@@ -139,7 +147,7 @@ pub fn prepare_migration(files: Value,options: Value) -> MigrationDraft fails { 
     let all = LegacyTypes {bytes:source.len()}
     for path in types { all.read_type(path,files.field(path))? }
     for i in 0..types.len() {
-        let m = Migration {}
+        let m = Migration {old_format,replace_random:d.replace_random.clone()}
         let old = all.resolve(i,types[i],config,mut m)?
         d.convert(types[i],all.docs[i],old,mut m)?
     }

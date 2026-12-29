@@ -522,9 +522,9 @@ export interface MigrationReport {
 export type MigrationMode = 'analyze'|'apply'|'restore';
 export type MigrationReview = {valid:true;mode:'analyze';confirmation:MigrationConfirmation};
 export type MigrationOptions =
-  | {mode?:'analyze';task_contract?:string;review?:never}
-  | {mode:'apply';review:MigrationReview;task_contract?:string}
-  | {mode:'restore';review:MigrationReview;task_contract?:never};
+  | {mode?:'analyze';task_contract?:string;replace_random?:'uuid'|'ulid';review?:never}
+  | {mode:'apply';review:MigrationReview;task_contract?:string;replace_random?:'uuid'|'ulid'}
+  | {mode:'restore';review:MigrationReview;task_contract?:never;replace_random?:never};
 export type MigrationPlan = {changes:Changes;applied:string[]} & (
   | {valid:false;error:Diagnostic;report?:MigrationReport;diff?:string}
   | {valid:true;report:MigrationReport;diff:string;confirmation:MigrationConfirmation} &

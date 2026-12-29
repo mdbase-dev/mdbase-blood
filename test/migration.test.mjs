@@ -271,3 +271,28 @@ test('legacy config with BOM discovers non-Markdown extensions on both hosts and
   assert.equal(restored.valid,true);
   assert.equal(read(join(dir,config)),raw);
 });
+
+for (const [reader,writer] of [['wasm','native'],['native','wasm']]){
+  test(reader+' approval pins the replacement generator across a '+writer+' upgrade',t=>{
+    const {dir,file}=fixture(t);
+    const source=legacy[book].replace('generated: uuid','generated: {random: 8}');
+    writeFileSync(join(dir,book),source);
+    const without=cli(reader,dir,['migrate'],1);
+    assert.equal(without.report.unsupported[0].field,'id');
+    const review=cli(reader,dir,['migrate','--replace-random','ulid']);
+    assert.equal(review.valid,true);
+    assert.equal(review.report.warnings.some(w=>w.code==='random_generator_replaced'&&w.replacement==='ulid'),true);
+    writeFileSync(file,JSON.stringify(review));
+    const cmd=['migrate','--review',file,'--apply','--replace-random'];
+    const changed=cli(writer,dir,[...cmd,'uuid'],1);
+    assert.equal(changed.error.code,'concurrent_modification');
+    assert.equal(read(join(dir,book)),source);
+    assert.equal(cli(writer,dir,[...cmd,'ulid']).report.post_apply_validation,'passed');
+    assert.equal(read(join(dir,draft)),legacy[draft]);
+    const rollback=['restore-migration','--review',file,'--apply'];
+    cli(reader,dir,[...rollback,'--replace-random','ulid'],2);
+    assert.equal(cli(reader,dir,rollback).valid,true);
+    assert.equal(read(join(dir,book)),source);
+    cli(reader,dir,['migrate','--replace-random','random'],2);
+  });
+}

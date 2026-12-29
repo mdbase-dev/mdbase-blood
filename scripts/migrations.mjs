@@ -195,7 +195,10 @@ for(let i=0;i<128;i++){
   assert.equal(fields.schema.value.additionalProperties,!strict);
   assert.equal(fields.schema.value.properties.tags.uniqueItems,true);
   assert.deepEqual(fields.schema.value.required,['title']);
-  assert.equal(fields.schema.value.properties.value.type,kind);
+  assert.deepEqual(fields.schema.value.properties.value.type,[kind,'null']);
+  assert.equal(fields.schema.value.properties.title.type,'string');
+  assert.equal(fields.schema.value.properties.tags.items.type,'string');
+  assert.deepEqual(fields.schema.value.properties.status.enum,['cold','warm',null]);
   assert.deepEqual(fields.collection.unique,[{field:'external-id'}]);
   assert.equal(fields.collection.read_defaults.status,'cold');
   assert.equal(upgraded[path],files[path]);
