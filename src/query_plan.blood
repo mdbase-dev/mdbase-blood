@@ -85,7 +85,7 @@ priv fn summary_function(name: str) -> bool {
         _ => false
     }
 }
-priv fn query_columns(args: Value, section: str) -> Vec<Column> fails { QueryError } {
+pub fn query_columns(args: Value, section: str) -> Vec<Column> fails { QueryError } {
     let columns: Vec<Column> = []
     let keys: Vec<str> = []
     let source = args.get(section)

@@ -1,0 +1,161 @@
+namespace mdbase
+
+pub struct BaseView {
+    program: BaseProgram
+    columns: Value
+    directions: Vec<str>
+    group: str
+    summaries: Vec<Column>
+    limit: u64 = std.u64.MAX
+}
+priv fn TreeBudget.presentation_cost(mut b: TreeBudget,mut m: BaseMeter,bytes: u64) fails { BaseError } {
+    b.heap += bytes+32
+    b.nodes += 1
+    if b.heap > 65536 || b.nodes > 4096 { fail exhausted("bases_presentation_metadata") }
+    m.charge(bytes+1,0)?
+}
+priv fn TreeBudget.presentation(mut b: TreeBudget,mut m: BaseMeter,v: Value,depth: u64) fails { BaseError } {
+    if depth > 16 { fail exhausted("bases_presentation_depth") }
+    b.presentation_cost(mut m, if v.kind is .Text { v.text.len() } else { 8u64 })?
+    for i in 0..v.items.len() {
+        if v.kind is .Object { b.presentation_cost(mut m,v.keys[i].len())? }
+        b.presentation(mut m,v.items[i],depth+1)?
+    }
+}
+priv fn BaseMeter.renderer(mut m: BaseMeter,v: Value) fails { BaseError } {
+    let renderer = v.field("type")
+    if renderer == "" || renderer.len() > 1024 { fail unsupported("bases_view_renderer") }
+    let b = TreeBudget {heap:renderer.len()}
+    for i in 0..v.keys.len() {
+        match v.keys[i] {
+            "type" | "name" | "filters" | "order" | "sort" | "groupBy" | "limit" | "summaries" | "summary_functions" => continue
+            _ => {}
+        }
+        b.presentation_cost(mut m,v.keys[i].len())?
+        b.presentation(mut m,v.items[i],1)?
+    }
+}
+priv fn base_function(name: str) -> str {
+    match name {
+        "Count" => "count"
+        "Sum" => "sum"
+        "Average" => "average"
+        "Min" | "Minimum" => "minimum"
+        "Max" | "Maximum" => "maximum"
+        "Earliest" => "earliest"
+        "Latest" => "latest"
+        "Empty" => "empty"
+        "Filled" => "filled"
+        _ => name.clone()
+    }
+}
+priv fn BaseMeter.view_summaries(mut m: BaseMeter,view: Value,mut selectors: Value) -> Vec<Column> fails { BaseError } {
+    let metadata = TreeBudget {}
+    for key in ["summaries","summary_functions"] {
+        if view.has(key) { metadata.presentation(mut m,view.get(key),1)? }
+    }
+    m.charge(metadata.heap,metadata.heap*32)?
+    let declarations = view.get("summaries")
+    let functions = view.get("summary_functions")
+    let invalid = "base_view_summaries"
+    if declarations.items.len() > 64 { fail unsupported(invalid) }
+    if !(functions.kind is .Object | .Missing) { fail unsupported(invalid) }
+    let specs = list()
+    if declarations.kind is .Object {
+        for i in 0..declarations.keys.len() {
+            let key = declarations.keys[i]
+            specs.items.push(single("field",string(key)).with("function",declarations.items[i].clone()).with("name",string(key)))
+        }
+    } else if declarations.kind is .List { specs = declarations.clone() }
+    else if !(declarations.kind is .Missing) { fail unsupported(invalid) }
+    let normalized = list()
+    for spec in specs.items {
+        for key in spec.keys {
+            if key != "name" && key != "function" && key != "field" { fail unsupported(invalid) }
+        }
+        if !(spec.get("field").kind is .Text) || !(spec.get("function").kind is .Text) { fail unsupported(invalid) }
+        selectors.items.push(base_property(spec.field("field"))?)
+        let function = spec.field("function")
+        let builtin = if functions.has(function) { function.clone() } else { base_function(function) }
+        let name = spec.get("name").or_text(function)
+        if name.is_empty() || name.len() > 1024 || (spec.has("name") && !(spec.get("name").kind is .Text)) { fail unsupported(invalid) }
+        for c in name.chars() { if c < 32 || (c >= 127 && c <= 159) { fail unsupported(invalid) } }
+        normalized.items.push(single("name",string(name)).with("function",string(builtin)).with("field",string("input")))
+    }
+    let request = single("summaries",move normalized).with("summary_functions",functions.clone())
+    query_columns(request,"summaries") ?? { fail unsupported(invalid) }
+}
+pub fn compile_base_view(fields: Value,view: Value,caps: BaseCapabilities,mut meter: BaseMeter) -> BaseView fails { BaseError } {
+    meter.renderer(view)?
+    let limit = std.u64.MAX
+    if view.has("limit") {
+        let n = view.get("limit")
+        if !(n.kind is .Int) || n.i() < 0 { fail unsupported("base_view_limit") }
+        meter.charge(1,128)?
+        limit = n.u()
+    }
+    let inputs = list()
+    let summaries = meter.view_summaries(view,mut inputs)?
+    let formulas = fields.get("formulas")
+    if !(formulas.kind is .Missing | .Object) { fail unsupported("base_formula_shape") }
+    if formulas.keys.len() > 128 { fail exhausted("formula_count") }
+    let bytes = 0u64
+    for i in 0..formulas.keys.len() {
+        if !(formulas.items[i].kind is .Text) { fail unsupported("base_formula_shape") }
+        let size = formulas.keys[i].len()+formulas.items[i].text.len()
+        bytes += size
+        if bytes > 65536 { fail exhausted("program_source_bytes") }
+        meter.charge(size,size+128)?
+    }
+    if fields.has("properties") {
+        if !(fields.get("properties").kind is .Object) { fail unsupported("base_property_metadata_shape") }
+        base_metadata(fields.get("properties"))?
+    }
+    let sort = if view.has("sort") { base_sort(view.get("sort"))? } else { list() }
+    let dirs: Vec<str> = []
+    for term in sort.items { dirs.push(term.field("direction")) }
+    let group = ""
+    if view.has("groupBy") {
+        let term = base_sort(Value {kind:.List,items:[view.get("groupBy")]})?
+        group = term.items[0].field("direction")
+        sort.items.push(term.items[0].clone())
+    }
+    let order = view.get("order")
+    if !(order.kind is .List) { fail unsupported("base_display_order_missing") }
+    if order.items.len() > 64 { fail exhausted("base_display_columns") }
+    let count = order.items.len()+dirs.len()+1
+    meter.charge(count,count*128)?
+    let columns = list()
+    for v in order.items {
+        if !(v.kind is .Text) { fail unsupported("base_display_column_shape") }
+        columns.items.push(base_property(v.text)?)
+    }
+    let f = BaseFilter {}
+    f.append(mut meter,"[")?
+    f.combine(mut meter,fields.get("filters"),view.get("filters"))?
+    for term in sort.items {
+        f.append(mut meter,",")?
+        f.append(mut meter,base_source(term.get("property")))?
+    }
+    for selector in inputs.items {
+        f.append(mut meter,",")?
+        f.append(mut meter,base_source(selector))?
+    }
+    for column in columns.items {
+        f.append(mut meter,",")?
+        f.append(mut meter,base_source(column))?
+    }
+    f.append(mut meter,"]")?
+    meter.charge(bytes+formulas.keys.len(),bytes*8+formulas.keys.len()*128)?
+    let program = compile_base_roots(f.source,formulas,sort.items.len()+summaries.len(),caps)?
+    BaseView {program:move program,columns:move columns,directions:move dirs,group:move group,summaries:move summaries,limit}
+}
+
+test "Unknown renderers are opaque but semantic sort and summary inputs must be available" {
+    let view = flow("{type: vendor, custom: {mode: card}, order: [file.ctime, status], summaries: {hours: Sum}}")?
+    let m = BaseMeter {}
+    let plan = compile_base_view(obj(),view,BaseCapabilities {},mut m)?
+    assert plan.summaries[0].function == "sum" && plan.program.unavailable[0] == "file_time_not_captured"
+    let with_sort = view.with("sort",flow("[{property: file.mtime}]")?)
+    assert (try compile_base_view(obj(),with_sort,BaseCapabilities {},mut m)) is .Err
+}

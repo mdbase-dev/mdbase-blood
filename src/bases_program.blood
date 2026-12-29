@@ -143,3 +143,43 @@ test "Bases formula admission traverses reachable formulas, both arms, and cycle
     assert qualified.needs.file && qualified.needs.clock && qualified.needs.ctime
     assert (try compile_base("false && http('url')",obj(),.Primitive)) is .Err
 }
+
+pub struct BaseCapabilities { created: bool = false, modified: bool = false, tags: bool = true }
+
+// Root zero is the filter. Sort, group and summary keys affect row
+// semantics, so any failure there is fatal. Only a display column can be
+// marked unavailable without changing the result set.
+pub fn compile_base_roots(source: str, formulas: Value,semantic: u64,caps: BaseCapabilities) -> BaseProgram fails { BaseError } {
+    let p = base_definitions(source,formulas,.Task)?
+    if !(p.root.kind is .List) || p.root.args.len() <= semantic { fail unsupported("base_view_program_shape") }
+    let remaining = 65536u64
+    for i in 0..p.root.args.len() {
+        let a = Admission {steps:remaining}
+        let checked = try a.visit(p,p.root.args[i],2)
+        remaining = a.steps
+        if checked is .Err(e) {
+            if i <= semantic || e.code != "view_unsupported_construct" { fail e.clone() }
+            p.unavailable.push(e.detail.clone())
+            continue
+        }
+        let time_missing = (a.needs.ctime && !caps.created) || (a.needs.mtime && !caps.modified)
+        if time_missing && i <= semantic { fail unavailable("file_time_not_captured") }
+        if i > semantic {
+            if time_missing { p.unavailable.push("file_time_not_captured"); continue }
+            if a.needs.tags && !caps.tags { p.unavailable.push("file_tags_not_captured"); continue }
+            p.unavailable.push("")
+        }
+        p.needs.file = p.needs.file || a.needs.file
+        p.needs.clock = p.needs.clock || a.needs.clock
+        p.needs.tags = p.needs.tags || a.needs.tags
+    }
+    p
+}
+
+test "Bases view admission separates unavailable display fields from required keys" {
+    let display = compile_base_roots("[true,file.ctime,unknown(),file.name]",obj(),0,BaseCapabilities {})?
+    assert display.unavailable[0] == "file_time_not_captured"
+    assert display.unavailable[1] == "global_function"
+    assert display.needs.file && !display.needs.clock
+    assert (try compile_base_roots("[true,file.ctime]",obj(),1,BaseCapabilities {})) is .Err
+}

@@ -1,0 +1,172 @@
+namespace mdbase
+
+pub struct BaseRow {
+    id: str
+    cells: Value = list()
+    sort: Value = list()
+    group: Value = missing()
+    inputs: Value = list()
+}
+pub struct BaseSelection { order: Vec<u64>, groups: Value = list() }
+
+priv fn BaseEval.display_issue(mut ctx: BaseEval,v: Value,property: bool,depth: u64) -> str fails { BaseError } {
+    if depth > 32 { fail exhausted("value_depth") }
+    ctx.meter.charge(1,0)?
+    if property && v.kind is .Text && v.text.starts_with("[[") && v.text.ends_with("]]") && ctx.links.kind is .Missing {
+        return "link_property"
+    }
+    if v.kind is .Object && v.field("type") == "Link" { return "link_value" }
+    if v.kind is .List | .Object {
+        for child in v.items {
+            let issue = ctx.display_issue(child,property && v.kind is .List,depth+1)?
+            if issue != "" { return issue }
+        }
+    }
+    ""
+}
+priv fn BaseEval.display_reason(mut ctx: BaseEval,selector: Value) -> str fails { BaseError } {
+    if selector.field("namespace") != "note" { return "" }
+    let key = selector.field("key")
+    let value = ctx.record.get(key)
+    if value.kind is .Missing { return "" }
+    if ctx.hints.field(key) == "link" {
+        if ctx.captured && value.kind is .Null { return "typed_empty_property_unqualified" }
+        return "typed_property"
+    }
+    ctx.display_issue(value,true,1)?
+}
+pub fn BaseEval.project(mut ctx: BaseEval,plan: BaseView,id: str,display: bool) -> Option<BaseRow> fails { BaseError } {
+    ctx.require(plan.program)?
+    ctx.cache = obj()
+    ctx.strict = true
+    let match_value = ctx.eval(plan.program,plan.program.root.args[0],obj())?
+    if !(match_value.kind is .Bool) { fail unsupported("filter_result_shape") }
+    if !match_value.yes() { return .None }
+    let group_count = if plan.group == "" { 0u64 } else { 1u64 }
+    let semantic = plan.directions.len()+group_count+plan.summaries.len()
+    let count = semantic+if display { plan.columns.items.len() } else { 0u64 }
+    ctx.meter.charge(count+1,count*64)?
+    let row = BaseRow {id:id.clone()}
+    for i in 0..count {
+        ctx.strict = i < semantic
+        if !ctx.strict {
+            let col = i-semantic
+            let reason = plan.program.unavailable[col].clone()
+            if reason == "" { reason = ctx.display_reason(plan.columns.items[col])? }
+            if reason != "" {
+                ctx.meter.cost(nil(),1,true)?
+                row.cells.items.push(single("unavailable",string(reason)))
+                continue
+            }
+        }
+        let value = ctx.eval(plan.program,plan.program.root.args[i+1],obj())?
+        ctx.meter.cost(value,1,true)?
+        if i < plan.directions.len() { row.sort.items.push(move value) }
+        else if i < plan.directions.len()+group_count { row.group = move value }
+        else if i < semantic { row.inputs.items.push(move value) }
+        else { row.cells.items.push(single("value",value.base_plain())) }
+    }
+    .Some(move row)
+}
+pub fn BaseView.select(plan: BaseView,rows: Vec<BaseRow>,order: BaseOrder,mut m: BaseMeter,limit: u64) -> BaseSelection fails { BaseError } {
+    let keys = list()
+    for row in rows { keys.items.push(row.sort.clone()) }
+    let selected = BaseSelection {order:order.permutation(mut m,keys,plan.directions)?}
+    if plan.group == "" { return selected }
+    let values = list()
+    for index in selected.order {
+        if values.items.len() >= limit { break }
+        values.items.push(rows[index].group.clone())
+    }
+    let groups = order.groups(mut m,values)?
+    let group_keys = list()
+    for g in groups.items {
+        let first = g.items[0].u()
+        group_keys.items.push(Value {kind:.List,items:[values.items[first].clone()]})
+    }
+    let indices = order.permutation(mut m,group_keys,[plan.group.clone()])?
+    for i in indices {
+        let members = groups.items[i]
+        let value = values.items[members.items[0].u()].base_plain()
+        selected.groups.items.push(single("key",move value).with("rows",members.clone()))
+    }
+    selected
+}
+pub fn base_view_result(rows: Vec<BaseRow>,selection: BaseSelection,limit: u64) -> Value {
+    let output = list()
+    for index in selection.order {
+        if output.items.len() >= limit { break }
+        let row = rows[index]
+        let item = single("id",string(row.id))
+        item.put("cells",row.cells.clone())
+        item.put("sort",row.sort.base_plain())
+        output.items.push(move item)
+    }
+    single("rows",move output).with("groups",selection.groups.clone())
+}
+pub fn BaseMeter.admit_tags(mut meter: BaseMeter,tags: Value) fails { BaseError } {
+    if tags.items.len() > 4096 { fail exhausted("file_tag_count") }
+    let bytes = 0u64
+    for tag in tags.items {
+        bytes += tag.text.len()
+        if tag.text.len() > 4096 || bytes > 65536 { fail exhausted("file_tag_bytes") }
+        if tag.text.starts_with("##") { fail unsupported("tag_prefix_unqualified") }
+    }
+    meter.charge(tags.items.len()+bytes+1,bytes+tags.items.len()*24)?
+}
+pub fn base_view_replay(args: Value) -> Value fails { BaseError } {
+    // This adapter uses the conformance runner's fixed UTC clock and no
+    // filesystem timestamp observations. The collection API takes host facts.
+    let source = args.field("source")
+    let path = args.field("path")
+    let resources = args.get("resources")
+    let records = args.get("records")
+    let hints = args.get("property_types")
+    let index = args.get("index").i()
+    if records.items.len() > 1000 || resources.items.len() > 16 || hints.keys.len() > 4096 || index < 0 {
+        fail exhausted("view_witness_inputs")
+    }
+    let bytes = source.len()+path.len()
+    let files = obj()
+    for item in resources.items {
+        bytes += item.field("path").len()+item.field("source").len()
+        files.put(item.field("path"),item.get("source"))
+    }
+    for r in records.items { bytes += r.field("path").len()+r.field("source").len() }
+    if bytes > 1048576 { fail exhausted("view_witness_inputs") }
+    let ctx = BaseEval {hints:hints.clone()}
+    ctx.meter.charge(bytes,bytes*2)?
+    let size = check_base_types(hints)?
+    ctx.meter.charge(hints.keys.len(),size+hints.keys.len()*128)?
+    let c = open_collection(single("resources",move files))
+    let base = c.discover_base(path,source,"",mut ctx.meter)? ?? { fail unsupported("base_view_not_found") }
+    let views = base.fields.get("views")
+    if index.to_u64() >= views.items.len() { fail unsupported("base_view_not_found") }
+    let plan = compile_base_view(base.fields,views.items[index.to_u64()],BaseCapabilities {},mut ctx.meter)?
+    ctx.meter.charge(hints.keys.len(),0)?
+    ctx.capture_clock("UTC",1781075828070)?
+    let rows: Vec<BaseRow> = []
+    for r in records.items {
+        let tags = r.get("captured_tags")
+        ctx.meter.admit_tags(tags)?
+        let text = r.field("source")
+        let file = single("path",r.get("path")).with("tags",move tags).with("size",integer(text.len().to_i64()))
+        ctx.capture_file(file)?
+        ctx.raw_source(text,r.field("path").ends_with(".base"))?
+        if ctx.project(plan,r.field("id"),true)? is .Some(row) { rows.push(row.clone()) }
+    }
+    let selection = plan.select(rows,BaseOrder {nulls:"last",strings:"utf16"},mut ctx.meter,std.u64.MAX)?
+    single("value",base_view_result(rows,selection,std.u64.MAX))
+}
+
+test "Bases view execution shares cached values across filters, sort and display" {
+    let ctx = BaseEval {record:single("price",integer(4))}
+    let fields = flow("{formulas: {cost: 'price*3'}, filters: 'formula.cost > 10'}")?
+    let view = flow("{type: table, order: [formula.cost,file.ctime], sort: [{property: formula.cost}]}")?
+    let plan = compile_base_view(fields,view,BaseCapabilities {},mut ctx.meter)?
+    let result = ctx.project(plan,"row",true)?
+    assert result is .Some(row) && row.cells.items[0].get("value").f() == 12.0 && row.cells.items[1].has("unavailable")
+    assert ctx.cache.keys.len() == 1
+    ctx.record = single("price",integer(2))
+    assert ctx.project(plan,"next",true)? is .None
+}
