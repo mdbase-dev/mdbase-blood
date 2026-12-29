@@ -24,7 +24,7 @@ For deterministic writes, inject a `clock` (ISO 8601 instant or an object with `
 2. [record.blood](../src/record.blood) separates the original source, parsed fields, persisted values including path-derived fields, and effective values including read defaults. Reads include document and body revision tokens. A read default by itself doesn't dirty a file.
 3. [query_plan.blood](../src/query_plan.blood) prepares CEL expressions and orders projection dependencies. [query.blood](../src/query.blood) filters rows and computes sort keys. Grouping and summaries run before offset and limit. The grouped profile bounds metadata, including a 1,000-row limit.
 4. [write_draft.blood](../src/write_draft.blood) and [write.blood](../src/write.blood) stage mutations. [references.blood](../src/references.blood) resolves references against the old and new snapshots and can rewrite affected links on a rename. The writer preserves surrounding Markdown and reuses untouched source slices when possible. Formatting of replaced values can change.
-5. [inspect.blood](../src/inspect.blood) builds record, uniqueness and reference indexes for bulk validation. These indexes live for the operation. A fresh invocation still incurs snapshot transfer and parsing costs.
+5. [inspect.blood](../src/inspect.blood) builds record, uniqueness and reference indexes for bulk validation. A stateless invocation pays snapshot transfer and parsing costs on each call. [Sessions](sessions.md) keep the same indexes alive across commands. A content-only update refreshes the affected records, ID lookup and unique values. A path or resource change rebuilds the index. A single edit that preserves path and ID is checked against the existing index before changing any state.
 
 ### Saved views
 

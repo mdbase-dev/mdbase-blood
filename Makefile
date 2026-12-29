@@ -42,6 +42,7 @@ conformance: offline
 	node scripts/replays.mjs
 	node scripts/differential.mjs
 	node scripts/collections.mjs
+	node scripts/session-differential.mjs
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	python3 scripts/spec.py

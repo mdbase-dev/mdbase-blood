@@ -6,16 +6,32 @@ namespace mdbase
 pub struct Postings {
     slots: Map<str,u64> = Map.new()
     entries: Vec<Vec<u64>> = []
+    free: Vec<u64> = []
 }
 pub fn Postings.add(mut p: Postings,move key: str,index: u64) {
-    let slot = p.slots.get(key) ?? p.entries.len()
-    if slot == p.entries.len() {
-        p.slots.insert(move key,slot)
-        p.entries.push([index])
+    let slot = p.slots.get(key) ?? {
+        let next = p.free.try_pop() ?? p.entries.len()
+        p.slots.insert(move key,next)
+        if next == p.entries.len() { p.entries.push([index]) }
+        else { p.entries[next].push(index) }
         return
     }
     let size = p.entries[slot].len()
     if p.entries[slot][size-1] != index { p.entries[slot].push(index) }
+}
+// Removing the last hit releases the slot for another key. Without this
+// a frequently edited ID would retain an empty vector for each old spelling.
+pub fn Postings.remove_hit(mut p: Postings,key: str,index: u64) {
+    let slot = p.slots.get(key) ?? { return }
+    for i in 0..p.entries[slot].len() {
+        if p.entries[slot][i] != index { continue }
+        let _ = p.entries[slot].try_remove(i)
+        if p.entries[slot].is_empty() {
+            let _ = p.slots.remove(key)
+            p.free.push(slot)
+        }
+        return
+    }
 }
 pub struct LinkIndex {
     paths: Map<str,u64> = Map.new()

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {isDeepStrictEqual,parseArgs} from 'node:util';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {instant,seed,rustBatch,withRevisions} from './rust-collection.mjs';
+import {instant,seed,rustBatch,withRevisions,comparable} from './rust-collection.mjs';
 import {nativeEngine,loadEngine,stringify} from '../lib/node.mjs';
 
 const {values} = parseArgs({options:{
@@ -97,27 +97,6 @@ function* inputs(sample) {
     const source = name==='bad-config' ? {...files,'mdbase.yaml':'spec_version: "0.3"\n'} : files;
     yield {sample,name,request:{op:'collection',files:sorted(source),operations:[sorted(row)]}};
   }
-}
-
-// Compare the adapter's actual data, ignoring human-readable diagnostic
-// wording. Inspect operation-specific metadata added by the Blood host.
-function comparable(input, op) {
-  const value = structuredClone(input);
-  if (value.error) {
-    delete value.error.message;
-    if (value.error.details && Object.keys(value.error.details).length===0) delete value.error.details;
-  }
-  for (const key of ['diagnostics','issues']) {
-    for (const issue of value[key]??[]) delete issue.message;
-  }
-  if (value.frontmatter_changed) {
-    assert.ok(['update','create','rename'].includes(op));
-    assert.ok(Array.isArray(value.frontmatter_changed));
-    delete value.frontmatter_changed;
-  }
-  if (op==='delete' && value.deleted===true) { delete value.deleted; delete value.path; }
-
-  return value;
 }
 
 let checked=0;

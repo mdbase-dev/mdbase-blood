@@ -101,9 +101,10 @@ pub fn Collection.link_issues_in(c: Collection, r: Record, mut resolved: Value,i
             let k = index.paths.get(result.path) ?? { continue }
             c.files.items[k].text.clone()
         } else { c.files.field(result.path) }
-        let other = c.record(result.path,text)
+        let names = if result.path == r.path { r.names.clone() }
+            else { c.record(result.path,text).names }
         let correct = false
-        for name in other.names { if std.text.ascii_lower_str(name) == target { correct = true } }
+        for name in names { if std.text.ascii_lower_str(name) == target { correct = true } }
         if !correct {
             let d = record_issue("link_target_type_mismatch","error","",l.field,"Expected link to type $target")
             d.put("details",single("target",string(result.path)))

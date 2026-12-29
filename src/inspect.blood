@@ -15,7 +15,8 @@ pub fn Collection.describe(c: Collection) -> Value {
 }
 
 // Record positions, link targets, collisions and uniqueness are tied to
-// exactly one immutable snapshot. A write must replace the entire index.
+// exactly one snapshot. An in-place replacement must update both sets of
+// postings. A change in paths or catalog requires a fresh index.
 pub struct RecordIndex {
     records: Vec<Record> = []
     refs: LinkIndex = LinkIndex {}
@@ -38,6 +39,18 @@ pub fn Collection.record_index(c: Collection) -> RecordIndex {
         result.records.push(move r)
     }
     result
+}
+
+pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) {
+    let before = idx.records[pos]
+    let id = idx.refs.id
+    if !id.is_empty() && before.persisted.field(id) != r.persisted.field(id) {
+        idx.refs.ids.remove_hit(before.persisted.field(id),pos)
+        idx.refs.add_identity(r.persisted,pos)
+    }
+    idx.unique.remove_record(before,pos)
+    idx.unique.add(r,pos)
+    idx.records[pos] = move r
 }
 
 priv fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64) -> Option<Value> {

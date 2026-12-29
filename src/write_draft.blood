@@ -65,7 +65,14 @@ priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -
     Draft {to_path:move path,source:move content,diagnostics:move warnings}
 }
 
-priv fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
+pub fn check_revision(source: str,args: Value) fails { WriteError } {
+    if args.has("if_revision") && !revision_matches(args.field("if_revision"),source) {
+        let details = single("reason",string("revision")).with("revision",string(revision(source)))
+        fail WriteError {error:issue("concurrent_modification").with("details",move details)}
+    }
+}
+
+pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
     let clock = c.operation_clock(args)?
     let replacement = args.get("document")
     let document = replacement.kind is .Text
@@ -109,10 +116,7 @@ pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> 
     let path = if kind == "rename" { args.field("from") } else { args.field("path") }
     let source = c.files.get(path)
     if source.kind != .Text { fail rejection("not_found") }
-    if args.has("if_revision") && !revision_matches(args.field("if_revision"),source.text) {
-        let details = single("reason",string("revision")).with("revision",string(revision(source.text)))
-        fail WriteError {error:issue("concurrent_modification").with("details",move details)}
-    }
+    check_revision(source.text,args)?
     if kind == "delete" { return Draft {from_path:move path} }
     let r = c.record(path,source.text)
     if kind == "update" { return c.updated(r,args,mut ids)? }

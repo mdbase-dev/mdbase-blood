@@ -57,6 +57,36 @@ priv fn Session.replace(mut s: Session,move files: Value) -> Value {
     valid_result(true).with("catalog",move catalog)
 }
 
+// No change to record paths or resource bytes means type definitions,
+// link stems and normalized path groups are stable. Check the whole patch
+// before the first replacement. Invalid notes still belong in an external
+// file snapshot and carry the same diagnostics as a cold load.
+priv fn Session.patch(mut s: Session,delta: Value) -> Value {
+    if s.version == std.i64.MAX { return reject("version_exhausted") }
+    let edits: Vec<u64> = []
+    let positions: Vec<u64> = []
+    for i in 0..delta.keys.len() {
+        let path = delta.keys[i]
+        if delta.items[i].kind is .Text && (try s.index.refs.paths.get(path)) is .Ok(pos) {
+            if s.current.files.items[pos].text == delta.items[i].text { continue }
+            edits.push(i)
+            positions.push(pos)
+        } else {
+            let next = s.current.snapshot(delta)
+            return s.replace(move next)
+        }
+    }
+    for k in 0..edits.len() {
+        let i = edits[k]
+        let pos = positions[k]
+        let r = s.current.record(delta.keys[i],delta.items[i].text)
+        s.current.files.items[pos] = delta.items[i].clone()
+        s.index.replace_record(pos,move r)
+    }
+    if !edits.is_empty() { s.version += 1 }
+    valid_result(true).with("catalog",s.current.describe())
+}
+
 priv fn Session.lookup(s: Session,args: Value) -> Option<Value> {
     let c = s.current
     match args.field("op") {
@@ -74,14 +104,21 @@ priv fn Session.lookup(s: Session,args: Value) -> Option<Value> {
 
 priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value {
     if operations.kind != .List || operations.items.is_empty() { return reject("invalid_request") }
-    let all_read = true
-    let results = list()
-    for op in operations.items {
-        let x = s.lookup(op) ?? { all_read = false; break }
-        results.items.push(move x)
-    }
     let changes = obj()
-    if !all_read {
+    let results = list()
+    if operations.items.len() == 1 && operations.items[0].field("op") == "update" {
+        match try s.current.review_update(s.index,operations.items[0],mut changes) {
+            .Ok(.Some(value)) => results.items.push(value.clone())
+            .Ok(.None) => {}
+            .Err(e) => results.items.push(e.result())
+        }
+    } else {
+        for op in operations.items {
+            let x = s.lookup(op) ?? { break }
+            results.items.push(move x)
+        }
+    }
+    if results.items.len() != operations.items.len() {
         // Mixed operations must observe earlier writes. Only the draft can
         // see them until every operation, including reads, has succeeded.
         let draft = s.current.clone()
@@ -93,8 +130,7 @@ priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value 
         if !x.get("valid").or_bool(true) || x.has("error") { break false }
     } else { true }
     if valid && commit && !changes.keys.is_empty() {
-        let next = s.current.snapshot(changes)
-        let saved = s.replace(move next)
+        let saved = s.patch(changes)
         if !saved.get("valid").yes() { return saved }
     }
     let out = valid_result(valid)
@@ -120,9 +156,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
         "sync" => {
             let delta = args.get("changes")
             if !check_files(delta,true) { return reject("invalid_files") }
-            if delta.keys.is_empty() { return valid_result(true).with("catalog",s.current.describe()) }
-            let next = s.current.snapshot(delta)
-            s.replace(move next)
+            s.patch(delta)
         }
         "run" | "plan" => s.execute(args.get("operations"),action == "run")
         _ => reject("invalid_request")

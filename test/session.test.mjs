@@ -35,6 +35,8 @@ for (const [name, create] of Object.entries(open)) {
     assert.deepEqual(await db.snapshot(),files);
     const invalid = await db.run([edit,{op:'update',path:'B.md',patch:{title:'A'}}]);
     assert.equal(invalid.valid,false);
+    assert.deepEqual(invalid.results[1].error,{code:'duplicate_value',details:{reason:'duplicate_value',paths:['A.md']}});
+    assert.equal(invalid.results[1].issues[0].field,'title');
     assert.deepEqual(await db.snapshot(),files);
     assert.equal(db.version,1);
     const [committed,stale] = await Promise.all([db.run(edit,{ifVersion:db.version}),db.run(edit,{ifVersion:db.version})]);
@@ -150,3 +152,42 @@ test('native stdio accepts split UTF-8, recovers from bad frames and consumes a 
 test('native client reports missing executable',async () => {
   await assert.rejects(openNativeSession({},{executable:'build/no-such-executable'}), /ENOENT/);
 });
+
+for (const [name,create] of Object.entries(open)) {
+  test(name + ' incremental ID, scope and unique value edits match a fresh collection at every step',async t=>{
+    const input = {...files,
+      'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {timezone: UTC, id_field: id}\n',
+      'A.md':files['A.md'].replace('title: A','title: A\nid: first\nref: "[[second]]"'),
+      'B.md':files['B.md'].replace('title: B','title: B\nid: second')};
+    const db = await create(input,opts);
+    t.after(()=>db.close());
+    const engine = nativeEngine(binary);
+    const ops = [{op:'validate',path:'A.md'},{op:'validate',path:'B.md'},{op:'validate_all'},{op:'query',types:['task']}];
+    const compare = async () => {
+      const cold = plan(engine,await db.snapshot(),ops,opts);
+      const {version,...actual} = await db.plan(ops);
+      assert.deepEqual(actual,cold);
+      return actual.results[0];
+    };
+    assert.deepEqual((await compare()).resolved_links,{ref:'B.md'});
+    assert.equal((await db.sync({'A.md':input['A.md']})).version,1);
+    const stale = await db.sync({'A.md':'bad','mdbase.yaml':'spec_version: 1'});
+    assert.equal(stale.valid,false);
+    assert.deepEqual(await db.snapshot(),input);
+    await db.sync({'B.md':input['B.md'].replace('title: B','title: A')});
+    assert.equal((await compare()).valid,false);
+    await db.sync({'A.md':input['A.md'].replace('id: first','id: second')});
+    assert.deepEqual((await compare()).resolved_links,{});
+    await db.sync({'B.md':'---\nid: third\n---\n'});
+    assert.deepEqual((await compare()).resolved_links,{ref:'A.md'});
+    await db.sync({'A.md':input['A.md'],'B.md':input['B.md']});
+    for (const patch of [{title:'A'},{title:'C',id:'third'},{title:'D'},{title:'B',id:'second'}]) {
+      const op = {op:'update',path:'B.md',patch};
+      const expected = plan(engine,await db.snapshot(),op,opts);
+      const {version,...actual} = await db.run(op);
+      assert.deepEqual(actual,expected);
+      await compare();
+    }
+    assert.equal((await db.read('B.md')).frontmatter.title,'B');
+  });
+}

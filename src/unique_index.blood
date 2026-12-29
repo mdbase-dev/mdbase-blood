@@ -6,6 +6,7 @@ pub struct UniqueRule {
     owner: str
     selector: str
     scope: str
+    enforce: str
     pattern: str
     values: Postings = Postings {}
 }
@@ -17,7 +18,8 @@ pub fn Collection.unique_index(c: Collection) -> UniqueIndex {
     for t in c.types.items {
         for rule in t.get("collection").get("unique").items {
             result.rules.push(UniqueRule {owner:t.field("name"),selector:rule.field("field"),
-                scope:rule.get("scope").or_text("type"),pattern:rule.field("path_glob")})
+                scope:rule.get("scope").or_text("type"),enforce:rule.get("enforce").or_text("report"),
+                pattern:rule.field("path_glob")})
         }
     }
     result
@@ -52,6 +54,14 @@ pub fn UniqueIndex.add(mut index: UniqueIndex,r: Record,pos: u64) {
         }
     }
 }
+pub fn UniqueIndex.remove_record(mut index: UniqueIndex,r: Record,pos: u64) {
+    for rule in mut index.rules {
+        if !rule.applies(r) { continue }
+        for item in select_fields(r.persisted,rule.selector).items {
+            if item.kind != .Null { rule.values.remove_hit(equality_key(item),pos) }
+        }
+    }
+}
 pub fn duplicate_issue(name: str,field: str,paths: Vec<str>) -> Value {
     let field_path = if field.starts_with("/") { tail(field,1) } else { field.replace(".","/") }
     let d = record_issue("duplicate_value","error",name,field_path,"Another record has the same $field")
@@ -59,10 +69,14 @@ pub fn duplicate_issue(name: str,field: str,paths: Vec<str>) -> Value {
     d
 }
 pub fn UniqueIndex.issues(index: UniqueIndex,r: Record,files: Value,mut remaining: u64) -> Option<Value> {
+    index.filtered(r,files,"",mut remaining)
+}
+pub fn UniqueIndex.filtered(index: UniqueIndex,r: Record,files: Value,enforce: str,mut remaining: u64) -> Option<Value> {
     let issues = list()
     for name in r.names {
         for rule in index.rules {
             if rule.owner != name || !rule.applies(r) { continue }
+            if !enforce.is_empty() && rule.enforce != enforce { continue }
             let paths: Vec<str> = []
             let reported: Set<u64> = Set.new()
             for item in select_fields(r.persisted,rule.selector).items {
