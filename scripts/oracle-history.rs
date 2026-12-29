@@ -181,12 +181,20 @@ pub fn history(input: &Value) -> Value {
         state.apply(&p);
     }
     crate::planner::resources(&mut files, &state);
+    // This checkpoint marker belongs to the host, not to a Rust receipt.
+    // Derive it independently from the final role of every live holder.
+    let catalog = state.catalog();
+    let mut pinned = state
+        .resource_paths()
+        .iter()
+        .any(|path| catalog.is_record_path(path));
     let mut ids = json!({});
     let mut deleted = json!({});
     let mut objects = json!({});
     let mut tombstones = json!({});
     for (id, name) in &names {
         if let Some(f) = state.file(id) {
+            pinned |= catalog.is_resource_path(&f.path);
             objects[name] = crate::files::object(&f.path, f.kind, f.content);
         }
         if let Some(Tombstone::File {
@@ -198,10 +206,12 @@ pub fn history(input: &Value) -> Value {
             tombstones[name] = crate::files::object(&path, kind, content);
         }
         if let Some(r) = state.record(id) {
+            pinned |= !catalog.is_record_path(&r.path);
             ids[name] = json!(r.path);
             files[&r.path] = json!(r.source.to_string());
         }
         if let Some(Tombstone::Record { path, doc }) = state.tombstone(id) {
+            pinned |= !catalog.is_record_path(&path);
             deleted[name] = json!({"path":path,"document":doc.to_string()});
         }
     }
@@ -210,6 +220,9 @@ pub fn history(input: &Value) -> Value {
         old[&key] = json!(names[&state.alias(&key).unwrap()]);
     }
     let mut result = json!({"files":files,"ids":ids,"aliases":old,"tombstones":deleted});
+    if pinned {
+        result["pinned_roles"] = json!(true);
+    }
     if !objects.as_object().unwrap().is_empty() {
         result["objects"] = objects;
     }

@@ -1,0 +1,161 @@
+namespace mdbase
+
+// Resource paths can be introduced or retired by the same mutation. Use
+// the complete proposed registry for path classification. For interleaved
+// operations the active catalog still reflects only the preceding writes.
+pub struct ResourceStage {
+    before: Value = list()
+    paths: Vec<str> = []
+    allowed: Set<str> = Set.new()
+    dirty: bool = false
+    last: u64 = 0
+    staged: Option<Collection> = .None
+}
+pub fn resource_edit(action: str) -> bool {
+    action == "resource_put" || action == "resource_delete"
+}
+pub fn check_resource_edit(op: Value,mode: HistoryMode,mut paths: Set<str>) fails { WriteError } {
+    if !mode.api { fail file_metadata_error("external_op") }
+    claim_file(mut paths,op.field("path"))?
+    let token = op.get("base_revision")
+    checked_arg(token.kind is .Missing | .Null || history_hash(token))?
+    if op.field("op") == "resource_put" {
+        history_fields(op,["op","path","document","base_revision","must_not_exist"])?
+        checked_arg(op.get("document").kind is .Text && op.get("must_not_exist").kind is .Missing | .Bool)?
+        if token.kind is .Text && op.get("must_not_exist").yes() { fail file_metadata_error("invalid_request") }
+    } else { history_fields(op,["op","path","base_revision"])? }
+}
+
+pub fn staged_assets(assets: Value) -> Collection {
+    let next = open_collection(single("files",assets.clone()))
+    // Registry updates never reassign an existing holder's identity.
+    next.files = obj()
+    next
+}
+pub fn RecordHistory.stage_resources(h: RecordHistory,ops: Value,mode: HistoryMode) -> ResourceStage fails { WriteError } {
+    let stage = ResourceStage {}
+    let groups = 0u64
+    let active = false
+    for i in 0..ops.items.len() {
+        let op = ops.items[i]
+        if op.field("op") == "conflict_dismiss" { continue }
+        if !resource_edit(op.field("op")) { active = false; continue }
+        if !active {
+            groups += 1
+            if mode.submit && groups > 8 { fail rejection("too_large") }
+            active = true
+        }
+        stage.paths.push(op.field("path"))
+        stage.last = i
+    }
+    if stage.paths.is_empty() { return stage }
+    stage.before = h.catalog.diagnostics.clone()
+    for p in stage.paths {
+        if h.catalog.resource_kind(p,h.schemas) != "" { let _ = stage.allowed.insert(p.clone()) }
+    }
+    if stage.paths.len() > 1 {
+        let assets = h.assets.clone()
+        for op in ops.items {
+            let p = op.field("path")
+            match op.field("op") {
+                "resource_put" => assets.put(p,op.get("document"))
+                "resource_delete" => assets = assets.without(p)
+                _ => {}
+            }
+        }
+        let next = staged_assets(assets)
+        let schemas = next.resource_schemas()
+        for p in stage.paths {
+            if next.resource_kind(p,schemas) != "" { let _ = stage.allowed.insert(p.clone()) }
+        }
+        stage.staged = .Some(move next)
+    }
+    stage
+}
+
+// A new definition folder or set of extensions changes classification,
+// but a resource stays a resource until explicitly changed. Mark only the
+// checkpoints that could not recover all roles by scanning their paths.
+pub fn RecordHistory.reclassified(h: RecordHistory) -> bool {
+    for path in h.assets.keys { if h.catalog.record_path(path) { return true } }
+    for record in h.records {
+        if record.file_kind.is_empty() {
+            if !h.catalog.record_path(record.path) { return true }
+        } else if record.live && (h.catalog.outside(record.path) || h.catalog.resource_kind(record.path,h.schemas) != "") {
+            return true
+        }
+    }
+    false
+}
+
+// A catalog can have pre-existing errors in unrelated definitions. A write
+// to one resource is accountable for its own diagnostics and new errors
+// elsewhere (for example through a schema reference).
+priv fn RecordHistory.check_registry(h: RecordHistory,stage: ResourceStage,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    for path in stage.paths {
+        let issues = list()
+        for item in h.catalog.diagnostics.items {
+            if item.field("severity") != "error" { continue }
+            let location = item.field("path")
+            if location == path || location == "mdbase.yaml" || !stage.before.includes(item) {
+                issues.items.push(item.clone())
+            }
+        }
+        if h.catalog.config_valid && issues.items.is_empty() { continue }
+        if !mode.recover { fail WriteError {error:issue("invalid_record"),issues:move issues} }
+        for problem in issues.items { r.warn("",problem.field("code")) }
+    }
+}
+
+pub fn RecordHistory.refresh_resources(mut h: RecordHistory,mut stage: ResourceStage,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !stage.dirty { return }
+    if !mode.recover && r.position >= stage.last && stage.staged.is_some() {
+        h.catalog = stage.staged.take() ?? { fail rejection("invalid_request") }
+    } else { h.catalog = staged_assets(h.assets) }
+    h.schemas = h.catalog.resource_schemas()
+    h.check_roles = true
+    stage.dirty = false
+    if stage.paths.len() == 1 { h.check_registry(stage,mode,mut r)? }
+}
+
+pub fn RecordHistory.finish_resources(mut h: RecordHistory,mut stage: ResourceStage,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    h.refresh_resources(mut stage,mode,mut r)?
+    if stage.paths.len() > 1 { h.check_registry(stage,mode,mut r)? }
+}
+
+pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMode,mut stage: ResourceStage,mut r: Receipt)
+    fails { WriteError } {
+    let path = op.field("path")
+    if !stage.allowed.contains(path) { fail file_metadata_error("not_a_resource_path") }
+    let current = h.assets.get(path)
+    let token = op.get("base_revision")
+    if token.kind is .Text && (current.kind != .Text || revision(current.text) != token.text) {
+        if !mode.recover { fail file_conflict_error("revision") }
+        r.note("","concurrent_modification")
+    }
+    if op.get("must_not_exist").yes() && current.kind is .Text {
+        if !mode.recover { fail file_conflict_error("path_taken") }
+        r.note("","concurrent_modification")
+    }
+    r.ends = true
+    let next = op.get("document")
+    if current.strict(next) { return }
+    let key = path_key(path)
+    if (try h.by_path.get(key)) is .Ok { fail file_conflict_error("path_taken") }
+    let put = next.kind is .Text
+    let effect = single("kind",string(if put { "put_resource" } else { "remove_resource" })).with("path",string(path))
+    if put {
+        effect.put("document",next.clone())
+        h.assets.put(path,move next)
+        let _ = h.asset_keys.insert(move key)
+    } else {
+        h.assets = h.assets.without(path)
+        let _ = h.asset_keys.remove(key)
+    }
+    r.effects.items.push(move effect)
+    stage.dirty = true
+    if stage.paths.len() == 1 { h.refresh_resources(mut stage,mode,mut r)? }
+}

@@ -14,6 +14,7 @@ pub struct ObservedRecord {
 pub struct RecordHistory {
     catalog: Collection
     assets: Value = obj()
+    check_roles: bool = false
     asset_keys: Set<str> = Set.new()
     schemas: Set<str> = Set.new()
     inclusion: Value = missing()
@@ -55,7 +56,8 @@ priv fn history_version(path: str,doc: str) -> Value {
 
 pub fn RecordHistory.check_observed(h: RecordHistory,version: Value) fails { WriteError } {
     let path = version.field("path")
-    checked_arg(version.get("document").kind is .Text && check_path(path) == "ok" && h.catalog.record_path(path))?
+    history_path(path)?
+    checked_arg(version.get("document").kind is .Text && h.catalog.record_path(path))?
     if version.has("revision") { checked_arg(revision_matches(version.field("revision"),version.field("document")))? }
 }
 
@@ -74,10 +76,12 @@ pub fn RecordHistory.adopt(mut h: RecordHistory,move record: ObservedRecord) fai
 priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
     checked_arg(input.get("files").kind is .Object)?
     for key in ["ids","aliases","tombstones","objects","file_tombstones","inclusion"] { checked_arg(input.get(key).kind is .Missing | .Object)? }
-    let h = RecordHistory {catalog:open_collection(input.only(["files"]))}
-    if !h.catalog.config_valid { fail rejection("collection_invalid") }
+    checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
+    let pinned = input.get("pinned_roles").yes()
+    let h = RecordHistory {catalog:if pinned { Collection {} } else { open_collection(input.only(["files"])) },check_roles:pinned}
     if input.has("inclusion") { h.inclusion = file_settings(input.get("inclusion"))? }
     let ids = input.get("ids")
+    if pinned && ids.kind != .Object { fail rejection("invalid_identity") }
     let reverse: Map<str,u64> = Map.new()
     for i in 0..ids.keys.len() {
         let path = ids.items[i]
@@ -88,8 +92,11 @@ priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         let source = files.items[i]
-        checked_arg(source.kind is .Text && check_path(path) == "ok")?
-        if !h.catalog.record_path(path) {
+        history_path(path)?
+        checked_arg(source.kind is .Text)?
+        let record = if pinned { (try reverse.get(path)) is .Ok } else { h.catalog.record_path(path) }
+        if !record {
+            if (try h.by_path.get(path_key(path))) is .Ok { fail rejection("path_conflict") }
             let _ = h.asset_keys.insert(path_key(path))
             h.assets.keys.push(path.clone())
             h.assets.items.push(source.clone())
@@ -102,10 +109,15 @@ priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
         h.adopt(ObservedRecord {id:move id,path:path.clone(),document:source.text.clone(),live:true})?
     }
     if ids.kind is .Object && ids.keys.len() != h.records.len() { fail rejection("invalid_identity") }
+    if pinned { h.catalog = staged_assets(h.assets) }
     let deleted = input.get("tombstones")
     for i in 0..deleted.keys.len() {
         let v = deleted.items[i]
-        h.check_observed(v)?
+        if pinned {
+            checked_arg(v.get("document").kind is .Text)?
+            history_path(v.field("path"))?
+            if v.has("revision") { checked_arg(revision_matches(v.field("revision"),v.field("document")))? }
+        } else { h.check_observed(v)? }
         h.adopt(ObservedRecord {id:deleted.keys[i].clone(),path:v.field("path"),document:v.field("document"),live:false})?
     }
     h.schemas = h.catalog.resource_schemas()
@@ -149,6 +161,7 @@ priv fn RecordHistory.state(h: RecordHistory) -> Value {
     if !objects.keys.is_empty() { state.put("objects",move objects) }
     if !tombstones.keys.is_empty() { state.put("file_tombstones",move tombstones) }
     if h.inclusion.kind is .Object { state.put("inclusion",h.inclusion.clone()) }
+    if h.check_roles && h.reclassified() { state.put("pinned_roles",boolean(true)) }
     state
 }
 
@@ -159,7 +172,8 @@ priv fn RecordHistory.check_ops(h: RecordHistory,ops: Value,mode: HistoryMode) f
     let ids: Set<str> = Set.new()
     for op in ops.items {
         if op.has("op") && op.field("op") != "document" {
-            if application_edit(op.field("op")) { check_application_op(op,mode,mut names,mut ids)? }
+            if resource_edit(op.field("op")) { check_resource_edit(op,mode,mut names)? }
+            else if application_edit(op.field("op")) { check_application_op(op,mode,mut names,mut ids)? }
             else { check_file_op(op,mode,mut names,mut ids)? }
             continue
         }
@@ -193,8 +207,9 @@ pub fn RecordHistory.available(h: RecordHistory,requested: str,slot: u64) -> str
 }
 
 priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Value,mode: HistoryMode,
-    mut ids: IdStream,mut r: Receipt) fails { WriteError } {
-    if !edit.has("op") || edit.field("op") == "document" {
+    mut ids: IdStream,mut stage: ResourceStage,mut r: Receipt) fails { WriteError } {
+    if resource_edit(edit.field("op")) { h.resource_op(edit,mode,mut stage,mut r)? }
+    else if !edit.has("op") || edit.field("op") == "document" {
         match try h.document_op(edit,mutation,mode,mut ids,mut r) {
             .Ok => {}
             .Err(e) => {
@@ -216,17 +231,20 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?
+    let stage = h.stage_resources(ops,mode)?
     let ids = id_stream(mutation)
     let receipt = Receipt {details:mode.details,recovering:mode.recover}
     for i in 0..ops.items.len() {
         receipt.position = i
         let edit = ops.items[i]
+        let needs_catalog = !resource_edit(edit.field("op")) && edit.field("op") != "conflict_dismiss"
+        if needs_catalog { h.refresh_resources(mut stage,mode,mut receipt)? }
         let incoming = h.before_links(edit,mode)
         if receipt.details && edit.has("id") && edit.field("op") != "file_attach" { receipt.touch_id(edit.field("id")) }
-        if mode.api && !mode.recover && has_errors(h.catalog.diagnostics) && edit.field("op") != "conflict_dismiss" {
+        if mode.api && !mode.recover && needs_catalog && !h.catalog.config_valid {
             fail rejection("collection_invalid")
         }
-        match try h.apply_typed(edit,mutation,mode,mut ids,mut receipt) {
+        match try h.apply_typed(edit,mutation,mode,mut ids,mut stage,mut receipt) {
             .Ok => {}
             .Err(e) => {
                 if !mode.recover { fail e }
@@ -235,6 +253,7 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
         }
         h.after_links(edit,move incoming,mut receipt)
     }
+    h.finish_resources(mut stage,mode,mut receipt)?
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
     receipt.result()
 }

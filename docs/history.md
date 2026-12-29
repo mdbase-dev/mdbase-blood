@@ -93,8 +93,18 @@ Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `loc
 - `head` evaluates an ordered operation against the current state. Record validation issues can be reported here even when an equivalent submission would fail. Set `conflict_mode: 'reject'` to refuse a batch containing a recorded conflict.
 - `resurrect` handles an acknowledged change replayed against a different head. It can recover a deleted record, allocate a free name or retain competing values and record the decision in `notes`. Invalid shapes fail before this recovery logic runs.
 
+## Change the registry in a mutation
+
+Use `{op: 'resource_put', path, document}` or `{op: 'resource_delete', path}` with `source: 'api'`. Both support `base_revision`. A put also accepts `must_not_exist: true` in place of the revision guard. The separate [collection API](resources.md) calls the resource source `doc`.
+
+All resource changes together determine which paths are eligible before and after the batch, including schemas added by a contract or retired by a lock change. Record operations still observe the definitions installed before their position in the batch. For example, a create that selects a newly installed type must follow its definition. Consecutive resource writes form a group. Submission permits at most eight groups separated by other operations. `details.ends_batch` is true even for an accepted resource no-op.
+
+Changing the type folder or the set of record extensions does not assign or retire IDs. A checkpoint uses `pinned_roles: true` if classification by filename alone would reinterpret its contents. Preserve the ID and holder maps when saving checkpoints. `collection()` independently evaluates the current files under the latest configuration.
+
+History operates on logical keys. They are collection-relative UTF-8 paths up to 1,024 bytes, with no empty segments, traversal, control characters, backslashes or root `.mdbase` namespace. Disk hosts impose additional portability checks. For example, a receipt may name `_types/aux.txt`, a device name on Windows. Use the directory writer to check physical paths. Do not apply receipt paths directly to disk.
+
 ## Scope
 
 The low-level operation is `{op: "record_history", state, mutations}`. The state has the seed or checkpoint shape. All record changes run inside Blood, including path equivalence, allocation, typed merge and conflict selection. The JS wrapper retains the inputs and checks replay receipts. Use `{op: "history_log", input, archive: true}` with either a raw input or an archive to produce a normalized archive entirely in Blood. Omit `archive` for the final state and receipts. A receipt mismatch reports the first divergent zero-based `index` and omits all state. Use `extend` for bulk changes to avoid serializing an entire checkpoint per observation.
 
-Order and record identity are supplied by the caller. Concurrent submissions in different orders may choose different retained values. This format has no authentication, transport, replication service, wire compatibility, access control, binary attachment storage or catalog mutations. Receipt comparison can detect behavior drift against a trusted archive. It cannot authenticate the original archive or detect coordinated changes to both inputs and receipts.
+Order and record identity are supplied by the caller. Concurrent submissions in different orders may choose different retained values. This format has no authentication, transport, replication service, wire compatibility, access control, or binary attachment storage. Receipt comparison can detect behavior drift against a trusted archive. It cannot authenticate the original archive or detect coordinated changes to both inputs and receipts.

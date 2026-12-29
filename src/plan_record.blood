@@ -93,9 +93,8 @@ pub fn RecordHistory.record_move(mut h: RecordHistory,old: ObservedRecord,move d
 priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mutation: Value,mode: HistoryMode,
     mut ids: IdStream,mut r: Receipt) fails { WriteError } {
     if !old.path.is_empty() { fail file_metadata_error("id_exists") }
-    if op.has("path") && !h.catalog.record_path(op.field("path")) { fail file_metadata_error("not_a_record_path") }
     let clock = history_clock(mutation)?
-    let draft = h.catalog.write_draft(op.overlay(clock),mut ids)?
+    let draft = h.catalog.create_draft(op.overlay(clock),true,mut ids)?
     r.plan_warnings(mode,old.id,draft.diagnostics)
     let path = draft.to_path.clone()
     let record = h.catalog.record(path,draft.source)

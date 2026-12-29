@@ -20,7 +20,7 @@ pub fn RecordHistory.check_document_op(h: RecordHistory,op: Value,mode: HistoryM
     if !(base.kind is .Missing | .Null) { h.check_observed(base)? }
     else if next.kind != .Object { fail file_metadata_error("invalid_request") }
     if next.kind is .Null { return }
-    if !legacy { claim_record(mut paths,next.field("path"))? }
+    if !legacy { claim_file(mut paths,next.field("path"))? }
     h.check_observed(next)?
     if legacy && !paths.insert(path_key(next.field("path"))) { fail rejection("duplicate_batch_path") }
 }
@@ -116,7 +116,8 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
         path = h.available(path,slot)
         if mode.recover { r.note(id,"record_renamed") }
     }
-    if check_path(path) != "ok" || !h.catalog.record_path(path) { fail rejection("invalid_path") }
+    history_path(path)?
+    if !h.catalog.record_path(path) { fail rejection("invalid_path") }
     if mode.api && path != current.path {
         let raw = parse_document(path,proposal.source).fields
         if (try h.catalog.retain_membership(assigned,path,raw,false)) is .Err(e) {

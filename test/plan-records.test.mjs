@@ -109,3 +109,64 @@ test('the CLI archive of a typed batch replays in WASM',()=>{
   assert.equal(h.version,4);
   assert.equal(h.current('walk').path,'Trips/Creek.md');
 });
+
+const types='_types/task.md',config='mdbase.yaml';
+const put=(path,document,more={})=>({op:'resource_put',path,document,...more});
+const install=put(types,example.state.files[types]);
+const addition=example.mutations[0].ops[0];
+for(const [label,engine,peer] of [['WASM',wasm,native],['native',native,wasm]]){
+  test(label+' stages resources and observes operation order for record edits',()=>{
+    const h=new RecordHistory(engine);
+    assert.throws(()=>h.append([addition,install],api),e=>e.cause.error.details.reason==='unknown_type');
+    assert.equal(h.version,0);
+    const receipt=h.append([install,addition],api);
+    assert.equal(receipt.details.ends_batch,true);
+    assert.deepEqual(receipt.details.touches,['i:walk','p:trips/walk.md','r:'+types]);
+    assert.deepEqual(receipt.effects.map(e=>e.kind),['put_resource','put_record']);
+    assert.match(h.current('walk').document,/created: /);
+    const noop=h.preview(install,api);
+    assert.equal(noop.details.ends_batch,true);
+    assert.deepEqual(noop.effects,[]);
+    const before=h.serialize();
+    assert.throws(()=>h.append([{op:'delete',id:'walk'},put(types,'broken')],api),
+      e=>e.cause.error.code==='invalid_record');
+    assert.equal(h.serialize(),before);
+    assert.deepEqual(RecordHistory.replay(peer,h.serialize()).checkpoint(),h.checkpoint());
+  });
+  test(label+' preserves the role of a retired definition across a checkpoint',()=>{
+    const h=new RecordHistory(engine,example.state);
+    const old=example.state.files[config];
+    const newFolder=put(config,old+'settings:\n  types_folder: definitions\n',{base_revision:hash(old)});
+    const change=h.append(newFolder,api);
+    assert.equal(change.details.ends_batch,true);
+    assert.equal(h.checkpoint().pinned_roles,true);
+    const j=new RecordHistory(peer,h.checkpoint());
+    assert.deepEqual(j.checkpoint(),h.checkpoint());
+    assert.equal(j.lookup(types),undefined);
+    assert.throws(()=>j.preview(addition,api),e=>e.cause.error.details.reason==='unknown_type');
+    j.append([put(config,old),addition],api);
+    assert.equal(j.checkpoint().pinned_roles,undefined);
+    assert.equal(j.current('walk').path,'Trips/Walk.md');
+    assert.equal(j.checkpoint().files[types],install.document);
+  });
+  test(label+' repairs invalid configurations and replays a stale resource precondition',()=>{
+    const h=new RecordHistory(engine, {files:{[config]:'not a mapping'}});
+    assert.throws(()=>h.preview(addition,api),e=>e.cause.error.code==='collection_invalid');
+    const repair=put(config,example.state.files[config],{must_not_exist:true});
+    assert.throws(()=>h.preview(repair,api),e=>e.cause.error.details.reason==='path_taken');
+    const receipt=h.append([repair,install,addition],{...api,stage:'resurrect'});
+    assert.deepEqual(receipt.notes,[{id:null,code:'concurrent_modification'}]);
+    assert.equal(receipt.status,'merged');
+    assert.deepEqual(RecordHistory.replay(peer,h.serialize()).checkpoint(),h.checkpoint());
+  });
+  test(label+' logical paths cannot escape the collection or be used to bypass host path checks',()=>{
+    const h=new RecordHistory(engine);
+    for(const key of ['.mdbase/secret','a/../secret','a\\b','a//b','/abs','\0file','_types/'+'z'.repeat(1020)]){
+      assert.throws(()=>h.preview(put(key,'a')),e=>['too_large','invalid_request'].includes(e.cause.error.code));
+    }
+    h.append(put('_types/aux.txt','logical only'),api);
+    assert.equal(RecordHistory.replay(peer,h.serialize()).checkpoint().files['_types/aux.txt'],'logical only');
+    const write=engine({op:'collection',files:{},operations:[{op:'create',path:'aux.md',body:'reject on host'}]});
+    assert.equal(write.results[0].error.code,'invalid_path');
+  });
+}

@@ -629,6 +629,7 @@ export interface FileHolder {
 }
 export interface ObservedFile extends FileHolder { id:string }
 export interface HistoryState {
+  pinned_roles?: true;
   objects?: Record<string,FileHolder>;
   file_tombstones?: Record<string,FileHolder>;
   inclusion?: FileInclusion;
@@ -671,7 +672,10 @@ export interface PlanUpdate extends Conditional {
 export type PlanRecord = PlanCreate | PlanUpdate
   | (Conditional & {op:'rename'; id:string; from:string; to:string; update_refs?:boolean})
   | (Conditional & {op:'delete'; id:string; base_revision?:string});
-export type HistoryOperation = DocumentObservation | PlanRecord | FileObservation
+export type PlanResource =
+  | {op:'resource_put'; path:string; document:string; base_revision?:string; must_not_exist?:boolean}
+  | {op:'resource_delete'; path:string; base_revision?:string};
+export type HistoryOperation = DocumentObservation | PlanRecord | FileObservation | PlanResource
   | {op:'sync_settings'; settings:FileInclusion}
   | {op:'conflict_dismiss'; id:string; mutation:string};
 export interface HistoryOptions {
@@ -713,10 +717,12 @@ export interface PlanDetails {
   link_rewrites: {op_index:number;id:string;path:string;field:string|null;old_value:string;new_value:string}[];
   broken_links: {op_index:number;target:string;id:string;path:string;field:string|null;value:string}[];
 }
+export type ResourceEffect = {kind:'put_resource'; path:string; document:string}
+  | {kind:'remove_resource'; path:string};
 export interface HistoryReceipt {
   details?: PlanDetails;
   status: 'applied' | 'merged' | 'conflicted';
-  effects: (RecordEffect | FileEffect)[];
+  effects: (RecordEffect | FileEffect | ResourceEffect)[];
   notes?: {id:string|null;code:string}[];
   aliases: {path:string;id:string}[];
   conflicts: RecordConflict[];

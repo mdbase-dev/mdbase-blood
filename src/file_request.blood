@@ -41,24 +41,35 @@ pub fn RecordHistory.open_objects(mut h: RecordHistory,entries: Value,live: bool
         let path = item.field("path")
         let kind = item.field("kind")
         let content = item.get("content")
-        checked_arg(check_path(path) == "ok" && (kind == "ordinary" || kind == "unindexed_markdown"))?
+        history_path(path)?
+        checked_arg(kind == "ordinary" || kind == "unindexed_markdown")?
         file_descriptor(content,"")?
         // A received ordinary file can already be at a newly classified
         // record path. It remains a file until explicitly promoted.
         if kind == "unindexed_markdown" && content.get("size").u() <= 1048576 { fail file_metadata_error("not_oversized") }
-        if live && (h.catalog.outside(path) || h.catalog.resource_kind(path,h.schemas) != "") {
+        if live && !h.check_roles && (h.catalog.outside(path) || h.catalog.resource_kind(path,h.schemas) != "") {
             fail file_metadata_error("not_a_file_path")
         }
         h.adopt(ObservedRecord {id:entries.keys[i].clone(),path:move path,file_kind:move kind,content:move content,live})?
     }
 }
 
+// A history path is an abstract UTF-8 collection key. Filesystem hosts use
+// check_path separately before touching disk, including device name and
+// normalization restrictions that do not apply to an in-memory receipt.
 pub fn history_path(path: str) fails { WriteError } {
-    let reason = resource_path_issue(path)
-    if reason == "path_too_long" { fail rejection_reason("too_large",reason) }
-    if !reason.is_empty() { fail file_metadata_error(reason) }
+    if path == "" { fail file_metadata_error("invalid_path") }
+    if path.len() > 1024 { fail rejection_reason("too_large","path_too_long") }
+    for segment in path.split("/") { if segment == ".." { fail file_metadata_error("path_traversal") } }
+    for segment in path.split("/") {
+        if segment == "" || segment == "." { fail file_metadata_error("unsafe_path") }
+    }
+    if path == ".mdbase" || path.starts_with(".mdbase/") { fail file_metadata_error("unsafe_path") }
+    for c in path.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == '\\' { fail file_metadata_error("unsafe_path") }
+    }
 }
-priv fn claim_file(mut names: Set<str>,path: str) fails { WriteError } {
+pub fn claim_file(mut names: Set<str>,path: str) fails { WriteError } {
     history_path(path)?
     if !names.insert(path_key(path)) { fail file_metadata_error("duplicate_batch_path") }
 }

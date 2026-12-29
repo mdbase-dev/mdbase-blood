@@ -71,12 +71,6 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
     for field in ["patch","add","remove","base"] { record_domain(op.get(field),0)? }
 }
 
-pub fn claim_record(mut paths: Set<str>,path: str) fails { WriteError } {
-    let issue = check_path(path)
-    if issue != "hidden_path" && issue != "dependency_path" { history_path(path)? }
-    if !paths.insert(path_key(path)) { fail file_metadata_error("duplicate_batch_path") }
-}
-
 pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut ids: Set<str>) fails { WriteError } {
     if !mode.api { fail file_metadata_error("external_op") }
     let id = op.field("id")
@@ -92,7 +86,7 @@ pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut 
             for field in ["path","type","body","document"] { checked_arg(op.get(field).kind is .Missing | .Text)? }
             checked_arg(op.get("frontmatter").kind is .Missing | .Object)?
             if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail file_metadata_error("invalid_request") }
-            if op.has("path") { claim_record(mut paths,op.field("path"))? }
+            if op.has("path") { claim_file(mut paths,op.field("path"))? }
             record_domain(op.get("frontmatter"),0)?
         }
         "rename" => {
@@ -100,8 +94,8 @@ pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut 
             checked_arg(op.get("update_refs").kind is .Missing | .Bool)?
             let from = op.field("from")
             let to = op.field("to")
-            claim_record(mut paths,from)?
-            if path_key(from) != path_key(to) { claim_record(mut paths,to)? } else { history_path(to)? }
+            claim_file(mut paths,from)?
+            if path_key(from) != path_key(to) { claim_file(mut paths,to)? } else { history_path(to)? }
             if from == to { fail file_metadata_error("invalid_request") }
         }
         "delete" => history_fields(op,["op","id","if_revision","base_revision"])?

@@ -14,7 +14,12 @@ pub struct Draft {
 pub fn valid_document(d: Document) fails { WriteError } {
     if !d.problem.is_empty() { fail rejection_reason("invalid_frontmatter",d.problem) }
 }
-priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
+priv fn Collection.create_path(c: Collection,path: str,plan: bool) fails { WriteError } {
+    if !plan { c.write_path(path,"")?; return }
+    history_path(path)?
+    if !c.record_path(path) { fail file_metadata_error("not_a_record_path") }
+}
+pub fn Collection.create_draft(c: Collection, args: Value, plan: bool, mut ids: IdStream) -> Draft fails { WriteError } {
     let clock = c.operation_clock(args)?
     let source = args.get("document")
     let provided = args.get("path")
@@ -23,7 +28,7 @@ priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -
     checked_arg(args.get("frontmatter").kind is .Missing | .Object)?
     checked_arg(args.get("body").kind is .Missing | .Text)?
     let path = provided.text.clone()
-    if provided.kind is .Text { c.write_path(path,"")? }
+    if provided.kind is .Text { c.create_path(path,plan)? }
     let original = parse_document(provided.or_text("new.md"),source.text)
     valid_document(original)?
     let input = if args.has("frontmatter") { args.get("frontmatter") } else { original.fields.clone() }
@@ -57,7 +62,7 @@ priv fn Collection.create_draft(c: Collection, args: Value, mut ids: IdStream) -
         path = result.field("path")
         if stored.is_empty() { path = allocate_path(path,c.files.keys) }
     }
-    c.write_path(path,"")?
+    c.create_path(path,plan)?
     c.check_stored(names,path,normalized.only(assigned.keys))?
     let fields = normalized.except(stored)
     c.retain_membership(names,path,fields,false)?
@@ -114,7 +119,7 @@ pub fn Collection.updated(c: Collection, r: Record, args: Value, mut ids: IdStre
 
 pub fn Collection.write_draft(c: Collection, args: Value, mut ids: IdStream) -> Draft fails { WriteError } {
     let kind = args.field("op")
-    if kind == "create" { return c.create_draft(args,mut ids)? }
+    if kind == "create" { return c.create_draft(args,false,mut ids)? }
     let path = if kind == "rename" { args.field("from") } else { args.field("path") }
     let source = c.files.get(path)
     if source.kind != .Text { fail rejection("not_found") }
