@@ -128,6 +128,8 @@ export interface BaseGroupPlacement { ordinal: number; total_rows: number; row_o
 export interface BaseWindowInfo { request: BaseWindow; total_rows: number; groups: BaseGroupPlacement[] }
 export interface BaseRowProperties { types: string[]; properties: Fields }
 export interface BaseOptions extends Conditional {
+  /** Ask the session which path a paged lookup took. */
+  'x-blood-index'?: boolean;
   window?: BaseWindow;
   row_properties?: readonly string[];
   max_allocation?: number;
@@ -144,6 +146,7 @@ export interface BaseOptions extends Conditional {
 }
 export type Cell = { value: Value } | { unavailable: string };
 export interface BaseResult {
+  'x-blood-index'?: 'build' | 'reuse' | 'refresh';
   valid: true;
   window?: BaseWindowInfo;
   row_properties?: BaseRowProperties[];

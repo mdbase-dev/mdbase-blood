@@ -6,6 +6,7 @@ pub struct Session {
     current: Collection = Collection {}
     index: RecordIndex = RecordIndex {}
     pages: QueryIndex = QueryIndex {}
+    boards: BasePageIndex = BasePageIndex {}
     version: i64 = 0
 }
 
@@ -57,6 +58,7 @@ priv fn Session.replace(mut s: Session,move files: Value,watch: Value) -> Value 
     s.current = move next
     s.index = move index
     s.pages = QueryIndex {}
+    s.boards = BasePageIndex {}
     s.version += 1
     result
 }
@@ -92,6 +94,7 @@ priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
         let r = s.current.record(delta.keys[i],delta.items[i].text)
         if watch.kind is .Object { watch_record(s.index.records[pos],r,mut events) }
         s.current.files.items[pos] = delta.items[i].clone()
+        s.boards.edited(s.index.refs.id,pos,s.index.records[pos],r)
         s.index.replace_record(pos,move r)
         s.pages.changed(pos)
     }
@@ -112,7 +115,8 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
         "evaluate_cel" => .Some(c.indexed_expression(args,mut s.index))
         "validate_all" => .Some(s.index.validate_all(c))
         "describe" => .Some(c.describe())
-        "list_bases" | "execute_base" => .Some(c.bases(args))
+        "list_bases" => .Some(c.bases(args))
+        "execute_base" => .Some(c.indexed_base(args,s.index,mut s.boards))
         "list_views" => .Some(c.list_views())
         "execute_view" => .Some(c.execute_view(args))
         "get_types" => .Some(c.get_types(args))

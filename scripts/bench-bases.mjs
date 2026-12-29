@@ -63,10 +63,12 @@ for(const [backend,open] of Object.entries(engines)) {
         if(mode==='edit') assert.ok((await db.sync({[path(0)]:edit})).valid);
         const start=mode==='scroll'?offset:0;
         const options={window:{offset:start,limit},now_ms:1798556400123,timezone:'UTC',property_types:{due:'date'},
-          row_properties:['status','priority']};
+          row_properties:['status','priority'],'x-blood-index':true};
         const t=performance.now();
         const result=await db.executeBase(base,options);
         times[mode].push(performance.now()-t);
+        const index=mode==='scroll'?'reuse':mode==='edit' && n<16384?'refresh':'build';
+        if(!values.binary) assert.equal(result['x-blood-index'],index);
         verify(result,mode==='edit'?after:before,start);
       }
     } finally {await db.close();}

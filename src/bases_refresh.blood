@@ -1,0 +1,117 @@
+namespace mdbase
+
+// A warm board can reuse the semantic keys of untouched records. Retain
+// them only for modest inventories and rules with an ample work margin.
+// The reference path is always available for a full scan.
+@derive(Copy)
+pub struct BaseContribution {
+    steps: u64 = 0
+    bytes: u64 = 0
+}
+pub fn BaseMeter.used_before(m: BaseMeter,after: BaseMeter) -> BaseContribution {
+    BaseContribution {steps:m.work-after.work,bytes:m.allocation-after.allocation}
+}
+pub struct BaseEdits {
+    enabled: bool = false
+    records: Vec<u64> = []
+    costs: Vec<BaseContribution> = []
+    rows: Vec<BaseRow> = []
+    meter: BaseMeter = BaseMeter {}
+    changed: Vec<u64> = []
+}
+pub fn BaseEdits.prepare(mut edits: BaseEdits,key: Value,caps: BaseCapabilities,n: u64) {
+    edits.enabled = key.kind is .Object && n <= 16384 && caps.tags &&
+        !key.has("max_steps") && !key.has("max_allocation")
+}
+pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribution) {
+    if !edits.enabled { return }
+    edits.records.push(source.index)
+    edits.costs.push(BaseContribution {steps:cost.steps+source.cost.steps,bytes:cost.bytes+source.cost.bytes})
+}
+priv fn edit_capacity(meter: BaseMeter) -> bool {
+    meter.windowed && meter.work >= 2000000 && meter.allocation >= 100663296
+}
+pub fn BaseEdits.finish(mut edits: BaseEdits,move rows: Vec<BaseRow>,meter: BaseMeter) {
+    edits.enabled = edits.enabled && edit_capacity(meter)
+    if edits.enabled {
+        edits.rows = move rows
+        edits.meter = meter
+    } else {
+        edits.records = []
+        edits.costs = []
+    }
+}
+pub fn BasePageIndex.edited(mut pages: BasePageIndex,id: str,pos: u64,before: Record,after: Record) {
+    if pages.entries.is_empty() { return }
+    let saved = pages.entries[0]
+    if !saved.edits.enabled || saved.key.field("path") == after.path ||
+        (!id.is_empty() && before.persisted.field(id) != after.persisted.field(id)) ||
+        saved.edits.changed.len() >= 64 {
+        pages.entries = []
+        return
+    }
+    if !saved.edits.changed.contains(pos) { pages.entries[0].edits.changed.push(pos) }
+}
+
+// Preserve inventory order including non-matches at the boundaries. The
+// stable typed sort, grouping, view limits and summaries run unmodified.
+priv fn BaseEdits.replace(mut edits: BaseEdits,slot: u64,move projected: Option<BaseRow>) fails { BaseError } {
+    let lo = 0u64
+    let hi = edits.rows.len()
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if edits.rows[mid].index < slot { lo = mid+1 } else { hi = mid }
+    }
+    let existed = lo < edits.rows.len() && edits.rows[lo].index == slot
+    if projected is .Some(row) {
+        if existed { edits.rows[lo] = row.clone() }
+        else { edits.rows.insert(lo,row.clone()) ?? { fail unavailable("view_projection_unavailable") } }
+    } else if existed { let _ = edits.rows.try_remove(lo) }
+}
+priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordIndex,plan: BaseView,
+                               observations: Value,mut ctx: BaseEval) -> bool fails { BaseError } {
+    if !edits.enabled || edits.changed.is_empty() { return false }
+    let pending = edits.changed.clone()
+    edits.changed = []
+    ctx.meter = edits.meter
+    for pos in pending {
+        let slot = edits.records.index_of(pos) ?? { return false }
+        let previous = edits.costs[slot]
+        // Reconstruct the NEW snapshot's budget using only unchanged costs.
+        // A change near any limit goes through a new scan in source order.
+        ctx.meter.work += previous.steps
+        ctx.meter.allocation += previous.bytes
+        let before = ctx.meter
+        let record = idx.records[pos]
+        let path = record.path
+        let size = record.source.len()
+        if size > 1048576 { return false }
+        ctx.meter.charge(1+size,size)?
+        ctx.meter.begin_item()
+        let source = record.doc.base_source(path,pos,observations.get(path),mut ctx.meter)?
+        ctx.meter.end_item()
+        if !source.tags.exact { return false }
+        let projected = c.base_key(source,slot,plan,idx.refs,mut ctx)?
+        if !edit_capacity(ctx.meter) { return false }
+        edits.costs[slot] = before.used_before(ctx.meter)
+        edits.replace(slot,move projected)?
+    }
+    edits.meter = ctx.meter
+    true
+}
+pub fn BasePageOrder.refresh(mut saved: BasePageOrder,c: Collection,idx: RecordIndex,observations: Value,
+                              clock: EvalClock,mut ctx: BaseEval) -> bool fails { BaseError } {
+    if !saved.edits.refresh_keys(c,idx,saved.plan,observations,mut ctx)? { return false }
+    let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
+    let rows = saved.edits.rows
+    let selected = saved.plan.select(rows,order,mut ctx.meter,saved.plan.limit)?
+    let summaries = saved.plan.summarize(rows,selected,clock,mut ctx.meter)?
+    let positions: Vec<u64> = []
+    for i in selected.order { positions.push(saved.edits.records[rows[i].index]) }
+    saved.positions = move positions
+    saved.groups = move selected.groups
+    saved.summaries = move summaries
+    saved.meter = ctx.meter
+    saved.at = ctx.now
+    true
+}

@@ -46,6 +46,19 @@ pub fn BaseWindow.range(w: BaseWindow,matched: u64,source_limit: u64) -> (u64,u6
     let end = if w.limit < total-start { start+w.limit } else { total }
     (start,end,total)
 }
+// Row positions are appended to each group in ascending global order.
+// On a narrow page, skip the prefix in each group by binary search.
+priv fn base_group_start(rows: Value,target: u64) -> u64 {
+    if target == 0 { return 0 }
+    let lo = 0u64
+    let hi = rows.items.len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        if rows.items[mid].u() < target { lo = mid+1 }
+        else { hi = mid }
+    }
+    lo
+}
 pub fn BaseWindow.place(w: BaseWindow,groups: Value,start: u64,end: u64,total: u64,
                        mut report: Value,mut m: BaseMeter) fails { BaseError } {
     if !w.enabled {
@@ -59,10 +72,10 @@ pub fn BaseWindow.place(w: BaseWindow,groups: Value,start: u64,end: u64,total: u
         let group = groups.items[i]
         let selected = list()
         let ordinals = list()
-        let rows = group.get("rows")
-        for j in 0..rows.items.len() {
+        let .Some(rows) = group.peek("rows") else { fail bad_window() }
+        for j in base_group_start(rows,start)..rows.items.len() {
             let global = rows.items[j].u()
-            if global < start || global >= end { continue }
+            if global >= end { break }
             selected.items.push(integer((global-start).to_i64()))
             ordinals.items.push(integer(j.to_i64()))
         }

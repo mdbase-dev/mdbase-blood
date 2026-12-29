@@ -63,4 +63,25 @@ The page has two entries, Invite speaker and Book travel. Each of these fields a
 
 The engine evaluates membership, sort keys, grouping and summaries over one snapshot. A window evaluates display columns only for the selected rows. Each call is independent. Keep the same snapshot, input observations and clock to avoid drift across pages.
 
+### Moving through an open collection
+
+A session retains one [paged view](../src/bases_pages.blood). Pages share the full ordered list of record positions, group membership and summary values. A later page reads display cells and requested properties for its own rows from the current session. When a group spans many pages, a binary search finds its first visible member.
+
+```js
+const page = await session.executeBase('Views/Projects.base', {
+  property_types: {due:'date', scheduled:'date'},
+  window: {offset:1, limit:2},
+  'x-blood-index': true
+});
+console.log(page['x-blood-index']); // build, reuse or refresh
+```
+
+`build` indicates a new scan. `reuse` means the existing order was sufficient. `refresh` means the engine evaluated the changed records, then sorted and grouped the combined keys and recomputed the summaries. The diagnostic is optional. It appears only for windowed session reads. A stateless read always evaluates the snapshot from scratch.
+
+The view path and index, property hints, captured inventory, observations, zone and any budget overrides must match. Clock-dependent expressions and summaries also require the same instant. Use an explicit `clock` or `now_ms` across pages if that instant matters. Cancellation, view revision and page arguments are checked on every call. Reuse charges the same work and allocation estimates as the original scan, followed by display costs for the requested page.
+
+A key larger than 256 KiB encoded as JSON, or a request with over 256 observation entries, skips retention. An [edit refresh](../src/bases_refresh.blood) requires at most 16,384 records, exact tag extraction, default budgets, at least 2 million steps remaining and at most 32 MiB charged before ordering. It handles up to 64 pending positions. A changed view definition, record identity, set of paths or catalog forces a rebuild. If a refresh encounters an error or loses its budget margin the engine performs a fresh scan to determine the result.
+
+### Limits
+
 A window can visit up to 65,536 records subject to work, source and allocation limits. The local folder host still caps its input at 50,000 files and 64 MiB. The window meter allows up to 64 million steps and an estimated 128 MiB of retained data. Evaluating a row has a separate 2 million step and 1 MiB allowance. Temporary formula values are discarded between rows. Their evaluation steps and any retained sort keys, groups or inputs count toward the whole request. Actual peak process memory includes the session, source and catalog. Summaries have a separate 1,000-row limit. Ordinary unwindowed calls and the original replay evaluator keep their lower work budgets.

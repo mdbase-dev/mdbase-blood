@@ -58,6 +58,7 @@ conformance: offline embedding journal-model
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/bases-windows.mjs
+	node scripts/bases-session.mjs
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	python3 scripts/spec.py

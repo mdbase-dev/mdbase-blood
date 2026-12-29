@@ -65,6 +65,10 @@ Each session retains at most eight orders, each with at most 65,536 membership b
 
 Add `'x-blood-index': true` to a session query for optional `meta['x-blood-index']` observations. The mode reports `build`, `reuse`, `refresh`, `refill` or `scan`. `evaluated` counts records tested for membership, and `prefix` counts ordered positions available for the result. This field is absent on the general execution path.
 
+### Saved views
+
+Windowed `executeBase` calls have their own [single-view index](bases.md#moving-through-an-open-collection). It can refresh an ordinary edit without revisiting the other notes' filters or formulas. Changing the requested offsets or displayed properties keeps the same order. It is independent of the eight CEL query orders.
+
 ## Protocol
 
 Run `build/mdbase --session` to start empty, or [open a directory](native.md#keep-a-collection-open) with `build/mdbase -C notes session` and read the initial `open` reply. Send one JSON object per line and read one JSON reply per line, in order. The native input limit is 128 MiB per line. A final unterminated line is processed at EOF. The first command opens a collection. A successful repeat open replaces the previous snapshot. Every reply includes the current version.

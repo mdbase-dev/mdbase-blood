@@ -1,0 +1,83 @@
+namespace mdbase
+
+// Exactly one bounded saved-view order per open session. No per-card
+// display values or rendered Markdown are retained. Positions refer to
+// the session's RecordIndex and are invalidated with that snapshot.
+pub struct BasePageIndex {
+    entries: Vec<BasePageOrder> = []
+}
+pub struct BasePageOrder {
+    key: Value
+    plan: BaseView
+    positions: Vec<u64>
+    groups: Value
+    summaries: Value
+    meter: BaseMeter
+    at: i64
+    edits: BaseEdits = BaseEdits {}
+}
+pub fn BasePageOrder.matches(saved: BasePageOrder,key: Value,instant: i64) -> bool {
+    if key.kind is .Missing || !saved.key.strict(key) { return false }
+    (!saved.plan.program.needs.clock && saved.plan.summaries.is_empty()) || saved.at == instant
+}
+pub fn base_order_key(args: Value,zone: str) -> Value {
+    // Page, requested properties and the optional diagnostics can vary.
+    // Revision, cancellation, clock and view validity are rechecked first.
+    let key = args.only(["path","index","inventory_order","property_types","observations","max_steps","max_allocation"])
+    key.put("zone",string(zone))
+    if key.get("observations").keys.len() > 256 || key.json().len() > 262144 { return missing() }
+    key
+}
+pub fn BasePageIndex.store(mut cache: BasePageIndex,move saved: BasePageOrder) {
+    cache.entries = []
+    if saved.key.kind != .Missing { cache.entries.push(move saved) }
+}
+pub struct BaseOutput {
+    rows: Value = list()
+    properties: Value = list()
+}
+pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,window: BaseWindow,plan: BaseView,
+                         cells: Value,links: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
+    let path = source.path
+    let text = c.files.items[source.index].text
+    ctx.meter.charge(path.len()+text.len(),path.len()+192)?
+    let item = single("path",string(path)).with("revision",string(revision(text)))
+    ctx.meter.begin_item()
+    if window.enabled {
+        c.bind_source(source,links,mut ctx)?
+        item.put("cells",ctx.display_columns(plan)?)
+    } else { item.put("cells",cells.clone()) }
+    if window.properties {
+        out.properties.items.push(c.base_properties(path,source.record,window.fields,mut ctx.meter)?)
+    }
+    ctx.meter.end_item()
+    out.rows.items.push(move item)
+}
+pub fn BaseOutput.finish(move out: BaseOutput,move header: Value,window: BaseWindow,plan: BaseView,matched: u64,
+                         groups: Value,summaries: Value,mut ctx: BaseEval) -> Value fails { BaseError } {
+    let (start,end,total) = window.range(matched,plan.limit)
+    header.put("columns",plan.columns.clone())
+    header.put("rows",move out.rows)
+    window.place(groups,start,end,total,mut header,mut ctx.meter)?
+    if window.properties { header.put("row_properties",move out.properties) }
+    header.put("matched",integer(matched.to_i64()))
+    header.put("summaries",summaries.clone())
+    header
+}
+pub fn BasePageOrder.show(saved: BasePageOrder,c: Collection,idx: RecordIndex,window: BaseWindow,observations: Value,move header: Value,
+                          mut ctx: BaseEval) -> Value fails { BaseError } {
+    // Reuse charges the same budget as a full semantic scan. A caller
+    // cannot bypass a work bound by opening a smaller page first.
+    ctx.meter = saved.meter
+    let (start,end,_) = window.range(saved.positions.len(),saved.plan.limit)
+    let result = BaseOutput {}
+    for i in start..end {
+        let pos = saved.positions[i]
+        let record = idx.records[pos]
+        // The first pass admitted the same tags under the request meter.
+        let scratch = BaseMeter {}
+        let source = record.doc.base_source(record.path,pos,observations.get(record.path),mut scratch)?
+        result.append(c,source,window,saved.plan,missing(),idx.refs,mut ctx)?
+    }
+    result.finish(move header,window,saved.plan,saved.positions.len(),saved.groups,saved.summaries,mut ctx)?
+}
