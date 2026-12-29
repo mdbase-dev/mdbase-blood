@@ -102,3 +102,38 @@ for(const [backend,start] of Object.entries(open)) {
     }
   });
 }
+
+test('direct scalar comparisons agree with full CEL including nulls, errors, mixed numbers and typed timestamps',async t=>{
+  const raw=['null','true','false','0','-1','-0.0','1','2.0','1.5','9007199254740993','9223372036854775807',
+    '"a"','"β"','""','"2026-10-20T08:00"','[1,2]','{a: b}',undefined];
+  const sources={'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {timezone: America/New_York}\n',
+    '_types/event.md':['---','kind: mdbase.type','name: event','version: 1','match: {path_glob: "events/*.md"}',
+      'schema:','  dialect: json-schema-2020-12',
+      '  value: {type: object, properties: {at: {type: string, format: local-date-time}}}',
+      'collection:','  read_defaults: {y: 3}','---',''].join('\n')};
+  for(const [i,x] of raw.entries()) sources['events/'+i+'.md']=['---',...(x===undefined?[]:['x: '+x]),
+    'at: "2026-11-01T01:30"',...(i%2===0?['y: 0']:[]),'---',''].join('\n');
+  const conditions = ['at == "2026-11-01T01:30"','at == "2026-11-01T05:30:00Z"',
+    'at != null && y == 3','!(at == null)','false && x / 0 == 2','x / 0 == 2 || true',
+    'x == y','x == "β" ? y == 3 : false','x in [true,0,""]','y <= 3 && true','!x','unknown == null'];
+  for(const op of ['<','<=','>','>=','==','!=']) for(const v of ['null','true','"a"','1','1.5','2u','9007199254740993']) {
+    const expr='x '+op+' '+v;
+    conditions.push(expr,v+' '+op+' x','!('+expr+')',expr+' && y == 3','y <= 0 || '+expr);
+  }
+  const sessions=[];
+  for(const start of Object.values(open)) {
+    const db=await start(sources);
+    sessions.push(db);
+    t.after(()=>db.close());
+  }
+  for(let j=0;j<conditions.length;j+=12) {
+    const operations=conditions.slice(j,j+12).map(where=>({op:'query',where,limit:5,select:['at','x','y'],
+      order_by:[{field:'x',direction:'desc'}],clock:'2026-11-01T01:00:00Z'}));
+    const {results}=engine({op:'collection',files:sources,operations});
+    assert.ok(results.every(r=>r.valid));
+    for(const db of sessions) {
+      const response=await db.plan(operations);
+      for(const [i,item] of results.entries()) assert.deepEqual(response.results[i],item,operations[i].where);
+    }
+  }
+});

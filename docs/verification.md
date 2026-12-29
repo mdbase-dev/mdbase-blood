@@ -64,4 +64,6 @@ node scripts/bench-index.mjs --size 10000 --runs 12
 
 The benchmark requests a page of 25 from an open session. It uses an equivalent but distinct predicate spelling to measure building each order, then requests the same page again. Finally it changes a note so it becomes the first match, and reruns the query. Each answer is checked against an independent stateless query. The timer includes request and response processing, and excludes opening, importing the edit and verifying the result.
 
-An initial run on the shared development machine measured 35.3 ms to build, 0.59 ms to reuse and 0.43 ms to refresh natively. WASM took 63.4 ms, 0.30 ms and 0.34 ms respectively. The earlier interactive measurement predates the index. Machine load varies. Compare like workloads within a run.
+On the shared machine, native medians were 18.2 ms to build, 0.68 ms to reuse and 0.50 ms to refresh. WASM took 27.5 ms, 0.60 ms and 0.55 ms respectively. The earlier interactive measurement predates the index. Machine load varies. Compare like workloads within a run.
+
+[Query index tests](../test/query-index.test.mjs) check 222 additional predicates over mixed data against full CEL, repeated edits crossing a page boundary, a newly failing predicate, and index eviction. A query with a computed selection or filter diagnostics still needs to report those diagnostics outside the page.

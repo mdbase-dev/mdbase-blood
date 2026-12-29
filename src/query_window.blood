@@ -60,13 +60,53 @@ pub fn QueryPlan.plain_page(plan: QueryPlan) -> bool {
     true
 }
 
+// A scalar comparison on the effective record can borrow the value in
+// place. The CEL comparator still owns mixed-number and null semantics.
+// Anything that could require activation or diagnostics takes the full path.
+priv fn scalar_test(op: str,field: Value,literal: Value,flipped: bool) -> Option<bool> {
+    if field.kind is .Object | .List { return .None }
+    if field.kind is .Text && field.text.len() >= 16 && at(field.text,4) == '-' { return .None }
+    let answer = if flipped { cel_binary(op,literal,field) } else { cel_binary(op,field,literal) }
+    if answer.kind is .Bool { .Some(answer.yes()) } else { .None }
+}
+priv fn direct_test(e: Expr,record: Value) -> Option<bool> {
+    if e.kind is .Literal && e.value.kind is .Bool { return .Some(e.value.yes()) }
+    if e.kind is .Unary && e.name == "!" {
+        let value = direct_test(e.args[0],record) ?? { return .None }
+        return .Some(!value)
+    }
+    if e.kind != .Binary { return .None }
+    let a = e.args[0]
+    let b = e.args[1]
+    if e.name == "&&" || e.name == "||" {
+        let left = direct_test(a,record) ?? { return .None }
+        if left == (e.name == "||") { return .Some(left) }
+        return direct_test(b,record)
+    }
+    match e.name {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => {}
+        _ => return .None
+    }
+    let flipped = a.kind is .Literal && b.kind is .Ident
+    if !flipped && !(a.kind is .Ident && b.kind is .Literal) { return .None }
+    let field = if flipped { b.name.clone() } else { a.name.clone() }
+    let literal = if flipped { 0u64 } else { 1u64 }
+    if record.peek(field) is .Some(value) {
+        return scalar_test(e.name,value,e.args[literal].value,flipped)
+    }
+    scalar_test(e.name,nil(),e.args[literal].value,flipped)
+}
 pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,position: u64,clock: EvalClock,mut diagnostics: Value) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
     if plan.predicate is .Some(e) {
-        let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective),clock:clock.clone()}
-        let answer = c.evaluate(e,ctx)
-        if answer.kind is .Fault { query_warning(mut diagnostics,r.path,"where",answer.text) }
-        if !answer.yes() { return .None }
+        if direct_test(e,r.effective) is .Some(matches) {
+            if !matches { return .None }
+        } else {
+            let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective),clock:clock.clone()}
+            let answer = c.evaluate(e,ctx)
+            if answer.kind is .Fault { query_warning(mut diagnostics,r.path,"where",answer.text) }
+            if !answer.yes() { return .None }
+        }
     }
     .Some(c.order_row(plan,r,position))
 }

@@ -65,7 +65,24 @@ priv fn alternatives(root: Value,branches: Value) -> Option<CalendarType> {
     }
     .Some(combined)
 }
+// The common direct declaration needs no owned schema tree. Defer to the
+// general algorithm as soon as siblings or alternatives might contribute.
+priv fn direct_format(node: Value,path: Vec<str>,index: u64) -> Option<CalendarType> {
+    if node.has("$$ref") { return .None }
+    if index == path.len() {
+        if node.has("anyOf") || node.has("oneOf") { return .None }
+        return .Some(declared_format(node.field("format")))
+    }
+    if path[index] == "[]" {
+        let .Some(next) = node.peek("items") else { return .Some(CalendarType {}) }
+        return direct_format(next,path,index+1)
+    }
+    let .Some(props) = node.peek("properties") else { return .Some(CalendarType {}) }
+    let .Some(next) = props.peek(path[index]) else { return .Some(CalendarType {}) }
+    direct_format(next,path,index+1)
+}
 priv fn declaration(root: Value,schema: Value,path: Vec<str>) -> CalendarType {
+    if path.len() <= 64 && direct_format(schema,path,0) is .Some(hint) { return hint }
     let nodes: Vec<Value> = [schema.clone()]
     for key in path {
         let children: Vec<Value> = []
