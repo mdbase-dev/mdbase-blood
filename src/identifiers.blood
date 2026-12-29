@@ -30,7 +30,8 @@ priv fn IdStream.fill(mut stream: IdStream, mut buf: Vec<u8>, n: u64) {
     for _ in 0..n {
         if stream.used == stream.bytes.len() {
             let input = std.bytes.of_str("\u{d}mdbase/v1/gen")
-            for j in 0..8u64 { input.push(((stream.counter >> (56-8*j)) & 255).to_u8()) }
+            // intent.md §4.3 uses an unsigned, big-endian 32-bit block counter.
+            for j in 0..4u64 { input.push(((stream.counter >> (24-8*j)) & 255).to_u8()) }
             let block = std.crypto.hmac_sha256(stream.seed,input)
             stream.bytes = []
             for b in block { stream.bytes.push(b) }
@@ -45,6 +46,10 @@ pub fn IdStream.uuid(mut stream: IdStream) -> Value {
     if stream.seed.len() != 32 { return fault("Missing 32-byte seed") }
     let b: Vec<u8> = []
     stream.fill(mut b,16)
+    uuid_bytes(move b)
+}
+pub fn uuid_bytes(move b: Vec<u8>) -> Value {
+    if b.len() != 16 { return fault("Expected 16 UUID bytes") }
     b[6] = (b[6] & 15) | 64
     b[8] = (b[8] & 63) | 128
     let hex = std.enc.hex_str(b)
@@ -80,6 +85,28 @@ pub fn IdStream.ulid(mut stream: IdStream, millis: i64) -> Value {
 test "revision and seeded lifecycle ids have the Connect encoding" {
     assert revision("abc") == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     let stream = id_stream(single("seed",string("0000000000000000000000000000000000000000000000000000000000000000")))
-    assert stream.uuid().text == "5dc3caf7-1ad1-4a1e-850d-1c67d2ecac26"
-    assert stream.ulid(1700000000000).text.starts_with("01HF7YAT00")
+    assert stream.uuid().text == "98be41c5-7235-4d6a-a356-b7d76aab27fb"
+    assert stream.ulid(1700000000000).text == "01HF7YAT001KBA4Y51DN625QWT"
+    assert stream.uuid().text == "5be7b842-97f5-420a-826b-f5e922a55998"
+    assert stream.ulid(1700000000000).text == "01HF7YAT00G6PDTNMBZDXDRZA4"
+    assert stream.uuid().text == "414c3c70-d0b3-418e-ad7c-dde73f05f924"
+}
+
+pub fn uuid_text(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+// Consistent synthetic IDs for snapshots with no replica identity.
+pub fn snapshot_id(path: str) -> Value {
+    let hash = std.crypto.sha256(std.bytes.of_str(path))
+    let b: Vec<u8> = []
+    for i in 0..16u64 { b.push(hash[i]) }
+    uuid_bytes(move b)
 }
