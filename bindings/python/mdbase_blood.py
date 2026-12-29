@@ -221,11 +221,12 @@ class Session:
             if not isinstance(op, Mapping) or not isinstance(op.get("op"), str):
                 raise TypeError("Expected a collection operation")
             item = dict(op)
-            if item["op"] in _TIMED and "clock" not in item and "now" not in item:
+            starter = item["op"] == "assess_collection_setup" and item.get("records")
+            if (starter or item["op"] in _TIMED) and "clock" not in item and "now" not in item:
                 if instant is None:
                     instant = self._now()
                 item["clock"] = instant
-            if item["op"] in _WRITES and "seed" not in item:
+            if (starter or item["op"] in _WRITES) and "seed" not in item:
                 item["seed"] = self._seed()
             prepared.append(item)
         return prepared
@@ -278,6 +279,31 @@ class Session:
     def decode_type_pack(self, provision: Mapping[str, Any] | str) -> dict[str, str]:
         """Resolve an inline provision to a verified manifest and source documents."""
         return self.execute({"op": "type_pack_bundle", "provision": provision})["assets"]
+
+    @staticmethod
+    def _declaration(declaration: Mapping[str, Any]) -> Json:
+        key = "application" if "manifest_version" in declaration else "setup"
+        return {key: dict(declaration)}
+
+    def assess_setup(self, declaration: Mapping[str, Any], *,
+                     records: Sequence[Mapping[str, Any]] = (), adopt: Mapping[str, str] | None = None,
+                     clock: str | None = None, seed: str | None = None, timezone: str | None = None) -> Json:
+        options = {k: v for k, v in (("clock", clock), ("seed", seed), ("timezone", timezone)) if v is not None}
+        return self.execute({"op": "assess_collection_setup", **self._declaration(declaration),
+                             "records": list(records), "adopt": dict(adopt or {}), **options})
+
+    def assess_definitions(self, declaration: Mapping[str, Any], *, adopt: Mapping[str, str] | None = None) -> Json:
+        return self.execute({"op": "assess_collection_resources", **self._declaration(declaration),
+                             "adopt": dict(adopt or {})})
+
+    def apply_setup(self, declaration: Mapping[str, Any], review: Mapping[str, Any], *,
+                    records: Sequence[Mapping[str, Any]] = (), dry_run: bool = False) -> Json:
+        if review.get("scope") != "collection" or not isinstance(review.get("confirmation"), Mapping):
+            raise ValueError("Expected a full setup review")
+        keys = ("clock", "timezone", "now", "seed", "adopt", "assessment_digest", "collection_revision", "provision_digest")
+        guards = {k: v for k, v in review["confirmation"].items() if k in keys}
+        return self.execute({"op": "apply_collection_setup", **self._declaration(declaration),
+                             "records": list(records), "dry_run": dry_run, **guards})
 
     def assess_type_pack(self, assets: Mapping[str, str], *, pack: str = "mdbase-pack.yaml",
                          **options: Any) -> Json:

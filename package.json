@@ -43,6 +43,7 @@
     "docs/*.md",
     "examples/packs/reading/",
     "examples/contracts/",
+    "examples/setup/",
     "*-LICENSE.txt"
   ]
 }

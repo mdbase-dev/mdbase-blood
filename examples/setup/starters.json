@@ -1,0 +1,10 @@
+[
+  {
+    "path": "Books/The Waves.md",
+    "document": "---\ntype: book\ntitle: The Waves\nauthor: Virginia Woolf\nstatus: reading\n---\nNotice how the speakers mark the passing of time.\n"
+  },
+  {
+    "path": "Books/The Odyssey.md",
+    "document": "---\ntype: book\ntitle: The Odyssey\nauthor: Homer\n---\nCompare the two translations of the opening.\n"
+  }
+]

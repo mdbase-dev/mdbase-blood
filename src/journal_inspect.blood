@@ -19,16 +19,6 @@ pub struct NativeJournal {
     digest: str = ""
     committed: bool = false
 }
-priv fn journal_uuid(s: str) -> bool {
-    if s.len() != 36 { return false }
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if i == 8 || i == 13 || i == 18 || i == 23 {
-            if c != '-' { return false }
-        } else if !digit(c) && !(c >= 'a' && c <= 'f') { return false }
-    }
-    true
-}
 priv fn journal_owner_matches(owner: Value,host: str) -> bool {
     let pid = owner.get("pid")
     pid.kind is .Int && pid.i() >= 1 && pid.i() <= 2147483647 && !host.is_empty() && owner.field("host") == host
@@ -118,7 +108,7 @@ priv fn NativeJournal.read_claims(mut j: NativeJournal,allowed: Set<str>,host: s
         let file = item.name
         if allowed.contains(file) { continue }
         if !(item.kind is .File) { fail journal_invalid("unexpected directory or symlink") }
-        if file.starts_with("pending-") && journal_uuid(tail(file,8)) { continue }
+        if file.starts_with("pending-") && uuid_text(tail(file,8)) { continue }
         if !file.starts_with("recover-") { fail journal_invalid("unrecognized file") }
         let suffix = tail(file,8)
         let n = std.num.parse_u64(suffix) ?? { fail journal_invalid("bad recovery number") }
@@ -141,7 +131,7 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
     let manifest = strict_json(data) ?? { fail journal_invalid("bad manifest JSON") }
     let id = manifest.field("id")
     let owner = manifest.get("owner")
-    if !manifest.get("version").strict(integer(2)) || !journal_uuid(id) { fail journal_invalid("unknown manifest version") }
+    if !manifest.get("version").strict(integer(2)) || !uuid_text(id) { fail journal_invalid("unknown manifest version") }
     if !journal_owner_matches(owner,host) { fail journal_invalid("unknown writer or different host") }
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:move owner,digest:journal_hash(data)}
     if journal_stat("$dir/committed")? is .Some(marker) {

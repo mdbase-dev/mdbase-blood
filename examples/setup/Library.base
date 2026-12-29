@@ -1,0 +1,10 @@
+filters:
+  and:
+    - type == "book"
+views:
+  - type: table
+    name: Library
+    order: [title, author, status]
+    sort:
+      - property: author
+        direction: ASC

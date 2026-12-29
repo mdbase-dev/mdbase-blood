@@ -8,6 +8,8 @@ Use [`watch`, `watch query` or `watch base`](watch.md) to stream changes from a 
 
 [Review a type pack](packs.md) with `assess-pack PACK`, where `PACK` is a directory or a single JSON provision. Preview its exact contents with `apply-pack PACK --assessment-digest HASH`. Add `--apply` to write it.
 
+[Review an entire app setup](setup.md) with `assess-setup APP [--records FILE]`. Keep the JSON output outside the collection. `apply-setup APP --review FILE [--records FILE]` previews the installation. Add `--apply` to commit it.
+
 ## Read and query
 
 ```sh

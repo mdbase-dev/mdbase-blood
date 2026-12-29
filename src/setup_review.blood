@@ -1,0 +1,109 @@
+namespace mdbase
+
+// Stable review data. The source text of ordinary files and starter notes
+// stays out of the setup presentation even when a promotion is required.
+pub fn setup_review(config: Value,packs: Value,operations: Value,changes: Value,adopt: Value) -> Value {
+    let configuration = list()
+    for row in config.get("configuration").items {
+        if row.field("action") != "current" { configuration.items.push(row.only(["requirement","path","action","value"])) }
+    }
+    let plans = list()
+    let targets: Set<str> = Set.new()
+    for p in packs.items {
+        let prior = p.get("installed")
+        let installed: Set<str> = Set.new()
+        for row in prior.get("resources").items { let _ = installed.insert(row.field("target")) }
+        let plan = p.get("pack").only(["id","version"])
+        plan.put("status",p.get("status"))
+        plan.put("installedVersion",if prior.has("version") { prior.get("version") } else { nil() })
+        let rows = list()
+        for r in p.get("resources").items {
+            let path = r.field("target")
+            let _ = targets.insert(path.clone())
+            if r.field("action") == "unchanged" { continue }
+            let row = r.only(["target","kind","mode","action"])
+            row.put("installed",boolean(installed.contains(path)))
+            if adopt.has(path) {
+                row.put("action",string("adopt"))
+                row.put("currentDigest",adopt.get(path))
+            } else if r.get("replaceable").yes() && r.get("live").kind is .Text {
+                row.put("currentDigest",r.get("live"))
+            }
+            if r.has("message") { row.put("reason",r.get("message")) }
+            rows.items.push(move row)
+        }
+        plan.put("resources",move rows)
+        plans.items.push(move plan)
+    }
+    let staged = list()
+    for op in operations.items {
+        let path = op.field("path")
+        if op.field("op") == "resource_put" && targets.contains(path) {
+            staged.items.push(single("path",string(path)).with("document",changes.get(path)))
+        }
+    }
+    single("packs",move plans).with("configuration",move configuration).with("staged",move staged)
+}
+pub fn setup_eligible(packs: Value) -> Value {
+    let out = obj()
+    for pack in packs.items {
+        for r in pack.get("resources").items {
+            if r.get("replaceable").yes() && r.get("live").kind is .Text { out.put(r.field("target"),r.get("live")) }
+        }
+    }
+    out
+}
+pub fn setup_timestamp(c: Collection,args: Value) -> Value fails { WriteError } {
+    let clock = c.operation_clock(args.only(["clock","timezone","now"]))?
+    let ms = clock_millis(clock)
+    let date = if clock.today.is_empty() { "1970-01-01" } else { clock.today.clone() }
+    if clock.timezone.len() > 128 || date.len() > 32 { fail setup_limit() }
+    single("instant",string("$ms")).with("zone",string(clock.timezone)).with("date",string(date))
+}
+pub fn setup_hashes(packs: Value) -> Value {
+    let hashes = list()
+    for p in packs.items { hashes.items.push(p.get("assessment_digest")) }
+    hashes
+}
+pub fn optional_revision(doc: Value) -> Value {
+    if doc.kind is .Text { string(revision(doc.text)) } else { nil() }
+}
+pub fn Collection.setup_resource_inventory(c: Collection) -> str fails { WriteError } {
+    let paths = c.resources.keys.clone()
+    if paths.len() > 4096 { fail setup_limit() }
+    paths.sort()
+    let bytes = 0u64
+    let rows = list()
+    for path in paths {
+        if path.len() > 4096 { fail setup_limit() }
+        if check_path(path) != "ok" { fail setup_invalid() }
+        let content = c.resources.get(path)
+        if content.kind != .Text { fail rejection("collection_resources_unavailable") }
+        bytes += content.text.len()
+        if bytes > 8388608 || content.text.len() > 1048576 { fail setup_limit() }
+        rows.items.push(single("path",string(path)).with("revision",optional_revision(content)))
+    }
+    digest(rows)
+}
+pub fn resource_evidence(input: Value,inventory: str,operations: Value) -> Value {
+    let outputs = list()
+    for op in operations.items {
+        let out = op.only(["path"]).with("base",op.get("before"))
+        if op.field("op") == "resource_put" {
+            out.put("revision",op.get("after"))
+            out.put("create_only",boolean(op.get("before").kind is .Null))
+            out.put("kind",string("put"))
+        } else { out.put("kind",string("delete")) }
+        outputs.items.push(move out)
+    }
+    let evidence = input.with("scope",string("resources")).with("inventory",string(inventory))
+    evidence.put("outputs",move outputs)
+    evidence
+}
+pub fn setup_components(packs: Value) -> Value {
+    let rows = list()
+    for p in packs.items {
+        rows.items.push(p.get("pack").overlay(p.only(["assessment_digest","applicable"])))
+    }
+    rows
+}

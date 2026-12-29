@@ -1,0 +1,64 @@
+namespace mdbase
+
+priv fn installer_json(text: str,part: str) -> Value fails { CliError } {
+    let input = if text.starts_with("\u{FEFF}") { tail(text,3) } else { text.clone() }
+    strict_json(input) ?? { fail cli_error("Expected valid JSON for $part") }
+}
+
+// Review files contain decisions and clock inputs, never instructions to
+// write paths. Apply re-plans from the declaration and the live collection.
+priv fn cli_setup(name: str,path: str,flags: Value) -> Value needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    let pipes: u64 = if path == "-" { 1 } else { 0 }
+    for key in ["records","review"] { if flags.field(key) == "-" { pipes += 1 } }
+    if pipes > 1 { fail cli_error("Only one input can use stdin") }
+    let supplied = flags.clone()
+    for key in ["records","review"] {
+        if flags.has(key) { supplied.put(key,string(cli_source(flags.field(key))?)) }
+    }
+    setup_request(name,cli_source(path)?,supplied)?
+}
+
+// Keep the JSON decoder and the review guard semantics identical in
+// both command-line hosts. The Wasm module has no filesystem imports.
+pub fn setup_request(name: str,source: str,flags: Value) -> Value fails { CliError } {
+    let operation = match name {
+        "apply-setup" => "apply_collection_setup"
+        "assess-definitions" => "assess_collection_resources"
+        "assess-setup" => "assess_collection_setup"
+        _ => { fail cli_error("Unknown installer command") }
+    }
+    let input = installer_json(source,"application")?
+    if input.kind != .Object { fail cli_error("Expected a local application manifest or setup declaration") }
+    let key = if input.has("manifest_version") { "application" } else { "setup" }
+    let request = single("op",string(operation)).with(key,move input)
+    if flags.has("clock") { request.put("clock",flags.get("clock")) }
+    if flags.has("records") {
+        let entries = installer_json(flags.field("records"),"starter records")?
+        if entries.kind != .List { fail cli_error("--records expects a JSON array of starter records") }
+        request.put("records",move entries)
+    }
+    if flags.has("adopt") {
+        let choice = strict_json(flags.field("adopt")) ?? { fail cli_error("--adopt expects a JSON object of approved paths and revisions") }
+        if choice.kind != .Object { fail cli_error("--adopt expects an object") }
+        request.put("adopt",move choice)
+    }
+    if name == "apply-setup" {
+        if flags.has("review") {
+            if flags.has("collection-revision") || flags.has("assessment-digest") { fail cli_error("Use either --review or the two review digests") }
+            let review = installer_json(flags.field("review"),"setup review")?
+            if review.field("scope") != "collection" || !review.get("valid").yes() { fail cli_error("Expected an assess-setup review") }
+            let confirmation = review.get("confirmation")
+            for key in ["clock","timezone","now","seed","collection_revision","assessment_digest","provision_digest","adopt"] {
+                if confirmation.has(key) && !request.has(key) { request.put(key,confirmation.get(key)) }
+            }
+        } else {
+            if request.has("records") { fail cli_error("Starter records require --review to replay the original clock and seed") }
+            request.put("assessment_digest",flags.get("assessment-digest"))
+            request.put("collection_revision",flags.get("collection-revision"))
+        }
+        if !hash_string(request.field("assessment_digest")) || !hash_string(request.field("collection_revision")) {
+            fail cli_error("Use --review FILE or --assessment-digest HASH --collection-revision HASH")
+        }
+    }
+    request
+}

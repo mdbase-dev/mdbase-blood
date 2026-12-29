@@ -1,0 +1,81 @@
+namespace mdbase
+
+pub struct SetupProducts {
+    config: Value
+    applicable: bool
+    packs: Value
+    provision: str
+}
+
+// A declaration and its nested documents form the durable provision.
+// Replacement votes belong to an individual review, never to that identity.
+pub fn Collection.stage_components(c: Collection,mut staged: Collection,args: Value,adopt: Value) -> SetupProducts fails { WriteError } {
+    let app = args.field("application_id")
+    let packs = args.get("type_packs")
+    let declaration = args.get("configuration")
+    if app.len() > 150 || packs.items.len() > 16 { fail setup_limit() }
+    if !setup_identity(app) || !hash_string(args.field("declaration_digest")) ||
+        !(packs.kind is .Missing | .List) { fail setup_invalid() }
+    let config = plan_configuration(c.resources.get("mdbase.yaml"),declaration)?
+    let enabled = config.get("applicable").yes()
+    let applicable = enabled
+    if enabled && config.get("document").kind is .Text {
+        staged = staged.with_resources(c.resources.with("mdbase.yaml",config.get("document")))
+        staged.changes.put("mdbase.yaml",config.get("document"))
+    }
+    let reviews = list()
+    let inputs = list()
+    let bytes = 0u64
+    let targets = 0u64
+    let seen: Set<str> = Set.new()
+    let locks = if packs.items.is_empty() { obj() } else { pack_lock(c.resources.get("mdbase.lock.yaml"))? }
+    for request in packs.items {
+        if request.has("installed_by") && request.field("installed_by") != app { fail setup_invalid() }
+        let pack = input_pack(request)?
+        if !seen.insert(pack.id.clone()) { fail setup_invalid() }
+        let opts = pack_options(request.with("installed_by",string(app)))?
+        opts.setup = true
+        if !request.has("target_overrides") { opts.overrides = c.installer_targets(pack,locks.get(pack.id)) }
+        targets += pack.resources.items.len()
+        bytes += setup_size(pack,opts)?
+        if bytes > 8388608 || targets > 256 { fail setup_limit() }
+        inputs.items.push(setup_pack_evidence(pack,opts))
+        if !enabled { continue }
+        for row in pack.resources.items {
+            let name = row.field("target")
+            let path = opts.overrides.get(name).or_text(name)
+            if adopt.has(path) { opts.adopt.put(path,adopt.get(path)) }
+        }
+        let review = staged.stage_pack(pack,move opts,obj())?
+        if !review.get("applicable").yes() { applicable = false }
+        reviews.items.push(move review)
+    }
+    let proof = args.only(["application_id","declaration_digest","configuration"]).with("packs",move inputs)
+    SetupProducts {config:move config,applicable:applicable,packs:move reviews,provision:digest(proof)}
+}
+
+// Validate each replacement against the unmodified head, even when an
+// earlier component of this plan would have changed the same definition.
+pub fn Collection.setup_adoption(c: Collection,args: Value) -> Value fails { WriteError } {
+    let votes = args.get("adopt")
+    if votes.kind is .Missing { return obj() }
+    if votes.kind != .Object { fail setup_invalid() }
+    if votes.keys.is_empty() { return obj() }
+    if votes.keys.len() > 256 { fail setup_limit() }
+    for key in votes.keys {
+        if key.len() > 1024 { fail setup_limit() }
+        if !hash_string(votes.field(key)) { fail setup_invalid() }
+    }
+    let baseline = c.clone()
+    baseline.changes = obj()
+    let components = c.stage_components(mut baseline,args,obj())?
+    let eligible = setup_eligible(components.packs)
+    for path in votes.keys {
+        let digest = votes.field(path)
+        let live = if c.resources.has(path) { c.resources.get(path) } else { c.ordinary.get(path) }
+        if digest != eligible.field(path) || live.kind != .Text || revision(live.text) != digest {
+            fail rejection("concurrent_modification")
+        }
+    }
+    votes
+}

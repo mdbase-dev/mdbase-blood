@@ -157,6 +157,87 @@ export interface PackApplication extends PackAssessment {
   implementations: number;
   backups?: Record<string,string>;
 }
+export type SetupScalar = null | boolean | string | number;
+export interface SetupRequirement {
+  id: string;
+  path: string;
+  predicate: 'contains';
+  value: SetupScalar;
+}
+export interface SetupProvision {
+  requirement: string;
+  path: string;
+  operation: 'set_add';
+  value: SetupScalar;
+}
+export interface SetupDeclaration {
+  application_id: string;
+  declaration_digest: string;
+  requirements?: { configuration?: readonly SetupRequirement[] };
+  provisions?: {
+    configuration?: readonly SetupProvision[];
+    type_packs?: readonly (Extract<TypePackProvision,{manifest:Fields}> |
+      {provision: Extract<TypePackProvision,{manifest:Fields}>; options?: {installed_by: string}})[];
+  };
+}
+export interface ApplicationManifest {
+  manifest_version: number;
+  id: string;
+  requirements: { [name: string]: unknown };
+  provisions?: { [name: string]: unknown };
+  [key: string]: unknown;
+}
+export type SetupSource = SetupDeclaration | ApplicationManifest;
+export interface Starter { path: string; document: string; id?: string }
+export interface SetupOptions {
+  records?: readonly Starter[];
+  adopt?: Readonly<Record<string,string>>;
+  clock?: string;
+  seed?: string;
+  timezone?: string;
+}
+export interface SetupReview {
+  configuration: Array<{requirement: string; path: string; action: 'add'|'conflict'; value: SetupScalar}>;
+  packs: Array<{id: string; version: string; installedVersion: string|null; status: PackAssessment['status'];
+    resources: Array<Pick<PackResource,'target'|'kind'|'mode'|'action'> &
+      {installed: boolean; currentDigest?: string; reason?: string}>}>;
+  staged: Array<{path: string; document: string}>;
+}
+export interface SetupComponents {
+  valid: true;
+  application_id: string;
+  declaration_digest: string;
+  provision_digest: string;
+  configuration_digest: string;
+  assessment_digest: string;
+  applicable: boolean;
+  type_packs: Array<PackAssessment['pack'] & {assessment_digest:string; applicable:boolean}>;
+  review: SetupReview;
+  adoptable: Record<string,string>;
+}
+export interface DefinitionAssessment extends SetupComponents {
+  scope: 'resources';
+  resource_inventory_digest: string;
+  resource_changes: Changes;
+}
+export interface SetupAssessment extends SetupComponents {
+  scope: 'collection';
+  status: 'current'|'setup'|'conflict';
+  collection_revision: string;
+  confirmation: {collection_revision: string; assessment_digest: string; provision_digest: string} &
+    Omit<SetupOptions,'records'>;
+  has_changes: boolean;
+  diagnostics: Diagnostic[];
+  configuration: {applicable:boolean; document:string|null; source_digest:string|null; assessment_digest:string; configuration:Fields[]};
+  packs: Array<PackAssessment & {backups?: Record<string,string>}>;
+  records: Array<{path:string; action:'create'|'skip'}>;
+  files: Array<{path:string; action:'retain'|'promote'|'backup'; diagnostic:string|null; source:string|null}>;
+  operations: Array<{op:string; path:string; before?:string|null; after?:string|null; id?:string; if_revision?:string}>;
+  extensions: string[];
+  contributors: number;
+  pack_receipt: boolean;
+}
+export interface ApplySetupOptions extends ResourceOptions { records?: readonly Starter[] }
 export interface CatalogInfo extends Catalog {
   config_valid: boolean;
   contracts: Array<{id: string; version: string; path: string; digest: string}>;
@@ -344,6 +425,9 @@ export interface ResultsByOp {
   map_contract_write: ContractWritePlan;
   create_contract_record: WrittenContract;
   update_contract_record: WrittenContract;
+  assess_collection_setup: SetupAssessment;
+  assess_collection_resources: DefinitionAssessment;
+  apply_collection_setup: SetupAssessment;
   assess_type_pack: PackAssessment;
   apply_type_pack: PackApplication;
   type_pack_bundle: TypePack & { valid: true };
@@ -406,6 +490,9 @@ export class Collection {
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): WrittenContract;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): WrittenContract;
   query(query?: Query): QueryResult;
+  assessSetup(declaration: SetupSource, options?: SetupOptions): SetupAssessment;
+  assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): DefinitionAssessment;
+  applySetup(declaration: SetupSource, review: SetupAssessment, options?: ApplySetupOptions): SetupAssessment;
   assessTypePack(bundle: TypePack, options?: PackOptions): PackAssessment;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): PackApplication;
   inspectCatalog(): CatalogInfo;
@@ -442,6 +529,9 @@ export interface Session {
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): Promise<WrittenContract>;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): Promise<WrittenContract>;
   query(query?: Query): Promise<QueryResult>;
+  assessSetup(declaration: SetupSource, options?: SetupOptions): Promise<SetupAssessment>;
+  assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): Promise<DefinitionAssessment>;
+  applySetup(declaration: SetupSource, review: SetupAssessment, options?: ApplySetupOptions): Promise<SetupAssessment>;
   assessTypePack(bundle: TypePack, options?: PackOptions): Promise<PackAssessment>;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): Promise<PackApplication>;
   inspectCatalog(): Promise<CatalogInfo>;

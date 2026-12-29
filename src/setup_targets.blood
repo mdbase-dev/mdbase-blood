@@ -1,0 +1,66 @@
+namespace mdbase
+
+// A task type can be absent from the compiled catalog while it still
+// references the contract this installer is about to replace.
+priv fn Collection.task_locations(c: Collection) -> Vec<str> {
+    let paths: Vec<str> = []
+    let folder = c.types_folder
+    for i in 0..c.resources.keys.len() {
+        let path = c.resources.keys[i]
+        if !path.starts_with("$folder/") || !path.ends_with(".md") { continue }
+        let doc = parse_document(path,c.resources.items[i].text)
+        if doc.fields.field("kind") != "mdbase.type" { continue }
+        for binding in doc.fields.get("implements").items {
+            if binding.field("contract") == "tasknotes.task" { paths.push(path.clone()); break }
+        }
+    }
+    paths.sort()
+    paths
+}
+priv fn task_seed(id: str,r: Value) -> bool {
+    id == "tasknotes.task" && r.field("target") == "_types/task.md" && r.field("kind") == "type" && r.field("mode") == "seed"
+}
+pub fn Collection.installer_targets(c: Collection, pack: TypePack,prior: Value) -> Value {
+    let redirects = c.default_pack_targets(pack,prior)
+    for r in pack.resources.items {
+        if !task_seed(pack.id,r) { continue }
+        let declared = r.field("target")
+        if !c.resources.has(redirects.get(declared).or_text(declared)) {
+            let locations = c.task_locations()
+            if !locations.is_empty() { redirects.put(declared,string(locations[0])) }
+        }
+    }
+    redirects
+}
+pub fn Collection.redirected_seed(c: Collection,scope: Value,r: Value,live: Value,entry: Value) -> ResourcePlan {
+    let path = r.field("target")
+    let desired = r.field("document")
+    let others = c.task_locations()
+    let prior = entry.get("origin_digest")
+    if others.len() == 1 && others[0] == path {
+        if c.seed_fits(scope,path,desired,live.text,false) { return ResourcePlan {action:"preserve",origin:move prior} }
+        let doc = parse_document(path,live.text)
+        if r.has("previous") && doc.fields.get("x-tasknotes-generator").kind is .Object {
+            if upgraded_task(doc) is .Some(text) && c.seed_fits(scope,path,desired,text,false) {
+                return ResourcePlan {action:"update",content:string(text),origin:r.get("digest")}
+            }
+        }
+    }
+    ResourcePlan {action:"conflict",origin:move prior,manual:true,message:"$path: existing TaskNotes types cannot be resolved safely by setup"}
+}
+
+// A deleted seed is only offered again if the configured collection no
+// longer implements a contract the type would have provided.
+pub fn Collection.restore_seed(c: Collection,scope: Value,r: Value) -> bool {
+    let path = r.field("target")
+    let desired = parse_document(path,r.field("document")).fields.get("implements")
+    if desired.items.is_empty() { return false }
+    let staged = c.with_resources(scope)
+    for impl_entry in desired.items {
+        let id = impl_entry.field("contract")
+        let def = staged.lookup_contract(id,impl_entry.field("version"))
+        if def.kind is .Missing { continue }
+        if staged.for_contract(id,def.field("version")).items.is_empty() { return true }
+    }
+    false
+}

@@ -1,0 +1,122 @@
+namespace mdbase
+
+// Bound raw app data before converting it to the internal pack requests.
+// Declaration bytes cannot opt into target selection or adopt live revisions.
+priv struct SetupSize {
+    nodes: u64 = 0
+    bytes: u64 = 0
+}
+priv fn SetupSize.visit(mut b: SetupSize, v: Value, depth: u64, maximum: u64) fails { WriteError } {
+    b.nodes += 1
+    if depth > 32 || b.nodes > 65536 || v.items.len() > 65536 { fail setup_limit() }
+    for k in v.keys { b.bytes += k.len() }
+    if v.kind is .Text { b.bytes += v.text.len() }
+    if b.bytes > maximum { fail setup_limit() }
+    for item in v.items { b.visit(item,depth+1,maximum)? }
+}
+priv fn setup_array(input: Value, key: str) -> Value fails { WriteError } {
+    let a = input.get(key)
+    if a.kind is .Missing { return list() }
+    if a.kind != .List { fail setup_invalid() }
+    if key == "configuration" {
+        if a.items.len() > 128 { fail setup_invalid() }
+        let size = SetupSize {}
+        size.visit(a,0,65536)?
+    }
+    a
+}
+priv fn setup_entry(row: Value, app: str) -> Value fails { WriteError } {
+    let p = if row.has("manifest") { row.clone() } else {
+        if !row.has("provision") || !row.except(["provision","options"]).keys.is_empty() { fail setup_invalid() }
+        let opts = row.get("options")
+        if row.has("options") && (opts.keys.len() != 1 || opts.field("installed_by") != app) { fail setup_invalid() }
+        row.get("provision")
+    }
+    if p.get("manifest").kind != .Object || p.get("resources").kind != .List { fail setup_invalid() }
+    single("provision",move p)
+}
+// Project a local manifest to the same four setup fields as a declared
+// installer. Its identity covers the full input (including unrelated app
+// metadata). This projection confers no capability or proof of registration.
+pub fn setup_projection(manifest: Value) -> Value fails { WriteError } {
+    let size = SetupSize {}
+    size.visit(manifest,0,8454144)?
+    if !manifest.get("manifest_version").strict(integer(1)) || !setup_identity(manifest.field("id")) { fail setup_invalid() }
+    let req = manifest.get("requirements")
+    let prov = manifest.get("provisions")
+    if req.kind != .Object || !(prov.kind is .Missing | .Object) ||
+        !prov.except(["configuration","type_packs"]).keys.is_empty() { fail setup_invalid() }
+    let root = single("application_id",manifest.get("id")).with("declaration_digest",string(digest(manifest)))
+    root.put("requirements",req.only(["configuration"]))
+    root.put("provisions",prov.or_empty())
+    root
+}
+
+pub fn decode_setup(args: Value) -> Value fails { WriteError } {
+    if !args.has("setup") && !args.has("application") { return args.clone() }
+    if args.has("setup") && args.has("application") { fail setup_invalid() }
+    let root = if args.has("application") { setup_projection(args.get("application"))? } else { args.get("setup") }
+    let size = SetupSize {}
+    size.visit(root,0,8454144)?
+    let fields: Vec<str> = ["application_id","declaration_digest","requirements","provisions"]
+    if !root.except(fields).keys.is_empty() { fail setup_invalid() }
+    for key in ["application_id","declaration_digest","configuration","type_packs","requirements","provisions","target_overrides","allow_downgrade","installed_by"] {
+        if args.has(key) { fail setup_invalid() }
+    }
+    let app = root.field("application_id")
+    if app.len() > 150 { fail setup_limit() }
+    if !setup_identity(app) || !hash_string(root.field("declaration_digest")) { fail setup_invalid() }
+    let req = root.get("requirements")
+    let prov = root.get("provisions")
+    if !(req.kind is .Missing | .Object) || !(prov.kind is .Missing | .Object) ||
+        !req.except(["configuration"]).keys.is_empty() ||
+        !prov.except(["configuration","type_packs"]).keys.is_empty() { fail setup_invalid() }
+    let configuration = single("requirements",setup_array(req,"configuration")?).with("provisions",setup_array(prov,"configuration")?)
+    validate_setup_declaration(configuration)?
+    let entries = setup_array(prov,"type_packs")?
+    if entries.items.len() > 16 { fail setup_limit() }
+    let packs = list()
+    for entry in entries.items { packs.items.push(setup_entry(entry,app)?) }
+    let out = args.except(["application","setup"])
+    out.put("application_id",string(app))
+    out.put("declaration_digest",root.get("declaration_digest"))
+    out.put("configuration",move configuration)
+    out.put("type_packs",move packs)
+    out
+}
+// Capture files a declaration can admit before reviewing the installation.
+// Both CLI hosts also use these extensions for the journal's second read.
+pub fn setup_extensions(operations: Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in operations.array().items {
+        let action = row.field("op")
+        if action != "assess_collection_setup" && action != "apply_collection_setup" { continue }
+        let normalized = decode_setup(row) ?? { continue }
+        let config = normalized.get("configuration")
+        validate_setup_declaration(config) ?? { continue }
+        for r in config.get("provisions").items {
+            if r.field("path") == "/settings/record_extensions" { add_unique(mut out,r.field("value")) }
+        }
+    }
+    out
+}
+
+pub fn setup_size(pack: TypePack, opts: PackOptions) -> u64 fails { WriteError } {
+    if parse_version(pack.version) is .Some(version) {
+        let n = 0u64
+        for word in version.pre { n += word.len() }
+        if version.pre.len() > 128 || n > 128 { fail setup_limit() }
+    }
+    if opts.overrides.keys.len() > 256 || opts.adopt.keys.len() > 256 || opts.preserve.len() > 256 { fail setup_limit() }
+    let bytes = pack.id.len()
+    for r in pack.resources.items {
+        for key in ["source","target","kind","document"] { bytes += r.field(key).len() }
+        let baselines = r.get("baselines")
+        if baselines.items.len() > 128 { fail setup_limit() }
+        for b in baselines.items { bytes += b.field("document").len() }
+    }
+    for i in 0..opts.overrides.keys.len() { bytes += opts.overrides.keys[i].len()+opts.overrides.items[i].text.len() }
+    for key in opts.adopt.keys { bytes += key.len() }
+    for path in opts.preserve { bytes += path.len() }
+    bytes
+}

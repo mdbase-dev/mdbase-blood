@@ -7,6 +7,7 @@ pub struct ResourcePlan {
     baseline: Value = missing()
     origin: Value = missing()
     reviewed: bool = false
+    manual: bool = false
 }
 pub fn pack_conflict(message: str) -> ResourcePlan { ResourcePlan {action:"conflict",message:message.clone()} }
 pub fn plan_managed(r: Value, live: Value, entry: Value, adopt: Value) -> ResourcePlan {

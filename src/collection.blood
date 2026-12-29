@@ -165,8 +165,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             .Ok(result) => result
             .Err(e) => e.result()
         }
-        "assess_collection_setup" | "apply_collection_setup" => {
-            let inventory = c.observations()
+        "assess_collection_setup" | "apply_collection_setup" | "assess_collection_resources" => {
+            let inventory = if args.field("op") == "assess_collection_resources" { list() } else { c.observations() }
             match try c.setup(args,inventory) {
                 .Ok(result) => result
                 .Err(e) => e.result()
@@ -179,6 +179,11 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "migrate_type" => match try c.migrate_type(args) {
             .Ok(result) => result
             .Err(e) => e.result()
+        }
+        "setup_extensions" => single("extensions",texts(setup_extensions(args.get("operations"))))
+        "setup_request" => match try setup_request(args.field("name"),args.field("source"),args.get("flags")) {
+            .Ok(request) => valid_result(true).with("request",move request)
+            .Err(err) => reject("invalid_request").with("message",string(err.message))
         }
         "type_pack_bundle" => pack_bundle(args.get("provision"))
         "type_pack_sources" => match try pack_sources(args.field("manifest")) {

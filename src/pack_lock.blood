@@ -43,6 +43,7 @@ pub struct PackOptions {
     adopt: Value
     preserve: Vec<str>
     downgrade: bool
+    setup: bool = false
 }
 pub fn pack_options(args: Value) -> PackOptions fails { WriteError } {
     let installer = args.get("installed_by").or_text("dev.mdbase.blood")
@@ -73,7 +74,7 @@ pub fn resource_receipt(r: Value) -> Value { r.only(["kind","mode","source","tar
 
 // Bind the plan to every desired source and baseline, every affected live
 // resource (including absence), the lock bytes and all caller choices.
-pub fn assessment_hash(pack: TypePack, opts: PackOptions, receipt: Value, revisions: Value) -> str {
+pub fn assessment_hash(pack: TypePack, opts: PackOptions, receipt: Value, revisions: Value, restored: Value) -> str {
     let desired = list()
     for r in pack.resources.items {
         let item = resource_receipt(r).with("document_digest",r.get("digest"))
@@ -94,6 +95,7 @@ pub fn assessment_hash(pack: TypePack, opts: PackOptions, receipt: Value, revisi
     input.put("adopt",opts.adopt.clone())
     input.put("preserve_seed_targets",texts(opts.preserve))
     input.put("allow_downgrade",boolean(opts.downgrade))
+    if !restored.items.is_empty() { input.put("restore_seed_targets",restored.clone()) }
     digest(input)
 }
 pub fn pack_status(pack: TypePack, prior: Value, changed: bool, opts: PackOptions) -> str {

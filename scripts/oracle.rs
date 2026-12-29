@@ -15,6 +15,7 @@ mod ops_artifacts;
 #[path = "../../crates/conformance/src/ops_b.rs"]
 mod ops_b;
 mod packs;
+mod setup;
 
 fn repo_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -222,6 +223,12 @@ fn merge_details(setup: &Value, input: &Value) -> Value {
 
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if matches!(
+        op,
+        "assess_collection_setup" | "assess_collection_resources"
+    ) {
+        return setup::execute(setup, operation);
+    }
     if matches!(op, "assess_type_pack" | "apply_type_pack") {
         return packs::execute(setup, operation);
     }

@@ -11,8 +11,8 @@ priv struct DirectoryWrite {
 // Include the source of every read, even if only one record is being
 // written. A changed link, default or uniqueness constraint invalidates
 // the plan. Directory traversal is sorted, so this comparison is linear.
-priv fn journal_recheck(root: str,prior: Value) needs { std.sys.Fs } fails { CliError } {
-    let current = directory_snapshot(root,true)?
+priv fn journal_recheck(root: str,prior: Value,extra: Vec<str>) needs { std.sys.Fs } fails { CliError } {
+    let current = directory_snapshot(root,true,extra)?
     if current.keys.len() != prior.keys.len() { fail journal_conflict(root) }
     for i in 0..prior.keys.len() {
         if current.keys[i] != prior.keys[i] || current.items[i].text != prior.items[i].text {
@@ -90,7 +90,7 @@ priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<
         journal_sync(directory(dest))?
     }
 }
-priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
+priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value,extra: Vec<str>)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     tx.prepare(names,prior,changes)?
     let dir = tx.journal.dir
@@ -100,7 +100,7 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
     journal_move(tx.staging,dir)?
     tx.published = true
     journal_sync(root)?
-    journal_recheck(root,prior)?
+    journal_recheck(root,prior,extra)?
     tx.touched = true
     for entry in tx.journal.entries { journal_install(root,dir,entry,mut tx.created)? }
     journal_link("$dir/manifest.json","$dir/committed")?
@@ -126,7 +126,7 @@ priv fn DirectoryWrite.rollback(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.R
     }
     tx.journal.retire()?
 }
-priv fn journal_commit(root: str,prior: Value,changes: Value) -> Value
+priv fn journal_commit(root: str,prior: Value,changes: Value,extra: Vec<str>) -> Value
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let names = changed_paths(prior,changes)?
     if names.is_empty() { return list() }
@@ -137,7 +137,7 @@ priv fn journal_commit(root: str,prior: Value,changes: Value) -> Value
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
     let tx = DirectoryWrite {journal:move j,staging:move staging}
     journal_mkdir(tx.staging)?
-    if (try tx.run(names,prior,changes)) is .Err(e) {
+    if (try tx.run(names,prior,changes,extra)) is .Err(e) {
         let why = e.message
         if tx.journal.committed { fail cli_error("Commit recorded. Inspect cleanup at $dir. $why") }
         if (try tx.rollback()) is .Err(problem) {

@@ -35,6 +35,32 @@ class EmbeddingTests(unittest.TestCase):
             with self.assertRaises(MdbaseError):
                 db.save(path, original, incoming, resolution=choice)
 
+    def test_local_app_review(self):
+        folder = ROOT / "examples/setup"
+        app = json.loads((folder / "reading.json").read_text())
+        records = json.loads((folder / "starters.json").read_text())
+        files = {"Library.base": (folder / "Library.base").read_text()}
+        with LIB.session(files, now=lambda: OBSERVED, seed=lambda: "ac" * 32) as db:
+            advisory = db.assess_definitions(app)
+            self.assertEqual(advisory["scope"], "resources")
+            with self.assertRaises(ValueError):
+                db.apply_setup(app, advisory)
+            r = db.assess_setup(app, records=records)
+            self.assertEqual(r["confirmation"]["seed"], "ac" * 32)
+            self.assertEqual(r["confirmation"]["clock"], OBSERVED)
+            self.assertEqual(r["files"][0]["action"], "promote")
+            db.apply_setup(app, r, records=records, dry_run=True)
+            self.assertEqual(db.snapshot(), files)
+            with self.assertRaises(MdbaseError):
+                db.apply_setup(app, r, records=records[:-1])
+            self.assertEqual(db.snapshot(), files)
+            db.apply_setup(app, r, records=records)
+            self.assertEqual(db.assess_setup(app)["status"], "current")
+            self.assertEqual(db.read("Books/The Odyssey.md")["effective_frontmatter"]["status"], "unread")
+            self.assertEqual(db.snapshot()["Library.base"], files["Library.base"])
+            with self.assertRaises(MdbaseError):
+                db.apply_setup(app, r, records=records)
+
     def test_checked_in_replay(self):
         source = (ROOT / "fixtures/core.log").read_bytes()
         expected = (ROOT / "fixtures/core.expected.json").read_bytes()

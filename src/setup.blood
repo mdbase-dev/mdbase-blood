@@ -1,70 +1,53 @@
 namespace mdbase
 
-// A directory snapshot has no Connect sequence number. Its review token
-// instead binds the complete captured inventory, records and resources.
-pub fn Collection.setup(mut c: Collection, args: Value, inventory: Value) -> Value fails { WriteError } {
-    let app = args.field("application_id")
-    let packs = args.get("type_packs")
-    let declaration = args.get("configuration")
-    let declaration_digest = args.field("declaration_digest")
-    if app.len() > 150 || packs.items.len() > 16 { fail setup_limit() }
-    if !setup_identity(app) || !hash_string(declaration_digest) || (packs.kind != .Missing && packs.kind != .List) { fail setup_invalid() }
-    validate_setup_declaration(declaration)?
+// Directories have no Connect sequence number. Bind the full captured
+// snapshot instead. Supplying a lifecycle seed additionally pins the bytes
+// a starter write can generate during the review.
+priv fn Collection.setup_head(c: Collection,inventory: Value,args: Value) -> str {
+    let input = single("files",c.files.clone()).with("resources",c.resources.clone())
+    input.put("inventory",inventory.clone())
+    input.put("settings",c.settings.clone())
+    // A new nested collection changes which paths we own. Its contents
+    // remain private and excluded even for in-memory snapshots.
+    if c.nested.len() > 0 {
+        let markers = c.nested.items()
+        markers.sort()
+        input.put("boundaries",texts(markers))
+    }
+    if args.has("seed") { input.put("seed",args.get("seed")) }
+    digest(input)
+}
+
+pub fn Collection.setup(mut c: Collection, request: Value, inventory: Value) -> Value fails { WriteError } {
+    let args = decode_setup(request)?
+    let resource_only = args.field("op") == "assess_collection_resources"
+    if resource_only && args.has("records") { fail setup_invalid() }
+    let starters = setup_starters(args)?
+    let adopt = c.setup_adoption(args)?
     let lock_path = "mdbase.provisions.yaml"
     for entry in inventory.items { if path_key(entry.field("path")) == lock_path { fail setup_namespace() } }
     for name in c.files.keys { if path_key(name) == lock_path { fail setup_namespace() } }
-    let config = plan_configuration(c.resources.get("mdbase.yaml"),declaration)?
-    let operations = list()
-    let applicable = config.get("applicable").yes()
+    let scope = if resource_only { c.setup_resource_inventory()? } else { c.setup_head(inventory,args) }
     let staged = c.clone()
     staged.changes = obj()
-    if applicable && config.get("document").kind is .Text {
-        staged = staged.with_resources(c.resources.with("mdbase.yaml",config.get("document")))
-        staged.changes.put("mdbase.yaml",config.get("document"))
-    }
-    let pack_reviews = list()
-    let inputs = list()
-    let bytes = 0u64
-    let targets = 0u64
-    for p in packs.items {
-        let cmd = p.with("installed_by",string(app)).without("dry_run")
-        let pack = input_pack(p)?
-        let opts = pack_options(cmd)?
-        if applicable && !cmd.has("target_overrides") {
-            let prior = pack_lock(staged.resources.get("mdbase.lock.yaml"))?.get(pack.id)
-            opts.overrides = staged.default_pack_targets(pack,prior)
-            cmd.put("target_overrides",opts.overrides.clone())
-        }
-        inputs.items.push(setup_pack_evidence(pack,opts))
-        targets += pack.resources.items.len()
-        for resource in pack.resources.items {
-            bytes += resource.field("document").len()
-            for b in resource.get("baselines").items { bytes += b.field("document").len() }
-        }
-        if bytes > 8388608 || targets > 256 { fail setup_limit() }
-        if !applicable { continue }
-        let review = staged.type_pack(cmd.with("op",string("assess_type_pack")))?
-        if !review.get("applicable").yes() { applicable = false }
-        else {
-            cmd.put("op",string("apply_type_pack"))
-            cmd.put("assessment_digest",review.get("assessment_digest"))
-            let _ = staged.type_pack(cmd)?
-        }
-        pack_reviews.items.push(move review)
-    }
+    let components = c.stage_components(mut staged,args,adopt)?
+    let config = components.config
+    let packs = components.packs
+    let applicable = components.applicable
+    let operations = list()
     let reports = list()
-    let actions = if applicable { config.get("configuration") } else { list() }
     if applicable {
-        for name in staged.changes.keys {
+        for i in 0..staged.changes.keys.len() {
+            let name = staged.changes.keys[i]
             let before = c.resources.get(name)
-            let after = staged.changes.get(name)
+            let after = staged.changes.items[i]
             if !before.strict(after) { operations.items.push(setup_resource(name,before,after)) }
         }
-        reports = staged.promotions(inventory,mut operations)?
+        if !resource_only { reports = staged.promotions(inventory,mut operations)? }
     }
-    let proof = args.only(["application_id","declaration_digest","configuration"]).with("packs",move inputs)
-    let contributor = args.only(["application_id","declaration_digest"]).with("provision_digest",string(digest(proof)))
+    let contributor = args.only(["application_id","declaration_digest"]).with("provision_digest",string(components.provision))
     let prior = c.resources.get(lock_path)
+    let actions = if applicable { config.get("configuration") } else { list() }
     let ledger = contribution_ledger(prior,actions,contributor)?
     if ledger.has("document") {
         let file = ledger.get("document")
@@ -72,21 +55,61 @@ pub fn Collection.setup(mut c: Collection, args: Value, inventory: Value) -> Val
         staged.changes.put(lock_path,file.clone())
         operations.items.push(setup_resource(lock_path,prior,file))
     }
-    let revision_input = single("files",c.files.clone()).with("resources",c.resources.clone()).with("inventory",inventory.clone())
-    let head = digest(revision_input)
-    let result = valid_result(true).with("applicable",boolean(applicable)).with("collection_revision",string(head))
+    let proof = single("provision",string(components.provision)).with("configuration",config.get("assessment_digest"))
+    proof.put("packs",setup_hashes(packs))
+    proof.put("applicable",boolean(applicable))
+    let result = valid_result(true).overlay(contributor)
+    result.put("applicable",boolean(applicable))
+    result.put("configuration_digest",config.get("assessment_digest"))
+    result.put("type_packs",setup_components(packs))
+    result.put("review",setup_review(config,packs,operations,staged.changes,adopt))
+    result.put("adoptable",setup_eligible(packs))
+    if resource_only {
+        result.put("scope",string("resources"))
+        result.put("resource_inventory_digest",string(scope))
+        result.put("resource_changes",if applicable { staged.changes.clone() } else { obj() })
+        result.put("assessment_digest",string(digest(resource_evidence(proof,scope,operations))))
+        return result
+    }
+    if applicable && !operations.items.is_empty() && (!c.config_valid || has_errors(staged.diagnostics)) {
+        let issues = if !c.config_valid { c.diagnostics.clone() } else { staged.diagnostics.clone() }
+        fail WriteError {error:issue("collection_setup_conflict"),issues:move issues}
+    }
+    proof.put("head",string(scope))
+    proof.put("clock",setup_timestamp(c,args)?)
+    proof.put("files",file_proofs(inventory,reports)?)
+    proof.put("prior_receipt",optional_revision(prior))
+    proof.put("receipt",optional_revision(staged.resources.get(lock_path)))
+    proof.put("pack_receipt",optional_revision(staged.resources.get("mdbase.lock.yaml")))
+    let hash = digest(proof)
+    let records = list()
+    let diagnostics = list()
+    let choices = staged.stage_starters(c,args,starters,applicable,mut operations,mut records,mut diagnostics)?
+    result.put("diagnostics",move diagnostics)
+    if !choices.items.is_empty() {
+        hash = digest(single("assessment",string(hash)).with("records",move choices))
+    }
+    let changed = !operations.items.is_empty()
+    let state = if !applicable { "conflict" } else if changed { "setup" } else { "current" }
+    result.put("scope",string("collection"))
+    result.put("collection_revision",string(scope))
+    result.put("assessment_digest",string(hash))
+    result.put("has_changes",boolean(changed))
+    result.put("status",string(state))
+    let confirmation = result.only(["assessment_digest","collection_revision","provision_digest"])
+    result.put("confirmation",confirmation.overlay(args.only(["clock","timezone","now","seed","adopt"])))
     result.put("configuration",config.clone())
-    result.put("packs",move pack_reviews)
+    result.put("packs",packs.clone())
     result.put("files",move reports)
+    result.put("records",move records)
     result.put("operations",move operations)
     result.put("extensions",texts(staged.extensions))
     result.put("contributors",ledger.get("contributors"))
     result.put("pack_receipt",boolean(staged.resources.has("mdbase.lock.yaml")))
     result.put("contributor",move contributor)
-    let hash = digest(result)
-    result.put("assessment_digest",string(hash))
     if args.field("op") == "apply_collection_setup" {
-        if args.field("collection_revision") != head || args.field("assessment_digest") != hash {
+        if args.field("collection_revision") != scope || args.field("assessment_digest") != hash ||
+            (args.has("provision_digest") && args.field("provision_digest") != components.provision) {
             fail rejection("concurrent_modification")
         }
         if !applicable { fail rejection("collection_setup_conflict") }

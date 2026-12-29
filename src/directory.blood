@@ -129,17 +129,21 @@ priv fn directory_root(directory: str) -> str needs { std.sys.Fs } fails { CliEr
     root
 }
 pub fn directory_files(directory: str) -> Value needs { std.sys.Fs } fails { CliError } {
-    directory_snapshot(directory_root(directory)?,false)?
+    directory_snapshot(directory_root(directory)?,false,[])?
 }
-priv fn directory_snapshot(root: str,locked: bool) -> Value needs { std.sys.Fs } fails { CliError } {
-    let cut = scan_directory(root,locked,false,Map.new<str,FileStamp>())?
+priv fn directory_snapshot(root: str,locked: bool,extra: Vec<str>) -> Value needs { std.sys.Fs } fails { CliError } {
+    let cut = scan_with_extensions(root,locked,false,Map.new<str,FileStamp>(),extra)?
     move cut.files
 }
 priv fn scan_directory(root: str,locked: bool,watching: bool,cache: Map<str,FileStamp>) -> DirectoryCut needs { std.sys.Fs } fails { CliError } {
+    scan_with_extensions(root,locked,watching,cache,[])?
+}
+priv fn scan_with_extensions(root: str,locked: bool,watching: bool,cache: Map<str,FileStamp>,extra: Vec<str>) -> DirectoryCut needs { std.sys.Fs } fails { CliError } {
     let before = root_stat(root)?
     let entries = entries_in(root,false)?
     if !locked { root_idle(entries)? }
     let cut = DirectoryCut {watching}
+    for ext in extra { add_unique(mut cut.extensions,ext) }
     for e in entries {
         if e.name == "mdbase.yaml" {
             if !(e.kind is .File) { fail cli_error("mdbase.yaml must be a regular file") }

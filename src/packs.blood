@@ -25,6 +25,8 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         original.push(from.clone())
         if r.field("mode") == "seed" { seeds.push(target.clone()) }
         let resolved = r.with("target",string(target))
+        let folder = c.types_folder
+        if opts.setup && task_seed(pack.id,r) && target != "$folder/task.md" { resolved.put("redirect",boolean(true)) }
         let previous = tasknotes_predecessor(pack.id,r)
         if !previous.is_empty() { resolved.put("previous",string(previous)) }
         targets.put(target,move resolved)
@@ -41,7 +43,10 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
     for receipt in receipts.items {
         if receipt.field("id") == pack.id { continue }
         for entry in receipt.get("resources").items {
-            if used.contains(path_key(entry.field("target"))) { fail rejection("type_pack_conflict") }
+            // Independent apps can publish the same definition. Let the
+            // live bytes decide adoption, but reject case-folded aliases.
+            let path = entry.field("target")
+            if used.contains(path_key(path)) && !targets.has(path) { fail rejection("type_pack_conflict") }
         }
     }
     for path in c.resources.keys {
@@ -56,6 +61,7 @@ priv struct Plan {
     updates: Value = obj()
     revisions: Value = obj()
     receipts: Value = list()
+    restores: Value = list()
     conflict: bool = false
 }
 priv fn Collection.type_in_use(c: Collection,target: str) -> bool {
@@ -86,8 +92,8 @@ priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, reti
     let in_use = seed && unresolved && c.type_in_use(target)
     info.put("in_use",boolean(in_use))
     info.put("reviewed_merge",boolean(item.reviewed))
-    info.put("requires_manual_resolution",boolean(false))
-    info.put("replaceable",boolean(if seed { unresolved && (!in_use || item.reviewed) } else { !retired && item.action == "conflict" }))
+    info.put("requires_manual_resolution",boolean(item.manual))
+    info.put("replaceable",boolean(if seed { unresolved && !item.manual && (!in_use || item.reviewed) } else { !retired && item.action == "conflict" }))
     info.put("live",rev.clone())
     info.put("result",if item.content.kind is .Text { string(revision(item.content.text)) } else if item.content.kind is .Null { nil() } else { rev.clone() })
     info.put("reason",boolean(!item.message.is_empty()))
@@ -120,12 +126,21 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
         let item = if r.field("mode") == "seed" {
             let preserve = opts.preserve.contains(target)
             if !preserve {
+                if r.has("redirect") && live.kind is .Text {
+                    plan.add(c.redirected_seed(scope,r,live,entry),r,live,false,c)
+                    continue
+                }
                 if c.task_upgrade(scope,r,live,adopt) is .Some(task) {
                     plan.add(task,r,live,false,c)
                     continue
                 }
             }
             let seed = c.plan_seed(scope,r,live,entry,adopt,preserve)
+            if opts.setup && !preserve && seed.action == "preserve" && live.kind is .Missing &&
+                r.field("kind") == "type" && c.restore_seed(scope,r) {
+                plan.restores.items.push(string(target))
+                seed = ResourcePlan {action:"create",content:r.get("document"),origin:r.get("digest")}
+            }
             if seed.action == "conflict" { seed.origin = entry.get("origin_digest") }
             seed
         } else {
@@ -149,10 +164,13 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
 pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { WriteError } {
     let pack = input_pack(args)?
     let opts = pack_options(args)?
+    c.stage_pack(pack,move opts,args)?
+}
+pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackOptions,args: Value) -> Value fails { WriteError } {
     let lock = c.resources.get("mdbase.lock.yaml")
     let receipts = pack_lock(lock)?
     let prior = receipts.get(pack.id)
-    if !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
+    if !opts.setup && !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
     let targets = c.pack_targets(pack,opts,receipts)?
     let plan = c.plan_resources(targets,prior,opts)?
     let changed = for r in targets.items {
@@ -170,7 +188,7 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
     let lock_action = if lock.kind is .Missing { "create" } else if lock.text == lock_text { "unchanged" } else { "update" }
     if lock_action != "unchanged" { plan.updates.put("mdbase.lock.yaml",string(lock_text)) }
     plan.revisions.put("mdbase.lock.yaml",if lock.kind is .Text { string(revision(lock.text)) } else { nil() })
-    let hash = assessment_hash(pack,opts,prior,plan.revisions)
+    let hash = assessment_hash(pack,opts,prior,plan.revisions,plan.restores)
     let resources = c.resources.clone()
     for i in 0..plan.updates.keys.len() {
         let target = plan.updates.keys[i]
@@ -202,12 +220,15 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
     out.put("lock_digest",string(revision(lock_text)))
     out.put("issues",move problems)
     out.put("staged_catalog",staged.describe())
-    if args.field("op") == "apply_type_pack" {
-        if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
-        if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }
-        if !ok {
-            let code = if status == "conflict" { "type_pack_conflict" } else { "invalid_type_pack" }
-            fail WriteError {error:issue(code),issues:staged.diagnostics.clone()}
+    if opts.setup && prior.kind is .Object { out.put("installed",prior.clone()) }
+    if (opts.setup && ok) || args.field("op") == "apply_type_pack" {
+        if !opts.setup {
+            if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
+            if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }
+            if !ok {
+                let code = if status == "conflict" { "type_pack_conflict" } else { "invalid_type_pack" }
+                fail WriteError {error:issue(code),issues:staged.diagnostics.clone()}
+            }
         }
         let backups = obj()
         for r in targets.items {
@@ -222,6 +243,18 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
             }
         }
         if !backups.keys.is_empty() {
+            // Backup every predecessor immediately before its replacement.
+            // The resource-only setup digest includes operation order.
+            let updates = obj()
+            for i in 0..plan.updates.keys.len() {
+                let path = plan.updates.keys[i]
+                if backups.has(path) {
+                    let backup = backups.field(path)
+                    updates.put(backup,plan.updates.get(backup))
+                }
+                if !updates.has(path) { updates.put(path,plan.updates.items[i].clone()) }
+            }
+            plan.updates = move updates
             out.put("backups",move backups)
             out.put("staged_catalog",staged.describe())
         }

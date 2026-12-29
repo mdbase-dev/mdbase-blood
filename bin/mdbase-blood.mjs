@@ -24,6 +24,9 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   create-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--body TEXT]
   update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]
        [--if-contract-digest HASH] [--if-implementation-digest HASH]
+  assess-setup APP [--records FILE] [--adopt JSON]
+  apply-setup APP --review FILE [--records FILE] [--apply]
+  assess-definitions APP [--adopt JSON]
   assess-pack PACK                  Review a local directory or JSON provision
   apply-pack PACK --assessment-digest HASH
     --installed-by ID --adopt JSON --target-overrides JSON
@@ -74,6 +77,8 @@ function operation(argv, options, engine) {
     'get-contract':['type'],'map-contract':['type','unset','promote'],
     'create-contract':['type','body','if-contract-digest','if-implementation-digest'],
     'update-contract':['type','body','unset','promote','if-revision','if-contract-digest','if-implementation-digest'],
+    'assess-setup':['records','clock','adopt'],'assess-definitions':['adopt'],
+    'apply-setup':['review','records','adopt','collection-revision','assessment-digest'],
     'assess-pack':packFlags,'apply-pack':[...packFlags,'assessment-digest'],
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
@@ -113,6 +118,21 @@ function operation(argv, options, engine) {
       }
       return {...request,...body,...rev,promote:options.promote,if_contract_digest:options['if-contract-digest'],
         if_implementation_digest:options['if-implementation-digest']};
+    }
+    case 'assess-definitions':
+    case 'assess-setup':
+    case 'apply-setup': {
+      check(1);
+      if (name!=='apply-setup' && options.apply) throw Error('Only apply-setup accepts --apply');
+      if ([a,options.review,options.records].filter(s=>s==='-').length>1) throw Error('Only one input can use stdin');
+      const flags={};
+      for(const key of accepts[name]) {
+        if (options[key]!==undefined) flags[key]=['review','records'].includes(key)?text(options[key]):options[key];
+      }
+      const row={op:'setup_request',name,source:text(a),flags};
+      const {results:[result]}=engine({op:'collection',operations:[row]});
+      if(!result.valid) throw Error(result.message||'Invalid installer input');
+      return result.request;
     }
     case 'assess-pack':
     case 'apply-pack': {
@@ -262,7 +282,7 @@ async function main() {
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
-    'allow-downgrade':boolean,'assessment-digest':string,
+    'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,
     base:string, 'base-path':string, to:string, resolution:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});

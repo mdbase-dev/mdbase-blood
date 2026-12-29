@@ -1,0 +1,88 @@
+namespace mdbase
+
+pub fn setup_starters(args: Value) -> Value fails { WriteError } {
+    let records = args.get("records")
+    if records.kind is .Missing { return list() }
+    if records.kind != .List { fail setup_invalid() }
+    if records.items.len() > 32 { fail setup_limit() }
+    let bytes = 0u64
+    let seen: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    let rows = list()
+    for entry in records.items {
+        let path = entry.field("path")
+        let doc = entry.field("document")
+        bytes += doc.len()+path.len()
+        if bytes > 262144 || path.len() > 1024 || doc.is_empty() || !std.text.ascii_lower_str(path).ends_with(".md") ||
+            !entry.except(["id","path","document"]).keys.is_empty() || check_path(path) != "ok" || !seen.insert(path_key(path)) {
+            fail setup_invalid()
+        }
+        let id = if entry.has("id") { entry.get("id") } else { snapshot_id(path) }
+        if id.kind != .Text || !uuid_text(id.text) || !ids.insert(id.text.clone()) { fail setup_invalid() }
+        rows.items.push(entry.with("id",move id))
+    }
+    rows
+}
+
+// The installer owns record identity. Reserve every path held before setup
+// or by a staged definition. A retry never replaces an existing note.
+pub fn Collection.stage_starters(mut c: Collection,original: Collection,args: Value,records: Value,
+    applicable: bool,mut operations: Value,mut reports: Value,mut diagnostics: Value) -> Value fails { WriteError } {
+    let proofs = list()
+    if records.items.is_empty() { return proofs }
+    let occupied: Set<str> = Set.new()
+    for path in original.files.keys { let _ = occupied.insert(path_key(path)) }
+    for path in original.ordinary.keys { let _ = occupied.insert(path_key(path)) }
+    for path in original.resources.keys { let _ = occupied.insert(path_key(path)) }
+    for op in operations.items { let _ = occupied.insert(path_key(op.field("path"))) }
+    let run = applicable && !operations.items.is_empty()
+    let ids = id_stream(args)
+    // Core checks the prospective setup at Stage::Head. Report schema
+    // diagnostics there, while still refusing unsafe or conflicting writes.
+    let level = c.level.clone()
+    c.level = "warn"
+    for record in records.items {
+        let path = record.field("path")
+        let create = run && !occupied.contains(path_key(path))
+        let action = if create { "create" } else { "skip" }
+        let row = single("path",string(path)).with("action",string(action))
+        let proof = row.with("id",record.get("id")).with("source",string(revision(record.field("document"))))
+        proofs.items.push(move proof)
+        reports.items.push(move row)
+        if !create { continue }
+        let input = args.only(["clock","timezone","now"]).with("op",string("create")).overlay(record.only(["path","document"]))
+        let result = c.mutation(input,mut ids)
+        if !result.get("valid").yes() {
+            let err = issue("collection_setup_conflict").with("location",string(path))
+            err.put("details",single("cause",result.get("error").get("code")))
+            fail WriteError {error:move err,issues:result.get("issues").array()}
+        }
+        for d in result.get("diagnostics").items { diagnostics.items.push(d.with("path",string(path))) }
+        let op = record.only(["id","path"]).with("op",string("create"))
+        op.put("after",optional_revision(c.files.get(path)))
+        operations.items.push(move op)
+    }
+    c.level = move level
+    proofs
+}
+
+pub fn file_proofs(inventory: Value,reports: Value) -> Value fails { WriteError } {
+    let evidence = list()
+    if reports.items.is_empty() { return evidence }
+    for r in reports.items {
+        let path = r.field("path")
+        let item = for entry in inventory.items {
+            if entry.field("path") == path { break entry.only(["id","size","hash"]) }
+        } else { fail no_observation() }
+        let content = single("kind",string("blob")).with("plain",item.get("hash"))
+        content.put("size",string(item.get("size").json()))
+        content.put("id",item.get("hash"))
+        content.put("epoch",string("1"))
+        content.put("part",string("8388608"))
+        let prior = single("id",if item.has("id") { item.get("id") } else { snapshot_id(path) })
+        prior.put("path",string(path))
+        prior.put("content",move content)
+        evidence.items.push(r.only(["action","diagnostic","source"]).with("prior",move prior))
+    }
+    evidence
+}

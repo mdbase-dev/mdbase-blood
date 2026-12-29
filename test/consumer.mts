@@ -37,6 +37,11 @@ for (const backend of ['native','wasm'] as const) {
     if (result.results[0]?.revision !== prior.revision || prior.document !== config) throw Error('config');
     const del = await session.editResources([{op:'resource_delete',path:resource,base_revision:prior.revision}]);
     if (!del.results[0]?.changed || (await session.listResources()).resources.length) throw Error('delete resource');
+    const app = {manifest_version:1,id:'demo.app',requirements:{}};
+    const setup = await session.assessSetup(app);
+    const definitions = await session.assessDefinitions(app);
+    if (definitions.provision_digest !== setup.provision_digest) throw Error('setup identity');
+    if ((await session.applySetup(app,setup)).has_changes) throw Error('empty app changed collection');
     const review = await session.assessTypePack(pack);
     if (!review.applicable || review.resources[0]?.mode !== 'seed') throw Error('assessment');
     const receipt = await session.applyTypePack(pack,review.assessment_digest);
@@ -117,6 +122,14 @@ async function typesOnly(module: WebAssembly.Module) {
   cold.putResource('mdbase.yaml','x',{must_not_exist:true,base_revision:'y'});
   // @ts-expect-error delete does not accept document bytes
   await session.editResources([{op:'resource_delete',path:'_types/a.md',doc:'x'}]);
+  const declaration={id:'dev.example.app',manifest_version:1 as const,requirements:{}};
+  // @ts-expect-error A new record needs its source bytes.
+  await session.assessSetup(declaration,{records:[{path:'a.md'}]});
+  const definitions = cold.assessDefinitions(declaration);
+  // @ts-expect-error Resource-only evidence cannot approve a full installation.
+  cold.applySetup(declaration,definitions);
+  // @ts-expect-error Neither can a digest string on its own.
+  await session.applySetup(declaration, definitions.assessment_digest);
   // @ts-expect-error Pack application needs a review token.
   cold.applyTypePack(pack);
   // @ts-expect-error Each seed path must be a string.

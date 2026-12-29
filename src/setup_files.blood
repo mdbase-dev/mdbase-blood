@@ -2,6 +2,7 @@ namespace mdbase
 
 pub fn no_observation() -> WriteError { rejection("collection_setup_metadata_unavailable") }
 pub fn setup_namespace() -> WriteError { rejection("collection_setup_namespace_conflict") }
+priv fn setup_file_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("id"),b.field("id")) }
 pub fn Collection.observations(c: Collection) -> Value {
     let entries = list()
     for i in 0..c.ordinary.keys.len() {
@@ -9,10 +10,12 @@ pub fn Collection.observations(c: Collection) -> Value {
         if c.outside(path) { continue }
         let doc = c.ordinary.items[i].text
         let file = single("path",string(path)).with("source",string(doc))
+        file.put("id",snapshot_id(path))
         file.put("size",integer(doc.len().to_i64()))
         file.put("hash",string(revision(doc)))
         entries.items.push(move file)
     }
+    entries.items.sort_by(setup_file_order)
     entries
 }
 

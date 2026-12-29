@@ -118,11 +118,12 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 
 ## What is implemented
 
+- [App setup](docs/setup.md) with local declaration review, guarded installation, starter notes and upgrades. Try the [reading room](examples/setup) or supply a complete app manifest to `assess-setup`.
 - [Contract record reads and edits](docs/contracts.md) through local field aliases, including nested properties and path-stored fields. Try `build/mdbase -C examples/contracts get-contract 'Cards/The Waves.md' demo.reading@1.0.0`.
 - [Catalog editing](docs/resources.md) with revision checks and atomic staging of related types, contracts and schemas.
 - YAML frontmatter and Markdown bodies, path and type matching, read defaults, [schema validation](docs/schema.md), lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
 - CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of [Obsidian Bases](docs/bases.md) supports paged results, whole-view summaries, group positions and optional effective properties.
-- Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), data contracts, collection setup, and a dry-run path for migrating a legacy type. The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.
+- Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), and a dry-run path for migrating a legacy type. The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.
 - Deterministic workflow and interop state transitions. A separate Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
 
 The implementation covers a substantial part of Connect's core. Connect's network sync, replica storage, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
