@@ -35,7 +35,7 @@ pub fn replay(input: str) -> str {
         let item = match try replay_input(line) {
             .Ok(v) => if v.kind is .Object {
                 let op = v.field("op")
-                host = op == "history_log" || op == "collection" || op == "record_history" || op == "migration"
+                host = op == "history_log" || op == "collection" || op == "record_history" || op == "record_writes" || op == "migration"
                 dispatch(v)
             } else { bad = true; failure("an operation is a mapping") }
             .Err(e) => { bad = true; failure(e.reason) }
@@ -64,6 +64,7 @@ pub fn dispatch(args: Value) -> Value {
         "collection" => run_collection(args)
         "write_admission" => write_admission(args)
         "schema_check" => schema_check(args)
+        "record_writes" => record_writes(args)
         "record_history" => record_history(args)
         "bridge" => run_bridge(args)
         "runtime" => run_runtime(args)

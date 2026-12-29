@@ -80,6 +80,13 @@ for (const backend of ['native','wasm'] as const) {
     if(created.mapping.type!=='book'||created.contract_record.fields.finished!==false) throw Error('contract create');
   } finally { await library.close(); }
 }
+const admission = new RecordHistory(engine,{files:{}},{admission:'synced'});
+const footprint = admission.checkSource('Note.md','---\na: 1\n---\n');
+if (!footprint.valid) throw Error(footprint.error.details.limit);
+if (footprint.depth!==2||footprint.values!==3) throw Error('wrong admission footprint');
+admission.capture({id:'journal',new:{path:'Log.md',document:'---\nvisits: 1\n---\nHello!\n'}});
+admission.submit({op:'update',id:'journal',patch:{visits:2}},{ifVersion:1});
+if (!admission.current('journal')?.document.includes('visits: 2')) throw Error('submit failed');
 const history = new RecordHistory(engine,{files});
 const original = history.current(path);
 if (!original) throw Error('missing history');

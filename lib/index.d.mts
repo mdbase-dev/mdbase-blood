@@ -733,8 +733,22 @@ export interface HistoryArchive {
   mutations: HistoryMutation[];
   entries: HistoryReceipt[];
 }
+export interface RecordHostOptions {
+  /** The trusted host chooses the policy for new writes. Defaults to synced. */
+  admission?:'synced'|'local';
+}
+export type SourceFootprint =
+  | {valid:true; bytes:number; depth:number; values:number; estimated_heap_bytes:number}
+  | {valid:false; error:{code:'too_large'; details:{
+      reason:'record_too_large'|'record_frontmatter_limit_exceeded'; path:string;
+      limit:'source_bytes'|'StringBytes'|'Depth'|'Values'|'EstimatedHeapBytes'; actual:number; max:number
+  }}};
+export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export class RecordHistory {
-  constructor(engine: Engine, state?: HistorySeed);
+  constructor(engine: Engine, state?: HistorySeed, options?: RecordHostOptions);
+  checkSource(path: string, document: string): SourceFootprint;
+  submit(ops: HistoryOperation | readonly HistoryOperation[], options?: SubmitOptions): HistoryReceipt;
+  capture(ops: HistoryOperation | readonly HistoryOperation[], options?: SubmitOptions): HistoryReceipt;
   get version(): number;
   checkpoint(): HistoryState;
   collection(options?: Options): Collection;
@@ -749,5 +763,5 @@ export class RecordHistory {
   extend(mutations: readonly HistoryMutation[], options?: {ifVersion?: number}): HistoryReceipt[];
   archive(): HistoryArchive;
   serialize(): string;
-  static replay(engine: Engine, source: string | HistoryArchive): RecordHistory;
+  static replay(engine: Engine, source: string | HistoryArchive, options?: RecordHostOptions): RecordHistory;
 }

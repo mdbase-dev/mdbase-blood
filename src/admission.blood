@@ -225,3 +225,43 @@ test "large keys, deep aliases and expanded values exceed the write budget" {
     let .Err(s) = try check_record_source("a.base",key,true) else { assert false; return }
     assert s.error.get("details").field("limit") == "StringBytes"
 }
+
+// Check only new documents. A base, the last accepted version or a prior
+// body may have been written under an earlier policy. Settings, type sources
+// and file descriptors are governed by their own operation validators.
+pub fn admit_sources(ops: Value,synced: bool) fails { WriteError } {
+    for edit in ops.items {
+        let op = edit.field("op")
+        if op == "" || op == "document" {
+            if edit.peek("new") is .Some(v) && v.peek("document") is .Some(doc) && doc.kind is .Text {
+                let _ = check_record_source(v.field("path"),doc.text,synced)?
+            }
+        } else if op == "create" || op == "ordinary_file_to_record" || op == "unindexed_markdown_to_record" {
+            if edit.peek("document") is .Some(doc) && doc.kind is .Text {
+                let path = edit.get("path").or_text("new.md")
+                let _ = check_record_source(path,doc.text,synced)?
+            }
+        }
+    }
+}
+
+pub fn admit_effects(effects: Value,synced: bool) fails { WriteError } {
+    // The byte-size gate applies to the whole batch before running the
+    // parser. Check every generated rewrite, even if it was not an input.
+    if synced {
+        for effect in effects.items {
+            let kind = effect.field("kind")
+            if kind != "put_record" && kind != "reindex_ordinary_file" { continue }
+            if effect.peek("document") is .Some(doc) && doc.text.len() > 1048576 {
+                fail admission_error(effect.field("path"),"record_too_large","source_bytes",1048576,doc.text.len())
+            }
+        }
+    }
+    for effect in effects.items {
+        let kind = effect.field("kind")
+        if kind != "put_record" && kind != "reindex_ordinary_file" { continue }
+        if effect.peek("document") is .Some(doc) {
+            let _ = check_record_source(effect.field("path"),doc.text,false)?
+        }
+    }
+}

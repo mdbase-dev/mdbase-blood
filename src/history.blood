@@ -227,10 +227,12 @@ priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Val
     else { h.file_op(edit,mode,mut r)? }
 }
 
-priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails { WriteError } {
+priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) -> Value fails { WriteError } {
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?
+    let guard = mode.submit && admission != ""
+    if guard { admit_sources(ops,admission == "synced")? }
     let stage = h.stage_resources(ops,mode)?
     let ids = id_stream(mutation)
     let receipt = Receipt {details:mode.details,recovering:mode.recover}
@@ -255,6 +257,7 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
     }
     h.finish_resources(mut stage,mode,mut receipt)?
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
+    if guard { admit_effects(receipt.effects,admission == "synced")? }
     receipt.result()
 }
 
@@ -262,14 +265,24 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
 // checkpoint nor partial effects even when an earlier mutation succeeded.
 pub fn record_history(input: Value) -> Value {
     if input.has("format") || input.has("entries") { return reject("invalid_request") }
-    run_history(input,false,false)
+    run_history(input,false,false,"")
+}
+
+// Host entry point for mixed batches. The host chooses the submission
+// policy independently of the operation payload and archived state.
+pub fn record_writes(input: Value) -> Value {
+    let policy = input.field("policy")
+    if (policy != "synced" && policy != "local") || input.has("format") || input.has("entries") {
+        return reject("invalid_request")
+    }
+    run_history(input,false,false,policy)
 }
 
 // One history format for the native CLI, C ABI, Python and JS. An archive
 // reports success only after every recorded receipt is checked. A raw
 // history has no expectations to check.
-pub fn history_log(input: Value,archive: bool) -> Value { run_history(input,archive,true) }
-priv fn run_history(input: Value,archive: bool,full: bool) -> Value {
+pub fn history_log(input: Value,archive: bool) -> Value { run_history(input,archive,true,"") }
+priv fn run_history(input: Value,archive: bool,full: bool,admission: str) -> Value {
     let format = "mdbase-blood/record-history/1"
     let stored = input.has("format") || input.has("entries")
     let mutations = input.get("mutations")
@@ -287,7 +300,7 @@ priv fn run_history(input: Value,archive: bool,full: bool) -> Value {
     let initial = if archive { h.state() } else { missing() }
     let entries = list()
     for i in 0..mutations.items.len() {
-        let receipt = match try h.apply(mutations.items[i]) {
+        let receipt = match try h.apply(mutations.items[i],admission) {
             .Ok(value) => value
             .Err(e) => return e.result().with("index",integer(i.to_i64()))
         }

@@ -101,7 +101,7 @@ The [operation wire format](docs/architecture.md) also works without Node. For e
 printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"op":"read","path":"hello.md"}]}' | build/mdbase
 ```
 
-Use [record history](docs/history.md) to plan application edits and replay observed changes across renames, conflicts and deletions. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
+Use [record history](docs/history.md) to plan application edits and replay observed changes across renames, conflicts and deletions. The [submission and capture methods](docs/history.md#limit-new-writes) check new documents and generated rewrites against Connect’s size and frontmatter limits. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
 
 ```sh
 node bin/mdbase-blood.mjs history examples/history.json --archive | build/mdbase history -

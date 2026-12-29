@@ -45,6 +45,32 @@ Browser callers can import `RecordHistory` and `wasmEngine` from `mdbase-blood`.
 - Each receipt reports `applied`, `merged` or `conflicted` plus ordered effects, aliases and all conflict sides. `kept` is the retained side, `lost` is the concurrent alternative and `base` is their common version when available. Missing fields, deleted documents, null values and empty text are distinct.
 - `checkpoint()` returns the live files, ID map, tombstones and alias map. Opening that checkpoint with `new RecordHistory(engine, checkpoint)` starts a fresh local version count. `serialize()` includes the initial checkpoint, observations and all receipts for replay. Both can contain deleted or superseded data. Store them with the same care as the collection.
 
+## Limit new writes
+
+Use `submit` for application edits and `capture` for new external observations. Both fix the source and stage, check new documents before planning and check every generated record before installing the batch. A failed check leaves the version, files, tombstones and receipts unchanged.
+
+```js
+const log = new RecordHistory(engine, {files:{}}, {admission:'synced'});
+const note = {path:'Log.md',document:'---\nvisits: 1\n---\nHello!\n'};
+const check = log.checkSource(note.path,note.document);
+if (!check.valid) throw Error(check.error.details.reason);
+log.capture({id:'journal',new:note});
+log.submit({op:'update',id:'journal',patch:{visits:2}}, {ifVersion:1});
+```
+
+A trusted host selects `synced` (the default) or `local` when opening a history. Synced records can contain up to 1,048,576 UTF-8 bytes including any BOM, frontmatter and body. Local-only collections skip the full-source size cap. Both policies enforce the same frontmatter limits, including the whole YAML source of a `.base` file.
+
+| Dimension | Inclusive maximum |
+| --- | ---: |
+| Decoded scalar or key, in UTF-8 bytes | 65,536 |
+| Values including containers, keys and expanded aliases | 65,536 |
+| Depth, starting at one for the root | 32 |
+| Estimated allocations for parsing and copying one document, in bytes | 16,777,216 |
+
+`checkSource` tests these limits independently of schema or syntax validity. It reports a footprint or a refusal with the path, dimension, maximum and requested amount. Estimated bytes model Core's portable accounting. They do not measure process memory. A malformed document can stop the parser early. Use the planner for the actual write decision.
+
+`preview`, `append` and `extend` apply the policy when the selected stage is `submit`. Their other stages allow trusted callers to model history and recovery. Do not accept arbitrary stages or policies from an untrusted caller. The `record_writes` engine operation takes a host-selected `policy` and applies it to submissions in a batch. `write_admission` checks a single `path` and `document`. Raw `record_history`, `history_log` and `RecordHistory.replay` reproduce the recorded decisions without applying a new policy. A replayed history uses the host's current policy for subsequent submissions. This choice is independent of archive contents.
+
 ## Plan application edits
 
 [The planner example](../examples/planner.json) creates a task from the bundled type, changes a tag and an emoji, moves the task and rewrites a link. The last edit came from an older view of the task. It marks the task complete while keeping the earlier priority of 1. The conflict records the incoming 4 and the fact that the base had no stored priority.

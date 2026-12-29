@@ -364,7 +364,7 @@ pub fn inline_value(s: str, mut anchors: Anchors) -> Value fails { YamlError } {
 pub fn replay_input(s: str) -> Value fails { YamlError } {
     let a = Anchors {allow_unsigned:true}
     let request = inline_value(s,mut a)?
-    if a.saw_unsigned && request.field("op") != "record_history" && request.field("op") != "history_log" { return flow(s)? }
+    if a.saw_unsigned && request.field("op") != "record_history" && request.field("op") != "record_writes" && request.field("op") != "history_log" { return flow(s)? }
     request
 }
 
