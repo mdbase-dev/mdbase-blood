@@ -16,6 +16,8 @@ pub struct RecordHistory {
     assets: Value = obj()
     retained: Value = obj()
     undo: HistoryUndo = HistoryUndo {}
+    snapshot: Collection = Collection {}
+    index: RecordIndex = RecordIndex {}
     check_roles: bool = false
     asset_keys: Set<str> = Set.new()
     schemas: Set<str> = Set.new()
@@ -254,7 +256,9 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
         let edit = ops.items[i]
         let needs_catalog = !resource_edit(edit.field("op")) && edit.field("op") != "conflict_dismiss"
         if needs_catalog { h.refresh_resources(mut stage,mode,mut receipt)? }
-        let incoming = h.before_links(edit,mode)
+        // An update drafts its new path before deciding if it needs
+        // incoming-link preflight.
+        let incoming: Vec<PendingLink> = if edit.field("op") == "update" { [] } else { h.before_links(edit,mode) }
         if receipt.details && edit.has("id") && edit.field("op") != "file_attach" { receipt.touch_id(edit.field("id")) }
         if mode.api && !mode.recover && needs_catalog && !h.catalog.config_valid {
             fail rejection("collection_invalid")

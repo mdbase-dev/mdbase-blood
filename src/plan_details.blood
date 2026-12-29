@@ -46,8 +46,8 @@ pub fn Receipt.rewritten(mut r: Receipt,h: RecordHistory,changes: References,fro
     if !r.details { return }
     for edit in changes.updated.items {
         let before = edit.field("path")
-        let path = if before == to { from.clone() } else { before.clone() }
-        let slot = h.by_path.get(path_key(path)) ?? { continue }
+        let key = if before == to { path_key(from) } else { path_key(before) }
+        let slot = h.by_path.get(key) ?? { continue }
         let row = edit.only(["path","field","old_value","new_value"])
         if !row.has("field") { row.put("field",nil()) }
         row.put("op_index",integer(r.position.to_i64()))
@@ -119,16 +119,36 @@ pub fn RecordHistory.after_links(h: RecordHistory,op: Value,move incoming: Vec<P
     }
 }
 
+priv fn RecordHistory.can_use_index(h: RecordHistory,id: str,record: Record) -> bool {
+    if !h.index.refs.active { return false }
+    let slot = h.by_id.get(id) ?? { return false }
+    let old = h.records[slot]
+    if !old.live || old.file() || old.path != record.path { return false }
+    let pos = h.index.refs.paths.get(record.path) ?? { return false }
+    let before = h.index.records[pos]
+    let key = h.index.refs.id
+    if key != "" && before.persisted().field(key) != record.persisted().field(key) { return false }
+    // Rules that validate the type of a self-link must see the new type.
+    if before.names.len() != record.names.len() { return false }
+    for i in 0..before.names.len() { if before.names[i] != record.names[i] { return false } }
+    true
+}
+priv fn check_duplicates(id: str,record: Record,previous: Value,duplicates: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    for duplicate in duplicates.items {
+        let field = duplicate.field("field")
+        if previous.kind is .Object && select_fields(previous,"/$field").equal(select_fields(record.persisted(),"/$field")) { continue }
+        if mode.recover { r.warn(id,"duplicate_value") } else { fail file_conflict_error("duplicate_value") }
+    }
+}
+
 // Validation is stage dependent. Submit can block on single-record errors.
 // A head replay reports them. Write-enforced uniqueness is checked at both
 // stages and becomes an issue on recovery of an acknowledged edit.
 pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str,previous: Value,mode: HistoryMode,mut r: Receipt)
     fails { WriteError } {
     if !mode.api { return }
-    let c = h.text_snapshot()
-    let prior = h.holder(id)
-    if prior.live && !prior.file() && prior.path != path { c.files = c.files.without(prior.path) }
-    c.files.put(path,string(source))
+    let c = h.catalog
     let record = c.record(path,source)
     let level = if !mode.submit { c.level.clone() }
         else if mode.off { "off" } else if mode.warn { "warn" } else { "error" }
@@ -139,15 +159,28 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
         }
         for item in issues.items { r.warn(id,item.field("code")) }
     }
-    for duplicate in c.unique_issues(record,"write").items {
-        let field = duplicate.field("field")
-        if previous.kind is .Object && select_fields(previous,"/$field").equal(select_fields(record.persisted(),"/$field")) { continue }
-        if mode.recover { r.warn(id,"duplicate_value") } else { fail file_conflict_error("duplicate_value") }
+    if h.can_use_index(id,record) {
+        let remaining = std.u64.MAX
+        let writes = h.index.unique.filtered(record,h.snapshot.files,"write",mut remaining) ?? { fail rejection("too_large") }
+        check_duplicates(id,record,previous,writes,mode,mut r)?
+        if r.details && mode.submit && !mode.off {
+            let resolved = obj()
+            let links = h.snapshot.link_issues_in(record,mut resolved,h.index.refs)
+            for item in links.items { r.warn(id,item.field("code")) }
+            let reports = h.index.unique.filtered(record,h.snapshot.files,"report",mut remaining) ?? { fail rejection("too_large") }
+            for item in reports.items { r.warn(id,item.field("code")) }
+        }
+        return
     }
+    let cut = h.text_snapshot()
+    let prior = h.holder(id)
+    if prior.live && !prior.file() && prior.path != path { cut.files = cut.files.without(prior.path) }
+    cut.files.put(path,string(source))
+    check_duplicates(id,record,previous,cut.unique_issues(record,"write"),mode,mut r)?
     if r.details && mode.submit && !mode.off {
         let resolved = obj()
-        let index = h.history_index(c)
-        for item in c.link_issues_in(record,mut resolved,index).items { r.warn(id,item.field("code")) }
-        for item in c.unique_issues(record,"report").items { r.warn(id,item.field("code")) }
+        let index = h.history_index(cut)
+        for item in cut.link_issues_in(record,mut resolved,index).items { r.warn(id,item.field("code")) }
+        for item in cut.unique_issues(record,"report").items { r.warn(id,item.field("code")) }
     }
 }

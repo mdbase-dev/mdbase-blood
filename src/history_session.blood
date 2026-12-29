@@ -115,6 +115,27 @@ priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
     s.version = version
 }
 
+// Lend the read indexes only when this edit is the first and only
+// operation. A second operation could already see changed names or values.
+priv fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alone: bool)
+    -> Value fails { WriteError } {
+    if !alone || change.field("source") != "api" { return h.apply(change,s.admission)? }
+    let .Some(ops) = change.peek("ops") else { return h.apply(change,s.admission)? }
+    if ops.items.len() != 1 { return h.apply(change,s.admission)? }
+    let action = ops.items[0].field("op")
+    if action != "update" && action != "document" && action != "" { return h.apply(change,s.admission)? }
+    s.refresh_plan_reads(h)
+    std.mem.swap(mut s.current,mut h.snapshot)
+    std.mem.swap(mut s.index,mut h.index)
+    let attempt = try h.apply(change,s.admission)
+    std.mem.swap(mut s.current,mut h.snapshot)
+    std.mem.swap(mut s.index,mut h.index)
+    match attempt {
+        .Ok(value) => value
+        .Err(e) => fail e
+    }
+}
+
 priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Value,commit: bool) -> Value {
     if mutations.kind != .List { return reject("invalid_request") }
     let count = mutations.items.len().to_i64()
@@ -122,7 +143,7 @@ priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Val
     h.undo = HistoryUndo {active:true,count:h.records.len(),inclusion:h.inclusion.clone(),check_roles:h.check_roles}
     let entries = list()
     for i in 0..mutations.items.len() {
-        match try h.apply(mutations.items[i],s.admission) {
+        match try s.plan_step(mut h,mutations.items[i],count == 1) {
             .Ok(value) => entries.items.push(move value)
             .Err(e) => {
                 h.restore()

@@ -154,6 +154,11 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
         to = h.available(to,slot)
         r.note(old.id,"record_renamed")
     }
+    let incoming: Vec<PendingLink> = []
+    // Connect only runs incoming-link preflight here for a move.
+    // An ID-only edit still invalidates the live resolution index.
+    if old.live && old.path != to { incoming = h.before_links(op,mode) }
     let draft = Draft {from_path:move path,to_path:move to,source:move source,previous:move current,update_refs:op.get("update_refs").or_bool(true)}
     h.record_move(old,move draft,true,mode,mut r)?
+    h.after_links(op,move incoming,mut r)
 }

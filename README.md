@@ -101,6 +101,8 @@ The [operation wire format](docs/architecture.md) also works without Node. For e
 printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"op":"read","path":"hello.md"}]}' | build/mdbase
 ```
 
+For repeated typed writes and reads, [keep a planner open](docs/history.md#keep-the-planner-open) with `openHistory` in Node or `openWasmHistory` in a browser. A preview or failed batch rolls back to the previous state. An accepted edit updates the query indexes and returns the changes to persist.
+
 Use [record history](docs/history.md) to plan application edits and replay observed changes across renames, conflicts and deletions. The [submission and capture methods](docs/history.md#limit-new-writes) check new documents and generated rewrites against Connect’s size and frontmatter limits. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
 
 ```sh
@@ -144,6 +146,7 @@ make oracle
 make conformance
 # Optional. The newer mdbase-spec revision includes floating date-times.
 MDBASE_SPEC=../mdbase-spec make standalone
+node scripts/bench-history.mjs --size 50000 --rounds 15
 node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write
 node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links
 ```
