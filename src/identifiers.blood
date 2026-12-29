@@ -52,13 +52,32 @@ pub fn uuid_bytes(move b: Vec<u8>) -> Value {
     if b.len() != 16 { return fault("Expected 16 UUID bytes") }
     b[6] = (b[6] & 15) | 64
     b[8] = (b[8] & 63) | 128
+    string(formatted_uuid(b))
+}
+pub fn IdStream.uuid_v7(mut stream: IdStream, millis: i64) -> str {
+    if stream.seed.len() != 32 { return "" }
+    let b: Vec<u8> = []
+    let ms = if millis < 0 { 0u64 } else { millis.to_u64() }
+    for j in 0..6u64 { b.push(((ms >> (40-8*j)) & 255).to_u8()) }
+    stream.fill(mut b,10)
+    b[6] = (b[6] & 15) | 112
+    b[8] = (b[8] & 63) | 128
+    formatted_uuid(b)
+}
+pub fn parsed_uuid(text: str) -> str {
+    let compact = text.replace("-","")
+    if compact.len() != 32 { return "" }
+    let bytes = std.enc.hex_decode_vec(compact) ?? { return "" }
+    formatted_uuid(bytes)
+}
+priv fn formatted_uuid(b: Vec<u8>) -> str {
     let hex = std.enc.hex_str(b)
     let s = ""
     for i in 0..hex.len() {
         if i == 8 || i == 12 || i == 16 || i == 20 { s.push("-") }
         s.push(hex[i..i+1])
     }
-    string(s)
+    s
 }
 pub fn IdStream.ulid(mut stream: IdStream, millis: i64) -> Value {
     if stream.seed.len() != 32 { return fault("Missing 32-byte seed") }

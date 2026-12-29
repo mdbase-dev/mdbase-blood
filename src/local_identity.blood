@@ -1,0 +1,160 @@
+namespace mdbase
+
+// Reconcile a newly classified folder with its previous record inventory.
+// A filename survives an editor's atomic replacement. A unique file ID or
+// byte-identical document can identify a move when that name disappeared.
+// Never pair one of several interchangeable copies by iteration order.
+priv struct LocalIdentity {
+    path: str
+    key: str
+    file: str
+    digest: str
+    id: str = ""
+    taken: bool = false
+}
+
+priv fn LocalIdentity.evidence(item: LocalIdentity,round: u64) -> str {
+    match round {
+        0 => item.key.clone()
+        1 => item.file.clone()
+        _ => item.digest.clone()
+    }
+}
+
+priv fn unique_binding(mut index: Map<str,u64>,move evidence: str,slot: u64) {
+    if evidence.is_empty() { return }
+    if (try index.get(evidence)) is .Ok { index.insert(move evidence,std.u64.MAX) }
+    else { index.insert(move evidence,slot) }
+}
+
+priv fn pair_bindings(mut old: Vec<LocalIdentity>,mut next: Vec<LocalIdentity>,round: u64) {
+    let left: Map<str,u64> = Map.new()
+    let right: Map<str,u64> = Map.new()
+    for i in 0..old.len() {
+        if !old[i].taken { unique_binding(mut left,old[i].evidence(round),i) }
+    }
+    for i in 0..next.len() {
+        if next[i].id.is_empty() { unique_binding(mut right,next[i].evidence(round),i) }
+    }
+    for i in 0..next.len() {
+        if !next[i].id.is_empty() { continue }
+        let key = next[i].evidence(round)
+        let from = left.get(key) ?? { continue }
+        if from == std.u64.MAX || (right.get(key) ?? std.u64.MAX) != i { continue }
+        next[i].id = old[from].id.clone()
+        old[from].taken = true
+    }
+}
+priv fn LocalIdentity.binding(item: LocalIdentity) -> Value {
+    let out = single("path",string(item.path)).with("id",string(item.id))
+    out.put("file_id",string(item.file))
+    out.put("revision",string(item.digest))
+    out
+}
+
+pub fn RecordHistory.attach_local(mut h: RecordHistory,args: Value) -> Value {
+    let prior = args.get("prior")
+    let aliases = args.get("aliases")
+    let observed = args.get("file_ids")
+    let ms = args.get("clock_ms")
+    let generator = id_stream(args)
+    if prior.kind != .List || aliases.kind != .Object || observed.kind != .Object ||
+       generator.seed.len() != 32 || ms.kind != .Int { return reject("invalid_request") }
+    let old: Vec<LocalIdentity> = []
+    let used: Set<str> = Set.new()
+    let paths: Set<str> = Set.new()
+    for row in prior.items {
+        let id = row.field("id")
+        let path = row.field("path")
+        let key = path_key(path)
+        if id.is_empty() || parsed_uuid(id) != id || key.is_empty() || used.contains(id) || paths.contains(key) {
+            return reject("invalid_identity")
+        }
+        let _ = used.insert(id.clone())
+        let _ = paths.insert(key.clone())
+        old.push(LocalIdentity {id:move id,path:move path,key:move key,file:row.field("file_id"),digest:row.field("revision")})
+    }
+    let sources: Map<str,u64> = Map.new()
+    for i in 0..observed.keys.len() { sources.insert(observed.keys[i].clone(),i) }
+    let next: Vec<LocalIdentity> = []
+    for r in h.records {
+        if !r.live || !r.file_kind.is_empty() || r.id != r.path { return reject("invalid_identity") }
+        let pos = sources.get(r.path) ?? { return reject("invalid_identity") }
+        next.push(LocalIdentity {path:r.path.clone(),key:path_key(r.path),file:observed.items[pos].text.clone(),digest:revision(r.document)})
+    }
+    for round in 0..3u64 { pair_bindings(mut old,mut next,round) }
+    let index: Map<str,u64> = Map.new()
+    let rows = list()
+    for i in 0..next.len() {
+        if next[i].id.is_empty() {
+            let fresh = generator.uuid_v7(ms.i())
+            if used.contains(fresh) { return reject("invalid_identity") }
+            let _ = used.insert(fresh.clone())
+            next[i].id = move fresh
+        }
+        index.insert(next[i].id.clone(),i)
+        rows.items.push(next[i].binding())
+    }
+    let names = obj()
+    for i in 0..aliases.keys.len() {
+        let key = aliases.keys[i]
+        if key != path_key(key) || key.is_empty() || aliases.items[i].kind != .Text { return reject("invalid_identity") }
+        if !paths.contains(key) && (try index.get(aliases.items[i].text)) is .Ok && (try h.by_path.get(key)) is .Err {
+            names.keys.push(key.clone())
+            names.items.push(aliases.items[i].clone())
+        }
+    }
+    // All old keys are unique. Retain only aliases to live records, with
+    // the newest holder prevailing when a previously freed path was reused.
+    for item in old {
+        if item.taken && (try h.by_path.get(item.key)) is .Err {
+            names.keys.push(item.key.clone())
+            names.items.push(string(item.id))
+        }
+    }
+    for i in 0..next.len() { h.records[i].id = next[i].id.clone() }
+    h.by_id = move index
+    h.aliases = move names
+    valid_result(true).with("bindings",move rows).with("aliases",h.aliases.clone())
+}
+
+test "local identities survive file replacement, edited moves and confirmed aliases" {
+    let seed = "0101010101010101010101010101010101010101010101010101010101010101"
+    let bind = single("seed",string(seed)).with("clock_ms",integer(1700000000000))
+    bind.put("prior",list())
+    bind.put("aliases",obj())
+    bind.put("file_ids",flow("{'a.md':'01','b.md':'02','c.md':'03'}")?)
+    let before = open_history(flow("{files:{'a.md':a,'b.md':b,'c.md':c}}")?)?
+    let first = before.attach_local(bind)
+    assert first.get("valid").yes()
+    let rows = first.get("bindings")
+    assert rows.items.len() == 3
+    let id = rows.items[0].field("id")
+    assert id.starts_with("018bcfe5-6800-7") && parsed_uuid(id) == id
+    bind.put("prior",move rows)
+    bind.put("file_ids",flow("{'a.md':'04','new.md':'02','copy.md':'05'}")?)
+    let after = open_history(flow("{files:{'a.md':aa,'new.md':bb,'copy.md':c}}")?)?
+    let second = after.attach_local(bind)
+    assert second.get("valid").yes()
+    assert after.records[0].id == before.records[0].id
+    assert after.records[1].id == before.records[1].id
+    assert after.records[2].id == before.records[2].id
+    assert after.aliases.field(path_key("B.md")) == before.records[1].id
+    assert after.aliases.field(path_key("C.md")) == before.records[2].id
+    assert !after.aliases.has(path_key("a.md"))
+}
+
+test "local copies do not inherit an arbitrary ID in ambiguous moves" {
+    let seed = "ff00000100000100000100000100000100000100000100000100000100000100"
+    let row = single("id",string("40000000-0000-7000-8000-000000000001")).with("path",string("gone.md"))
+    let args = single("prior",row.with("revision",string(revision("same"))).array())
+    args.put("file_ids",flow("{'x.md':'f1','y.md':'f2'}")?)
+    args.put("aliases",obj())
+    args.put("seed",string(seed))
+    args.put("clock_ms",integer(42))
+    let h = open_history(flow("{files:{'x.md':same,'y.md':same}}")?)?
+    assert h.attach_local(args).get("valid").yes()
+    assert h.aliases.keys.is_empty()
+    assert h.records[0].id != h.records[1].id
+    assert h.records[0].id.starts_with("00000000-002a-7") && h.records[1].id.starts_with("00000000-002a-7")
+}
