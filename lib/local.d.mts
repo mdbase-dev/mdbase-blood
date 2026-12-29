@@ -113,6 +113,7 @@ export class Collection {
   changes(cursor?:string):Promise<Changes>;
   holds():Promise<Hold[]>;
   resolveHold(id:string,resolution:HoldResolution):Promise<void>;
+  scanReport():Promise<{accepted:boolean;diagnostics:Issue[];rejected:{path:string;issues:Issue[]}[]}>;
   status():Promise<Status>;
   rescan():Promise<void>;
   settle(maxWaitMs?:number):Promise<boolean>;

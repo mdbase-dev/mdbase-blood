@@ -42,9 +42,9 @@ if(phase==='local') {
     prepare.apply(this,args);
     stop('prepared');
   };
-  LocalState.prototype.finish=function(id,delta){
+  LocalState.prototype.finish=function(id,delta,cache){
     if(id)stop('before-identity');
-    finish.call(this,id,delta);
+    finish.call(this,id,delta,cache);
     if(id)stop('identity');
   };
   const folder=await LocalFolder.open(root,null,{backend:process.argv[5]});

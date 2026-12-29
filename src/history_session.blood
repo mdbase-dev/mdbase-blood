@@ -222,8 +222,10 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
         }
         "local_attach" => {
             if s.version != 0 { return reject("concurrent_modification") }
+            if args.get("admit").yes() { return h.admit_local(args) }
             h.attach_local(args)
         }
+        "local_refusals" => h.refused_local(args)
         "history_checkpoint" => valid_result(true).with("state",h.state())
         "history_holder" => h.at_holder(args)
         "history_plan" | "history_append" => {

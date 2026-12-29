@@ -168,3 +168,81 @@ test('wire transport attaches only once, rejects malformed JSON and keeps servin
     assert.equal(JSON.parse(await a.call('unknown','{}')).error.code,'unknown_op');
   } finally { await a.close(); }
 });
+
+for(const backend of ['native','wasm']) {
+  const other=backend==='native'?'wasm':'native';
+  test(backend+' rejects a whole outside batch, preserves the accepted view, and admits it on repair',async t=>{
+    const root=folder(t),type='_mdbase/types/task.md';
+    const schema=fs.readFileSync('examples/tasks/_types/task.md','utf8');
+    const put=(path,text)=>fs.writeFileSync(join(root,path),text);
+    const original=await start(root,backend);
+    let note;
+    try {
+      fs.mkdirSync(join(root,'_mdbase','types'));
+      put(type,schema);
+      await original.rescan();
+      assert.deepEqual(await original.types(),['task']);
+      note=await original.create({path:'A.md',body:'accepted\u0000tail\n'});
+      assert.equal(note.body,'accepted\u0000tail\n');
+    } finally { await original.close(); }
+    put(type,'---\nname: [\n---\n');
+    put('A.md','pending disk version\n');
+    put('B.md','new\n');
+    const db=join(root,'.mdbase','blood','blood-v1.sqlite');
+    assert.equal(fs.statSync(db).mode&0o077,0);
+    const c=await Collection.open(root,{backend:other});
+    let follow;
+    try {
+      const refusal=await c.scanReport();
+      assert.equal(refusal.accepted,false);
+      assert.deepEqual(refusal.rejected,await c.validate());
+      assert.deepEqual(refusal.rejected.map(r=>r.path),[type]);
+      assert.equal(refusal.rejected[0].issues.at(-1).code,'invalid_type');
+      assert.equal((await c.get(note)).body,note.body);
+      assert.deepEqual(await c.types(),['task']);
+      assert.equal(await c.get('B.md'),null);
+      await assert.rejects(c.replace(note,'discard'),problem('conflict'));
+      await assert.rejects(c.create({path:'B.md',body:'discard'}),problem('conflict'));
+      assert.equal(file(root,'A.md'),'pending disk version\n');
+      assert.equal(file(root,'B.md'),'new\n');
+      assert.equal((await c.get(note)).body,note.body);
+      follow=await c.create({path:'C.md',body:'safe while rejected\n'});
+      assert.equal((await c.get(follow)).body,follow.body);
+    } finally { await c.close(); }
+    const next=await Collection.open(root,{backend});
+    try {
+      assert.equal((await next.get('A.md')).body,note.body);
+      assert.equal((await next.get(follow)).body,'safe while rejected\n');
+      const {cursor}=await next.changes();
+      put(type,schema);
+      await next.rescan();
+      assert.deepEqual(await next.scanReport(),{accepted:true,diagnostics:[],rejected:[]});
+      assert.equal((await next.get(note)).body,'pending disk version\n');
+      assert.equal((await next.get('B.md')).body,'new\n');
+      assert.deepEqual((await next.changes(cursor)).changes.map(e=>e.path).sort(),['A.md','B.md']);
+      put('mdbase.yaml','bad: [');
+      await next.rescan();
+      assert.equal((await next.scanReport()).diagnostics.some(d=>d.code==='invalid_config'),true);
+      assert.deepEqual(await next.types(),['task']);
+    } finally { await next.close(); }
+  });
+
+  test(backend+' a broken first scan does not admit an inconsistent record set',async t=>{
+    const root=folder(t);
+    const put=(name,data)=>fs.writeFileSync(join(root,name),data);
+    fs.mkdirSync(join(root,'_types'));
+    put('mdbase.yaml','spec_version: "0.3.0"\n');
+    put('_types/old.md','bad');
+    put('File.md','kept\n');
+    const c=await Collection.open(root,{backend});
+    try {
+      assert.equal((await c.scanReport()).accepted,false);
+      assert.equal((await c.catalog()).spec_version,null);
+      assert.deepEqual((await c.query()).records,[]);
+      assert.equal((await c.validate())[0].path,'_types/old.md');
+      fs.unlinkSync(join(root,'_types/old.md'));
+      await c.rescan();
+      assert.equal((await c.get('File.md')).body,'kept\n');
+    } finally { await c.close(); }
+  });
+}

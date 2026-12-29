@@ -1,0 +1,68 @@
+namespace mdbase
+
+// A file observation is one engine mutation. Admit the whole batch only
+// after its resource changes have compiled into an acceptable catalog.
+pub fn RecordHistory.admit_local(mut h: RecordHistory,args: Value) -> Value {
+    if has_errors(h.catalog.diagnostics) {
+        let result = valid_result(true).with("accepted",boolean(false))
+        let diagnostics = list()
+        for d in h.catalog.diagnostics.items { diagnostics.items.push(local_diagnostic(d,false)) }
+        return result.with("diagnostics",move diagnostics)
+    }
+    let result = h.attach_local(args)
+    if !result.get("valid").yes() { return move result }
+    // Do not cache arbitrary JSON, attachments or responses from a nested
+    // collection. Retain just the resources that contribute to this view.
+    let resources: Vec<str> = []
+    for path in h.catalog.resources.keys {
+        if !h.catalog.resource_kind(path,h.schemas).is_empty() { resources.push(path.clone()) }
+    }
+    result.put("accepted",boolean(true))
+    result.put("resources",texts(resources))
+    result
+}
+
+// An external edit can include both a broken resource and perfectly valid
+// records. Explain each changed direct definition in isolation against
+// the last accepted configuration, even when the whole scan was refused.
+pub fn RecordHistory.refused_local(h: RecordHistory,args: Value) -> Value {
+    let .Some(files) = args.peek("files") else { return reject("invalid_request") }
+    let c = h.catalog
+    let rows = list()
+    for i in 0..files.keys.len() {
+        let path = files.keys[i].clone()
+        if !path.ends_with(".md") { continue }
+        let parent = directory(path)
+        if parent != c.types_folder && parent != c.contracts_folder { continue }
+        if files.items[i].strict(c.resources.get(path)) { continue }
+        let probe = single("mdbase.yaml",string(c.resources.field("mdbase.yaml"))).with(path,files.items[i].clone())
+        let checked = catalog_files(obj(),probe)
+        let issues = list()
+        for d in checked.diagnostics.items { issues.items.push(local_diagnostic(d,false)) }
+        if issues.items.is_empty() {
+            let issue = diagnostic("resource_rejected","error","the engine has not accepted this file; run `rescan()` or check holds")
+            issue.put("location",string(path))
+            issues.items.push(local_diagnostic(issue,false))
+        }
+        rows.items.push(single("path",string(path)).with("issues",move issues))
+    }
+    rows.items.sort_by(local_scan_order)
+    valid_result(true).with("rejected",move rows)
+}
+
+priv fn local_scan_order(a: Value,b: Value) -> std.Ordering {
+    std.text.cmp(a.field("path"),b.field("path"))
+}
+
+test "the hosted folder rejects broken resources and explains them against the accepted config" {
+    let files = single("mdbase.yaml",string("spec_version: 0.3.0\n"))
+    let accepted = open_history(single("files",files.clone()))?
+    files.put("_types/bad.md",string("not a type"))
+    files.put("task.md",string("not a type"))
+    let candidate = open_history(single("files",files.clone()))?
+    let result = candidate.admit_local(obj())
+    assert result.get("valid").yes() && !result.get("accepted").yes()
+    let reports = accepted.refused_local(single("files",move files)).get("rejected")
+    assert reports.items.len() == 1 && reports.items[0].field("path") == "_types/bad.md"
+    assert reports.items[0].get("issues").items[0].field("code") == "invalid_type"
+}
