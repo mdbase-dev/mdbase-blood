@@ -235,7 +235,10 @@ pub fn source_tags(record: Value,body: str,mut meter: BaseMeter) -> SourceTags f
     let out = SourceTags {}
     let raw = out.raw_tags(record,mut meter)?
     let scan = TagScan {}
-    if body.contains("#") {
+    // Even without a hash, Core meters block and inline code scans. A
+    // long fenced note must cost the same when its last tag is removed.
+    if body.contains("#") || body.contains("\t") || body.contains("`") ||
+        body.contains("~~~") || body.contains("    ") {
         let i = 0u64
         while i < body.len() {
             let end = body.find_from("\n",i) ?? body.len()
@@ -264,4 +267,13 @@ test "source tag extraction skips code and retains uncertain spellings" {
     assert result.get("exact").yes()
     let uncertain = capture_source_tags(single("source",string("**#task**")))?
     assert !uncertain.get("exact").yes() && uncertain.get("tags").equal(texts(["#task"]))
+}
+
+test "source tags account for code work with no tag markers" {
+    let meter = BaseMeter {work:20}
+    assert source_tags(obj(),"abcdefg",mut meter)?.tags.items.is_empty()
+    let block = BaseMeter {work:20}
+    assert (try source_tags(obj(),"    abc",mut block)) is .Err
+    let inline = BaseMeter {work:20}
+    assert (try source_tags(obj(),"`abcdefgh`",mut inline)) is .Err
 }

@@ -96,6 +96,7 @@ conformance: offline embedding journal-model store-race
 	node scripts/bases-session.mjs --files
 	node scripts/bench-board.mjs --size 1024 --rounds 4 --files
 	node scripts/obsidian.mjs
+	node scripts/source-tags.mjs
 	python3 scripts/migration_smoke.py
 	node scripts/migrations.mjs
 	python3 scripts/spec.py

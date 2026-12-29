@@ -267,6 +267,19 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     if op == "index_keys" {
         return query::index_keys(setup, operation);
     }
+    if op == "bases_source_tags" {
+        use mdbn_core::views::bases::{WorkBudget, capture_source_tags};
+        let source = operation["source"].as_str().unwrap();
+        if source.len() > 1_048_576 {
+            return json!({"refusal": "query_budget_exceeded", "detail":"raw_record_bytes"});
+        }
+        let document = mdbn_core::doc::Document::parse_at("note.md", source);
+        return match capture_source_tags(&document, &mut WorkBudget::new()) {
+            Ok(Some(tags)) => json!({"tags": tags.spellings(), "exact": tags.is_exact()}),
+            Ok(None) => json!({"refusal": "view_metadata_unavailable", "detail":"raw_frontmatter_unavailable"}),
+            Err(failure) => json!({"refusal":failure.code(), "detail":failure.detail()}),
+        };
+    }
     if op == "index_rows" {
         return query::project(setup, operation);
     }
