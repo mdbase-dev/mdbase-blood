@@ -3,8 +3,20 @@ namespace mdbase
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if !args.is_empty() && args[0] == "--session" {
-            serve()?
+        if args.len() == 1 && args[0] == "--session" {
+            serve(Session {})?
+            return
+        }
+        if !args.is_empty() && !(args.len() == 1 && args[0] == "--replay") {
+            let code = match try native_directory(args) {
+                .Ok(n) => n
+                .Err(problem) => {
+                    let message = problem.message
+                    std.sys.Stdio.eprintln("mdbase-blood: $message")
+                    2u8
+                }
+            }
+            if code != 0 { std.sys.Process.exit(code) }
             return
         }
         let input = std.sys.Stdio.read_all_bytes(128 * 1024 * 1024)?.to_str()?
@@ -14,8 +26,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
 
 // Read byte chunks so that UTF-8 and line boundaries can span pipe writes.
 // A rejected frame is consumed in full before processing the next command.
-priv fn serve() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let session = Session {}
+priv fn serve(move session: Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
     let oversized = false

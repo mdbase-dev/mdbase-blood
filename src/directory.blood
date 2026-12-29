@@ -1,0 +1,123 @@
+namespace mdbase
+
+// Native, read-only directory host. All paths handed to the engine remain
+// relative. Do not normalize document text, BOMs or newline spelling.
+pub struct CliError { message: str }
+priv fn cli_error(message: str) -> CliError { CliError {message:message.clone()} }
+priv struct DirectoryCut {
+    files: Value = obj()
+    remaining: u64 = 67108864
+    extensions: Vec<str> = ["md","json","base"]
+}
+
+priv fn dir_entry_order(a: std.sys.DirEntry,b: std.sys.DirEntry) -> std.Ordering {
+    std.text.cmp(a.name,b.name)
+}
+priv fn entries_in(dir: str,child: bool) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { CliError } {
+    let listing = std.sys.Fs.list_lossless(dir) ?? { fail cli_error("Cannot list directory: $dir") }
+    if child {
+        for e in listing.entries {
+            if e.name == "mdbase.yaml" { return [e.clone()] }
+        }
+    }
+    if !listing.invalid.is_empty() { fail cli_error("Non-UTF-8 filename in $dir") }
+    let entries = listing.entries
+    entries.sort_by(dir_entry_order)
+    entries
+}
+priv fn root_stat(root: str) -> std.sys.Stat needs { std.sys.Fs } fails { CliError } {
+    let st = std.sys.Fs.stat(root) ?? { fail cli_error("Cannot inspect directory: $root") }
+    if !(st.kind is .Dir) { fail cli_error("Expected a directory: $root") }
+    st
+}
+priv fn root_idle(entries: Vec<std.sys.DirEntry>) fails { CliError } {
+    for e in entries {
+        if e.name == ".mdbase-blood-txn" {
+            fail cli_error("Active or interrupted transaction. Inspect it with the Node CLI recover command.")
+        }
+    }
+}
+priv fn DirectoryCut.add(mut cut: DirectoryCut,relative: str,move text: str) fails { CliError } {
+    if cut.files.keys.len() >= 50000 { fail cli_error("Collection exceeds the 50000-file limit") }
+    if check_path(relative) != "ok" { fail cli_error("Unsupported collection path: $relative") }
+    cut.remaining -= text.len()
+    cut.files.keys.push(relative.clone())
+    cut.files.items.push(Value {kind:.Text,text:move text})
+}
+priv fn DirectoryCut.read_file(mut cut: DirectoryCut,root: str,relative: str) needs { std.sys.Fs } fails { CliError } {
+    let name = "$root/$relative"
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(name,cut.remaining) ?? {
+        fail cli_error("Cannot read regular file within the 64 MiB collection limit: $name")
+    }
+    let text = bytes.to_str() ?? { fail cli_error("Expected UTF-8 in $name") }
+    cut.add(relative,move text)?
+}
+priv fn DirectoryCut.matches(cut: DirectoryCut,name: str) -> bool {
+    if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
+    let dot = name.rfind(".") ?? { return false }
+    cut.extensions.contains(std.text.ascii_lower_str(tail(name,dot+1)))
+}
+priv fn DirectoryCut.visit(mut cut: DirectoryCut,root: str,prefix: str,entries: Vec<std.sys.DirEntry>,
+                           mut pending: Vec<str>) needs { std.sys.Fs } fails { CliError } {
+    if !prefix.is_empty() {
+        for e in entries {
+            if e.name == "mdbase.yaml" {
+                // Preserve only a boundary marker, never a child's bytes.
+                cut.add("${prefix}mdbase.yaml","")?
+                return
+            }
+        }
+    }
+    for e in entries {
+        let name = e.name
+        if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+        let relative = "$prefix$name"
+        if e.kind is .Dir { pending.push("$relative/") }
+        else if e.kind is .File && relative != "mdbase.yaml" && cut.matches(relative) {
+            cut.read_file(root,relative)?
+        }
+    }
+}
+
+pub fn directory_files(directory: str) -> Value needs { std.sys.Fs } fails { CliError } {
+    let root = std.sys.Fs.resolve(directory) ?? { fail cli_error("Cannot resolve directory: $directory") }
+    let before = root_stat(root)?
+    let entries = entries_in(root,false)?
+    root_idle(entries)?
+    let cut = DirectoryCut {}
+    for e in entries {
+        if e.name == "mdbase.yaml" {
+            if !(e.kind is .File) { fail cli_error("mdbase.yaml must be a regular file") }
+            cut.read_file(root,e.name)?
+            let catalog = open_collection(single("files",cut.files.clone()))
+            for ext in catalog.extensions { add_unique(mut cut.extensions,ext) }
+        }
+    }
+    let pending: Vec<str> = []
+    cut.visit(root,"",entries,mut pending)?
+    while !pending.is_empty() {
+        let prefix = pending.try_pop() ?? { break }
+        let children = entries_in("$root/$prefix",true)?
+        cut.visit(root,prefix,children,mut pending)?
+    }
+    root_idle(entries_in(root,false)?)?
+    let after = root_stat(root)?
+    if before.changed.ns != after.changed.ns || before.inode != after.inode || before.dev != after.dev {
+        fail cli_error("Collection root changed during the scan. Retry.")
+    }
+    cut.files
+}
+
+test "directory snapshots honor collection boundaries without reading a child" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/notes/child")?
+        std.sys.Fs.write("/notes/a.md",b"Title\r\n")?
+        std.sys.Fs.write("/notes/child/mdbase.yaml",b"ignored")?
+        std.sys.Fs.write("/notes/child/b.md",b"private")?
+        let files = directory_files("/notes")?
+        assert files.keys.len() == 2
+        assert files.field("a.md") == "Title\r\n"
+        assert files.has("child/mdbase.yaml")
+        assert files.field("child/mdbase.yaml") == ""
+    }
+}

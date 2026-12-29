@@ -6,13 +6,23 @@ This is an **experimental implementation**. Use a disposable copy of a collectio
 
 ## Try it
 
-Use Node.js 22.18 or newer, Make, Clang and a system linker. `make setup` downloads and checks the pinned Blood 0.0.26 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
+Build a standalone command with Make, Clang and a system linker. The native executable reads local collections without Node.js, a Rust runtime or an installed Blood compiler. `make setup` downloads and checks the pinned Blood 0.0.26 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
 
 ```sh
 make setup
+make native
+build/mdbase -C examples/tasks query \
+  --where 'status == "open"' --select title,priority --sort priority
+```
+
+The [native CLI](docs/native.md) can validate files, evaluate CEL, execute views, preview edits and keep an interactive collection open. It leaves the files on disk unchanged.
+
+With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.
+
+```sh
 make all
-make playground
 npm run demo
+make playground
 ```
 
 Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Edits affect only the tab. Export the changed files as a JSON map before leaving.
@@ -34,7 +44,7 @@ bin/mdbase-blood.mjs -C examples/bases base Views/Estimates.base \
   --property-types '{"due":"date"}'
 ```
 
-The CLI runs WASM by default. Add `--native` to use the native executable. Writes are previews unless you specify `--apply`. A second invocation makes a fresh plan. To condition an edit on what you read, pass the returned `revision` to `--if-revision`. Run `bin/mdbase-blood.mjs --help` for other commands.
+The Node CLI runs WASM by default. Add `--native` to use the native executable. Writes are previews unless you specify `--apply`. A second invocation makes a fresh plan. To condition an edit on what you read, pass the returned `revision` to `--if-revision`. Run `bin/mdbase-blood.mjs --help` for other commands.
 
 For a [three-way editor save](docs/editor.md), keep the version you opened. `bin/mdbase-blood.mjs -C notes save entry.md edited.md --base original.md` previews a merge with the current file. Conflicts leave the collection unchanged.
 

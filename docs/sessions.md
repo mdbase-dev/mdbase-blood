@@ -67,7 +67,7 @@ Add `'x-blood-index': true` to a session query for optional `meta['x-blood-index
 
 ## Protocol
 
-Run `build/mdbase --session`. Send one JSON object per line and read one JSON reply per line, in order. The native input limit is 128 MiB per line. A final unterminated line is processed at EOF. The first command opens a collection. A successful repeat open replaces the previous snapshot. Every reply includes the current version.
+Run `build/mdbase --session` to start empty, or [open a directory](native.md#keep-a-collection-open) with `build/mdbase -C notes session` and read the initial `open` reply. Send one JSON object per line and read one JSON reply per line, in order. The native input limit is 128 MiB per line. A final unterminated line is processed at EOF. The first command opens a collection. A successful repeat open replaces the previous snapshot. Every reply includes the current version.
 
 ```json
 {"action":"open","files":{"a.md":"hello\n"}}
