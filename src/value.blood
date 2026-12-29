@@ -24,6 +24,12 @@ pub fn single(k: str, move v: Value) -> Value {
 }
 pub fn failure(message: str) -> Value { single("error", string(message)) }
 pub fn Value.has(v: Value, k: str) -> bool { v.keys.contains(k) }
+pub fn Value.peek(v: Value, k: str) -> Option<view Value> {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == k { return v.items.get_view(i) }
+    }
+    .None
+}
 pub fn Value.get(v: Value, k: str) -> Value {
     for i in 0..v.keys.len() {
         if v.keys[i] == k { return v.items[i].clone() }

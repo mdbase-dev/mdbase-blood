@@ -56,10 +56,11 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
             continue
         }
         for id in identifiers {
-            let t = c.type_named(id)
-            if t.kind is .Missing {
+            let .Some(t) = c.types.peek(std.text.ascii_lower_str(id)) else {
                 issues.items.push(record_issue("unknown_type","warning",id,key,"Unknown type $id"))
-            } else { add_unique(mut names,t.field("name")) }
+                continue
+            }
+            add_unique(mut names,t.field("name"))
         }
     }
     if !explicit {
@@ -72,7 +73,7 @@ pub fn Collection.path_values(c: Collection, path: str, names: Vec<str>, raw: Va
     let data = raw.clone()
     let seen: Vec<str> = []
     for name in names {
-        let t = c.type_named(name)
+        let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
         let policy = path_policy(t) ?? { continue }
         if policy.fields.is_empty() { continue }
         let decoded = policy.decode(path)
@@ -102,9 +103,11 @@ pub fn Collection.path_values(c: Collection, path: str, names: Vec<str>, raw: Va
 pub fn Collection.defaults(c: Collection, names: Vec<str>, data: Value) -> Value {
     let out = data.clone()
     for name in names {
-        let defaults = c.type_named(name).get("collection").get("read_defaults")
+        let .Some(t) = c.types.peek(std.text.ascii_lower_str(name)) else { continue }
+        let .Some(rules) = t.peek("collection") else { continue }
+        let .Some(defaults) = rules.peek("read_defaults") else { continue }
         for i in 0..defaults.keys.len() {
-            let key = defaults.keys[i]
+            let key = defaults.keys[i].clone()
             if !out.has(key) { out.put(key,defaults.items[i].clone()) }
         }
     }

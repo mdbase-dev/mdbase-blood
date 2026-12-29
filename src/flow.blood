@@ -165,6 +165,7 @@ priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Valu
         let map = c == '{'
         let close = if map { '}' } else { ']' }
         let out = if map { obj() } else { list() }
+        let seen: Set<str> = Set.new()
         skip(s, mut i)
         while at(s,i) != close {
             if i >= s.len() || flow_end(at(s,i)) { fail YamlError {} }
@@ -178,11 +179,20 @@ priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Valu
                     key = part(s,a,i).trim()
                 }
                 skip(s,mut i)
-                if at(s,i) != ':' || out.has(key) { fail YamlError {} }
+                if at(s,i) != ':' { fail YamlError {} }
+                // Small objects are cheaper to scan. For large maps such as
+                // the collection file table, index each key exactly once.
+                if out.keys.len() < 12 {
+                    if out.has(key) { fail YamlError {} }
+                } else {
+                    if out.keys.len() == 12 { for previous in out.keys { let _ = seen.insert(previous.clone()) } }
+                    if !seen.insert(key.clone()) { fail YamlError {} }
+                }
                 i += 1
                 skip(s,mut i)
                 let x = if at(s,i) == ',' || at(s,i) == '}' { nil() } else { flow_value(s,mut i,mut anchors,depth+1)? }
-                out.put(key,move x)
+                out.keys.push(move key)
+                out.items.push(move x)
             } else {
                 out.items.push(flow_value(s,mut i,mut anchors,depth+1)?)
             }
@@ -221,4 +231,11 @@ test "flow preserves order and scalar types" {
     assert plain("5e-324").json() == "5e-324"
     assert plain("1.").json() == "1"
     assert plain("1.7976931348623157e308").json() == "1.7976931348623157e+308"
+}
+
+test "wide flow maps reject duplicates on both sides of the indexing threshold" {
+    let head = "{a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1, k: 1, l: 1, m: 1, "
+    assert flow("$head n: 1}")?.keys.len() == 14
+    assert (try flow("$head a: 2}")) is .Err
+    assert (try flow("$head m: 2}")) is .Err
 }
