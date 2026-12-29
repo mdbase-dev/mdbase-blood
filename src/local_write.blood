@@ -91,6 +91,21 @@ pub fn RecordHistory.prepare_local(h: RecordHistory,args: Value) -> LocalBatch f
     batch
 }
 
+// Path collisions take precedence over ID collisions within one operation.
+priv fn repeated_subject(ops: Value) -> str {
+    let paths: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    for op in ops.items {
+        let seen: Set<str> = Set.new()
+        for name in [op.field("path"),op.field("from"),op.field("to"),op.get("new").field("path")] {
+            let key = path_key(name)
+            if name.is_empty() || !seen.insert(key.clone()) { continue }
+            if !paths.insert(key.clone()) { return "path" }
+        }
+        if !ids.insert(op.field("id")) { return "record" }
+    }
+    "path"
+}
 pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Value {
     let code = e.error.field("code")
     let reason = e.error.get("details").field("reason")
@@ -98,14 +113,25 @@ pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Valu
     let ops = batch.change.get("ops")
     let op = if position < ops.items.len() { ops.items[position].clone() } else { obj() }
     let typ = op.field("type")
+    let member = e.member
+    let from = op.field("from")
     let message = match reason {
+        "duplicate_value" if !member.is_empty() => "another record holds the same `$member`"
+        "invalid_request" if !member.is_empty() => "`$member` is not a list"
+        "unsafe_path" => "`$path` is not a safe collection path"
+        "invalid_frontmatter" => "the record's frontmatter is not a mapping; a structured update cannot change it"
         "revision" => "the record changed since it was read"
         "path_taken" => "`$path` is taken"
         "path_traversal" => "`$path` escapes the collection"
         "not_a_record_path" => "`$path` is not a record path"
         "path_required" => "no path and no path policy"
         "unknown_type" => "unknown type `$typ`"
-        "duplicate_batch_path" => "the batch repeats a record or path"
+        "duplicate_batch_path" => {
+            let subject = repeated_subject(ops)
+            "a batch names one $subject more than once"
+        }
+        "renamed" if !member.is_empty() => "the record is at `$member`, not `$from`"
+        "invalid_request" if op.field("op") == "rename" && from == path => "`from` and `to` are the same path"
         "invalid_request" if op.has("document") => "`document` cannot be combined with `frontmatter` or `body`"
         _ if code == "invalid_record" => "`$path` would not be valid"
         _ if e.error.has("message") => e.error.field("message")

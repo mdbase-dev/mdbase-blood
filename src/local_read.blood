@@ -80,7 +80,14 @@ priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: V
     if !query.has("timezone") && args.has("timezone") { query.put("timezone",args.get("timezone")) }
     query.put("clock",args.get("clock"))
     let result = s.current.query_records(query,mut s.index,mut s.pages)
-    if result.has("error") { return invalid(local_query_error(result.get("error"))) }
+    if result.has("error") {
+        let e = result.get("error")
+        let name = query.field("timezone")
+        if e.field("code") == "invalid_timezone" && plausible_timezone(name) && zone(name).is_none() {
+            e.put("message",string(zone_error(name).text))
+        }
+        return invalid(local_query_error(e))
+    }
     if query.has("limit") && query.get("limit").u() == 0 {
         return invalid(local_engine_error("unavailable","invalid keyset page; restart query"))
     }

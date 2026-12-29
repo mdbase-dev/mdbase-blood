@@ -138,7 +138,12 @@ priv fn check_duplicates(id: str,record: Record,previous: Value,duplicates: Valu
     for duplicate in duplicates.items {
         let field = duplicate.field("field")
         if previous.kind is .Object && select_fields(previous,"/$field").equal(select_fields(record.persisted(),"/$field")) { continue }
-        if mode.recover { r.warn(id,"duplicate_value") } else { fail file_conflict_error("duplicate_value") }
+        if mode.recover { r.warn(id,"duplicate_value") }
+        else {
+            let e = file_conflict_error("duplicate_value")
+            e.member = field.clone()
+            fail move e
+        }
     }
 }
 

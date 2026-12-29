@@ -133,7 +133,11 @@ priv fn RecordHistory.rename_record(mut h: RecordHistory,old: ObservedRecord,op:
         if old.path != op.field("from") { r.merged = true }
         if to == old.path { return }
     }
-    if old.path != op.field("from") && !mode.recover { fail file_conflict_error("renamed") }
+    if old.path != op.field("from") && !mode.recover {
+        let e = file_conflict_error("renamed")
+        e.member = old.path.clone()
+        fail move e
+    }
     if !h.catalog.record_path(to) { fail file_metadata_error("not_a_record_path") }
     let original = parse_document(old.path,old.document)
     if original.yaml_file != frame(to,"").yaml_file { fail file_metadata_error("invalid_request") }

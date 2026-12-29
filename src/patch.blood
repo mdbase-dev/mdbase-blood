@@ -1,6 +1,6 @@
 namespace mdbase
 
-pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "" }
+pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "", member: str = "" }
 pub fn rejection(code: str) -> WriteError { WriteError {error:issue(code)} }
 pub fn rejected_field(code: str, key: str) -> WriteError { WriteError {error:field_issue(code,key)} }
 pub fn rejection_reason(code: str, reason: str) -> WriteError {

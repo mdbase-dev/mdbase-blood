@@ -30,7 +30,11 @@ priv fn apply_lists(doc: Document,op: Value) -> str fails { WriteError } {
         let value = doc.fields.get(key)
         let before = if value.kind is .Missing | .Null { list() }
             else if value.kind is .List || (key == "tags" && value.kind is .Text) { value.array() }
-            else { fail file_metadata_error("invalid_request") }
+            else {
+                let e = file_metadata_error("invalid_request")
+                e.member = key.clone()
+                fail move e
+            }
         let next = before.clone()
         for item in add.get(key).items { if !next.includes(item) { next.items.push(item.clone()) } }
         let final = list()

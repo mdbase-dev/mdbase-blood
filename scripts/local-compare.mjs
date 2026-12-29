@@ -1,0 +1,387 @@
+// Replay identical public calls against a fresh folder for every engine.
+// The reference runs the unmodified upstream wrapper AND the Rust addon.
+// Every step includes a digest of all visible Markdown and catalog bytes.
+import assert from 'node:assert/strict';
+import {isDeepStrictEqual,parseArgs} from 'node:util';
+import {createHash} from 'node:crypto';
+import * as fs from 'node:fs';
+import {join,resolve} from 'node:path';
+import {Collection as Local} from '../lib/local.mjs';
+import {Collection as Snapshot,loadEngine} from '../lib/node.mjs';
+
+process.env.MDBASE_NATIVE=resolve('.reference/node/rust.node');
+const {Collection:Connect}=await import('../.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js');
+
+const {values}=parseArgs({options:{
+  steps:{type:'string',default:'160'},backend:{type:'string'},filter:{type:'string',default:'.'},
+  debug:{type:'boolean'},apps:{type:'string',multiple:true,default:[]}
+}});
+const steps=Number(values.steps);
+assert.ok(Number.isSafeInteger(steps)&&steps>=0&&steps<=5000);
+const suites=new RegExp(values.filter);
+const targets=values.backend?[values.backend]:['native','wasm'];
+for(const name of targets)assert.ok(['native','wasm'].includes(name));
+
+const hash=text=>createHash('sha256').update(text).digest('hex');
+const bytes=(a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b));
+const copyLabel=text=>text.replace(/ \(conflict [a-f0-9]{8} \d{4}-\d\d-\d\d\)(?=\.\w+$)/,' (conflict DEVICE DATE)');
+const recordId=/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const privateFolder=process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build';
+const task=fs.readFileSync('examples/tasks/_types/task.md','utf8').split('lifecycle:\n')[0]+'---\n';
+
+function snapshot(root) {
+  const entries=[];
+  function walk(prefix) {
+    for(const item of fs.readdirSync(join(root,prefix),{withFileTypes:true})){
+      const path=prefix+item.name;
+      if(item.name.startsWith('.'))continue;
+      if(item.isDirectory())walk(path+'/');
+      else if(item.isFile())entries.push([copyLabel(path),hash(fs.readFileSync(join(root,path)))]);
+      else assert.fail('Unexpected filesystem node at '+path);
+    }
+  }
+  walk('');
+  entries.sort((a,b)=>bytes(a[0],b[0]));
+  return Object.fromEntries(entries);
+}
+
+async function trace(backend,name,actions) {
+  const root=resolve(fs.mkdtempSync(join(privateFolder,'folder-api-')));
+  const api=backend==='rust'?Connect:Local;
+  const options=backend==='rust'?{}:{backend};
+  const ids=new Map(),log=[];
+  let c,cursor;
+  const filename=path=>join(root,path);
+  function put(path,content) {
+    fs.mkdirSync(join(filename(path),'..'),{recursive:true});
+    fs.writeFileSync(filename(path),content);
+  }
+  function identity(id){
+    if(!ids.has(id))ids.set(id,'@id/'+ids.size);
+    return ids.get(id);
+  }
+  function normalize(value,key='') {
+    if(typeof value==='string'){
+      if(key==='cursor') {
+        assert.match(value,/^\d+:\d+(?::\d+)?$/);
+        return '@cursor';
+      }
+      if(recordId.test(value))return identity(value);
+      return copyLabel(value.replaceAll(root,'@root'));
+    }
+    if(key==='since') {
+      assert.ok(Number.isSafeInteger(value)&&value>0);
+      return '@since';
+    }
+    if(Array.isArray(value)){
+      const rows=value.map(v=>normalize(v));
+      if(key==='backlinks')rows.sort();
+      if(key==='changes')rows.sort((a,b)=>bytes(a.path,b.path));
+      return rows;
+    }
+    if(!value || typeof value!=='object')return value;
+    return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,normalize(v,k)]));
+  }
+  async function step(label,action) {
+    let answer,result;
+    try {
+      answer=await action();
+      result={ok:answer??null};
+    } catch(e) {
+      if(e.name!=='MdbaseError')throw e;
+      const {name,code,message,help,location,details}=e;
+      result={error:{name,code,message,help,...(location!==undefined?{location}:{}),...(details!==undefined?{details}:{})}};
+    }
+    const files=snapshot(root);
+    const entry={label:name+'/'+label,result:normalize(result),disk:hash(JSON.stringify(files))};
+    if(values.debug)entry.files=files;
+    log.push(entry);
+    return answer;
+  }
+  async function open(init) {
+    await c?.close();
+    c=undefined;
+    await step(init?'init':'open',async()=>{
+      c=await (init?api.init(root,init,options):api.open(root,options));
+      return c.root;
+    });
+    assert.ok(c,name+' could not open on '+backend+' '+JSON.stringify(log.at(-1)));
+  }
+  const run=(method,...args)=>step(method,()=>c[method](...args));
+  async function changes() {
+    const page=await run('changes',cursor);
+    if(page)cursor=page.cursor;
+  }
+  try {
+    await actions({put,open,step,run,changes,root,filename,backend});
+    assert.ok(log.length);
+    if(values.debug)fs.writeFileSync('build/local-'+backend+'-'+name+'.json',JSON.stringify(log));
+    return log;
+  } finally {
+    await c?.close();
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+}
+
+async function basics({open,run,changes,put,filename}) {
+  await open({timezone:'UTC',name:'Notebook'});
+  await changes();
+  await run('catalog');
+  const a=await run('create',{path:'A.md',frontmatter:{title:'A',n:7,tags:['x']},body:'First [[B]]\n'});
+  const b=await run('create',{path:'B.md',frontmatter:{title:'B',n:3},body:'Second [[A|link]] and [[unknown]]\n'});
+  await changes();
+  for(const target of [a,b,{id:a.id},{path:b.path},'A.md','absent.md']){
+    await run('get',target);
+    await run('document',target);
+    await run('links',target);
+    await run('validateOne',target);
+  }
+  const next=await run('update',a,{ifRevision:a.revision,set:{n:2,checked:true},add:{tags:['y','y']},remove:{tags:['x']}});
+  await run('rename',a,'stale.md',{ifRevision:a.revision});
+  const dest=await run('rename',next,'Elsewhere.md',{ifRevision:next.revision});
+  await run('links',b);
+  await changes();
+  await run('batch',[{op:'update',target:b,set:{n:33}},{op:'create',path:'B.md',body:'collision'}]);
+  await run('batch',[{op:'update',target:b,set:{n:44}},{op:'delete',target:'absent.md'}]);
+  await run('get',b);
+  await run('query',{where:'n > 1',order_by:[{field:'n',direction:'desc'}],include_body:true});
+  await run('batch',[{op:'update',target:b,set:{other:'x'}},{op:'create',path:'🍋.md',body:'Hello [[B]]\n'}]);
+  await changes();
+  await open();
+  await changes();
+  await run('get',a);
+  await run('get','A.md');
+  await run('get',dest.path);
+  await run('links',b);
+  put('B.md','unstructured\n');
+  await run('rescan');
+  await run('get',b);
+  await changes();
+  fs.renameSync(filename('Elsewhere.md'),filename('Moved.md'));
+  await run('rescan');
+  await run('get',a);
+  await run('get','Elsewhere.md');
+  await changes();
+  await run('delete',b);
+  await run('get',b);
+  await changes();
+  await run('validate');
+  await run('holds');
+  await run('status');
+}
+async function guarded({open,run,put,changes}) {
+  await open({timezone:'UTC'});
+  put('_mdbase/types/task.md',task);
+  await run('rescan');
+  await run('types');
+  await run('catalog');
+  const a=await run('create',{path:'First.md',type:'task',frontmatter:{title:'First',status:'open',priority:2}});
+  await changes();
+  await run('create',{path:'Duplicate.md',type:'task',frontmatter:{title:'First',status:'open'}});
+  await run('create',{path:'Invalid.md',type:'task',frontmatter:{title:'',status:'what?',priority:55}});
+  await run('batch',[{op:'create',path:'Good.md',body:'first'},{op:'update',target:a,set:{priority:50}}]);
+  await run('get','Good.md');
+  await changes();
+  put('Bad.md','---\ntype: task\nstatus: waiting\n---\n');
+  put('Bad yaml.md','---\ntitle: [\n---\n');
+  await run('rescan');
+  await run('validate');
+  await run('validateOne','Bad.md');
+  await run('get','Bad.md');
+  await run('update','Bad yaml.md',{set:{title:'no'}});
+  await run('update','Bad.md',{set:{title:'Second',status:'done'}});
+  await run('validate');
+  put('_mdbase/types/task.md','broken');
+  put('Changed.md','external\n');
+  await run('rescan');
+  await run('catalog');
+  await run('validate');
+  await run('get','Changed.md');
+  await open();
+  await run('catalog');
+  await run('validate');
+  await run('get',a);
+  put('_mdbase/types/task.md',task);
+  await run('rescan');
+  await run('get','Changed.md');
+  await run('query',{types:['task'],include_body:true});
+  await run('validate');
+}
+
+async function faults({open,run}) {
+  await open({timezone:'UTC'});
+  const a=await run('create',{path:'A.md',frontmatter:{n:2,tags:['x']},body:'first'});
+  for(const target of ['../escape.md','missing.md',{id:'invalid'},'A',a.path,{path:'A.md'},{id:'11111111-1111-4111-8111-111111111111'}]){
+    await run('get',target);
+    await run('validateOne',target);
+  }
+  for(const input of [
+    {},{type:'absent'},{path:'A.md'},{path:'A.md',document:'x',body:'mixed'},
+    {path:'../escape.md'},{path:'/bad.md'},{path:'not-a-record.txt'},{path:'bad\\path.md'},
+    {path:'_mdbase/types/bad.md'},{path:'C.md',document:'---\nx: [\n---\n'},
+    {path:'D.md',body:42},{path:'E.md',type:'missing'},
+  ])await run('create',input);
+  for(const input of [
+    {set:{n:3},unset:['n']},{ifRevision:'bad'},{add:{n:['x']}},{remove:{n:[1]}},
+    {ifRevision:'sha256:'+'0'.repeat(64),set:{n:3}},{add:{tags:[{}]}},{set:{'n.value':2}},
+  ])await run('update',a,input);
+  for(const query of [
+    {where:'a +'}, {where:'undefinedIdentifier == 3'},{limit:0},{limit:-1},{offset:-2},
+    {where:true},{types:12},{include_body:1},{select:['n','no']},{order_by:[{field:'n',direction:'up'}]},
+    {timezone:'Mars/Olympus'},{bad:true},{projections:{}},{order_by:'wrong'},{where:'n > 1',limit:1,offset:1},
+  ])await run('query',query);
+  await run('resolveHold','no',{how:'delete'});
+  await run('resolveHold',a.id,{how:'use'});
+  await run('resolveHold',a.id,{how:'take_theirs'});
+  await run('changes','bad');
+  await run('batch',[]);
+  await run('delete','missing.md');
+}
+
+async function editor({open,run,put}) {
+  await open({timezone:'UTC'});
+  for(const how of ['keep_mine','take_theirs','use','delete','keep_both']){
+    const path=how+'.md';
+    const r=await run('create',{path,body:'base\n'});
+    put(path,'outside\n');
+    await run('replace',r,'inside\n',{ifRevision:r.revision});
+    await run('rescan');
+    await run('status');
+    await run('holds');
+    await run('get',r);
+    await open();
+    await run('holds');
+    put(path,'second save\n');
+    await run('rescan');
+    await run('resolveHold',r.id,how==='use'?{how,text:'chosen\n'}:{how});
+    await run('status');
+    await run('get',r);
+    await run('holds');
+  }
+}
+
+async function generated({open,run,changes}) {
+  let state=0x74c37904;
+  const rand=n=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state%n;};
+  const path=i=>'Tasks/Note '+i+'.md';
+  const item=i=>({path:path(i),frontmatter:{n:i,title:'Title '+i,done:false,tags:['a','b']},
+    body:'Body '+i+' [[Note '+((i+1)%16)+']]\n'});
+  await open({timezone:'UTC'});
+  for(let i=0;i<16;i++)await run('create',item(i));
+  await changes();
+  for(let i=0;i<steps;i++){
+    const n=rand(20),p=path(n),k=rand(18);
+    if(i%57===56)await open();
+    if(k<3)await run('get',p);
+    else if(k===3)await run('create',item(n));
+    else if(k===4)await run('delete',p);
+    else if(k===5)await run('replace',p,'Replacement '+i+'\n');
+    else if(k===6)await run('rename',p,path(rand(20)),{updateRefs:rand(2)===0});
+    else if(k===7)await run('links',p);
+    else if(k===8)await run('document',p);
+    else if(k===9)await run('validate');
+    else if(k===10)await run('batch',[{op:'update',target:p,set:{n:i}},{op:'update',target:path(rand(20)),body:'end '+i+'\n'}]);
+    else if(k===11)await run('update',p,{add:{tags:['t'+i%4]},remove:{tags:['a']}});
+    else if(k===12)await run('update',p,{unset:['title']});
+    else if(k<16)await run('update',p,{set:{n:rand(23),done:i%2===0}});
+    else await run('query',{where:'n >= '+rand(17),order_by:[{field:'n',direction:rand(2)?'asc':'desc'}],
+      include_body:!!rand(2),limit:rand(6)+1,offset:rand(2)});
+    if(i%11===0)await changes();
+  }
+  await run('query',{include_body:true});
+  await run('validate');
+}
+
+// Construct each setup fixture once. Both implementations see precisely
+// the same input bytes. This is a test of opening and using those bytes.
+async function provisioned(paths) {
+  const apps=paths.map(path=>JSON.parse(fs.readFileSync(path,'utf8')));
+  const hasTasks=apps.some(a=>a.id==='dev.tasknotes.app');
+  const library=apps.some(a=>a.id==='dev.example.library');
+  const initial={'Notes/Start.md':'---\ntitle: Introduction\n---\nSee [[Other]].\n','Notes/Other.md':'Other\n'};
+  if(library)initial['Library.base']=fs.readFileSync('examples/setup/Library.base','utf8');
+  if(hasTasks) {
+    for(let n=0;n<36;n++){
+      const name='Example '+n;
+      initial['Tasks/'+name+'.md']='---\ntags: [task]\ntitle: '+name+'\nstatus: open\ndateCreated: "2025-10-04T08:00:00Z"\ndue: "2026-02-01"\n---\n# '+name+'\n\nSee [[Start]].\n';
+    }
+  }
+  const setup=new Snapshot(await loadEngine('wasm'),initial);
+  for(const app of apps) {
+    const records=app.id==='dev.example.library'?JSON.parse(fs.readFileSync('examples/setup/starters.json','utf8')):[];
+    const options={seed:'ab'.repeat(32),clock:'2026-02-01T12:23:12Z',timezone:'UTC',records};
+    const review=setup.assessSetup(app,options);
+    assert.ok(review.applicable,app.id+' '+review.status);
+    setup.applySetup(app,review,{records});
+  }
+  const files=setup.snapshot();
+  assert.ok(files['mdbase.yaml']);
+  console.log('fixture',apps.map(a=>a.id).join(', '),Object.keys(files).length,'files');
+  return async ({open,run,put,changes})=>{
+    for(const [path,doc] of Object.entries(files))put(path,doc);
+    await open();
+    await changes();
+    await run('catalog');
+    const types=await run('types');
+    assert.ok(types.length);
+    await run('validate');
+    const page=await run('query',{include_body:true});
+    assert.ok(page.records.length>=2);
+    for(const r of page.records){
+      await run('document',r);
+      await run('get',r.path);
+      await run('links',r);
+      await run('validateOne',r);
+    }
+    for(const name of types)await run('query',{types:[name],limit:7,order_by:[{field:'file.path',direction:'asc'}]});
+    if(hasTasks) {
+      assert.equal(page.records.filter(r=>r.types.includes('task')).length,36);
+      await run('query',{types:['task'],where:'status == "open"',limit:10,offset:6,include_body:true});
+      await run('query',{types:['task'],where:'due <= date("2026-02-01")',order_by:[{field:'title',direction:'desc'}]});
+    }
+    if(library) {
+      assert.equal(page.records.filter(r=>r.types.includes('book')).length,2);
+      await run('query',{types:['book'],where:'author == "Virginia Woolf"'});
+      await run('update','Books/The Odyssey.md',{set:{status:'reading'}});
+    }
+    const intro=await run('get','Notes/Start.md');
+    await run('update',intro,{set:{editor:'local'}});
+    await changes();
+    await run('links','Notes/Other.md');
+    await open();
+    await run('get',intro);
+    await run('query',{where:'editor == "local"'});
+  };
+}
+
+const programs={basics,guarded,faults,editor,generated};
+if(suites.test('library'))programs.library=await provisioned(['examples/setup/reading.json']);
+if(values.apps.length && suites.test('apps'))programs.apps=await provisioned(values.apps);
+
+let total=0,errors=0;
+const different=[];
+for(const [name,run] of Object.entries(programs)) {
+  if(!suites.test(name))continue;
+  const reference=await trace('rust',name,run);
+  errors+=reference.filter(r=>r.result.error).length;
+  total+=reference.length;
+  for(const backend of targets){
+    const actual=await trace(backend,name,run);
+    assert.equal(actual.length,reference.length);
+    let failures=0;
+    for(const [index,want] of reference.entries()){
+      const got=actual[index];
+      if(isDeepStrictEqual(got,want))continue;
+      failures++;
+      different.push({index,backend,want,got});
+    }
+    console.log(backend,name,reference.length-failures+'/'+reference.length,'matched');
+  }
+}
+if(different.length) {
+  fs.writeFileSync('build/folder-diffs.json',JSON.stringify(different,null,2));
+  console.log(different.length,'differences saved to build/folder-diffs.json');
+  process.exitCode=1;
+}
+assert.ok(total);
+console.log(total,'operations per target including',errors,'rejected. Every operation compares the visible file bytes.');

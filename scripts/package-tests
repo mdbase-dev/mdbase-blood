@@ -27,6 +27,12 @@ case "${1:---helpers}" in
             export MDBASE_BLOOD_BACKEND=wasm
         fi
         ;;
+    --compare)
+        node_modules/.bin/tsc --module NodeNext --target ES2022 --types node --skipLibCheck --rootDir src --outDir dist-node src/node/index.ts
+        cd "$root"
+        shift
+        exec node --no-warnings scripts/local-compare.mjs "$@"
+        ;;
     --helpers)
         cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
         exec node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000 test/{helpers,collection-resources,digest-parity}.test.ts
