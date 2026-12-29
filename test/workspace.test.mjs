@@ -61,3 +61,33 @@ test('browser examples use the real saved views and a 10,000-note task collectio
   assert.equal(result.meta.total_count,7500);
   assert.equal(result.paths.length,50);
 });
+
+test('a reviewed merge can be previewed without a write, rejected on drift and undone exactly',async t=>{
+  const run = await createWorkspace(module,examples);
+  t.after(()=>run('close'));
+  const {version}=await run('open',{sample:'survey'});
+  const before=await run('export');
+  const path='Tasks/Print maps.md',current=before[path];
+  assert.deepEqual(await run('versions',{path}),{example:true,previous:undefined});
+  const base={path,document:current.replace('priority: 1','priority: 3').replace('[fieldwork, prep]','[fieldwork]').replace('new contour lines','maps')};
+  const document=base.document.replace('priority: 3','priority: 2').replace('[fieldwork]','[fieldwork, navigation]').replace('the maps','old units');
+  const operation={path,base,document,op:'save'};
+  const review=await run('merge',{version,operation});
+  assert.deepEqual(review.conflicts.map(x=>x.kind),['field','body']);
+  const resolution={digest:review.digest,choices:['incoming','current']};
+  const draft={version,operation:{...operation,resolution}};
+  const preview=await run('preview',draft);
+  assert.deepEqual(await run('export'),before);
+  assert.match(preview.changes[path],/new contour lines/);
+  assert.match(preview.changes[path],/priority: 2/);
+  assert.match(preview.changes[path],/fieldwork, prep, navigation/);
+  const {version:next}=await run('apply',{version});
+  assert.deepEqual(await run('versions',{path}),{example:false,previous:current});
+  await assert.rejects(run('preview',{...draft,version:next}),/merge_review|concurrent/);
+  await assert.rejects(run('apply',{version:next}),/Preview/);
+  const undo=await run('undo',{version:next});
+  assert.deepEqual(await run('export'),before);
+  assert.deepEqual(await run('versions',{path}),{example:true,previous:undefined});
+  await run('redo',{version:undo.version});
+  assert.equal((await run('export'))[path],preview.changes[path]);
+});

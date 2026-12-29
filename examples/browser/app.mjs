@@ -99,9 +99,12 @@ function button(text,work,cls) {
   n.onclick = ()=>guard(work);
   return n;
 }
-function dialog(title) {
+function dialog(title,wide=false) {
+  modal.classList.toggle('wide',wide);
+  modal.scrollTop=0;
   $('modal-title').textContent = title;
   $('content').replaceChildren();
+  $('content').scrollTop=0;
   $('actions').replaceChildren();
   notice('dialog-error');
   if(!modal.open) modal.showModal();
@@ -520,11 +523,14 @@ async function afterWrite(state,noticeText,path) {
   if(!file) $('main').classList.remove('show-editor');
   message(noticeText);
 }
-on('save',async()=>{
-  const text = file.document.includes('\r\n')&&!file.document.replaceAll('\r\n','').includes('\n')
+function editorSource() {
+  if(!dirty) return file.document;
+  return file.document.includes('\r\n')&&!file.document.replaceAll('\r\n','').includes('\n')
     ? input.value.replaceAll('\n','\r\n') : input.value;
+}
+on('save',async()=>{
   const result = await call('save',{version:status.version,operation:{
-    op:'save',path:file.path,document:text,if_revision:file.revision,update_refs:true,
+    op:'save',path:file.path,document:editorSource(),if_revision:file.revision,update_refs:true,
     base:{path:file.path,document:file.document,revision:file.revision}
   }});
   await afterWrite(result,'Note saved in memory',result.path);
@@ -596,14 +602,197 @@ async function review(op) {
     await afterWrite(result,removing?'Note deleted':'Rename applied',removing?null:path);
   },removing?'danger':'');
 }
+// The user supplies two snapshots. The saved file is the third. Keep
+// original bytes until someone actually edits a textarea (which normalizes
+// CRLF on assignment), and leave the main editor untouched on cancel.
+async function startMerge() {
+  const {previous,example}=await call('versions',{path:file.path});
+  const base=previous??file.document;
+  mergeSources({
+    path:file.path,revision:file.revision,version:status.version,
+    original:{path:file.path,source:base},incoming:{path:file.path,source:dirty?editorSource():base},
+    previous:previous!==undefined,example:example && sample==='survey' && !dirty
+  });
+}
+function mergePanel(title,state) {
+  const box=dialog(title,true);
+  box.append(el('div',state.path,'merge-path'));
+  return box;
+}
+function mergeActions(previous,title,next) {
+  const go=button(title,next,'solid');
+  $('actions').append(button('Back',previous),go);
+  return go;
+}
+function mergeSource(key,item) {
+  const section=el('section',undefined,'merge-source');
+  const bar=el('div',undefined,'merge-bar');
+  const field=el('textarea'),label=el('label',key==='original'?'Original version':'Incoming version');
+  field.id=label.htmlFor='merge-'+key;
+  field.spellcheck=false;
+  field.autocapitalize='off';
+  field.value=item.source;
+  field.oninput=()=>{
+    const crlf=item.source.includes('\r\n')&&!item.source.replaceAll('\r\n','').includes('\n');
+    item.source=crlf?field.value.replaceAll('\n','\r\n'):field.value;
+  };
+  const picker=el('input');
+  picker.type='file';
+  picker.hidden=true;
+  picker.accept='.md,.markdown,.yaml,.yml,.txt';
+  picker.setAttribute('aria-label','Open '+key+' file');
+  picker.onchange=()=>guard(async()=>{
+    const f=picker.files[0];
+    if(!f) return;
+    picker.value='';
+    if(f.size>2*1024*1024) throw Error('Choose a version smaller than 2 MiB.');
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await f.arrayBuffer());
+    field.value=item.source=text;
+    notice('dialog-error');
+    field.focus();
+  });
+  const load=button('Open file',()=>picker.click(),'secondary');
+  load.setAttribute('aria-label','Choose '+key+' file');
+  bar.append(label,load,picker);
+  section.append(bar,field);
+  return section;
+}
+function mergeSources(state) {
+  const box=mergePanel('Merge another edit',state);
+  const hint=dirty?'The incoming version starts with your unsaved edits.':
+    state.previous?'The original starts with the previous save.':'Both boxes start with the saved note.';
+  box.append(el('p','Compare the version you started from and the edit you received with your saved note. '+hint));
+  const pair=el('div',undefined,'merge-pair');
+  pair.append(mergeSource('original',state.original),mergeSource('incoming',state.incoming));
+  box.append(pair);
+  const paths=el('details');
+  paths.append(el('summary','File paths'));
+  paths.open=[state.original,state.incoming].some(v=>v.path!==state.path);
+  for(const [name,item] of [['Original',state.original],['Incoming',state.incoming]]) {
+    const field=el('input'),label=el('label',name+' path');
+    field.id=label.htmlFor='merge-path-'+name.toLowerCase();
+    field.value=item.path;
+    field.oninput=()=>item.path=field.value;
+    paths.append(label,field);
+  }
+  box.append(paths);
+  const saved=el('details');
+  saved.append(el('summary','Current saved note'),el('pre',file.document));
+  box.append(saved);
+  if(state.example) {
+    const demo=button('Load example edits',()=>{
+      const origin=file.document.replace('priority: 1','priority: 3').replace('fieldwork, prep','fieldwork')
+        .replace('Use the new contour lines around the creek.','Take a copy of the survey route.');
+      state.original={path:state.path,source:origin};
+      state.incoming={path:state.path,source:origin.replace('priority: 3','priority: 2').replace('[fieldwork]','[fieldwork, navigation]')
+        .replace('Take a copy of the survey route.','Mark the river crossing in pencil.')};
+      state.previous=state.example=false;
+      state.demo=true;
+      mergeSources(state);
+    },'secondary');
+    demo.id='merge-example';
+    $('actions').append(demo);
+  }
+  if(state.demo) box.querySelector('p').textContent='Both copies changed the priority and the last line. The saved note and the incoming edit each added a tag.';
+  submit('Compare',async()=>{
+    const {original,incoming,version,path,revision}=state;
+    if(original.source===incoming.source && original.path===incoming.path) throw Error('The incoming version matches the original. Choose a different file or edit the text.');
+    if([original,incoming].some(v=>v.source.length>2*1024*1024)) throw Error('Choose versions smaller than 2 MiB.');
+    const operation={op:'save',path,base:{path:original.path,document:original.source},
+      to:incoming.path,document:incoming.source,if_revision:revision,update_refs:true};
+    const review=await call('merge',{version,operation});
+    const sides=[];
+    const context={state,operation,review,sides};
+    if(!review.conflicts.length) return previewMerge(context);
+    return chooseMerge(context);
+  });
+}
+function showSide(side) {
+  if(side.missing) return 'Field removed';
+  if(Object.hasOwn(side,'text')) return side.text===''?'Empty text':side.text;
+  return typeof side.value==='bigint'?String(side.value):JSON.stringify(side.value,(_,v)=>
+    typeof v==='bigint' && JSON.rawJSON?JSON.rawJSON(String(v)):v,2);
+}
+function chooseMerge(context) {
+  const {state,review,sides}=context;
+  const total=review.conflicts.length;
+  const box=mergePanel('Choose changes',state);
+  box.append(el('p','Pick one version for each conflict. Independent edits are already combined.'));
+  const progress=el('span',undefined,'merge-progress');
+  progress.setAttribute('role','status');
+  $('actions').append(progress);
+  const go=mergeActions(()=>mergeSources(state),'Preview result',()=>previewMerge(context));
+  const sync=()=>{
+    const done=sides.filter(Boolean).length;
+    go.disabled=done!==total;
+    progress.textContent=done+' of '+total+' chosen';
+  };
+  if(total>250) {
+    box.append(el('p','This note has more than 250 conflicts. Use the command line to resolve it.'));
+    go.remove();progress.remove();
+    return;
+  }
+  review.conflicts.forEach((conflict,i)=>{
+    const group=el('fieldset',undefined,'merge-conflict');
+    const title=conflict.field===null?heading(conflict.kind):conflict.field||'(empty key)';
+    group.append(el('legend',title));
+    const original=el('details');
+    original.append(el('summary','Original '+(conflict.field===null?conflict.kind:'value')),el('pre',showSide(conflict.base)));
+    group.append(original);
+    const pair=el('div',undefined,'merge-pair');
+    for(const [label,value,data] of [['Current','current',conflict.first],['Incoming','incoming',conflict.second]]) {
+      const tile=el('label',undefined,'merge-side');
+      const radio=el('input');
+      radio.type='radio'; radio.value=value; radio.name='choice-'+i;
+      radio.checked=sides[i]===value;
+      radio.onchange=()=>{sides[i]=value;sync();};
+      const header=el('span');
+      header.append(radio,label);
+      const code=el('pre',showSide(data));
+      tile.append(header,code);
+      pair.append(tile);
+    }
+    group.append(pair);
+    box.append(group);
+  });
+  sync();
+}
+async function previewMerge(context) {
+  const {state,operation,review,sides}=context;
+  const resolution={digest:review.digest,choices:sides};
+  const result=await call('preview',{version:state.version,operation:{...operation,resolution}});
+  const box=mergePanel('Review merged note',{path:result.path});
+  const paths=Object.keys(result.changes);
+  const back=()=>review.conflicts.length?chooseMerge(context):mergeSources(state);
+  if(!paths.length) {
+    box.append(el('p','The result matches your saved note.'));
+    $('actions').append(button('Back',back),button('Close',()=>modal.close(),'solid'));
+    return;
+  }
+  box.append(el('p','The following changes will be applied to the in-memory copy.'));
+  box.append(el('pre',result.changes[result.path],'merge-result'));
+  for(const path of paths) {
+    if(path===result.path) continue;
+    const text=result.changes[path];
+    const node=el('details');
+    node.append(el('summary',(text===null?'Remove ':'Update ')+path),el('pre',text??'This path will be removed.'));
+    box.append(node);
+  }
+  mergeActions(back,'Apply merge',async()=>{
+    const saved=await call('apply',{version:result.version});
+    await afterWrite(saved,'Merge applied in memory',saved.path);
+  });
+}
+
 on('more',()=>{
   dialog(baseName(file.path));
   option('Rename note','Preview the new path and changes to incoming links.',()=>{
     const dest=ask('Rename note','New relative path',file.path);
     submit('Preview rename',()=>review({op:'rename',from:file.path,to:dest.value,update_refs:true,if_revision:file.revision}));
   });
+  option('Merge another edit','Compare two versions with the saved note and choose how to combine them.',startMerge);
   option('Download source','Save the current document to your device.',()=>{
-    download(baseName(file.path),dirty?input.value:file.document,'text/plain');
+    download(baseName(file.path),editorSource(),'text/plain');
     modal.close();
   });
   option('Delete note','Review the change before removing this note.',()=>review({

@@ -95,6 +95,23 @@ export async function createWorkspace(bytes,samples) {
         if(result.error) requireValid(reply);
         return result;
       }
+      case 'versions': {
+        const current = files[args.path];
+        if (typeof current !== 'string') throw Error('Open the note again.');
+        let previous;
+        for(let i=cursor-1;i>=0;i--) {
+          if (!Object.hasOwn(history[i].before,args.path)) continue;
+          previous=history[i].before[args.path];
+          break;
+        }
+        return {previous:previous??undefined,example:current===samples.tasks?.['Tasks/Print maps.md']};
+      }
+      case 'merge': {
+        preview=undefined;
+        const operation={...args.operation,op:'preview_merge'};
+        const result=requireValid(await db.plan(operation,{ifVersion:args.version}));
+        return result.results[0];
+      }
       case 'save': {
         const result = requireValid(await db.run(args.operation,{ifVersion:args.version}));
         remember(result.changes);

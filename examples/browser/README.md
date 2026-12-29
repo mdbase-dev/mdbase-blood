@@ -6,9 +6,16 @@ Build from the repository root with `make playground`, then open `build/playgrou
 
 1. In Field survey, choose **Check permits**. Compare its source with **Properties**. The task type supplies a priority of 3.
 2. Open **Print maps** and use the note menu to rename it to `Tasks/Survey maps.md`. Inspect the planned updates. Apply the rename, check the link in **Check permits**, then use **Undo**.
-3. Try `status == "open" && priority <= 2`. Sort by a column or choose fields such as `title, raw.priority, file.folder`. The counter includes matches outside the current page.
-4. Switch to **Project hours**. Choose **Upcoming** to see `hours * 60` from the saved Bases formula. Open **Source** to inspect the view file.
-5. Switch to **10,000 observations** to exercise the same worker with a larger collection.
+3. On **Print maps**, choose **Merge another edit** from the note menu, then **Load example edits** and **Compare**. Choose the incoming priority and the current body. The preview keeps both tag additions. Apply in memory and undo to recover the original bytes.
+4. Try `status == "open" && priority <= 2`. Sort by a column or choose fields such as `title, raw.priority, file.folder`. The counter includes matches outside the current page.
+5. Switch to **Project hours**. Choose **Upcoming** to see `hours * 60` from the saved Bases formula. Open **Source** to inspect the view file.
+6. Switch to **10,000 observations** to exercise the same worker with a larger collection.
+
+## Merging your own edits
+
+The current side is the last saved version of the selected note. Supply two complete sources, the original the editors shared and the incoming copy, by pasting or opening local files. The original defaults to the preceding in-memory save for that path if it is still in undo history. An unsaved draft appears in the incoming box. Review both inputs before comparing. If a copy moved, expand **File paths** to supply the two collection-relative paths. The preview covers the resulting Markdown and any incoming link changes.
+
+Cancel leaves the main editor as it was. The change goes into the local session only after **Apply merge**. The browser limits comparisons to 2 MiB per input file and 250 conflicts. The [CLI and bindings](../../docs/editor.md#review-and-resolve-a-conflict) expose the same Blood decisions for larger reviews.
 
 ## Your files
 
