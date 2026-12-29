@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>mdbase blood · Local collections</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ba3457' d='M20 2C20 2 6 17 6 25a14 14 0 1 0 28 0C34 17 20 2 20 2Z'/%3E%3C/svg%3E">
+<style>/* STYLES */</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 37 36" fill="none">
+      <path d="M2 12 16 5l14 7-14 7L2 12Zm0 6 14 7 13-7M2 24l14 7 13-7" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M28 11c-1 2-8 9-8 14a8 8 0 1 0 16 0c0-5-7-12-8-14Z" fill="var(--berry)" stroke="white" stroke-width="2"/>
+    </svg>
+    <strong>mdbase</strong><span>blood</span>
+  </div>
+  <div class="memory" title="Only the in-memory copy changes. Export a copy before leaving this tab."><i></i>In memory</div>
+  <nav aria-label="Collection tools">
+    <button id="undo" class="icon" disabled title="Undo last change" aria-label="Undo" data-icon="undo"></button>
+    <button id="redo" class="icon" disabled title="Redo last change" aria-label="Redo" data-icon="redo"></button>
+    <span class="divider"></span>
+    <button id="validate" data-icon="check" title="Validate all notes">Validate</button>
+    <button id="import" data-icon="folder">Open<span class="long">&nbsp;collection</span></button>
+    <button id="export" data-icon="download">Export<span class="long">&nbsp;JSON</span></button>
+    <button id="help" class="icon" aria-label="Help" data-icon="help"></button>
+  </nav>
+</header>
+<main id="main" inert>
+  <section id="results" class="pane" aria-label="Query notes">
+    <div class="collection">
+      <svg class="contours" viewBox="0 0 350 138" aria-hidden="true" preserveAspectRatio="xMaxYMid slice"></svg>
+      <button id="switch" title="Switch collection">
+        <h1 id="name">Field survey</h1><span data-icon="chevron"></span>
+      </button>
+      <div class="subtitle" id="subtitle">Starting the local WebAssembly engine…</div>
+    </div>
+    <div class="presets">
+      <div id="filters" aria-label="Saved queries"></div>
+      <button class="secondary" id="new" data-icon="plus">New note</button>
+    </div>
+    <div id="finder">
+      <div class="expression">
+        <label for="where" title="Filter with a CEL expression">CEL</label>
+        <input id="where" value='status == "open"' placeholder="Filter notes with an expression" autocapitalize="none" spellcheck="false" autocomplete="off">
+        <button id="fields" title="Choose columns" class="icon" aria-label="Columns" data-icon="columns"></button>
+        <button id="run" class="solid" data-icon="play">Run</button>
+      </div>
+      <div id="base-panel" hidden>
+        <label for="view">Saved view</label>
+        <select id="view"></select>
+        <button id="source" data-icon="file">Source</button>
+      </div>
+    </div>
+    <div class="notice" role="alert" id="query-error" hidden></div>
+    <div class="scroller" id="list">
+      <table aria-label="Query results">
+        <thead id="heading"></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty" hidden>
+        <h3>No notes match this filter</h3>
+        <button id="clear" class="secondary">Show all notes</button>
+      </div>
+    </div>
+    <footer>
+      <div class="info"><strong id="count"></strong><span id="timing"></span></div>
+      <button id="diagnostics" hidden>Issues</button>
+      <div id="pager" hidden>
+        <button class="icon" aria-label="Previous page" id="back" data-icon="left"></button>
+        <button class="icon" aria-label="Next page" id="next" data-icon="right"></button>
+      </div>
+    </footer>
+  </section>
+  <section id="inspector" class="pane" aria-label="Note editor">
+    <div class="note-head">
+      <button id="return" data-icon="left" class="icon" aria-label="Back to notes"></button>
+      <span class="type-icon" data-icon="file"></span>
+      <div id="file-label"><span id="directory"></span><h2 id="filename">Select a note</h2></div>
+      <button id="more" class="icon" data-icon="more" aria-label="Note actions" title="Note actions" disabled></button>
+    </div>
+    <div id="tabs">
+      <button id="markdown" class="selected" aria-pressed="true" data-icon="code">Source</button>
+      <button id="properties" aria-pressed="false" data-icon="fields">Properties</button>
+      <button id="issues" hidden></button>
+    </div>
+    <div id="editor">
+      <pre id="numbers" aria-hidden="true"></pre>
+      <pre id="highlight" aria-hidden="true"></pre>
+      <textarea id="doc" spellcheck="false" autocapitalize="none" autocomplete="off" wrap="off" aria-label="Note source" disabled></textarea>
+    </div>
+    <div id="details" class="scroller" hidden></div>
+    <div id="save-error" role="alert" class="notice" hidden></div>
+    <footer>
+      <span class="state" id="state"></span>
+      <button id="discard" hidden>Discard</button>
+      <button id="save" class="solid" title="Save to the in-memory collection (Ctrl or ⌘ S)" data-icon="save" disabled>Save note</button>
+    </footer>
+  </section>
+</main>
+<div id="startup" role="status">Opening the collection…</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="modal" aria-labelledby="modal-title">
+  <div class="modal-bar">
+    <h2 id="modal-title"></h2>
+    <button id="cancel" class="icon" aria-label="Close" data-icon="close"></button>
+  </div>
+  <div id="content"></div>
+  <div class="notice" id="dialog-error" role="alert" hidden></div>
+  <div id="actions"></div>
+</dialog>
+<input type="file" id="folder" webkitdirectory multiple hidden>
+<input type="file" id="json" accept=".json,application/json" hidden>
+<script type="application/json" id="samples">SAMPLES_HERE</script>
+<script type="application/octet-stream" id="binary">WASM_HERE</script>
+<script type="application/octet-stream" id="worker">WORKER_HERE</script>
+<script type="module">/* APP */</script>
+</body>
+</html>

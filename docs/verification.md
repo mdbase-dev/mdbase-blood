@@ -42,3 +42,13 @@ The generated collection has one task type, default priority, a unique title, mi
 Timing starts with a serialized UTF-8 snapshot. It includes processing, parsing source files as required by the operation, and emitting the result. It excludes the directory scan, building the fixture and checking the reply. Native Blood and the Rust adapter run in fresh processes. WASM reuses a compiled instance. The Rust adapter constructs an in-memory collection with fixture record IDs. Its timings include that work. Use this harness to study this particular snapshot workload. Connect's persistent replica, incremental query indexes, distribution builds and actual client latencies have different costs.
 
 For example, a three-run snapshot at commit `2d516a7` returned the same 10,000-note query result in median times of 117 ms (native), 289 ms (WASM) and 274 ms (Rust adapter). The single-record read took 88 ms, 138 ms and 91 ms respectively. Every invocation reloaded the full snapshot. The machine was shared and individual samples varied. Rerun the command on the target host before drawing conclusions.
+
+## Interactive timings
+
+```sh
+node scripts/bench-session.mjs --sizes 10000 --runs 12 --workloads read,query,sync,write
+```
+
+A session opens the same 10,000-note fixture once. At commit `f18c81b` opening took 104 ms natively and 210 ms in WASM, excluding WASM compilation. After a warm-up the median read took 0.18 ms natively and 0.10 ms in WASM. The filtered query took 20 ms and 41 ms. The benchmark takes 12 read and query samples and up to 5 samples for mutations. A priority update took 0.27 ms and 0.26 ms. These are wall-clock timings for this machine, including host serialization, command transport and response decoding. They exclude reading and writing files. A content-only edit preserves path and ID. A rename or schema update has a higher cost. This benchmark has no resident Rust comparator.
+
+The [page tests](../test/query-window.test.mjs) compare 90 windows per engine with an unsliced sort. The cases include missing values, multiple types, ties, expression errors, computed columns, grouping, a zero limit and a maximum signed integer limit.

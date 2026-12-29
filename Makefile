@@ -46,3 +46,7 @@ conformance: offline
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	python3 scripts/spec.py
+
+.PHONY: playground
+playground: wasm
+	node scripts/playground.mjs

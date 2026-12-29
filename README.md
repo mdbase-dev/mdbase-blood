@@ -11,10 +11,13 @@ Use Node.js 22.18 or newer, Make, Clang and a system linker. `make setup` downlo
 ```sh
 make setup
 make all
+make playground
 npm run demo
 ```
 
-There are no npm dependencies. The demo opens the three notes in [examples/tasks](examples/tasks). It returns **Print maps** with priority 1 and **Check permits** with priority 3. The type supplies the second priority at read time. It isn't written into the note.
+Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Edits affect only the tab. Export the changed files as a JSON map before leaving.
+
+There are no npm dependencies. The command-line demo opens the three notes in [examples/tasks](examples/tasks). It returns **Print maps** with priority 1 and **Check permits** with priority 3. The type supplies the second priority at read time. It isn't written into the note.
 
 ```sh
 bin/mdbase-blood.mjs -C examples/tasks validate
@@ -106,4 +109,4 @@ node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read
 
 ## Licensing
 
-MIT. See [LICENSE](LICENSE), [PORT-LICENSE.txt](PORT-LICENSE.txt) and [UNICODE-LICENSE.txt](UNICODE-LICENSE.txt). The build keeps the compiler, generated binaries and extracted reference checkout outside version control.
+MIT. See [LICENSE](LICENSE), [PORT-LICENSE.txt](PORT-LICENSE.txt), [BLOOD-LICENSE.txt](BLOOD-LICENSE.txt) and [UNICODE-LICENSE.txt](UNICODE-LICENSE.txt). The build keeps the compiler, generated binaries and extracted reference checkout outside version control.

@@ -1,0 +1,25 @@
+# Offline collection browser
+
+Build from the repository root with `make playground`, then open `build/playground.html` as a local file. There is no development server or package install. Use a current desktop browser with WebAssembly and dedicated workers. The generated HTML embeds the WASM binary, the example files, a worker, scripts, styles and licenses.
+
+## Try the engine
+
+1. In Field survey, choose **Check permits**. Compare its source with **Properties**. The task type supplies a priority of 3.
+2. Open **Print maps** and use the note menu to rename it to `Tasks/Survey maps.md`. Inspect the planned updates. Apply the rename, check the link in **Check permits**, then use **Undo**.
+3. Try `status == "open" && priority <= 2`. Sort by a column or choose fields such as `title, raw.priority, file.folder`. The counter includes matches outside the current page.
+4. Switch to **Project hours**. Choose **Upcoming** to see `hours * 60` from the saved Bases formula. Open **Source** to inspect the view file.
+5. Switch to **10,000 observations** to exercise the same worker with a larger collection.
+
+## Your files
+
+Open a trusted copy of a small collection or import an exported JSON snapshot. A folder import reads up to 15,000 UTF-8 files and 24 MiB, covering Markdown, YAML, JSON and Bases files. It skips dot paths and `node_modules`. Other extensions, attachments and filesystem metadata are outside this example. Export includes every imported text file, including schemas and configuration, as a path-to-text JSON map. Keep the export as private as the original collection.
+
+All edits are in memory. Undo and redo retain up to 40 changes subject to a text budget. Reloading drops unsaved data and history. A tab is not a persistent database. **Export JSON** saves a portable copy. For a single note, use **Download source** in its menu. Use the [directory adapter](../../docs/recovery.md) to plan actual file edits.
+
+## Implementation
+
+[workspace.mjs](workspace.mjs) uses a [resident session](../../docs/sessions.md). A worker processes commands in order. A reviewed rename or deletion applies the approved byte changes against the exact preview version. Stale previews are rejected. [app.mjs](app.mjs) handles the DOM, syntax colors, file selection and downloads. Source text is rendered without interpreting embedded HTML. CEL evaluation, type rules, record writes, linked renames and Bases execution run in Blood.
+
+The build uses isolated closures for the small set of named ES module imports used by the worker. This lets the HTML load a classic Blob worker on a local file origin. Rebuild after changing the engine or the example. The HTML policy disables network connections. Imported input can still exhaust resources. This is a local demo for trusted data.
+
+The Node suite exercises the real worker command handler against WASM. The optional [Chrome check](../../scripts/test-browser.mjs) uses Playwright to open a disposable tab on a dedicated test browser via `CDP`. Supply `PLAYGROUND_URL` as a local file URL on the browser machine and `PLAYWRIGHT_PATH` as the path to an existing Playwright package if required. It writes screenshots under `build/browser-tests/` and downloads one sample snapshot in the test browser.
