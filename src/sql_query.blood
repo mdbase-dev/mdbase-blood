@@ -123,7 +123,7 @@ priv fn sql_domain(types: Value,mut bindings: Value) -> str {
 pub fn QueryPlan.sql_eligible(plan: QueryPlan,args: Value) -> bool {
     if !plan.groups.is_empty() || !plan.summaries.is_empty() || !plan.projections.is_empty() || plan.context.kind != .Missing { return false }
     for col in plan.select { if col.expr is .Some { return false } }
-    !args.get("x-blood-index").yes() && !args.get("x-blood-candidates").yes()
+    !args.get("x-blood-index").yes() && !args.get("x-blood-candidates").yes() && !args.get("x-blood-full-scan").yes()
 }
 priv fn Collection.sql_profile(c: Collection,plan: QueryPlan,query: Value,spec: IndexSpec) -> Value fails { IndexUnsupported } {
     if !plan.sql_eligible(query) { fail IndexUnsupported {reason:"shape"} }

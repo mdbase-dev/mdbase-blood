@@ -31,6 +31,7 @@ for(const backend of ['native','wasm']){
     const files=snapshot(151,false);
     files['other.md']='---\npriority: wrong\n---\n';
     const {db,ref,compare}=await pair(t,files);
+    await compare({...selective,'x-blood-full-scan':true},'shape');
     const detail=await db.explainIndex(selective);
     assert.ok(detail.supported);
     assert.ok(detail.count.some(s=>s.includes('SEARCH records USING')));

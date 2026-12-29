@@ -159,6 +159,7 @@ make conformance
 MDBASE_SPEC=../mdbase-spec make standalone
 # Optional read-only rehearsal on the 10,000-note fixture.
 MDBASE_TEST_VAULT=../mdbase-test-vault make test-vault
+node scripts/bench-core.mjs --sizes 1000,10000,50000 --runs 9
 node scripts/bench-indexed.mjs --size 50000 --rounds 36
 node scripts/bench-pages.mjs --size 50000 --limit 100
 node scripts/bench-history.mjs --size 50000 --rounds 15

@@ -115,10 +115,13 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
     let budget = MetadataBudget {}
     let n = 0u64
     let keep = plan.window(c.files.keys.len())
-    if !idx.records.is_empty() && plan.plain_page() {
+    // A same-snapshot control for profiling and checking accelerators.
+    // Keep all query semantics and bounds, bypass only pruning and reuse.
+    let scan = args.get("x-blood-full-scan").yes()
+    if !scan && !idx.records.is_empty() && plan.plain_page() {
         return index.page(c,args,plan,idx,clock)
     }
-    let selection = index.lookup.find(c,plan,idx)
+    let selection = if scan { RowLookup {} } else { index.lookup.find(c,plan,idx) }
     let evaluated = selection.size(c.files.keys.len())
     for j in 0..evaluated {
         let i = selection.position(j)

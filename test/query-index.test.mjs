@@ -14,6 +14,32 @@ const measured = {...query, 'x-blood-index':true};
 const name = 'x-blood-index';
 
 for(const [backend,start] of Object.entries(open)) {
+  test(backend+' scans the same snapshot without using or replacing resident query indexes',async t=>{
+    const files=snapshot(512,false);
+    const db=await start(files);
+    t.after(()=>db.close());
+    const candidate='x-blood-candidates';
+    const request={...query,where:'title == "Task 000503"',[name]:true,[candidate]:true};
+    const usual=await db.query(request);
+    assert.ok(usual.meta[candidate].indexed);
+    assert.equal(usual.meta[candidate].evaluated,1);
+    assert.deepEqual(usual.paths,[path(503)]);
+    const control=async()=>{
+      const full=await db.query({...request,'x-blood-full-scan':true});
+      assert.deepEqual(full.meta[candidate],{mode:'scan',indexed:false,evaluated:512});
+      assert.ok(!Object.hasOwn(full.meta,name));
+      delete full.meta[candidate];
+      const exact=engine({op:'collection',files,operations:[{...request,[name]:false,[candidate]:false}]}).results[0];
+      assert.deepEqual(full,exact);
+      return full;
+    };
+    await control();
+    assert.equal((await db.query(request)).meta[name].mode,'reuse');
+    files[path(503)]=files[path(503)].replace('Task 000503','Renamed');
+    assert.ok((await db.sync({[path(503)]:files[path(503)]})).valid);
+    assert.deepEqual((await control()).paths,[]);
+    assert.deepEqual((await db.query(request)).paths,[]);
+  });
   test(backend+' ordered prefix survives inserts, evictions, dirty ties and out-of-window edits',async t=>{
     const files=snapshot(420,false);
     const db=await start(files);

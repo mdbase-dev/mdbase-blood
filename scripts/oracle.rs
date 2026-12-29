@@ -12,6 +12,7 @@ mod files;
 mod history;
 mod planner;
 mod query;
+mod session;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;
 #[path = "../../crates/conformance/src/ops_artifacts.rs"]
@@ -360,6 +361,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--session") {
+        return session::run();
+    }
     if std::env::args().nth(1).as_deref() == Some("--collection") {
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();

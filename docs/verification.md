@@ -92,6 +92,27 @@ Timing starts with a serialized UTF-8 snapshot. It includes processing, parsing 
 
 For example, a three-run snapshot at commit `2d516a7` returned the same 10,000-note query result in median times of 117 ms (native), 289 ms (WASM) and 274 ms (Rust adapter). The single-record read took 88 ms, 138 ms and 91 ms respectively. Every invocation reloaded the full snapshot. The machine was shared and individual samples varied. Rerun the command on the target host before drawing conclusions.
 
+## Resident query comparison
+
+`node scripts/bench-core.mjs --sizes 1000,10000,50000 --runs 9` keeps a single snapshot per engine for eight requests, each with a warm-up and nine measured variations. Both native processes use the same line-oriented transport. The WASM module is compiled once, outside timing. Each call includes JSON, query compilation, evaluation, ordering and decoding by Node. The benchmark rotates the order and compares all returned values, diagnostics, paths, window counts and group summaries. Each of the eight workloads at 1,000 notes also checks a first call against the original Connect fixture runner.
+
+The [Rust adapter](../scripts/oracle-session.rs) parses documents and captures type membership on open, then uses Core's `QueryPlan::evaluate`, `compare_evaluated` and group reducers. It does a complete scan and sorts every match. The Blood control also visits all records, keeps a bounded prefix where possible, and uses the general expression evaluator. Normal sessions can reuse a sort or an equality posting list and run direct scalar comparisons. This compares the implementations of these particular calls. Connect's production storage providers, permissions, network, memory pressure and storage I/O are outside this experiment.
+
+Median milliseconds on a shared Linux x86-64 machine, 50,000 generated tasks, 25 visible rows at most. Opening the fixtures took 526 ms for the Rust adapter, 483 ms for native Blood and 637 ms for WASM in this run.
+
+| Request | Rust scan | Native scan | WASM scan | Native session | WASM session |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All tasks, changing offset | 435.98 | 133.47 | 314.58 | 6.11 | 6.78 |
+| Exact title, changing key | 449.85 | 85.23 | 190.33 | 0.51 | 0.41 |
+| 64-title interval | 462.76 | 97.72 | 206.77 | 17.69 | 31.78 |
+| Body substring | 488.20 | 109.05 | 237.17 | 106.91 | 254.18 |
+| List of tags | 550.45 | 127.05 | 294.64 | 121.27 | 307.00 |
+| Filtered order, changing offset | 800.21 | 207.50 | 461.71 | 0.60 | 0.48 |
+| Computed fields | 1,372.21 | 204.08 | 458.25 | 197.49 | 445.61 |
+| Group and sum over 64 matches | 465.28 | 96.37 | 199.34 | 91.79 | 204.33 |
+
+The largest gaps come from avoiding repeated work. The body, tag, projection and group workloads use the general evaluator even in a normal session. Differences between those two Blood columns illustrate run-to-run variation. These figures cannot establish a general language speed comparison.
+
 ## Interactive timings
 
 ```sh

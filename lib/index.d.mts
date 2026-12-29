@@ -321,6 +321,8 @@ export interface Query {
   context?: { this: { path: string } };
   'x-blood-index'?: boolean;
   'x-blood-candidates'?: boolean;
+  /** For query(), evaluate every record without order caches, scalar shortcuts, lookup postings or SQL. */
+  'x-blood-full-scan'?: boolean;
   [extension: `x-${string}`]: unknown;
 }
 export type CandidateField = {source:'path'} | {source:'persisted'; keys:string[]};

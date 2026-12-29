@@ -60,6 +60,7 @@ conformance: offline embedding journal-model store-race
 	node scripts/index-keys.mjs
 	node scripts/index-rows.mjs
 	node scripts/sql-queries.mjs
+	node scripts/bench-core.mjs --sizes 400 --runs 2
 	node scripts/bench-indexed.mjs --size 1024 --rounds 4
 	node scripts/query-profile.mjs
 	node scripts/query-candidates.mjs

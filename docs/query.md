@@ -55,6 +55,10 @@ The four most recent columns are kept per session. Each has a limit of 65,536 re
 
 The new run spent 437 ms and 584 ms opening the sessions respectively. Both are in memory. Transport scheduling, allocator state, compilation and host load vary. The query loop also checked that each old key disappeared on edit. No disk writes were timed.
 
+### Check an accelerated query
+
+For a control on the same snapshot, call `db.query({...query, 'x-blood-full-scan': true, 'x-blood-candidates': true})`. The ordinary `query` command will visit every record, skipping the SQLite provider, posting lists, simple predicate shortcut and saved orders. The parsed collection, type membership and link resolution are still resident. Window bounds and grouping limits still apply. A control scan leaves the other orders usable, so it can check a warmed session after a notification. See the [matched workloads](verification.md#resident-query-comparison).
+
 ## Materialized keys and physical plans
 
 ```sh
