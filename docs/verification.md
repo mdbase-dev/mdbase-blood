@@ -1,5 +1,7 @@
 # Verification
 
+The [published helper comparison](helpers.md) also runs the original 0.5.0 JavaScript loader with both WASM implementations and checks native Blood. The 13,769 comparisons include 4,107 structured errors across all 13 operations. This total excludes the separate Vitest run and optional local app fixtures.
+
 ## Reproduce a run
 
 The reference is the Rust core in mdbase-connect at `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. That checkout vendors [mdbase-spec](https://github.com/mdbase-dev/mdbase-spec/tree/0f10c9eed906adf8312a33e91baa6e51744f6a03) at `0f10c9eed906adf8312a33e91baa6e51744f6a03`. The comparison covers this pinned snapshot. Results may change on newer revisions.
