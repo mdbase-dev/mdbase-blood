@@ -12,7 +12,7 @@ pub fn base_zone(name: str) -> Zone fails { BaseError } {
     if name.is_empty() || name == "local" { fail unsupported("timezone_not_captured") }
     if name.len() > 64 { fail unsupported("timezone_name") }
     if name == "utc" { return Zone {initial:0} }
-    if zone(name) is .Some(z) { return z.clone() }
+    if zone(name) is .Some(z) { return z }
     if name.starts_with("-") || name.starts_with("+") { fail unsupported("timezone_offset") }
     fail unsupported("timezone_name")
 }
@@ -22,7 +22,7 @@ pub fn base_date_ms(ms: i64, only: bool, z: Zone) -> BaseDate fails { BaseError 
     let days = floor_div(local,86400000)
     let day = civil_from_days(days)
     if day.year < 1 || day.year > 9999 { fail unsupported("date_range") }
-    BaseDate {zone:z.clone(),ms:ms,date_only:only,days:days,time:modulo(local,86400000),day:move day}
+    BaseDate {zone:z,ms:ms,date_only:only,days:days,time:modulo(local,86400000),day:move day}
 }
 // Enumerate distinct UTC candidates on both sides of an offset transition.
 // Both a skipped local time and a repeated local time require disambiguation.

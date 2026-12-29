@@ -23,8 +23,7 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
     meter.check()?
     let bases = list()
     let problems = list()
-    let installed = false
-    for v in c.contracts.items { if v.field("id") == "obsidian.base" { installed = true; break } }
+    let installed = for v in c.contracts.items { if v.field("id") == "obsidian.base" { break true } } else { false }
     if !installed { fail unavailable("bases_contract_not_installed") }
     for i in 0..c.files.keys.len() {
         let path = c.files.keys[i]

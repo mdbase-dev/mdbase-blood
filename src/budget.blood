@@ -2,6 +2,7 @@ namespace mdbase
 
 // Conservative fixed-size accounting, independent of native pointer width.
 // The tree cost includes object keys, array slots and the key index.
+@derive(Copy)
 pub struct TreeBudget {
     nodes: u64 = 0
     heap: u64 = 0

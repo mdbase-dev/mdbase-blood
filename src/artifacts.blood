@@ -82,8 +82,7 @@ pub fn artifact_validate(args: Value) -> Value {
     let patterns = if args.has("path") { args.get("path").array() } else { args.get("paths") }
     let paths = artifact_paths(assets,patterns)
     for p in patterns.strings() {
-        let found = false
-        for path in paths { if path == p || glob(p,path) { found = true; break } }
+        let found = for path in paths { if path == p || glob(p,path) { break true } } else { false }
         if !found { return reject("not_found").with("path",string(p)) }
     }
     if paths.is_empty() { return reject("not_found") }

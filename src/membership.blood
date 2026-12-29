@@ -104,8 +104,7 @@ pub fn matches_type(spec: Value, path: str, fields: Value) -> bool {
     let pattern = spec.get("path_glob")
     if pattern.kind is .Text && !glob(pattern.text,path) { return false }
     if pattern.kind is .List && !pattern.items.is_empty() {
-        let found = false
-        for s in pattern.items { if s.kind is .Text && glob(s.text,path) { found = true; break } }
+        let found = for s in pattern.items { if s.kind is .Text && glob(s.text,path) { break true } } else { false }
         if !found { return false }
     }
     for k in spec.get("fields_present").strings() {

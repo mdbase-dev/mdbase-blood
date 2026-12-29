@@ -7,6 +7,7 @@ namespace mdbase
 pub enum TagLine { Text, Code, Line, Paragraph, Rest, Lost }
 @derive(Copy, Eq)
 priv enum Leaf { Closed, Paragraph, Unknown, Fence, Indented }
+@derive(Copy)
 priv struct Container { width: u64 = 0, dotted: bool = false }
 pub struct TagBlocks {
     stack: Vec<Container> = []
@@ -16,6 +17,7 @@ pub struct TagBlocks {
     lost: TagLine = .Text
     blank: bool = false
 }
+@derive(Copy)
 priv struct Indent { pos: u64 = 0, column: u64 = 0, spare: u64 = 0 }
 priv fn gap(c: u8) -> bool { c == ' ' || c == '\t' }
 priv fn after_gap(s: str,start: u64) -> u64 {

@@ -182,8 +182,7 @@ priv fn Validation.visit(mut state: Validation, root: Value, schema: Value, v: V
         else { state.visit(root,target,v,field,pointer,depth+1) }
     }
     if schema.has("type") {
-        let ok = false
-        for k in schema.get("type").array().strings() { if schema_kind(k,v) { ok = true; break } }
+        let ok = for k in schema.get("type").array().strings() { if schema_kind(k,v) { break true } } else { false }
         if !ok { state.report("schema_type",field,"$loc/type") }
     }
     if schema.has("const") && !v.equal(schema.get("const")) { state.report("schema_const",field,"$loc/const") }

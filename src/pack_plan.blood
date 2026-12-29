@@ -50,10 +50,9 @@ priv fn Collection.seed_fits(c: Collection, scope: Value, target: str, desired: 
         let id = impl_entry.field("contract")
         let def = proposed.lookup_contract(id,impl_entry.field("version"))
         if def.kind is .Missing { return false }
-        let ok = false
-        for binding in proposed.for_contract(id,def.field("version")).items {
-            if anywhere || binding.field("type") == name { ok = true; break }
-        }
+        let ok = for binding in proposed.for_contract(id,def.field("version")).items {
+            if anywhere || binding.field("type") == name { break true }
+        } else { false }
         if !ok { return false }
     }
     true

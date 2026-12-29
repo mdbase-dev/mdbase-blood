@@ -99,14 +99,12 @@ pub fn base_metadata(input: Value) -> Value fails { BaseError } {
     let out = list()
     for i in 0..input.keys.len() {
         let prop = base_property(input.keys[i])?
-        let seen = false
-        for prev in out.items {
+        let seen = for prev in out.items {
             if prev.get("property").equal(prop) {
                 if !prev.get("metadata").strict(input.items[i]) { fail bad_base("ambiguous_property_metadata") }
-                seen = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !seen { out.items.push(single("property",move prop).with("metadata",input.items[i].clone())) }
     }
     out.items.sort_by(base_metadata_order)

@@ -88,7 +88,7 @@ pub fn Collection.write(mut c: Collection, args: Value) -> Value {
         if kind != "create" && kind != "update" && kind != "rename" && kind != "delete" { return reject("invalid_request") }
         if !partial {
             let from_path = if kind == "rename" { request.field("from") } else { request.field("path") }
-            let to_path = if kind == "rename" { request.field("to") } else { "".clone() }
+            let to_path = if kind == "rename" { request.field("to") } else { "" }
             let key = path_key(from_path)
             let other = path_key(to_path)
             if paths.contains(key) || paths.contains(other) { return reject("duplicate_batch_path") }

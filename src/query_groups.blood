@@ -2,6 +2,7 @@ namespace mdbase
 
 // Reduction happens on all matching records, in final sort order, before a
 // window is applied. Charge both the CEL and persisted representations.
+@derive(Copy)
 pub struct MetadataBudget { nodes: u64 = 0, bytes: u64 = 0 }
 priv fn MetadataBudget.charge(mut b: MetadataBudget, v: Value) -> bool {
     b.nodes += 1

@@ -116,14 +116,12 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
     let prior = receipts.get(pack.id)
     let targets = c.pack_targets(pack,opts,receipts)?
     let plan = c.plan_resources(targets,prior,opts)?
-    let changed = false
-    for r in targets.items {
-        let known = false
-        for entry in prior.get("resources").items {
-            if entry.field("source") == r.field("source") && entry.field("target") == r.field("target") { known = true; break }
-        }
-        if !known { changed = true; break }
-    }
+    let changed = for r in targets.items {
+        let known = for entry in prior.get("resources").items {
+            if entry.field("source") == r.field("source") && entry.field("target") == r.field("target") { break true }
+        } else { false }
+        if !known { break true }
+    } else { false }
     let status = if plan.conflict { "conflict" } else { pack_status(pack,prior,changed,opts) }
     let receipt = pack.identity()
     receipt.put("installed_by",string(prior.get("installed_by").or_text(opts.installer)))

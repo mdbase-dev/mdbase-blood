@@ -5,6 +5,7 @@ namespace mdbase
 // shallow occurrence never masks an excessively deep route to a definition.
 @derive(Copy, Eq)
 pub enum BaseProfile { Primitive, Calendar, Duration, Slice, Task }
+@derive(Copy)
 pub struct BaseNeeds {
     file: bool = false
     clock: bool = false
@@ -144,6 +145,7 @@ test "Bases formula admission traverses reachable formulas, both arms, and cycle
     assert (try compile_base("false && http('url')",obj(),.Primitive)) is .Err
 }
 
+@derive(Copy)
 pub struct BaseCapabilities { created: bool = false, modified: bool = false, tags: bool = true }
 
 // Root zero is the filter. Sort, group and summary keys affect row

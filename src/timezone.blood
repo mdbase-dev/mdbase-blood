@@ -2,6 +2,7 @@ namespace mdbase
 
 // Immutable IANA 2026e zone tables, packed by scripts/tzdb.py. Offsets are
 // seconds east of UTC. The tail after the last transition is a POSIX rule.
+@derive(Copy)
 pub struct Zone {
     initial: i64
     first: u64 = 0

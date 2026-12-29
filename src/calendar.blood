@@ -6,6 +6,7 @@ priv const SECOND: i64 = 1000000000
 priv const MAX_SPAN: i64 = 315576000000
 pub fn modulo(n: i64, d: i64) -> i64 { let rem = n%d; if rem < 0 { rem+d } else { rem } }
 
+@derive(Copy)
 pub struct Civil { year: i64, month: i64, day: i64 }
 pub fn civil_from_days(days: i64) -> Civil {
     let z = days+719468

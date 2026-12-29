@@ -76,8 +76,7 @@ pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,
     meter.charge(1,0)?
     if source.len() > 1048576 { fail exhausted("base_record_bytes") }
     if has_errors(c.diagnostics) { fail unavailable("bases_catalog_invalid") }
-    let installed = false
-    for def in c.contracts.items { if def.field("id") == "obsidian.base" { installed = true; break } }
+    let installed = for def in c.contracts.items { if def.field("id") == "obsidian.base" { break true } } else { false }
     if !installed { fail unavailable("bases_contract_not_installed") }
     if c.types.keys.len() > 4096 || c.implementors.items.len() > 4096 { fail exhausted("base_catalog_count") }
     meter.charge(c.types.keys.len(),128*c.types.keys.len())?

@@ -57,17 +57,14 @@ priv fn compile_projections(raw: Value) -> Vec<Projection> fails { QueryError } 
     let out: Vec<Projection> = []
     let names: Vec<str> = []
     while out.len() < pending.len() {
-        let changed = false
-        for p in pending {
+        let changed = for p in pending {
             if names.contains(p.name) { continue }
-            let ready = true
-            for k in p.deps { if !names.contains(k) { ready = false; break } }
+            let ready = for k in p.deps { if !names.contains(k) { break false } } else { true }
             if !ready { continue }
             names.push(p.name.clone())
             out.push(p.clone())
-            changed = true
-            break
-        }
+            break true
+        } else { false }
         if !changed { fail bad_query("projections","Cyclic projection dependencies") }
     }
     out

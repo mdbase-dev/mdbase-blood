@@ -56,7 +56,7 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
     let paths = c.files.keys.clone()
     paths.sort()
     for path in paths {
-        let before = if path == draft.to_path { draft.from_path.clone() } else { path.clone() }
+        let before = if path == draft.to_path { draft.from_path } else { path }
         let pos = current.paths.get(path) ?? { fail rejection("not_found") }
         let record = c.record(path,c.files.items[pos].text)
         let fields = record.persisted.clone()
