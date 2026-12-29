@@ -1,0 +1,191 @@
+namespace mdbase
+
+// An entry remembers only which records match and the positions of a sorted
+// prefix. Field values, Markdown, sort keys and compiled expressions are never
+// retained here. Eight entries cost at most 8 * (65536 + 4096*8) bytes of
+// logical membership and position data, plus keys, edit lists and overhead.
+priv struct SavedOrder {
+    key: str = ""
+    total: u64 = 0
+    hits: Vec<u8> = []
+    positions: Vec<u64> = []
+    edits: Vec<u64> = []
+}
+pub struct QueryIndex {
+    entries: Vec<SavedOrder> = []
+}
+
+// Positions are stable only on a content-only edit. Coalesce edits to the
+// same position and invalidate on a large batch. A new catalog or path set
+// drops this entire index in Session.replace.
+pub fn QueryIndex.changed(mut index: QueryIndex,pos: u64) {
+    for entry in mut index.entries {
+        if entry.key.is_empty() || entry.hits[pos] >= 2 { continue }
+        if entry.edits.len() >= 64 {
+            entry = SavedOrder {}
+            continue
+        }
+        entry.hits[pos] += 2
+        entry.edits.push(pos)
+    }
+}
+
+priv fn QueryIndex.take(mut index: QueryIndex,key: str) -> SavedOrder {
+    if !key.is_empty() {
+        for i in 0..index.entries.len() {
+            if index.entries[i].key == key { return index.entries.try_remove(i) ?? SavedOrder {} }
+        }
+    }
+    SavedOrder {}
+}
+priv fn QueryIndex.save(mut index: QueryIndex,move entry: SavedOrder) {
+    if index.entries.len() >= 8 { let _ = index.entries.try_remove(0) }
+    index.entries.push(move entry)
+}
+
+// Insert an edited match into a prefix from which all dirty rows have
+// already been removed. If an unseen tail exists, we can only certify rows
+// preceding the last clean row. A later request can refill from membership.
+priv fn SavedOrder.admit(mut entry: SavedOrder,c: Collection,plan: QueryPlan,
+                          records: Vec<Record>,row: QueryRow,tail_exists: bool) {
+    let low = 0u64
+    let high = entry.positions.len()
+    while low < high {
+        let mid = (low+high)/2
+        let pos = entry.positions[mid]
+        let old = c.order_row(plan,records[pos],pos)
+        if row_order(row,old) is .Less { high = mid } else { low = mid+1 }
+    }
+    if low == entry.positions.len() && tail_exists { return }
+    entry.positions.push(row.position)
+    let i = entry.positions.len()-1
+    while i > low {
+        entry.positions.swap(i,i-1)
+        i -= 1
+    }
+}
+
+// Update only the edited records. If any predicate now faults the scan must
+// run again so the caller sees the complete, correctly ordered diagnostics.
+priv fn SavedOrder.refresh(mut entry: SavedOrder,c: Collection,plan: QueryPlan,
+                            records: Vec<Record>,clock: EvalClock) -> bool {
+    let clean: Vec<u64> = []
+    for pos in entry.positions {
+        if entry.hits[pos] < 2 { clean.push(pos) }
+    }
+    entry.positions = move clean
+    for pos in entry.edits { if entry.hits[pos] == 3 { entry.total -= 1 } }
+    let tail_exists = entry.total > entry.positions.len()
+    let diagnostics = list()
+    let edits = entry.edits.clone()
+    entry.edits = []
+    for pos in edits {
+        entry.hits[pos] = 0
+        let candidate = c.page_candidate(plan,records[pos],pos,clock,mut diagnostics)
+        if !diagnostics.items.is_empty() { return false }
+        if candidate is .Some(row) {
+            entry.hits[pos] = 1
+            entry.total += 1
+            entry.admit(c,plan,records,row,tail_exists)
+        }
+    }
+    while entry.positions.len() > 4096 { let _ = entry.positions.try_pop() }
+    true
+}
+
+priv fn SavedOrder.ordered(mut entry: SavedOrder,mut rows: Vec<QueryRow>) {
+    rows.sort_by(row_order)
+    entry.positions = []
+    for row in rows { entry.positions.push(row.position) }
+}
+priv fn SavedOrder.refill(mut entry: SavedOrder,c: Collection,plan: QueryPlan,records: Vec<Record>,keep: u64) {
+    let rows: Vec<QueryRow> = []
+    for i in 0..records.len() {
+        if entry.hits[i] == 0 { continue }
+        admit_row(mut rows,c.order_row(plan,records[i],i),keep)
+    }
+    entry.ordered(mut rows)
+}
+priv fn SavedOrder.build(mut entry: SavedOrder,c: Collection,plan: QueryPlan,records: Vec<Record>,
+                         clock: EvalClock,keep: u64,mut diagnostics: Value) {
+    let rows: Vec<QueryRow> = []
+    for i in 0..records.len() {
+        let candidate = c.page_candidate(plan,records[i],i,clock,mut diagnostics)
+        if !entry.key.is_empty() { entry.hits.push(if candidate is .Some { 1u8 } else { 0u8 }) }
+        let row = candidate ?? { continue }
+        entry.total += 1
+        if keep == records.len() { rows.push(move row) }
+        else { admit_row(mut rows,move row,keep) }
+    }
+    entry.ordered(mut rows)
+}
+
+priv fn SavedOrder.page(entry: SavedOrder,plan: QueryPlan,records: Vec<Record>,
+                        move diagnostics: Value,move stats: Value) -> Value {
+    let n = entry.total
+    let start = if plan.offset > n { n } else { plan.offset }
+    let end = if plan.limit >= n-start { n } else { start+plan.limit }
+    let meta = single("total_count",integer(n.to_i64()))
+    meta.put("has_more",boolean(end < n))
+    if stats.kind is .Object { meta.put("x-blood-index",move stats) }
+    let results = list()
+    let paths = list()
+    for i in start..end {
+        let r = records[entry.positions[i]]
+        let result = single("path",string(r.path))
+        if !plan.select.is_empty() { result.put("values",page_values(plan,r)) }
+        if plan.body { result.put("body",string(r.doc.body)) }
+        paths.items.push(string(r.path))
+        results.items.push(move result)
+    }
+    let out = valid_result(true)
+    out.put("results",move results)
+    out.put("meta",move meta)
+    out.put("paths",move paths)
+    out.put("diagnostics",move diagnostics)
+    out.put("body_returned",boolean(plan.body && start < end))
+    out
+}
+
+// Only plain_page queries reach here. Their filters cannot consult a clock,
+// another record, a projection or caller context. Selection and body options
+// are applied to live records, independently of the cached membership.
+pub fn QueryIndex.page(mut index: QueryIndex,c: Collection,args: Value,plan: QueryPlan,
+                        records: Vec<Record>,clock: EvalClock) -> Value {
+    let count = records.len()
+    let wanted = plan.window(count)
+    let key = ""
+    if count <= 65536 && wanted <= 4096 && plan.order.len() <= 8 {
+        key = args.only(["types","where","order_by"]).json()
+        if key.len() > 8192 { key = "" }
+    }
+    let keep = wanted
+    if !key.is_empty() && keep < count {
+        let extra = 64-(keep%64)
+        keep = if keep+extra > count { count } else if keep+extra > 4096 { 4096 } else { keep+extra }
+    }
+    let entry = index.take(key)
+    let diagnostics = list()
+    let evaluated = entry.edits.len()
+    let mode = if evaluated == 0 { "reuse" } else { "refresh" }
+    if evaluated > 0 && !entry.refresh(c,plan,records,clock) { entry = SavedOrder {} }
+    if entry.key.is_empty() {
+        evaluated = count
+        entry.key = move key
+        entry.build(c,plan,records,clock,keep,mut diagnostics)
+        mode = if entry.key.is_empty() || !diagnostics.items.is_empty() { "scan" } else { "build" }
+    } else if plan.offset < entry.total && plan.limit > 0 && plan.window(entry.total) > entry.positions.len() {
+        entry.refill(c,plan,records,keep)
+        mode = "refill"
+    }
+    let save = !entry.key.is_empty() && diagnostics.items.is_empty()
+    let stats = missing()
+    if args.get("x-blood-index").yes() {
+        stats = single("mode",string(mode))
+        stats.put("evaluated",integer(evaluated.to_i64()))
+        stats.put("prefix",integer(entry.positions.len().to_i64()))
+    }
+    let result = entry.page(plan,records,move diagnostics,move stats)
+    if save { index.save(move entry) }
+    result
+}

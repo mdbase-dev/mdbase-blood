@@ -41,6 +41,16 @@ try {
 - `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, `listBases` and `executeBase`.
 - State is in memory only. Use the [directory adapter](recovery.md) for disk writes. WASM calls execute on the calling thread, so use a worker for large collections. A native session owns a subprocess. Always close it.
 
+## Repeated queries
+
+For a filter on a record's own fields and a simple sort, a [query index](../src/query_index.blood) remembers which records matched and a prefix of their ordered positions. It shares this work across page, body and selected field changes. It never stores the selected values or the note text. Reads hydrate each page from the current records. Content changes mark positions for evaluation on the next query. Path, schema and configuration changes replace the index.
+
+The prefix is kept in blocks of up to 64 extra positions. If a changed record moves beyond the last known clean row, its rank among unseen matches is unknown. The safe prefix shrinks. A page beyond that prefix rebuilds the order from membership, without running the filter again. Edits never commit on a query.
+
+Each session retains at most eight orders, each with at most 65,536 membership bytes, 4,096 positions and an 8 KiB key. The slot is discarded after more than 64 distinct dirty positions. Larger queries still run. A query with a context, cross-record links, computed columns, grouped summaries or a clock-dependent expression uses the ordinary evaluator. A predicate diagnostic also disables reuse so that errors on other pages remain visible.
+
+Add `'x-blood-index': true` to a session query for optional `meta['x-blood-index']` observations. The mode reports `build`, `reuse`, `refresh`, `refill` or `scan`. `evaluated` counts records tested for membership, and `prefix` counts ordered positions available for the result. This field is absent on the general execution path.
+
 ## Protocol
 
 Run `build/mdbase --session`. Send one JSON object per line and read one JSON reply per line, in order. The native input limit is 128 MiB per line. A final unterminated line is processed at EOF. The first command opens a collection. A successful repeat open replaces the previous snapshot. Every reply includes the current version.

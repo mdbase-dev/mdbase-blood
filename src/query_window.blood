@@ -68,12 +68,15 @@ pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,positio
         if answer.kind is .Fault { query_warning(mut diagnostics,r.path,"where",answer.text) }
         if !answer.yes() { return .None }
     }
+    .Some(c.order_row(plan,r,position))
+}
+pub fn Collection.order_row(c: Collection,plan: QueryPlan,r: Record,position: u64) -> QueryRow {
     let row = QueryRow {path:r.path.clone(),position}
     for col in plan.order {
         let v = if col.field == "types" { texts(r.names) } else { r.effective.get(col.field) }
         row.order.push(c.sort_value(col,move v,r.names,false))
     }
-    .Some(move row)
+    row
 }
 
 pub fn page_values(plan: QueryPlan,r: Record) -> Value {

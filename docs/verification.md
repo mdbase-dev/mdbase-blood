@@ -56,3 +56,12 @@ node scripts/bench-session.mjs --sizes 10000 --runs 12 --workloads read,query,sy
 A session opens the same 10,000-note fixture once. At commit `f18c81b` opening took 104 ms natively and 210 ms in WASM, excluding WASM compilation. After a warm-up the median read took 0.18 ms natively and 0.10 ms in WASM. The filtered query took 20 ms and 41 ms. The benchmark takes 12 read and query samples and up to 5 samples for mutations. A priority update took 0.27 ms and 0.26 ms. These are wall-clock timings for this machine, including host serialization, command transport and response decoding. They exclude reading and writing files. A content-only edit preserves path and ID. A rename or schema update has a higher cost. This benchmark has no resident Rust comparator.
 
 The [page tests](../test/query-window.test.mjs) compare 90 windows per engine with an unsliced sort. The cases include missing values, multiple types, ties, expression errors, computed columns, grouping, a zero limit and a maximum signed integer limit.
+## Query index measurements
+
+```sh
+node scripts/bench-index.mjs --size 10000 --runs 12
+```
+
+The benchmark requests a page of 25 from an open session. It uses an equivalent but distinct predicate spelling to measure building each order, then requests the same page again. Finally it changes a note so it becomes the first match, and reruns the query. Each answer is checked against an independent stateless query. The timer includes request and response processing, and excludes opening, importing the edit and verifying the result.
+
+An initial run on the shared development machine measured 35.3 ms to build, 0.59 ms to reuse and 0.43 ms to refresh natively. WASM took 63.4 ms, 0.30 ms and 0.34 ms respectively. The earlier interactive measurement predates the index. Machine load varies. Compare like workloads within a run.

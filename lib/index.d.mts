@@ -87,6 +87,7 @@ export interface Query {
   clock?: string;
   timezone?: string;
   context?: { this: { path: string } };
+  'x-blood-index'?: boolean;
   [extension: `x-${string}`]: unknown;
 }
 export interface QueryRow {
@@ -101,6 +102,11 @@ export interface QueryResult {
   meta: {
     total_count: number;
     has_more: boolean;
+    'x-blood-index'?: {
+      mode: 'build' | 'reuse' | 'refresh' | 'refill' | 'scan';
+      evaluated: number;
+      prefix: number;
+    };
     groups?: { values: Fields; count: number; summaries: Fields }[];
   };
   diagnostics: Diagnostic[];

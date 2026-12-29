@@ -5,6 +5,7 @@ namespace mdbase
 pub struct Session {
     current: Collection = Collection {}
     index: RecordIndex = RecordIndex {}
+    pages: QueryIndex = QueryIndex {}
     version: i64 = 0
 }
 
@@ -53,6 +54,7 @@ priv fn Session.replace(mut s: Session,move files: Value) -> Value {
     let index = next.record_index()
     s.current = move next
     s.index = move index
+    s.pages = QueryIndex {}
     s.version += 1
     valid_result(true).with("catalog",move catalog)
 }
@@ -82,15 +84,16 @@ priv fn Session.patch(mut s: Session,delta: Value) -> Value {
         let r = s.current.record(delta.keys[i],delta.items[i].text)
         s.current.files.items[pos] = delta.items[i].clone()
         s.index.replace_record(pos,move r)
+        s.pages.changed(pos)
     }
     if !edits.is_empty() { s.version += 1 }
     valid_result(true).with("catalog",s.current.describe())
 }
 
-priv fn Session.lookup(s: Session,args: Value) -> Option<Value> {
+priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
     let c = s.current
     match args.field("op") {
-        "query" => .Some(c.query_records(args,s.index.records))
+        "query" => .Some(c.query_records(args,s.index.records,mut s.pages))
         "read" | "validate" => .Some(s.index.read(c,args))
         "validate_all" => .Some(s.index.validate_all(c))
         "describe" => .Some(c.describe())
