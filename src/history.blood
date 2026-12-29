@@ -1,0 +1,266 @@
+namespace mdbase
+
+// A replay of observed documents (Source::External). No device transport,
+// trust decisions, database handles, clock reads or entropy in this layer.
+priv struct ObservedRecord {
+    id: str
+    path: str
+    document: str
+    live: bool
+}
+
+priv struct RecordHistory {
+    catalog: Collection
+    assets: Value = obj()
+    records: Vec<ObservedRecord> = []
+    by_id: Map<str,u64> = Map.new()
+    by_path: Map<str,u64> = Map.new()
+    aliases: Value = obj()
+}
+
+priv struct Receipt {
+    merged: bool = false
+    effects: Value = list()
+    aliases: Value = list()
+    conflicts: Value = list()
+}
+
+priv fn Receipt.result(r: Receipt) -> Value {
+    let status = if !r.conflicts.items.is_empty() { "conflicted" } else if r.merged { "merged" } else { "applied" }
+    let out = single("status",string(status)).with("effects",r.effects.clone())
+    out.put("aliases",r.aliases.clone())
+    out.put("conflicts",r.conflicts.clone())
+    out
+}
+
+priv fn history_version(path: str,doc: str) -> Value {
+    single("path",string(path)).with("document",string(doc))
+}
+
+priv fn RecordHistory.check_observed(h: RecordHistory,version: Value) fails { WriteError } {
+    let path = version.field("path")
+    checked_arg(version.get("document").kind is .Text && check_path(path) == "ok" && h.catalog.record_path(path))?
+    if version.has("revision") { checked_arg(revision_matches(version.field("revision"),version.field("document")))? }
+}
+
+priv fn RecordHistory.adopt(mut h: RecordHistory,move record: ObservedRecord) fails { WriteError } {
+    if record.id.is_empty() || (try h.by_id.get(record.id)) is .Ok { fail rejection("invalid_identity") }
+    let slot = h.records.len()
+    if record.live {
+        let key = path_key(record.path)
+        if (try h.by_path.get(key)) is .Ok { fail rejection("path_conflict") }
+        h.by_path.insert(move key,slot)
+    }
+    h.by_id.insert(record.id.clone(),slot)
+    h.records.push(move record)
+}
+
+priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
+    checked_arg(input.get("files").kind is .Object)?
+    for key in ["ids","aliases","tombstones"] { checked_arg(input.get(key).kind is .Missing | .Object)? }
+    let h = RecordHistory {catalog:open_collection(input.only(["files"]))}
+    if !h.catalog.config_valid { fail rejection("collection_invalid") }
+    let ids = input.get("ids")
+    let reverse: Map<str,u64> = Map.new()
+    for i in 0..ids.keys.len() {
+        let path = ids.items[i]
+        if path.kind != .Text || (try reverse.get(path.text)) is .Ok { fail rejection("invalid_identity") }
+        reverse.insert(path.text.clone(),i)
+    }
+    let files = input.get("files")
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        let source = files.items[i]
+        checked_arg(source.kind is .Text && check_path(path) == "ok")?
+        if !h.catalog.record_path(path) {
+            h.assets.keys.push(path.clone())
+            h.assets.items.push(source.clone())
+            continue
+        }
+        let id = if ids.kind is .Missing { path.clone() } else {
+            let index = reverse.get(path) ?? { fail rejection("invalid_identity") }
+            ids.keys[index].clone()
+        }
+        h.adopt(ObservedRecord {id:move id,path:path.clone(),document:source.text.clone(),live:true})?
+    }
+    if ids.kind is .Object && ids.keys.len() != h.records.len() { fail rejection("invalid_identity") }
+    let deleted = input.get("tombstones")
+    for i in 0..deleted.keys.len() {
+        let v = deleted.items[i]
+        h.check_observed(v)?
+        h.adopt(ObservedRecord {id:deleted.keys[i].clone(),path:v.field("path"),document:v.field("document"),live:false})?
+    }
+    h.aliases = input.get("aliases").or_empty()
+    for i in 0..h.aliases.keys.len() {
+        let path = h.aliases.keys[i]
+        let id = h.aliases.items[i]
+        if path != path_key(path) || path.is_empty() || id.kind != .Text || (try h.by_id.get(id.text)) is .Err {
+            fail rejection("invalid_identity")
+        }
+    }
+    // The mutable records hold the current sources, keyed by stable ID.
+    h.catalog.files = obj()
+    h
+}
+
+priv fn RecordHistory.state(h: RecordHistory) -> Value {
+    let files = h.assets.clone()
+    let ids = obj()
+    let deleted = obj()
+    for record in h.records {
+        if record.live {
+            files.keys.push(record.path.clone())
+            files.items.push(string(record.document))
+            ids.keys.push(record.id.clone())
+            ids.items.push(string(record.path))
+        } else {
+            deleted.keys.push(record.id.clone())
+            deleted.items.push(history_version(record.path,record.document))
+        }
+    }
+    single("files",move files).with("ids",move ids).with("tombstones",move deleted).with("aliases",h.aliases.clone())
+}
+
+priv fn RecordHistory.check_ops(h: RecordHistory,ops: Value) fails { WriteError } {
+    if ops.kind != .List || ops.items.is_empty() { fail rejection("empty_mutation") }
+    if ops.items.len() > 1000 { fail rejection("too_large") }
+    let names: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    for op in ops.items {
+        let id = op.field("id")
+        checked_arg(!id.is_empty() && op.has("new") && op.get("if_revision").kind is .Missing | .Text)?
+        for key in op.keys {
+            checked_arg(key == "id" || key == "base" || key == "new" || key == "if_revision")?
+        }
+        if !ids.insert(move id) { fail rejection("duplicate_batch_path") }
+        let base = op.get("base")
+        let next = op.get("new")
+        if !(base.kind is .Missing | .Null) { h.check_observed(base)? }
+        else { checked_arg(next.kind is .Object)? }
+        if next.kind is .Missing | .Null { continue }
+        h.check_observed(next)?
+        if !names.insert(path_key(next.field("path"))) { fail rejection("duplicate_batch_path") }
+    }
+}
+
+priv fn RecordHistory.remove(mut h: RecordHistory,i: u64,base: Value,mut receipt: Receipt) {
+    let r = h.records[i].clone()
+    if base.kind is .Object && (base.field("path") != r.path || base.field("document") != r.document) {
+        let clash = single("kind",string("delete")).with("id",string(r.id)).with("field",nil())
+        clash.put("base",single("text",base.get("document")))
+        clash.put("kept",single("text",string(r.document)))
+        clash.put("lost",single("deleted",boolean(true)))
+        receipt.conflicts.items.push(move clash)
+        return
+    }
+    receipt.effects.items.push(single("kind",string("remove_record")).with("id",string(r.id)).with("path",string(r.path)))
+    let _ = h.by_path.remove(path_key(r.path))
+    h.records[i].live = false
+}
+
+priv fn RecordHistory.available(h: RecordHistory,requested: str,slot: u64) -> str {
+    let owner = h.by_path.get(path_key(requested)) ?? { return requested.clone() }
+    if owner == slot { return requested.clone() }
+    let taken: Vec<str> = []
+    for i in 0..h.records.len() {
+        if i != slot && h.records[i].live { taken.push(h.records[i].path.clone()) }
+    }
+    allocate_path(requested,taken)
+}
+
+priv fn RecordHistory.observe_document(mut h: RecordHistory,op: Value,mut receipt: Receipt) fails { WriteError } {
+    let id = op.field("id")
+    let base = op.get("base")
+    let next = op.get("new")
+    let slot = h.by_id.get(id) ?? h.records.len()
+    let known = slot < h.records.len()
+    let live = known && h.records[slot].live
+    if live { check_revision(h.records[slot].document,op)? }
+    if next.kind is .Missing | .Null {
+        if live { h.remove(slot,base,mut receipt) }
+        return
+    }
+    let path = next.field("path")
+    let source = next.field("document")
+    let current = if live || (known && base.kind is .Object) {
+        if !live { receipt.merged = true }
+        history_version(h.records[slot].path,h.records[slot].document)
+    } else { history_version(path,"") }
+    if base.kind is .Object && (base.field("path") != current.field("path") || base.field("document") != current.field("document")) {
+        let paths = single("base",base.get("path")).with("first",current.get("path")).with("second",string(path))
+        let request = single("paths",move paths).with("base",base.get("document")).with("first",current.get("document")).with("second",string(source))
+        let result = h.catalog.merge_for_save(request)
+        if result.field("path") != path || result.field("document") != source { receipt.merged = true }
+        for item in result.get("conflicts").items {
+            let clash = item.only(["kind","field","base"]).with("id",string(id))
+            clash.put("kept",item.get("first"))
+            clash.put("lost",item.get("second"))
+            receipt.conflicts.items.push(move clash)
+        }
+        path = result.field("path")
+        source = result.field("document")
+    }
+    path = h.available(path,slot)
+    if check_path(path) != "ok" || !h.catalog.record_path(path) { fail rejection("invalid_path") }
+    if live {
+        let from = current.field("path")
+        if from == path && current.field("document") == source { return }
+        let old_key = path_key(from)
+        let _ = h.by_path.remove(old_key)
+        if old_key != path_key(path) {
+            receipt.aliases.items.push(single("id",string(id)).with("path",string(from)))
+            h.aliases.put(old_key,string(id))
+        }
+    }
+    receipt.effects.items.push(history_version(path,source).with("kind",string("put_record")).with("id",string(id)))
+    let row = ObservedRecord {id:move id,path:move path,document:move source,live:true}
+    if known {
+        h.by_path.insert(path_key(row.path),slot)
+        h.records[slot] = move row
+    } else { h.adopt(move row)? }
+}
+
+priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails { WriteError } {
+    let ops = mutation.get("ops")
+    h.check_ops(ops)?
+    let receipt = Receipt {}
+    for edit in ops.items { h.observe_document(edit,mut receipt)? }
+    receipt.result()
+}
+
+// The history is local to this invocation. A rejection returns neither a
+// checkpoint nor partial effects even when an earlier mutation succeeded.
+pub fn record_history(input: Value) -> Value {
+    let mutations = input.get("mutations")
+    if mutations.kind != .List { return reject("invalid_request") }
+    let h = match try open_history(input.get("state")) {
+        .Ok(history) => history
+        .Err(e) => return e.result()
+    }
+    let entries = list()
+    for i in 0..mutations.items.len() {
+        match try h.apply(mutations.items[i]) {
+            .Ok(receipt) => entries.items.push(receipt.clone())
+            .Err(e) => return e.result().with("index",integer(i.to_i64()))
+        }
+    }
+    valid_result(true).with("entries",move entries).with("state",h.state())
+}
+
+test "identity survives a move, a deletion and reuse of its name" {
+    let state = flow("{files:{a.md:one,x.md:other},ids:{id:a.md,xx:x.md}}")?
+    let moves = flow("[{ops:[{id:id,base:{path:a.md,document:one},new:{path:b.md,document:two}}]},{ops:[{id:id,base:{path:b.md,document:two},new:null}]},{ops:[{id:id,base:{path:b.md,document:two},new:{path:x.md,document:back}}]}]")?
+    let result = record_history(single("state",move state).with("mutations",move moves))
+    assert result.get("valid").yes()
+    assert result.get("state").get("ids").field("id") == "x (2).md"
+    assert result.get("state").get("aliases").field("a.md") == "id"
+    assert result.get("state").get("tombstones").keys.is_empty()
+    assert result.get("entries").items[2].field("status") == "merged"
+}
+
+test "an invalid later history operation never publishes a prefix" {
+    let q = flow("{state:{files:{n.md:original}},mutations:[{ops:[{id:n.md,new:{path:n.md,document:changed}}]},{ops:[{id:n.md,new:{path:m.md,document:ok}},{id:b,new:{path:M.md,document:no}}]}]}")?
+    let result = record_history(q)
+    assert result.get("error").field("code") == "duplicate_batch_path"
+    assert result.get("index").i() == 1 && !result.has("entries") && !result.has("state")
+}

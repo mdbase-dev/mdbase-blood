@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Read};
 
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
+mod history;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;
 #[path = "../../crates/conformance/src/ops_artifacts.rs"]
@@ -78,6 +79,9 @@ fn save(setup: &Value, input: &Value) -> Value {
 
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if op == "record_history" {
+        return history::history(operation);
+    }
     if op == "save" {
         return save(setup, operation);
     }

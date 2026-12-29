@@ -1,0 +1,138 @@
+//! Test-only adapter from ordered external editor observations to the pinned
+//! Head planner. No expected effects or conflicts are supplied by the caller.
+use crate::{collection::fixture_id, ops::from_core};
+use mdbn_core::{
+    ids::{Hash, Uuid},
+    intent::{ConflictMode, DocVersion, DocumentOp, Mutation, Op, OpClock, Source},
+    paths::path_key,
+    plan::{ConflictValue, Effect, PlanOptions, Stage},
+    state::{MemState, StateView, Tombstone},
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn side(value: &ConflictValue) -> Value {
+    match value {
+        ConflictValue::Missing => json!({"missing":true}),
+        ConflictValue::Value(v) => json!({"value":from_core(v)}),
+        ConflictValue::Text(v) => json!({"text":v}),
+        ConflictValue::Deleted => json!({"deleted":true}),
+        _ => panic!("unexpected binary conflict"),
+    }
+}
+
+fn version(x: &Value) -> Option<DocVersion> {
+    if x.is_null() {
+        return None;
+    }
+    Some(DocVersion {
+        path: x["path"].as_str().unwrap().to_owned(),
+        doc: x["document"].as_str().unwrap().to_owned(),
+    })
+}
+
+pub fn history(input: &Value) -> Value {
+    let mut state = MemState::new();
+    let mut names = BTreeMap::new();
+    let mut aliases = BTreeSet::new();
+    let mut entries = vec![];
+    let mut files = input["state"]["files"].clone();
+    for (name, path) in input["state"]["ids"].as_object().unwrap() {
+        let id = fixture_id(name);
+        let path = path.as_str().unwrap();
+        names.insert(id, name.clone());
+        state.insert_record(id, path, files[path].as_str().unwrap());
+        files.as_object_mut().unwrap().remove(path);
+    }
+    for (path, source) in files.as_object().unwrap() {
+        state.insert_resource(path, source.as_str().unwrap());
+    }
+    for (index, change) in input["mutations"].as_array().unwrap().iter().enumerate() {
+        let mut ops = vec![];
+        for edit in change["ops"].as_array().unwrap() {
+            let name = edit["id"].as_str().unwrap();
+            let id = fixture_id(name);
+            names.insert(id, name.into());
+            ops.push(Op::Document(DocumentOp {
+                id,
+                base: version(&edit["base"]),
+                new: version(&edit["new"]),
+                if_revision: edit["if_revision"]
+                    .as_str()
+                    .map(|v| Hash::parse(v).unwrap()),
+            }));
+        }
+        let mutation = Mutation {
+            id: fixture_id(&format!("event-{index}")),
+            origin: Uuid::NIL,
+            base_seq: 0,
+            clock: OpClock {
+                instant_ms: 1_767_225_600_000,
+                tz: "UTC".into(),
+                local_date: "2026-01-01".into(),
+            },
+            seed: [0; 32],
+            source: Source::External,
+            ops,
+            on_behalf: None,
+            conflict_mode: ConflictMode::Record,
+            validated_at: None,
+            room: None,
+        };
+        let p = match mdbn_core::plan(&mutation, &state, &PlanOptions { stage: Stage::Head }) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({"valid":false,"index":index,"error":{"code":e.code.as_str(),"reason":e.reason}});
+            }
+        };
+        let effects: Vec<_> = p
+            .effects
+            .iter()
+            .map(|effect| match effect {
+                Effect::PutRecord { id, path, doc } => {
+                    json!({"kind":"put_record","id":names[id],"path":path,"document":doc})
+                }
+                Effect::RemoveRecord { id, path } => {
+                    json!({"kind":"remove_record","id":names[id],"path":path})
+                }
+                _ => panic!("unexpected non-record effect"),
+            })
+            .collect();
+        let conflicts: Vec<_> = p
+            .conflicts
+            .iter()
+            .map(|c| {
+                json!({
+                    "kind":format!("{:?}",c.kind).to_lowercase(),"id":names[&c.id],"field":c.field,
+                    "base":c.base.as_ref().map(side),"kept":side(&c.kept),"lost":side(&c.lost)
+                })
+            })
+            .collect();
+        let moved: Vec<_> = p
+            .aliases
+            .iter()
+            .map(|a| {
+                aliases.insert(path_key(&a.path));
+                json!({"id":names[&a.id],"path":a.path})
+            })
+            .collect();
+        entries.push(json!({"status":format!("{:?}",p.status).to_lowercase(),"effects":effects,"conflicts":conflicts,"aliases":moved}));
+        state.apply(&p);
+    }
+    let mut ids = json!({});
+    let mut deleted = json!({});
+    for (id, name) in &names {
+        if let Some(r) = state.record(id) {
+            ids[name] = json!(r.path);
+            files[&r.path] = json!(r.source.to_string());
+        }
+        if let Some(Tombstone::Record { path, doc }) = state.tombstone(id) {
+            deleted[name] = json!({"path":path,"document":doc.to_string()});
+        }
+    }
+    let mut old = json!({});
+    for key in aliases {
+        old[&key] = json!(names[&state.alias(&key).unwrap()]);
+    }
+    json!({"valid":true,"state":{"files":files,"ids":ids,"aliases":old,"tombstones":deleted},"entries":entries})
+}

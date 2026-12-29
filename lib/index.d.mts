@@ -253,3 +253,53 @@ export interface Session {
 export type SessionFactory = (files?: Files, options?: Options) => Promise<Session>;
 export function wasmSessions(bytes: Source): Promise<SessionFactory>;
 export function openWasmSession(bytes: Source, files?: Files, options?: Options): Promise<Session>;
+
+export interface ObservedRecord extends EditorBase { id: string }
+export interface HistoryState {
+  files: Files;
+  ids: Record<string,string>;
+  aliases: Record<string,string>;
+  tombstones: Record<string,EditorBase>;
+}
+export type HistorySeed = Pick<HistoryState,'files'> & Partial<Omit<HistoryState,'files'>>;
+export type DocumentObservation = Conditional & {id: string} & (
+  {base?: EditorBase | null; new: EditorBase} | {base: EditorBase; new: null}
+);
+export interface HistoryMutation { ops: readonly DocumentObservation[] }
+export type RecordEffect = {kind:'put_record'; id:string; path:string; document:string}
+  | {kind:'remove_record'; id:string; path:string};
+export type ConflictSide = {value:Value} | {text:string} | {missing:true} | {deleted:true};
+export interface RecordConflict {
+  id: string;
+  field: string | null;
+  kind: 'field' | 'body' | 'frontmatter' | 'path' | 'delete';
+  base: ConflictSide | null;
+  kept: ConflictSide;
+  lost: ConflictSide;
+}
+export interface HistoryReceipt {
+  status: 'applied' | 'merged' | 'conflicted';
+  effects: RecordEffect[];
+  aliases: {path:string;id:string}[];
+  conflicts: RecordConflict[];
+}
+export interface HistoryArchive {
+  format: 'mdbase-blood/record-history/1';
+  initial: HistoryState;
+  mutations: HistoryMutation[];
+  entries: HistoryReceipt[];
+}
+export class RecordHistory {
+  constructor(engine: Engine, state?: HistorySeed);
+  get version(): number;
+  checkpoint(): HistoryState;
+  collection(options?: Options): Collection;
+  current(id: string): ObservedRecord | undefined;
+  deleted(id: string): ObservedRecord | undefined;
+  lookup(path: string): ObservedRecord | undefined;
+  append(ops: DocumentObservation | readonly DocumentObservation[], options?: {ifVersion?: number}): HistoryReceipt;
+  extend(mutations: readonly HistoryMutation[], options?: {ifVersion?: number}): HistoryReceipt[];
+  archive(): HistoryArchive;
+  serialize(): string;
+  static replay(engine: Engine, source: string | HistoryArchive): RecordHistory;
+}

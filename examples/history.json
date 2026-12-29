@@ -1,0 +1,107 @@
+{
+  "state": {
+    "files": {
+      "Trips/Track.md": "---\nstatus: draft\ntags: [walk]\n---\nTrailhead\nWater\nReturn\n"
+    },
+    "ids": {
+      "walk": "Trips/Track.md"
+    }
+  },
+  "mutations": [
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: draft\ntags: [walk]\n---\nTrailhead\nWater\nReturn\n"
+          },
+          "new": {
+            "path": "Trips/Creek.md",
+            "document": "---\nstatus: ready\ntags: [walk]\n---\nTrailhead at 8\nWater\nReturn\n"
+          }
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: draft\ntags: [walk]\n---\nTrailhead\nWater\nReturn\n"
+          },
+          "new": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: draft\ntags: [walk, family]\n---\nTrailhead\nWater\nReturn by 4\n"
+          }
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: draft\ntags: [walk]\n---\nTrailhead\nWater\nReturn\n"
+          },
+          "new": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: cancelled\ntags: [walk]\n---\nTrailhead at 10\nWater\nReturn\n"
+          }
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Track.md",
+            "document": "---\nstatus: draft\ntags: [walk]\n---\nTrailhead\nWater\nReturn\n"
+          },
+          "new": null
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Creek.md",
+            "document": "---\nstatus: ready\ntags: [walk, family]\n---\nTrailhead at 8\nWater\nReturn by 4\n"
+          },
+          "new": null
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "birdwatch",
+          "new": {
+            "path": "Trips/Creek.md",
+            "document": "A different note.\n"
+          }
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "id": "walk",
+          "base": {
+            "path": "Trips/Creek.md",
+            "document": "---\nstatus: ready\ntags: [walk, family]\n---\nTrailhead at 8\nWater\nReturn by 4\n"
+          },
+          "new": {
+            "path": "Trips/Creek.md",
+            "document": "---\nstatus: ready\ntags: [walk, family]\n---\nTrailhead at 8\nBring water\nReturn by 4\n"
+          }
+        }
+      ]
+    }
+  ]
+}

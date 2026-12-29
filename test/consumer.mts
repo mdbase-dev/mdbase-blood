@@ -1,5 +1,5 @@
 // Compiled in a clean project with only the local .tgz installed.
-import { Collection, openWasmSession, type Query, type Files } from 'mdbase-blood';
+import { Collection, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
 import { loadEngine, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 
@@ -29,6 +29,17 @@ for (const backend of ['native','wasm'] as const) {
   } finally {
     await session.close();
   }
+}
+const history = new RecordHistory(engine,{files});
+const original = history.current(path);
+if (!original) throw Error('missing history');
+const edit = history.append({id:path,base:original,new:{path:'Tasks/Moved.md',document:'changed'}});
+if (edit.status !== 'applied') throw Error('move');
+const resumed = RecordHistory.replay(engine,history.serialize());
+if (resumed.lookup(path)?.path !== 'Tasks/Moved.md') throw Error('alias');
+if (false) {
+  // @ts-expect-error deletion requires an explicit null for the new version
+  resumed.append({id:path,base:original});
 }
 const runtime = new RuntimeStore(':memory:', engine, 'demo');
 try {

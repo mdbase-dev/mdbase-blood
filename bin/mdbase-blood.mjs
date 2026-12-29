@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { watchDirectory, openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+import { RecordHistory, watchDirectory, openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
 
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
@@ -26,6 +26,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   delete PATH                       Remove a record
   run JSON                          Collection operation or array, use - for stdin
   recover                           Inspect an interrupted write, --apply to recover
+  history FILE [--archive]          Replay external edits or verify an archive
   replay                            Read a raw Blood operation log on stdin
 
 Writes default to preview. Use --apply to commit the displayed changes.
@@ -144,13 +145,26 @@ async function watch(argv, values) {
 async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
-    native:boolean, apply:boolean, compact:boolean, where:string, type:string, select:string, sort:string,
+    native:boolean, apply:boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     base:string, 'base-path':string, to:string, 'property-types':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   if (positionals[0]==='watch') return watch(positionals,values);
   const engine = await loadEngine(values.native ? 'native':'wasm');
+  if (positionals[0] === 'history') {
+    if (positionals.length!==2 || values.directory!=='.' ||
+        Object.keys(values).some(k=>!['native','directory','compact','archive'].includes(k))) throw Error('Unexpected history options');
+    const source = new TextDecoder('utf8',{fatal:true}).decode(readFileSync(positionals[1]==='-'?0:positionals[1]));
+    const input = parse(source);
+    const saved = input && (Object.hasOwn(input,'format') || Object.hasOwn(input,'entries'));
+    if (!saved && (!input?.state || !Array.isArray(input.mutations))) throw Error('Expected state and mutations');
+    const log = saved ? RecordHistory.replay(engine,input) : new RecordHistory(engine,input.state);
+    if (!saved) log.extend(input.mutations);
+    const output = values.archive ? log.archive() :
+      {valid:true,verified:!!saved,version:log.version,state:log.checkpoint(),entries:log.archive().entries};
+    return process.stdout.write(stringify(output, values.compact ? undefined : 2)+'\n');
+  }
   if (positionals[0] === 'recover') {
     if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact'].includes(k)))
       throw Error('Unexpected recover options');

@@ -39,6 +39,7 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 ### Other entry points
 
 - `collection` handles validation, reads and writes, query and view execution, type packs, setup assessment and apply, contract projections, dry-run type migration, and document validation. The dispatch list lives in [collection.blood](../src/collection.blood).
+- [`record_history`](history.md) applies an ordered stream of external document observations to a checkpoint. It tracks record IDs, tombstones, old path keys and conflict sides. The separate [editor API](editor.md) validates local saves and rejects unresolved conflicts.
 - `runtime` runs workflow transitions with state and contextual inputs. [lib/runtime.mjs](../lib/runtime.mjs) uses a SQLite transaction per state change. A handler can perform external I/O only after the dispatch decision is committed. Recovered non-idempotent dispatches can remain indeterminate. This host does not supply a worker service or an external provider.
 - `bridge` evaluates interop commands against a set of host-supplied clients and permission decisions. Do not accept permission assertions or serialized state directly from an untrusted client.
 - Primitive document, path, CEL, regex, merge, and Bases operations are available through [replay.blood](../src/replay.blood). The [core operation log](../fixtures/core.log) contains small examples.
