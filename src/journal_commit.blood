@@ -28,7 +28,7 @@ priv fn changed_paths(prior: Value,changes: Value) -> Vec<str> fails { CliError 
     for i in 0..changes.keys.len() {
         let name = changes.keys[i]
         let value = changes.items[i]
-        if !journal_name(name) || !(value.kind is .Null | .Text) { fail journal_invalid("unsupported path or contents") }
+        if !host_filename(name) || !(value.kind is .Null | .Text) { fail journal_invalid("unsupported path or contents") }
         if prior.peek(name) is .Some(v) {
             if value.strict(v) { continue }
             total -= v.text.len()

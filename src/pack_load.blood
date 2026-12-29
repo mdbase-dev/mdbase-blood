@@ -46,9 +46,16 @@ priv fn baselines(resource: Value, desired: str) -> Value fails { WriteError } {
     }
     items
 }
-pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
-    if !assets.has(path) { fail invalid_pack("Missing pack manifest") }
-    let manifest = load_yaml(assets.field(path))
+priv fn pack_identifier(id: str) -> bool {
+    id.len() >= 3 && id.len() <= 150 && !id.contains("..") &&
+        (id.contains(".") || id.contains("_") || id.contains("-")) &&
+        regex_match("^[a-z][a-z0-9._-]*[a-z0-9]$$",id).yes()
+}
+
+// Validate every declaration before a host follows the first source path.
+// Discovery and a fully verified load use the same parsed manifest rules.
+priv fn pack_manifest(text: str) -> Value fails { WriteError } {
+    let manifest = load_yaml(text)
     if manifest.field("kind") != "mdbase.type-pack" { fail invalid_pack("Expected an mdbase.type-pack manifest") }
     for key in manifest.keys {
         if key.starts_with("x-") { continue }
@@ -58,11 +65,10 @@ pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
         }
     }
     let id = manifest.field("id")
-    if id.len() > 128 || !regex_match("^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$$",id).yes() { fail invalid_pack("Invalid pack id") }
-    let version = parse_version(manifest.field("version")) ?? { fail invalid_pack("Invalid pack version") }
+    if !pack_identifier(id) { fail invalid_pack("Invalid pack id") }
+    if parse_version(manifest.field("version")) is .None { fail invalid_pack("Invalid pack version") }
     let declared = manifest.get("resources")
     if declared.kind != .List || declared.items.is_empty() { fail invalid_pack("Expected a nonempty resources list") }
-    let resources = list()
     let seen: Set<str> = Set.new()
     for r in declared.items {
         if !r.except(["kind","mode","source","target","digest","upgrade_from"]).keys.is_empty() { fail invalid_pack("Unknown resource member") }
@@ -74,6 +80,31 @@ pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
             check_path(source) != "ok" || check_path(target) != "ok" || !seen.insert(path_key(target)) {
             fail invalid_pack("Invalid resource or duplicate target $target")
         }
+        if !hash_string(r.field("digest")) { fail invalid_pack("Invalid digest for $source") }
+    }
+    manifest
+}
+
+pub fn pack_sources(text: str) -> Value fails { WriteError } {
+    let manifest = pack_manifest(text)?
+    let sources = list()
+    let seen: Set<str> = Set.new()
+    for r in manifest.get("resources").items {
+        let path = r.field("source")
+        if !host_filename(path) || !host_filename(r.field("target")) { fail invalid_pack("Nonportable pack path") }
+        if seen.insert(path.clone()) { sources.items.push(string(path)) }
+    }
+    valid_result(true).with("sources",move sources)
+}
+
+pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
+    if !assets.has(path) { fail invalid_pack("Missing pack manifest") }
+    let manifest = pack_manifest(assets.field(path))?
+    let id = manifest.field("id")
+    let version = parse_version(manifest.field("version")) ?? { fail invalid_pack("Invalid pack version") }
+    let resources = list()
+    for r in manifest.get("resources").items {
+        let source = r.field("source")
         let file = assets.get(join_path(directory(path),source))
         if file.kind != .Text || r.field("digest") != revision(file.text) { fail invalid_pack("Missing source or digest mismatch for $source") }
         let upgrade = baselines(r,file.text)?

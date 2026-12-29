@@ -258,6 +258,15 @@ class Session:
     def read(self, path: str) -> Json:
         return self.execute({"op": "read", "path": path})
 
+    def assess_type_pack(self, assets: Mapping[str, str], *, pack: str = "mdbase-pack.yaml",
+                         **options: Any) -> Json:
+        return self.execute({**options, "op": "assess_type_pack", "pack": pack, "assets": dict(assets)})
+
+    def apply_type_pack(self, assets: Mapping[str, str], assessment_digest: str, *,
+                        pack: str = "mdbase-pack.yaml", **options: Any) -> Json:
+        return self.execute({**options, "op": "apply_type_pack", "pack": pack, "assets": dict(assets),
+                             "assessment_digest": assessment_digest})
+
     def list_resources(self) -> Json:
         return self.execute({"op": "list_resources"})
 

@@ -158,7 +158,7 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
     for i in 0..rows.items.len() {
         let row = rows.items[i]
         let name = row.field("name")
-        if !journal_name(name) || !names.insert(name.clone()) { fail journal_invalid("bad or duplicate path") }
+        if !host_filename(name) || !names.insert(name.clone()) { fail journal_invalid("bad or duplicate path") }
         let original = row.get("original")
         let next = row.get("next")
         if !row.get("index").strict(integer(i.to_i64())) || (original.kind is .Null && next.kind is .Null) {

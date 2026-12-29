@@ -62,6 +62,50 @@ export interface Deleted {
   references_updated: LinkEdit[];
   broken_links: Fields[];
 }
+export interface TypePack { pack: string; assets: Readonly<Files> }
+export interface PackOptions {
+  installed_by?: string;
+  target_overrides?: Readonly<Record<string,string>>;
+  adopt?: Readonly<Record<string,string>>;
+  preserve_seed_targets?: readonly string[];
+  allow_downgrade?: boolean;
+}
+export type PackAction = 'adopt' | 'create' | 'update' | 'delete' | 'conflict' | 'unchanged' | 'preserve';
+export interface PackResource {
+  kind: 'type' | 'contract' | 'schema';
+  mode: 'seed' | 'managed';
+  source: string;
+  target: string;
+  action: PackAction;
+  live: string | null;
+  result: string | null;
+  reason: boolean;
+  message?: string;
+  in_use: boolean;
+  reviewed_merge: boolean;
+  requires_manual_resolution: boolean;
+  replaceable: boolean;
+  origin_digest?: string;
+  upgrade_baseline_digest?: string;
+  upgrade_baseline_version?: number | null;
+}
+export interface PackAssessment {
+  valid: true;
+  pack: { id: string; version: string; digest: string };
+  applicable: boolean;
+  assessment_digest: string;
+  status: 'install' | 'current' | 'reconfigure' | 'upgrade' | 'downgrade' | 'conflict';
+  resources: PackResource[];
+  actions: PackAction[];
+  lock_action: 'create' | 'update' | 'unchanged';
+  lock_digest: string;
+  issues: Diagnostic[];
+  staged_catalog: Catalog;
+}
+export interface PackApplication extends PackAssessment {
+  applicable: true;
+  implementations: number;
+}
 export interface ResourceHeader {
   path: string;
   kind: 'config' | 'type' | 'contract' | 'schema' | 'receipt' | 'asset';
@@ -216,6 +260,9 @@ export interface ResultsByOp {
   resource_put: ResourceResult;
   resource_delete: ResourceResult;
   resource_batch: ResourceResult;
+  assess_type_pack: PackAssessment;
+  apply_type_pack: PackApplication;
+  type_pack_sources: { valid: true; sources: string[] };
   list_bases: BaseList;
   execute_base: BaseResult;
 }
@@ -270,6 +317,8 @@ export class Collection {
   execute<const O extends Operation>(operation: O): ResultFor<O>;
   read(path: string): Note;
   query(query?: Query): QueryResult;
+  assessTypePack(bundle: TypePack, options?: PackOptions): PackAssessment;
+  applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): PackApplication;
   listResources(): ResourceList;
   readResource(path: string): Resource;
   putResource(path: string, doc: string, options?: ResourcePutOptions): ResourceResult;
@@ -295,6 +344,8 @@ export interface Session {
   execute<const O extends Operation>(operation: O, options?: CheckVersion): Promise<ResultFor<O>>;
   read(path: string): Promise<Note>;
   query(query?: Query): Promise<QueryResult>;
+  assessTypePack(bundle: TypePack, options?: PackOptions): Promise<PackAssessment>;
+  applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): Promise<PackApplication>;
   listResources(): Promise<ResourceList>;
   readResource(path: string): Promise<Resource>;
   putResource(path: string, doc: string, options?: ResourcePutOptions): Promise<ResourceResult>;

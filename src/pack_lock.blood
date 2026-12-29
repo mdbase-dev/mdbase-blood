@@ -46,13 +46,22 @@ pub struct PackOptions {
 }
 pub fn pack_options(args: Value) -> PackOptions fails { WriteError } {
     let installer = args.get("installed_by").or_text("dev.mdbase.blood")
-    if installer.len() > 150 || !regex_match("^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$$",installer).yes() {
+    if (args.has("installed_by") && args.get("installed_by").kind != .Text) || !pack_identifier(installer) {
         fail invalid_pack("Invalid installer identity")
     }
     for key in ["adopt","target_overrides"] {
         if args.has(key) && args.get(key).kind != .Object { fail invalid_pack("Expected mapping for $key") }
     }
-    let preserve = args.get("preserve_seed_targets").strings()
+    for key in ["allow_downgrade","dry_run"] {
+        if args.has(key) && args.get(key).kind != .Bool { fail invalid_pack("Expected boolean for $key") }
+    }
+    let preserved = args.get("preserve_seed_targets")
+    if !(preserved.kind is .Missing | .List) { fail invalid_pack("Expected a list of seed targets") }
+    let preserve: Vec<str> = []
+    for target in preserved.items {
+        if target.kind != .Text { fail invalid_pack("Expected a seed path") }
+        add_unique(mut preserve,target.text)
+    }
     preserve.sort()
     PackOptions {installer:move installer,adopt:args.get("adopt").or_empty(),overrides:args.get("target_overrides").or_empty(),
         preserve:move preserve,downgrade:args.get("allow_downgrade").yes()}

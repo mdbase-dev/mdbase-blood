@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { RecordHistory, watchDirectory, openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+import { RecordHistory, watchDirectory, openDirectory, loadTypePack, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
 
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
@@ -13,6 +13,10 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   put-resource PATH FILE            Replace UTF-8 source from FILE or stdin (-)
     --create-only | --if-revision HASH
   delete-resource PATH              Remove a resource, optional --if-revision HASH
+  assess-pack DIRECTORY             Review a local mdbase-pack.yaml
+  apply-pack DIRECTORY --assessment-digest HASH
+    --installed-by ID --adopt JSON --target-overrides JSON
+    --preserve-seed-targets JSON --allow-downgrade
   validate [PATH]                   Check one record or the whole collection
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
   watch [query | base PATH [INDEX]]  Stream ready and change batches as NDJSON
@@ -41,7 +45,7 @@ Use --compact for one-line JSON. The default backend is WebAssembly.
 `;
 const string = {type:'string'}, boolean = {type:'boolean'};
 
-function operation(argv, options) {
+function operation(argv, options, engine) {
   const [name,a,b] = argv;
   const check = (min, max=min) => {
     if (argv.length-1 < min || argv.length-1 > max) throw Error('Invalid arguments for ' + name);
@@ -51,7 +55,9 @@ function operation(argv, options) {
   const csv = source => source.split(',').map(s=>s.trim());
   const rev = {if_revision:options['if-revision']};
   const body = options.body === undefined ? {} : {body:options.body};
+  const packFlags=['installed-by','target-overrides','adopt','preserve-seed-targets','allow-downgrade'];
   const accepts = {
+    'assess-pack':packFlags,'apply-pack':[...packFlags,'assessment-digest'],
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
     base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
@@ -63,6 +69,20 @@ function operation(argv, options) {
     throw Error('Option --' + key + ' is not used by ' + name);
   }
   switch(name) {
+    case 'assess-pack':
+    case 'apply-pack': {
+      check(1);
+      const apply=name==='apply-pack';
+      if (!apply && options.apply) throw Error('Only apply-pack accepts --apply');
+      const hash=options['assessment-digest'];
+      if (apply && !/^sha256:[0-9a-f]{64}$/.test(hash??''))
+        throw Error('Use --assessment-digest with the reviewed assessment hash');
+      const op={op:apply?'apply_type_pack':'assess_type_pack',assessment_digest:hash,
+        installed_by:options['installed-by'],allow_downgrade:options['allow-downgrade']};
+      for (const key of ['adopt','target-overrides','preserve-seed-targets'])
+        if (options[key]!==undefined) op[key.replaceAll('-','_')]=parse(options[key]);
+      return {...op,...loadTypePack(engine,a)};
+    }
     case 'describe': check(0); return {op:'describe'};
     case 'types': check(0); return {op:'load_types'};
     case 'resources': check(0); return {op:'list_resources'};
@@ -176,6 +196,8 @@ async function main() {
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
+    'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
+    'allow-downgrade':boolean,'assessment-digest':string,
     base:string, 'base-path':string, to:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
@@ -204,7 +226,7 @@ async function main() {
     if (positionals.length > 1 || Object.keys(values).some(k => !['native','directory'].includes(k))) throw Error('Unexpected replay options');
     return process.stdout.write(engine.replay(readFileSync(0)));
   }
-  const commands = operation(positionals,values);
+  const commands = operation(positionals,values,engine);
   const {apply,...report} = openDirectory(engine,values.directory).plan(commands);
   if (values.apply && report.valid) report.applied = apply();
   else if (Object.keys(report.changes).length) report.applied = [];

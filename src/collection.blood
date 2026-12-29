@@ -170,6 +170,10 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             .Ok(result) => result
             .Err(e) => e.result()
         }
+        "type_pack_sources" => match try pack_sources(args.field("manifest")) {
+            .Ok(value) => value
+            .Err(e) => e.result()
+        }
         "type_pack_resources_validate" => validate_pack(args)
         "inspect_yaml" | "json_document_valid" | "json_schema_meta_validate" |
         "json_document_schema_validate" | "yaml_document_schema_validate" |

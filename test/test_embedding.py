@@ -23,6 +23,30 @@ class EmbeddingTests(unittest.TestCase):
             LIB.replay_bytes(b"\xff")
         self.assertEqual(LIB.replay("")["entries"], 0)
 
+    def test_pack_approval(self):
+        def bundle(version):
+            root = ROOT / "examples/packs/reading" / version
+            return {n: (root / n).read_text() for n in ("mdbase-pack.yaml", "types/book.md")}
+
+        v1, v2 = bundle("v1"), bundle("v2")
+        files = {"Book.md": "---\ntype: book\ntitle: The Waves\n---\n"}
+        with LIB.session(files) as db:
+            review = db.assess_type_pack(v1)
+            self.assertTrue(review["applicable"])
+            self.assertEqual(review["status"], "install")
+            db.apply_type_pack(v1, review["assessment_digest"], dry_run=True)
+            self.assertEqual(db.snapshot(), files)
+            applied = db.apply_type_pack(v1, review["assessment_digest"])
+            self.assertEqual(applied["staged_catalog"]["types"], ["book"])
+            self.assertEqual(db.read("Book.md")["effective_frontmatter"]["status"], "unread")
+            with self.assertRaises(MdbaseError):
+                db.apply_type_pack(v2, review["assessment_digest"])
+            review = db.assess_type_pack(v2)
+            self.assertEqual(review["status"], "upgrade")
+            result = db.apply_type_pack(v2, review["assessment_digest"])
+            self.assertEqual(result["resources"][0]["upgrade_baseline_version"], 1)
+            self.assertEqual(db.snapshot()["_types/book.md"], v2["types/book.md"])
+
     def test_resources(self):
         path = "_types/task.md"
         text = (ROOT / "examples/tasks" / path).read_text()

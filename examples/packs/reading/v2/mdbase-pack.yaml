@@ -1,0 +1,36 @@
+kind: mdbase.type-pack
+id: dev.mdbase.reading
+version: 2.0.0
+name: Reading list
+resources:
+  - kind: type
+    mode: seed
+    source: types/book.md
+    target: _types/book.md
+    digest: sha256:189a911ff44d25a4b97a660350f182b03c071a36a16f85d4045d6580a05c4860
+    upgrade_from:
+      digest: sha256:43182637f393683e4b37ded1eee9d3d2d32a3f2f427c8ec4930c3576227a01bc
+      version: 1
+      document: |
+        ---
+        kind: mdbase.type
+        name: book
+        version: 1
+        match:
+          where:
+            type: book
+        schema:
+          dialect: json-schema-2020-12
+          value:
+            type: object
+            required: [type, title]
+            properties:
+              type: {const: book}
+              title: {type: string, minLength: 1}
+              author: {type: string}
+              status: {enum: [unread, reading, finished]}
+        collection:
+          read_defaults: {status: unread}
+        ---
+
+        One file per book. Use the body for reading notes.

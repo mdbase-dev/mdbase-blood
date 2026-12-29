@@ -4,6 +4,8 @@
 
 Use [`watch`, `watch query` or `watch base`](watch.md) to stream changes from a directory. All three commands run inside the standalone Blood process.
 
+[Review a type pack](packs.md) with `assess-pack DIRECTORY`. Preview its exact contents with `apply-pack DIRECTORY --assessment-digest HASH`. Add `--apply` to write it.
+
 ## Read and query
 
 ```sh

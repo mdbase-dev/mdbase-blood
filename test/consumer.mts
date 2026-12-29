@@ -1,9 +1,10 @@
 // Compiled in a clean project with only the local .tgz installed.
 import { Collection, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
-import { loadEngine, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
+import { loadEngine, loadTypePack, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 
 const engine = await loadEngine();
+const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
 const query: Query = {
   where:'priority > 1',
   select:['priority', {name:'double',expr:'priority * 2'}],
@@ -32,6 +33,10 @@ for (const backend of ['native','wasm'] as const) {
     if (result.results[0]?.revision !== prior.revision || prior.document !== config) throw Error('config');
     const del = await session.editResources([{op:'resource_delete',path:resource,base_revision:prior.revision}]);
     if (!del.results[0]?.changed || (await session.listResources()).resources.length) throw Error('delete resource');
+    const review = await session.assessTypePack(pack);
+    if (!review.applicable || review.resources[0]?.mode !== 'seed') throw Error('assessment');
+    const receipt = await session.applyTypePack(pack,review.assessment_digest);
+    if (!receipt.staged_catalog.types.includes('book')) throw Error('missing book');
     if (saved.frontmatter.priority !== 12 || saved.body !== 'body text') throw Error('stale document save');
   } finally {
     await session.close();
@@ -84,6 +89,10 @@ async function typesOnly(module: WebAssembly.Module) {
   cold.putResource('mdbase.yaml','x',{must_not_exist:true,base_revision:'y'});
   // @ts-expect-error delete does not accept document bytes
   await session.editResources([{op:'resource_delete',path:'_types/a.md',doc:'x'}]);
+  // @ts-expect-error Pack application needs a review token.
+  cold.applyTypePack(pack);
+  // @ts-expect-error Each seed path must be a string.
+  await session.assessTypePack(pack,{preserve_seed_targets:[true]});
   const board = await session.executeBase('Board.base',{
     window:{offset:0,limit:20},row_properties:['status'],inventory_order:['Board.base','task.md']
   });

@@ -83,13 +83,6 @@ priv fn journal_unlink(path: str) needs { std.sys.Fs } fails { CliError } {
 priv fn journal_mkdir(path: str) needs { std.sys.Fs } fails { CliError } {
     std.sys.Fs.create_dir_mode(path,448) ?? { fail cli_error("Cannot create private directory $path") }
 }
-priv fn journal_name(name: str) -> bool {
-    if name.is_empty() || name.contains("\\") || check_path(name) != "ok" { return false }
-    for part in name.split("/") {
-        if part.is_empty() || part.starts_with(".") || std.text.ascii_lower_str(part) == "node_modules" { return false }
-    }
-    true
-}
 priv fn journal_parents(root: str,name: str,create: bool,mut created: Vec<str>) -> bool needs { std.sys.Fs } fails { CliError } {
     let path = root.clone()
     let parts = name.split("/")
@@ -114,9 +107,9 @@ priv fn journal_parent_exists(root: str,name: str) -> bool needs { std.sys.Fs } 
 }
 
 test "journal names reject sentinels, hidden paths, device names and dot segments" {
-    assert journal_name("A/Notes/été.md")
+    assert host_filename("A/Notes/été.md")
     for name in [".mdbase-blood-txn/0.old",".git/x.md","node_modules/a.md","a//b.md","../escape.md",
                  "a/../b.md","a/./b.md","/tmp.md","x\\.md","a/aux.md"] {
-        assert !journal_name(name)
+        assert !host_filename(name)
     }
 }

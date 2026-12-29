@@ -1,0 +1,50 @@
+namespace mdbase
+
+// Directory packs have a fixed manifest name. Open only manifest-declared
+// regular files, once per path. A source tree is never a collection scan.
+priv fn pack_file(root: str,name: str,remaining: u64) -> str needs { std.sys.Fs } fails { CliError } {
+    if !host_filename(name) || !journal_parent_exists(root,name)? { fail cli_error("Missing pack source: $name") }
+    let path = "$root/$name"
+    let before = file_stamp(path)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,remaining) ??
+        { fail cli_error("Could not read pack source within 64 MiB: $name") }
+    if before != file_stamp(path)? || bytes.len() != before.bytes { fail cli_error("Pack changed during read: $name") }
+    bytes.to_str() ?? { fail cli_error("Expected UTF-8 pack source: $name") }
+}
+
+priv fn cli_pack(directory: str,flags: Value,apply: bool) -> Value needs { std.sys.Fs } fails { CliError } {
+    let request = single("op",string(if apply { "apply_type_pack" } else { "assess_type_pack" }))
+    if apply {
+        let hash = flags.field("assessment-digest")
+        if !hash_string(hash) { fail cli_error("Use --assessment-digest with the reviewed assessment hash") }
+        request.put("assessment_digest",string(hash))
+    }
+    if flags.has("installed-by") { request.put("installed_by",flags.get("installed-by")) }
+    if flags.has("allow-downgrade") { request.put("allow_downgrade",boolean(true)) }
+    if flags.has("target-overrides") { request.put("target_overrides",cli_object(flags.field("target-overrides"))?) }
+    if flags.has("preserve-seed-targets") { request.put("preserve_seed_targets",cli_json(flags.field("preserve-seed-targets"))?) }
+    if flags.has("adopt") { request.put("adopt",cli_object(flags.field("adopt"))?) }
+
+    let root = directory_root(directory)?
+    let info = journal_stat(root)? ?? { fail cli_error("Missing pack directory") }
+    if !(info.kind is .Dir) { fail cli_error("Expected a regular pack directory") }
+    let name = "mdbase-pack.yaml"
+    let remaining = 67108864u64
+    let manifest = pack_file(root,name,remaining)?
+    remaining -= manifest.len()
+    let sources = match try pack_sources(manifest) {
+        .Ok(result) => result.get("sources")
+        .Err(err) => { fail cli_error(err.error.field("message")) }
+    }
+    let assets = single(name,string(manifest))
+    for source in sources.items {
+        if source.text == name { continue }
+        if assets.keys.len() >= 50000 { fail cli_error("Too many pack files") }
+        let text = pack_file(root,source.text,remaining)?
+        remaining -= text.len()
+        assets.put(source.text,string(text))
+    }
+    request.put("pack",string(name))
+    request.put("assets",move assets)
+    request
+}

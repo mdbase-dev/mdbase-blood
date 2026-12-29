@@ -144,3 +144,11 @@ test "collision, policy and path pattern" {
     assert groups(["a","A","b"]).json() == "[[\"A\",\"a\"]]"
     assert derive_path("{day:YYYY}/{day:MM-DD}.md",single("day",string("2024-02-29"))).field("path") == "2024/02-29.md"
 }
+
+priv fn host_filename(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") || check_path(name) != "ok" { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || std.text.ascii_lower_str(part) == "node_modules" { return false }
+    }
+    true
+}
