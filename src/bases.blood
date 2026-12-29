@@ -1,0 +1,26 @@
+namespace mdbase
+
+// Unlike a cell error, a fatal refusal aborts the entire view. Diagnostics
+// are fixed identifiers and never embed data from the collection.
+pub struct BaseError { code: str = "view_unsupported_construct", detail: str }
+pub fn unsupported(detail: str) -> BaseError { BaseError {detail:detail.clone()} }
+pub fn exhausted(detail: str) -> BaseError { BaseError {code:"query_budget_exceeded",detail:detail.clone()} }
+pub fn unavailable(detail: str) -> BaseError { BaseError {code:"view_metadata_unavailable",detail:detail.clone()} }
+pub fn BaseError.result(e: BaseError) -> Value { single("refusal",string(e.code)).with("detail",string(e.detail)) }
+
+pub fn base_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 12 }
+pub fn base_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+pub fn bases_dispatch(args: Value) -> Value fails { BaseError } {
+    match args.field("op") {
+        "bases_temporal" => base_temporal_witness(args)?
+        "bases_duration" => base_duration_witness(args)?
+        _ => missing()
+    }
+}
+pub fn bases_replay(args: Value) -> Value {
+    match try bases_dispatch(args) {
+        .Ok(item) => item
+        .Err(e) => e.result()
+    }
+}

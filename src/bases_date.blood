@@ -1,0 +1,133 @@
+namespace mdbase
+
+pub struct BaseDate {
+    zone: Zone
+    ms: i64
+    date_only: bool
+    days: i64
+    time: i64
+    day: Civil
+}
+pub fn base_zone(name: str) -> Zone fails { BaseError } {
+    if name.is_empty() || name == "local" { fail unsupported("timezone_not_captured") }
+    if name.len() > 64 { fail unsupported("timezone_name") }
+    if name == "utc" { return Zone {initial:0} }
+    if zone(name) is .Some(z) { return z.clone() }
+    if name.starts_with("-") || name.starts_with("+") { fail unsupported("timezone_offset") }
+    fail unsupported("timezone_name")
+}
+pub fn base_date_ms(ms: i64, only: bool, z: Zone) -> BaseDate fails { BaseError } {
+    if ms < -62135596800000 || ms >= 253402300800000 { fail unsupported("date_range") }
+    let local = ms+z.offset_at(floor_div(ms,1000))*1000
+    let days = floor_div(local,86400000)
+    let day = civil_from_days(days)
+    if day.year < 1 || day.year > 9999 { fail unsupported("date_range") }
+    BaseDate {zone:z.clone(),ms:ms,date_only:only,days:days,time:modulo(local,86400000),day:move day}
+}
+// Enumerate distinct UTC candidates on both sides of an offset transition.
+// Both a skipped local time and a repeated local time require disambiguation.
+pub fn base_local_date(local: i64, only: bool, z: Zone) -> BaseDate fails { BaseError } {
+    let sec = floor_div(local,1000)
+    let found = false
+    let instant = 0i64
+    for i in 0..5i64 {
+        let offset = z.offset_at(sec+(i-2)*86400)
+        let candidate = local-offset*1000
+        if z.offset_at(floor_div(candidate,1000)) != offset { continue }
+        if found && instant != candidate { fail unsupported("local_time_ambiguous") }
+        found = true
+        instant = candidate
+    }
+    if !found { fail unsupported("local_time_gap") }
+    base_date_ms(instant,only,z)?
+}
+pub fn parse_base_date(s: str, z: Zone) -> BaseDate fails { BaseError } {
+    if s.len() > 128 { fail exhausted("date_source_bytes") }
+    if !std.text.is_ascii(s) || s.len() < 10 || (s.len() > 10 && at(s,10) != 'T' && at(s,10) != ' ') {
+        fail unsupported("date_syntax")
+    }
+    let days = date_days(s[0..10]) ?? { fail unsupported("invalid_date") }
+    if s.len() == 10 { return base_local_date(days*86400000,true,z)? }
+    let h = read_digits(s,11,2)
+    let m = read_digits(s,14,2)
+    if h < 0 || m < 0 || at(s,13) != ':' { fail unsupported("date_syntax") }
+    let i = 16u64
+    let sec = 0i64
+    let ms = 0i64
+    if at(s,i) == ':' {
+        sec = read_digits(s,i+1,2)
+        if sec < 0 { fail unsupported("date_syntax") }
+        i += 3
+        if at(s,i) == '.' {
+            i += 1
+            let begin = i
+            while digit(at(s,i)) { i += 1 }
+            if i == begin || i-begin > 9 { fail unsupported("date_syntax") }
+            for j in 0..3u64 {
+                ms *= 10
+                if begin+j < i { ms += read_digits(s,begin+j,1) }
+            }
+            if i > begin+3 && read_digits(s,begin+3,i-begin-3) != 0 { fail unsupported("submillisecond_date") }
+        }
+    }
+    let offset = 0i64
+    if i < s.len() && tail(s,i) != "Z" {
+        if at(s,i) != '-' && at(s,i) != '+' { fail unsupported("date_syntax") }
+        if s.len()-i != 5 && (s.len()-i != 6 || at(s,i+3) != ':') { fail unsupported("date_syntax") }
+        let oh = read_digits(s,i+1,2)
+        let om = read_digits(s,s.len()-2,2)
+        if oh < 0 || om < 0 { fail unsupported("date_syntax") }
+        if oh > 23 || om > 59 { fail unsupported("invalid_date") }
+        offset = oh*3600+om*60
+        if at(s,i) == '-' { offset = -offset }
+    }
+    if h > 23 || m > 59 || sec > 59 { fail unsupported("invalid_date") }
+    let local = (days*86400+h*3600+m*60+sec)*1000+ms
+    if i == s.len() { return base_local_date(local,false,z)? }
+    base_date_ms(local-offset*1000,false,z)?
+}
+pub fn BaseDate.date(d: BaseDate) -> BaseDate fails { BaseError } { base_local_date(d.days*86400000,true,d.zone)? }
+pub fn BaseDate.shift_ms(d: BaseDate, amount: i64) -> BaseDate fails { BaseError } {
+    let ms = d.ms.checked_add(amount) ?? { fail unsupported("date_range") }
+    base_date_ms(ms,d.date_only,d.zone)?
+}
+pub fn BaseDate.months(d: BaseDate, amount: i64) -> BaseDate fails { BaseError } {
+    let n = (d.day.year*12+d.day.month-1).checked_add(amount) ?? { fail unsupported("date_range") }
+    if n < 12 || n >= 120000 { fail unsupported("date_range") }
+    let y = n/12
+    let m = n%12+1
+    let end = days_in_month(y,m)
+    let days = days_from_civil(y,m,if d.day.day <= end { d.day.day } else { end })
+    base_local_date(days*86400000+d.time,d.date_only,d.zone)?
+}
+pub fn BaseDate.property(d: BaseDate, name: str) -> i64 fails { BaseError } {
+    match name {
+        "year" => d.day.year
+        "month" => d.day.month
+        "day" => d.day.day
+        "hour" => d.time/3600000
+        "minute" => (d.time/60000)%60
+        "second" => (d.time/1000)%60
+        "millisecond" => d.time%1000
+        _ => fail unsupported("date_property")
+    }
+}
+pub fn BaseDate.plain(d: BaseDate) -> str {
+    let date = format_date(d.day.year,d.day.month,d.day.day)
+    if !d.date_only {
+        date.push("T")
+        date.push(padded(d.time/3600000,2))
+        date.push(":")
+        date.push(padded((d.time/60000)%60,2))
+        date.push(":")
+        date.push(padded((d.time/1000)%60,2))
+    }
+    date
+}
+pub fn BaseDate.value(d: BaseDate) -> Value {
+    Value {kind:.BaseDate,text:d.plain(),items:[integer(d.ms),boolean(d.date_only)]}
+}
+pub fn Value.as_base_date(v: Value, z: Zone) -> BaseDate fails { BaseError } {
+    if v.kind != .BaseDate || v.items.len() != 2 { fail unsupported("date_value") }
+    base_date_ms(v.items[0].i(),v.items[1].yes(),z)?
+}

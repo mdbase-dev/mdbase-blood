@@ -1,0 +1,95 @@
+namespace mdbase
+
+pub fn iso_week(days: i64) -> i64 {
+    let thursday = days+3-modulo(days+3,7)
+    let year = civil_from_days(thursday).year
+    (thursday-days_from_civil(year,1,1))/7+1
+}
+pub fn BaseDate.format(d: BaseDate, pattern: str, extended: bool) -> str fails { BaseError } {
+    if pattern.len() > 512 { fail exhausted("date_pattern_bytes") }
+    if pattern == "YYYY-MM-DD" || pattern == "yyyy-MM-DD" { return format_date(d.day.year,d.day.month,d.day.day) }
+    let output = ""
+    let i = 0u64
+    while i < pattern.len() {
+        let rest = pattern[i..pattern.len()]
+        if rest.starts_with("[") {
+            let end = rest.find("]") ?? { fail unsupported("date_format_literal") }
+            output.push(rest[1..end])
+            i += end+1
+            continue
+        }
+        if extended {
+            if rest.starts_with("dddd") || rest.starts_with("MMMM") || rest.starts_with("DDD") { fail unsupported("date_format_token") }
+            if rest.starts_with("ddd") {
+                let days = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]
+                output.push(days[modulo(d.days+4,7).to_u64()])
+                i += 3
+                continue
+            }
+            if rest.starts_with("MMM") {
+                let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+                output.push(months[(d.day.month-1).to_u64()])
+                i += 3
+                continue
+            }
+            if rest.starts_with("D") && !rest.starts_with("DD") {
+                output.push(std.text.show(d.day.day))
+                i += 1
+                continue
+            }
+        }
+        if rest.starts_with("yyyy") || rest.starts_with("YYYY") { output.push(padded(d.day.year,4)); i += 4; continue }
+        if rest.starts_with("WW") { output.push(padded(iso_week(d.days),2)) }
+        else if rest.starts_with("MM") { output.push(padded(d.day.month,2)) }
+        else if rest.starts_with("DD") { output.push(padded(d.day.day,2)) }
+        else if rest.starts_with("HH") { output.push(padded(d.time/3600000,2)) }
+        else if rest.starts_with("mm") { output.push(padded((d.time/60000)%60,2)) }
+        else if rest.starts_with("ss") { output.push(padded((d.time/1000)%60,2)) }
+        else {
+            let part = std.text.decode_char(pattern,i)
+            if (part.c != 'T' && std.text.is_alphabetic(part.c)) || part.c == ']' || part.c == '%' {
+                fail unsupported("date_format_token")
+            }
+            output.push(pattern[i..i+part.len])
+            i += part.len
+            continue
+        }
+        i += 2
+    }
+    output
+}
+pub fn base_temporal_witness(args: Value) -> Value fails { BaseError } {
+    if args.get("timezone").kind != .Text { return missing() }
+    let z = base_zone(args.field("timezone"))?
+    let action = args.field("action")
+    let d = if action == "now" || action == "today" {
+        if args.get("now_ms").kind != .Int { return missing() }
+        let now = base_date_ms(args.get("now_ms").i(),false,z)?
+        if action == "today" { now.date()? } else { now.clone() }
+    } else {
+        if args.get("date").kind != .Text { return missing() }
+        parse_base_date(args.field("date"),z)?
+    }
+    let value = match action {
+        "parse" | "now" | "today" => string(d.plain())
+        "number" => integer(d.ms)
+        "format" if args.get("pattern").kind is .Text => string(d.format(args.field("pattern"),false)?)
+        "property" if args.get("property").kind is .Text => integer(d.property(args.field("property"))?)
+        "date" => string(d.date()?.plain())
+        "months" if args.get("amount").kind is .Int => string(d.months(args.get("amount").i())?.plain())
+        "millis" if args.get("amount").kind is .Int => string(d.shift_ms(args.get("amount").i())?.plain())
+        _ => return missing()
+    }
+    single("value",move value)
+}
+
+test "Bases dates reject zone gaps and folds while preserving Gregorian month semantics" {
+    let z = base_zone("Australia/Melbourne")?
+    assert (try parse_base_date("2026-10-04 02:30",z)) is .Err
+    assert (try parse_base_date("2026-04-05 02:30",z)) is .Err
+    let d = parse_base_date("2024-01-31",z)?
+    assert d.months(1)?.plain() == "2024-02-29"
+    assert d.format("ddd D MMM [week] WW",true)? == "Wed 31 Jan week 05"
+    assert (try d.months(std.i64.MAX)) is .Err
+    assert (try d.shift_ms(std.i64.MAX)) is .Err
+}

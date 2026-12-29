@@ -1,0 +1,121 @@
+namespace mdbase
+
+// Keep years and months independent of fixed time. A local calendar month
+// cannot be converted to milliseconds until a start date and zone are known.
+pub struct BaseSpan { parts: Vec<f64> = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0] }
+priv fn base_unit(unit: str) -> u64 fails { BaseError } {
+    let short = ["y","M","w","d","h","m","s","ms"]
+    let words = ["year","month","week","day","hour","minute","second","millisecond"]
+    let name = std.text.ascii_lower_str(unit)
+    for i in 0..8u64 {
+        let word = words[i]
+        if short[i] == unit || name == word || name == "${word}s" { return i }
+    }
+    fail unsupported("duration_unit")
+}
+priv fn duration_component(n: f64) -> f64 fails { BaseError } {
+    if !n.is_finite() || n.abs() > 1000000000.0 { fail unsupported("duration_range") }
+    n
+}
+pub fn base_span(source: str) -> BaseSpan fails { BaseError } {
+    if source.len() > 1024 { fail exhausted("duration_source_bytes") }
+    if !std.text.is_ascii(source) { fail unsupported("duration_syntax") }
+    let out = BaseSpan {}
+    let i = 0u64
+    while base_space(at(source,i)) { i += 1 }
+    if i == source.len() { fail unsupported("duration_syntax") }
+    while i < source.len() {
+        let negative = at(source,i) == '-'
+        if negative || at(source,i) == '+' { i += 1 }
+        let start = i
+        while digit(at(source,i)) { i += 1 }
+        if at(source,i) == '.' {
+            i += 1
+            if !digit(at(source,i)) { fail unsupported("duration_syntax") }
+            while digit(at(source,i)) { i += 1 }
+        } else if start == i { fail unsupported("duration_syntax") }
+        let text = source[start..i].clone()
+        if text.starts_with(".") { text = "0$text" }
+        let n = std.num.parse_f64(text) ?? { fail unsupported("duration_range") }
+        while base_space(at(source,i)) { i += 1 }
+        let j = i
+        while base_letter(at(source,i)) { i += 1 }
+        let k = base_unit(source[j..i])?
+        out.parts[k] = duration_component(out.parts[k]+(if negative { -n } else { n }))?
+        if i < source.len() && !base_space(at(source,i)) { fail unsupported("duration_separator") }
+        while base_space(at(source,i)) { i += 1 }
+    }
+    out
+}
+pub fn BaseSpan.fixed(span: BaseSpan) -> f64 {
+    let p = span.parts
+    p[7]+p[6]*1000.0+p[5]*60000.0+p[4]*3600000.0+p[3]*86400000.0+p[2]*604800000.0
+}
+pub fn BaseSpan.scaled(span: BaseSpan, n: f64) -> BaseSpan fails { BaseError } {
+    if !n.is_finite() { fail unsupported("duration_scale") }
+    let result = BaseSpan {}
+    for i in 0..8u64 { result.parts[i] = duration_component(span.parts[i]*n)? }
+    result
+}
+pub fn BaseSpan.plus(span: BaseSpan, other: BaseSpan) -> BaseSpan fails { BaseError } {
+    let result = BaseSpan {}
+    for i in 0..8u64 { result.parts[i] = duration_component(span.parts[i]+other.parts[i])? }
+    result
+}
+pub fn BaseSpan.value(span: BaseSpan) -> Value {
+    let v = Value {kind:.BaseSpan}
+    for x in span.parts { v.items.push(number(x)) }
+    v
+}
+pub fn Value.span(v: Value) -> BaseSpan {
+    let span = BaseSpan {}
+    if v.kind is .BaseSpan && v.items.len() == 8 {
+        for i in 0..8u64 { span.parts[i] = v.items[i].f() }
+    }
+    span
+}
+priv fn base_plural(n: f64, word: str) -> str {
+    let count = n.round().to_i64()
+    if count == 1 { "1 $word" } else { "$count ${word}s" }
+}
+pub fn BaseSpan.humanize(span: BaseSpan) -> str fails { BaseError } {
+    let p = span.parts
+    if p[0] != 0.0 || p[1] != 0.0 {
+        for i in 2..8u64 { if p[i] != 0.0 { fail unsupported("calendar_duration_humanization") } }
+        if p[0] == 1.0 && p[1] == 0.0 { return "a year" }
+        if p[0] == 0.0 && p[1] == 1.0 { return "a month" }
+        fail unsupported("calendar_duration_humanization")
+    }
+    let n = span.fixed().abs()
+    if n >= 45.0*86400000.0 { fail unsupported("long_duration_humanization") }
+    if n >= 26.0*86400000.0 { return "a month" }
+    if n >= 36.0*3600000.0 { return base_plural(n/86400000.0,"day") }
+    if n >= 22.0*3600000.0 { return "a day" }
+    if n >= 90.0*60000.0 { return base_plural(n/3600000.0,"hour") }
+    if n >= 45.0*60000.0 { return "an hour" }
+    if n >= 90000.0 { return base_plural(n/60000.0,"minute") }
+    if n >= 45000.0 { return "a minute" }
+    "a few seconds"
+}
+
+pub fn base_duration_witness(args: Value) -> Value fails { BaseError } {
+    if args.get("duration").kind != .Text { return missing() }
+    let span = base_span(args.field("duration"))?
+    let value = match args.field("action") {
+        "humanize" => string(span.humanize()?)
+        "fixed" => number(span.fixed())
+        "scale" if args.get("factor").numeric() => string(span.scaled(args.get("factor").f())?.humanize()?)
+        "parts" => span.value()
+        "add" if args.get("rhs").kind is .Text => span.plus(base_span(args.field("rhs"))?)?.value()
+        _ => return missing()
+    }
+    if value.kind is .BaseSpan { value.kind = .List }
+    single("value",move value)
+}
+
+test "calendar durations, complex signed components and fixed durations are distinct" {
+    assert base_span("1M 1m")?.fixed() == 60000.0
+    assert base_span("1.5 HOURS -.5h")?.humanize()? == "an hour"
+    assert (try base_span("45d")?.humanize()) is .Err
+    assert (try base_span("2h5m")) is .Err
+}

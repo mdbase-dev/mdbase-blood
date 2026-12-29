@@ -50,6 +50,7 @@ pub fn replay(input: str) -> str {
 }
 
 pub fn dispatch(args: Value) -> Value {
+    if args.field("op").starts_with("bases_") { return bases_replay(args) }
     match args.field("op") {
         "collection_setup" => setup_replay(args)
         "collection_configuration" => configuration_witness(args)

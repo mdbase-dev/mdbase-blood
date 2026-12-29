@@ -21,6 +21,13 @@ pub fn Value.typename(v: Value) -> str {
         .Timestamp => "google.protobuf.Timestamp"
         .Duration => "google.protobuf.Duration"
         .Fault => "error"
+        .BaseDate => "date"
+        .BaseSpan => "duration"
+        .BaseFile => "file"
+        .BaseLink => "link"
+        .BasePattern => "regex"
+        .BaseHtml => "html"
+        .BaseUnavailable => "unavailable"
     }
 }
 pub fn Value.length(v: Value) -> u64 {
