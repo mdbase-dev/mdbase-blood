@@ -65,3 +65,53 @@ test('package 0.5.0 compatibility does not change the Core schema profile',()=>{
   assert.equal(direct.valid,false);
   assert.deepEqual(pkg.ok,{valid:true,issues:[]});
 });
+
+test('package checks distinguish parsing from compilation and preserve the spelling of names',()=>{
+  const {call} = instantiate();
+  const query={types:['Task','tâche','Task'],where:'notDeclared(4)'};
+  assert.deepEqual(call('check_query',{query}).ok,{valid:true,types:query.types});
+  const rejected=call('check_query',{query,resources:{}}).error;
+  assert.equal(rejected.code,'invalid_query');
+  assert.equal(rejected.location,'where');
+  assert.match(rejected.message,/undeclared function/);
+  assert.equal(call('check_query',{query:{order_by:['a']}}).error.location,'order_by[0]');
+  assert.equal(call('check_query',{query:{types:['unknown']},resources:{}}).ok.valid,true);
+  assert.equal(call('check_query',{query:{group_by:[{field:'file.path'}]},resources:{}}).ok.valid,true);
+  assert.equal(call('check_query',{query:{select:['name','file.name']},resources:{}}).error.location,'select[1]');
+});
+
+test('a multi-pack review returns one lock with the initial guard and binds the whole inventory',async()=>{
+  const {createHash}=await import('node:crypto');
+  const hash=text=>'sha256:'+createHash('sha256').update(text).digest('hex');
+  const {call}=instantiate();
+  const application_id='dev.example.app';
+  const packs=['first','second'].map(name=>{
+    const doc='---\nkind: mdbase.type\nname: '+name+'\nschema: {dialect: json-schema-2020-12, value: {type: object}}\n---\n';
+    const manifest=JSON.stringify({kind:'mdbase.type-pack',id:'example.'+name,version:'1.0.0',
+      resources:[{kind:'type',mode:'managed',source:'a.md',target:'_types/'+name+'.md',digest:hash(doc)}]});
+    const provision={manifest,sources:{'a.md':doc}};
+    assert.equal(call('load_pack',provision).ok.resources[0].document,doc);
+    return {provision,options:{installed_by:application_id}};
+  });
+  const setup={application_id,declaration_digest:hash('app'),provisions:{type_packs:packs}};
+  const input={setup,resources:[]};
+  const review=call('assess_collection_resources',input).ok;
+  assert.equal(review.applicable,true);
+  const apply=changes=>call('apply_collection_resources',{...input,expected_digest:review.assessment_digest,...changes});
+  const {ops,assessment}=apply().ok;
+  assert.deepEqual(assessment,review);
+  assert.deepEqual(ops.map(x=>x.path),['_types/first.md','mdbase.lock.yaml','_types/second.md']);
+  assert.ok(ops.every(x=>x.mustNotExist && !('baseRevision' in x)));
+  assert.equal(call('parse_lock',{source:ops[1].doc}).ok.packs.length,2);
+  const resources=ops.map(({path,doc})=>({path,source:doc}));
+  assert.equal(apply({resources:[{path:'a.md',source:'unrelated'}]}).error.code,'concurrent_modification');
+  assert.equal(apply({resources}).error.code,'concurrent_modification');
+  const current=call('assess_collection_resources',{setup,resources}).ok;
+  assert.deepEqual(apply({resources,expected_digest:current.assessment_digest}).ok.ops,[]);
+  const pack={...packs[0].provision,resources:{},options:packs[0].options};
+  const expected_digest=call('assess_type_pack',pack).ok.assessment_digest;
+  const applied=call('apply_type_pack',{...pack,expected_digest}).ok;
+  assert.equal(applied.writes.length,2);
+  assert.deepEqual(applied.deletes,[]);
+  assert.equal(call('apply_type_pack',{...pack,expected_digest,resources:{'_types/first.md':'edited'}}).error.code,'concurrent_modification');
+});

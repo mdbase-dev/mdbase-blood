@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Disposable copy of the public Rust library, its Node adapter and JS tests.
+# These dependencies belong only to the reference. The port runs without them.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+connect="${CONNECT:-$PWD/../mdbase-connect}"
+root="$PWD/.reference/node"
+mkdir -p "$root"
+git -C "$connect" archive "$ref" runtime/crates runtime/xtask runtime/Cargo.toml \
+    runtime/Cargo.lock runtime/conformance/spec runtime/packages/mdbase templates/mdbase | tar -xf - -C "$root"
+git -C "$root" init -q
+cd "$root/runtime"
+case "$(uname -s)" in
+    Darwin) lib=libmdbase_node.dylib ;;
+    *) lib=libmdbase_node.so ;;
+esac
+if command -v rcargo >/dev/null; then
+    rcargo --pull "node-release/$lib" build --locked --profile node-release -p mdbase-node
+else
+    cargo build --locked --profile node-release -p mdbase-node
+fi
+cp "target/node-release/$lib" "$root/rust.node"
+node -e 'console.log("Reference loaded",Object.keys(require(process.argv[1])))' "$root/rust.node"

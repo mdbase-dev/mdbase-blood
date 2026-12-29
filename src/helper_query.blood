@@ -1,0 +1,20 @@
+namespace mdbase
+
+priv fn helper_query_error(err: QueryError) -> WriteError {
+    let detail = expr_error(err.code,err.message)
+    if err.code != "query_budget_exceeded" { detail.put("location",string(err.location)) }
+    WriteError {error:move detail}
+}
+pub fn helper_query(input: Value) -> Value fails { WriteError } {
+    if !input.has("query") { fail helper_input("`query` (a spec 11 query object) is required") }
+    let query = input.get("query")
+    if (try query_shape(query,false)) is .Err(e) { fail helper_query_error(e) }
+    let resources = input.get("resources")
+    if !(resources.kind is .Missing | .Null) {
+        // The public check returns no candidate plan. Catalog-dependent
+        // lowering happens during execution and cannot reject a query.
+        let _ = helper_resources(resources)?
+        if (try compile_query_body(query,false)) is .Err(e) { fail helper_query_error(e) }
+    }
+    single("valid",boolean(true)).with("types",query.get("types").or_list())
+}

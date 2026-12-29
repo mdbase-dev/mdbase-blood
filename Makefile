@@ -49,6 +49,7 @@ store-interrupt: all
 offline: check test compare host journal-interrupt store-interrupt
 conformance: offline embedding journal-model store-race
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
+	$(MAKE) helpers
 	node scripts/replays.mjs
 	PYTHONPATH=bindings/python python3 scripts/embedded_replay.py
 	node scripts/differential.mjs
@@ -116,6 +117,15 @@ embedding: shared
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Ibuild test/embedding.c $(SHLIB) -o build/embedding
 	./build/embedding
 	PYTHONPATH=bindings/python python3 -m unittest discover -s test -p 'test_embedding.py' -v
+
+.PHONY: helpers
+helpers: all
+	scripts/helper-source
+	node scripts/helpers.mjs
+	node scripts/helper-catalog.mjs
+	node scripts/helper-packs.mjs
+	node scripts/helper-setup.mjs
+	node scripts/helper-query.mjs
 
 .PHONY: standalone
 standalone: all

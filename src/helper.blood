@@ -65,6 +65,7 @@ priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
         "validate_schema" => helper_schema(input)?
         "contract_digest" => helper_digest(input)?
         "implementation_digest" => helper_implementation_digest(input)?
+        "check_query" => helper_query(input)?
         "load_catalog" => helper_snapshot(helper_resources(input.get("resources"))?).helper_catalog()
         "validate_record" => helper_record(input)?
         "parse_lock" => helper_parse_lock(input)?

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Use the unmodified TypeScript/Vitest suite from the same pinned commit as the
+# npm tarball. Only WASM bytes and the supplied native library path vary.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+scripts/helper-source
+directory="$root/.reference/helpers/runtime"
+[[ -d "$directory/conformance" ]] || ln -s "$root/.reference/runtime/conformance" "$directory/conformance"
+cd "$directory/packages/mdbase"
+if [[ ! -x node_modules/.bin/vitest ]]; then
+    npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+fi
+mkdir -p wasm
+case "${1:---helpers}" in
+    --rust)
+        cp "$root/.reference/helpers/package/wasm/mdbase-core.wasm" wasm/
+        export MDBASE_NATIVE="$root/.reference/node/rust.node"
+        [[ -f "$MDBASE_NATIVE" ]] || { echo 'Run scripts/build-node-oracle first.' >&2; exit 1; }
+        ;;
+    --helpers)
+        cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
+        exec node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000 test/{helpers,collection-resources,digest-parity}.test.ts
+        ;;
+    *) exit 2 ;;
+esac
+exec node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000

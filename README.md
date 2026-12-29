@@ -75,6 +75,8 @@ console.log(result.document); // in memory
 console.log(tasks.query({ where: 'status == "open"' }).paths);
 ```
 
+Existing `@mdbase-dev/mdbase` clients can [load Blood through the original package](docs/helpers.md). Its catalog, query, schema, digest, pack and collection setup helpers use the same WASM file.
+
 In a browser, import `Collection` and `wasmEngine` from [lib/index.mjs](lib/index.mjs), then call `await wasmEngine(await response.arrayBuffer())` with a response for `build/mdbase.wasm`. The module imports no host functions. You supply a map of relative paths to UTF-8 strings. The JavaScript adapter captures time and a random seed when required. Explicit inputs make an invocation repeatable.
 
 - `collection.plan(operations)` returns diagnostics, the resulting records and a map of changed paths to complete replacement text or `null` for deletion.

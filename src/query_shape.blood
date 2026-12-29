@@ -1,0 +1,99 @@
+namespace mdbase
+
+// Spec 11 has two observable phases. Without a catalog the package parses
+// the declaration only. CEL and references are resolved during compilation.
+pub fn query_field_valid(field: str) -> bool {
+    !field.is_empty() && !field.starts_with(".") && !field.ends_with(".") && !field.contains("..")
+}
+
+priv fn query_capacity() -> QueryError {
+    QueryError {code:"query_budget_exceeded",message:"complete grouping/summary metadata exceeds its bounded profile", location:""}
+}
+priv fn query_formulas(value: Value,section: str) fails { QueryError } {
+    if value.kind is .Missing { return }
+    let projection = section == "projections"
+    if value.kind != .Object {
+        fail bad_query(section,if projection { "`projections` is a mapping" } else { "summary_functions is a mapping" })
+    }
+    if !projection && value.keys.len() > 64 { fail query_capacity() }
+    for i in 0..value.keys.len() {
+        let entry = value.items[i]
+        if entry.kind is .Text || entry.get("expr").kind is .Text { continue }
+        let key = value.keys[i]
+        fail bad_query("$section.$key",if projection { "a projection needs `expr`" } else { "a summary function needs expr" })
+    }
+}
+priv fn query_selections(entries: Value) fails { QueryError } {
+    if entries.kind is .Missing { return }
+    if entries.kind != .List { fail bad_query("select","`select` is a list") }
+    for i in 0..entries.items.len() {
+        let entry = entries.items[i]
+        let loc = "select[$i]"
+        match entry.kind {
+            .Text => {
+                let field = entry.text
+                if !query_field_valid(field) { fail bad_query(loc,"bad selector `$field`") }
+            }
+            .Object => {
+                if entry.get("name").kind != .Text { fail bad_query(loc,"a selection object needs `name`") }
+                if entry.get("expr").kind != .Text { fail bad_query(loc,"a selection object needs `expr`") }
+            }
+            _ => fail bad_query(loc,"a selection is a string or an object")
+        }
+    }
+}
+priv fn query_terms(entries: Value,section: str) fails { QueryError } {
+    let group = section == "group_by"
+    // Core only reads order_by when it is a list.
+    if entries.kind is .Missing || (!group && entries.kind != .List) { return }
+    if entries.kind != .List { fail bad_query(section,"group_by is a list") }
+    if group && entries.items.len() > 64 { fail query_capacity() }
+    for i in 0..entries.items.len() {
+        let entry = entries.items[i]
+        let loc = "$section[$i]"
+        if !query_field_valid(entry.field("field")) {
+            fail bad_query(loc,if group { "field names a field" } else { "`field` names a field" })
+        }
+        let dir = entry.get("direction")
+        if dir.kind is .Missing || (!group && dir.kind != .Text) { continue }
+        if dir.text != "asc" && dir.text != "desc" {
+            fail bad_query(loc,if group { "direction is asc or desc" } else { "`direction` is asc or desc" })
+        }
+    }
+}
+pub fn query_shape(args: Value,host: bool) fails { QueryError } {
+    if args.kind != .Object { fail bad_query("","a query is a mapping") }
+    for k in args.keys {
+        if k.starts_with("x-") || (host && (k == "op" || k == "clock")) { continue }
+        match k {
+            "types" | "where" | "projections" | "select" | "order_by" | "group_by" |
+            "summaries" | "summary_functions" | "properties" | "limit" | "offset" | "include_body" |
+            "frontmatter_mode" | "timezone" | "context" => {}
+            _ => fail bad_query(k,"unknown query member `$k`")
+        }
+    }
+    if args.has("types") {
+        let v = args.get("types")
+        if v.kind != .List || v.items.len() != v.strings().len() { fail bad_query("types","`types` is a list of names") }
+    }
+    if args.has("where") && args.get("where").kind != .Text { fail bad_query("where","`where` is a CEL string") }
+    query_formulas(args.get("projections"),"projections")?
+    query_selections(args.get("select"))?
+    let group = args.get("group_by")
+    query_terms(group,"group_by")?
+    query_formulas(args.get("summary_functions"),"summary_functions")?
+    let summaries = args.get("summaries")
+    if summaries.kind != .Missing {
+        if summaries.kind != .List { fail bad_query("summaries","summaries is a list") }
+        if group.items.len()+summaries.items.len() > 64 { fail bad_query("summaries","too many metadata fields") }
+    }
+    query_terms(args.get("order_by"),"order_by")?
+    for key in ["limit","offset"] {
+        if !args.has(key) { continue }
+        let v = args.get(key)
+        if v.kind != .Int || v.i() < 0 { fail bad_query(key,"`$key` is a non-negative integer") }
+    }
+    if args.has("include_body") && args.get("include_body").kind != .Bool { fail bad_query("include_body","`include_body` is a boolean") }
+    if args.has("timezone") && args.get("timezone").kind != .Text { fail bad_query("timezone","`timezone` is a string") }
+    if !(args.get("context").get("this").get("path").kind is .Missing | .Text) { fail bad_query("context","`context.this.path` is a string") }
+}
