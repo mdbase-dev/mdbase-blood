@@ -100,3 +100,84 @@ for (const backend of ['native','wasm']) {
     assert.throws(()=>order({inventory_order}),/view_tie_order_not_captured/);
   });
 }
+
+for (const backend of ['native','wasm']) {
+  test(backend+' pages across groups and preserves global position, counts and summaries',async()=>{
+    const engine=await loadEngine(backend);
+    const files=openDirectory(engine,dir).files;
+    const db=new Collection(engine,files,{now});
+    const window={offset:1,limit:2}, row_properties=['title','hours','omitted'];
+    const all=db.executeBase(projects,{property_types:hints});
+    assert.ok(!('window' in all) && !('row_properties' in all));
+    const page=db.executeBase(projects,{property_types:hints,window,row_properties});
+    assert.deepEqual(page.rows,all.rows.slice(1,3));
+    assert.deepEqual(page.groups,[{key:['[[Fieldwork]]'],rows:[1]},{key:['[[Workshop|Planning]]'],rows:[0]}]);
+    assert.deepEqual(page.window,{request:window,total_rows:3,groups:[
+      {ordinal:0,total_rows:1,row_ordinals:[0]},{ordinal:1,total_rows:2,row_ordinals:[1]}]});
+    assert.deepEqual(page.row_properties,[
+      {types:[],properties:{title:'Invite speaker',hours:2}},{types:[],properties:{title:'Book travel',hours:0.5}}
+    ]);
+    const sourceLimited=db.executeBase(estimates,{property_types:hints,window});
+    assert.deepEqual(sourceLimited.window,{request:window,total_rows:2,groups:[]});
+    assert.equal(sourceLimited.matched,3);
+    assert.equal(sourceLimited.rows.length,1);
+    assert.equal(sourceLimited.rows[0].cells[3].value,120);
+    assert.deepEqual(sourceLimited.summaries,{hours:4,due:'2027-01-28'});
+    const beyond={offset:4294967295,limit:65536};
+    const empty=db.executeBase(estimates,{window:beyond,property_types:hints,row_properties});
+    assert.deepEqual(empty.window,{request:beyond,total_rows:2,groups:[]});
+    assert.deepEqual(empty.groups,[]);
+    assert.deepEqual(empty.rows,[]);
+    assert.deepEqual(empty.row_properties,[]);
+    assert.deepEqual(empty.summaries,sourceLimited.summaries);
+    const unchanged=db.executeBase(projects,{property_types:hints,row_properties});
+    assert.deepEqual(unchanged.row_properties.slice(1),page.row_properties);
+    delete unchanged.row_properties;
+    assert.deepEqual(unchanged,all);
+  });
+
+  test(backend+' projects type membership and effective defaults separately from source cells',async()=>{
+    const engine=await loadEngine(backend);
+    const files={...openDirectory(engine,dir).files};
+    files['_types/task.md']=readFileSync('examples/tasks/_types/task.md','utf8');
+    files['Tasks/custom.md']='---\ntype: task\ntitle: Field visit\nstatus: open\nnullable: null\n---\n';
+    files[projects]='filters: file.name == "custom"\nviews:\n  - type: table\n    order: [priority, title]\n';
+    const db=new Collection(engine,files,{now});
+    const both=db.executeBase(projects,{window:{offset:0,limit:1},row_properties:['priority','nullable','missing']});
+    assert.deepEqual(both.rows[0].cells,[{value:null},{value:'Field visit'}]);
+    assert.deepEqual(both.row_properties,[{types:['task'],properties:{priority:3,nullable:null}}]);
+    assert.deepEqual(db.executeBase(projects,{row_properties:[]}).row_properties,[{types:['task'],properties:{}}]);
+  });
+
+  test(backend+' refuses invalid page and column requests and discards failed edits',async()=>{
+    const engine=await loadEngine(backend);
+    const db=new Collection(engine,openDirectory(engine,dir).files,{now});
+    const page={offset:0,limit:1};
+    for(const window of [[],null,{}, {offset:0},{limit:5},{...page,other:true},
+      ...[-1,0,65537,2.5,'4',false].map(limit=>({...page,limit})),
+      ...[-1,4294967296,1.1,'7'].map(offset=>({...page,offset}))]) {
+      assert.throws(()=>db.executeBase(projects,{window}),/invalid_bases_window/);
+    }
+    for(const row_properties of [null,'prop',{},[''],[1],['a','a'],['長'.repeat(86)],
+      Array.from({length:129},(_,i)=>String(i)),Array.from({length:128},(_,i)=>'é'.repeat(64)+i)]) {
+      assert.throws(()=>db.executeBase(projects,{row_properties}),/invalid_bases_request/);
+    }
+    const options={window:page,max_steps:1};
+    assert.throws(()=>db.executeBase(projects,options),/query_budget_exceeded/);
+    assert.throws(()=>db.executeBase(projects,{window:page,cancelled:true}),/query_cancelled/);
+    const previous=db.read('Tasks/venue.md');
+    const plan=db.run([{op:'update',path:previous.path,patch:{status:'done'}},
+      {op:'execute_base',path:projects,property_types:{},window:{offset:0,limit:0}}]);
+    assert.equal(plan.valid,false);
+    assert.deepEqual(db.read(previous.path),previous);
+    assert.equal(db.executeBase(projects,{window:page}).matched,3);
+  });
+}
+
+test('native saved-view command accepts bounded windows and row properties',()=>{
+  const args=['-C',dir,'base',projects,'--limit','2','--offset','1','--row-properties','title,hours','--clock',now()];
+  const result=JSON.parse(execFileSync(binary,args));
+  assert.deepEqual(result.window.request,{offset:1,limit:2});
+  assert.deepEqual(result.row_properties.map(r=>r.properties.hours),[2,0.5]);
+  if(!process.env.MDBASE_DEV) assert.deepEqual(JSON.parse(execFileSync(process.execPath,['bin/mdbase-blood.mjs',...args])),result);
+});

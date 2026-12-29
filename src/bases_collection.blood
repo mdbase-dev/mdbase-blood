@@ -73,12 +73,14 @@ priv fn Collection.base_inventory(c: Collection,inventory: Value,mut meter: Base
 }
 priv fn Collection.base_sources(c: Collection,observations: Value,inventory: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
     let sources: Vec<BaseSource> = []
+    if meter.windowed && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
     for i in c.base_inventory(inventory,mut meter)? {
         let path = c.files.keys[i]
         let text = c.files.items[i].text
         if text.len() > 1048576 { fail exhausted("raw_record_bytes") }
         meter.charge(1+text.len(),text.len())?
+        meter.begin_item()
         let doc = parse_document(path,text)
         if doc.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
         let facts = observations.get(path)
@@ -87,30 +89,45 @@ priv fn Collection.base_sources(c: Collection,observations: Value,inventory: Val
         let origin = facts.field("created_origin")
         if !(facts.get("created_ms").kind is .Int) || (origin != "create_log" && origin != "import_birth") { caps.created = false }
         if !(facts.get("modified_ms").kind is .Int) { caps.modified = false }
+        meter.end_item()
         sources.push(BaseSource {path:path.clone(),index:i,record:doc.fields.clone(),tags:move tags,observations:move facts})
     }
     if inventory.kind is .Missing { sources.sort_by(source_order) }
     sources
 }
-priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,mut ctx: BaseEval) -> Vec<BaseRow> fails { BaseError } {
+priv fn Collection.bind_source(c: Collection,source: BaseSource,index: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
+    let path = source.path
+    let size = c.files.items[source.index].text.len()
+    let file = source.observations.only(["created_ms","created_origin","modified_ms"])
+    file.put("path",string(path))
+    file.put("size",integer(size.to_i64()))
+    file.put("tags",source.tags.tags.clone())
+    file.put("bounded_tags",boolean(!source.tags.exact))
+    ctx.capture_file(file)?
+    ctx.captured = true
+    ctx.record = source.record.clone()
+    ctx.links = obj()
+    ctx.cache = obj()
+    c.bind_base_links(mut ctx,path,source.record,index,1)?
+}
+priv fn Collection.project_sources(c: Collection,sources: Vec<BaseSource>,plan: BaseView,index: LinkIndex,mut ctx: BaseEval)
+    -> Vec<BaseRow> fails { BaseError } {
     let rows: Vec<BaseRow> = []
-    let index = c.link_index()
-    for source in sources {
-        let path = source.path
-        let size = c.files.items[source.index].text.len()
-        let file = source.observations.only(["created_ms","created_origin","modified_ms"])
-        file.put("path",string(path))
-        file.put("size",integer(size.to_i64()))
-        file.put("tags",source.tags.tags.clone())
-        file.put("bounded_tags",boolean(!source.tags.exact))
-        ctx.capture_file(file)?
-        ctx.captured = true
-        ctx.record = source.record.clone()
-        ctx.links = obj()
-        c.bind_base_links(mut ctx,path,source.record,index,1)?
-        if ctx.project(plan,path,true)? is .Some(row) {
+    for i in 0..sources.len() {
+        let source = sources[i]
+        ctx.meter.begin_projection()
+        c.bind_source(source,index,mut ctx)?
+        let projected = ctx.project(plan,source.path,!ctx.meter.windowed)?
+        ctx.meter.end_item()
+        if projected is .Some(row) {
+            if ctx.meter.windowed {
+                ctx.meter.charge(1,source.path.len()+256)?
+                for value in row.sort.items { ctx.meter.cost(value,1,false)? }
+                if row.group.kind != .Missing { ctx.meter.cost(row.group,1,false)? }
+                for value in row.inputs.items { ctx.meter.cost(value,1,false)? }
+            }
             let keep = row.clone()
-            keep.index = source.index
+            keep.index = i
             rows.push(move keep)
         }
     }
@@ -131,8 +148,10 @@ priv fn BaseEval.host_clock(mut ctx: BaseEval,args: Value,default_zone: str) -> 
     clock
 }
 pub fn Collection.execute_base(c: Collection,args: Value) -> Value fails { BaseError } {
-    let ctx = BaseEval {meter:base_meter(args),hints:args.get("property_types")}
+    let ctx = BaseEval {meter:base_collection_meter(args),hints:args.get("property_types")}
     ctx.meter.check()?
+    let window = base_window(args)?
+    ctx.meter.begin_item()
     let path = args.field("path")
     let source = c.files.get(path)
     if !(source.kind is .Text) { fail BaseError {code:"not_found",detail:"base_record_not_found"} }
@@ -148,22 +167,38 @@ pub fn Collection.execute_base(c: Collection,args: Value) -> Value fails { BaseE
     let bytes = check_base_types(ctx.hints)?
     ctx.meter.charge(ctx.hints.keys.len(),bytes+ctx.hints.keys.len()*128)?
     let clock = ctx.host_clock(args,c.timezone)?
+    ctx.meter.end_item()
     let caps = BaseCapabilities {created:true,modified:true}
     let sources = c.base_sources(args.get("observations"),args.get("inventory_order"),mut caps,mut ctx.meter)?
     let views = base.fields.get("views")
+    ctx.meter.begin_item()
     let plan = compile_base_view(base.fields,views.items[index.u()],caps,mut ctx.meter)?
-    let rows = c.project_sources(sources,plan,mut ctx)?
+    ctx.meter.end_item()
+    let links = c.link_index()
+    let rows = c.project_sources(sources,plan,links,mut ctx)?
     let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
     let selected = plan.select(rows,order,mut ctx.meter,plan.limit)?
     let summaries = plan.summarize(rows,selected,clock,mut ctx.meter)?
+    let (start,end,total) = window.range(rows.len(),plan.limit)
     let results = list()
-    for index_in_result in selected.order {
-        if results.items.len() >= plan.limit { break }
-        let row = rows[index_in_result]
-        let text = c.files.items[row.index].text
+    let properties = list()
+    for i in start..end {
+        let row = rows[selected.order[i]]
+        let record = sources[row.index]
+        let text = c.files.items[record.index].text
         ctx.meter.charge(row.id.len()+text.len(),row.id.len()+192)?
         let item = single("path",string(row.id)).with("revision",string(revision(text)))
-        item.put("cells",row.cells.clone())
+        ctx.meter.begin_item()
+        if window.enabled {
+            // Filter, order and aggregate every candidate. Hydrate only the
+            // visible columns over the same immutable sources and clock.
+            c.bind_source(record,links,mut ctx)?
+            item.put("cells",ctx.display_columns(plan)?)
+        } else { item.put("cells",row.cells.clone()) }
+        if window.properties {
+            properties.items.push(c.base_properties(row.id,record.record,window.fields,mut ctx.meter)?)
+        }
+        ctx.meter.end_item()
         results.items.push(move item)
     }
     let report = valid_result(true)
@@ -172,7 +207,8 @@ pub fn Collection.execute_base(c: Collection,args: Value) -> Value fails { BaseE
     report.put("view",base.views.items[index.u()].clone())
     report.put("columns",plan.columns.clone())
     report.put("rows",move results)
-    report.put("groups",selected.groups.clone())
+    window.place(selected.groups,start,end,total,mut report,mut ctx.meter)?
+    if window.properties { report.put("row_properties",move properties) }
     report.put("matched",integer(rows.len().to_i64()))
     report.put("summaries",move summaries)
     report.put("timezone",string(clock.timezone))

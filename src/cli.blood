@@ -16,6 +16,7 @@ priv fn usage() -> str {
     out.push("        [--offset N] [--limit N] [--body-in-results]\n")
     out.push("  eval PATH CEL | views | view PATH NAME | bases\n")
     out.push("  base PATH [INDEX] [--property-types JSON] [--timezone ZONE] [--clock ISO]\n")
+    out.push("                    [--limit N [--offset N]] [--row-properties title,status]\n")
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
     out.push("  rename FROM TO [--update-refs] | save PATH EDITED --base ORIGINAL [--to PATH]\n")
     out.push("  run JSON_OR_DASH     One operation or a list from JSON or stdin\n")
@@ -29,7 +30,7 @@ priv fn usage() -> str {
 priv fn cli_options(name: str) -> Vec<str> {
     match name {
         "query" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
-        "base" => ["property-types","timezone","clock","if-revision"]
+        "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
         "eval" | "view" => ["clock"]
         "recover" | "run" => ["apply"]
         "create" => ["body","apply"]
@@ -163,6 +164,15 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         "execute_base" => {
             request.put("index",if b.is_empty() { integer(0) } else { cli_number(b)? })
             request.put("property_types",cli_object(flags.get("property-types").or_text("{}"))?)
+            if flags.has("limit") {
+                let page = single("offset",cli_number(flags.get("offset").or_text("0"))?)
+                request.put("window",page.with("limit",cli_number(flags.field("limit"))?))
+            } else if flags.has("offset") { fail cli_error("--offset requires --limit for a saved view") }
+            if flags.has("row-properties") {
+                let names = list()
+                for raw in flags.field("row-properties").split(",") { names.items.push(string(raw.trim())) }
+                request.put("row_properties",move names)
+            }
             if flags.has("timezone") { request.put("timezone",flags.get("timezone")) }
         }
         "create" => request.put("frontmatter",cli_object(b)?)

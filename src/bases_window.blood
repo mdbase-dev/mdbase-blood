@@ -1,0 +1,126 @@
+namespace mdbase
+
+// An independent view of a frozen snapshot, after sorting, grouping and
+// the source's limit. There is deliberately no cross-request cursor.
+pub struct BaseWindow {
+    enabled: bool = false
+    offset: u64 = 0
+    limit: u64 = 0
+    properties: bool = false
+    fields: Vec<str> = []
+}
+priv fn bad_window() -> BaseError { BaseError {code:"invalid_request",detail:"invalid_bases_window"} }
+priv fn bad_projection() -> BaseError { BaseError {code:"invalid_request",detail:"invalid_bases_request"} }
+pub fn base_window(args: Value) -> BaseWindow fails { BaseError } {
+    let request = BaseWindow {}
+    if args.has("window") {
+        let value = args.get("window")
+        let offset = value.get("offset")
+        let limit = value.get("limit")
+        if value.kind != .Object || value.keys.len() != 2 ||
+           offset.kind != .Int || offset.i() < 0 || offset.i() > 4294967295 ||
+           limit.kind != .Int || limit.i() <= 0 || limit.i() > 65536 { fail bad_window() }
+        request.enabled = true
+        request.offset = offset.u()
+        request.limit = limit.u()
+    }
+    if args.has("row_properties") {
+        let names = args.get("row_properties")
+        if names.kind != .List || names.items.len() > 128 { fail bad_projection() }
+        let bytes = 0u64
+        request.properties = true
+        for entry in names.items {
+            let name = entry.text
+            bytes += name.len()
+            if entry.kind != .Text || name.is_empty() || name.len() > 256 ||
+               request.fields.contains(name) || bytes > 16384 { fail bad_projection() }
+            request.fields.push(name.clone())
+        }
+    }
+    request
+}
+pub fn BaseWindow.range(w: BaseWindow,matched: u64,source_limit: u64) -> (u64,u64,u64) {
+    let total = if matched < source_limit { matched } else { source_limit }
+    if !w.enabled { return (0,total,total) }
+    let start = if w.offset < total { w.offset } else { total }
+    let end = if w.limit < total-start { start+w.limit } else { total }
+    (start,end,total)
+}
+pub fn BaseWindow.place(w: BaseWindow,groups: Value,start: u64,end: u64,total: u64,
+                       mut report: Value,mut m: BaseMeter) fails { BaseError } {
+    if !w.enabled {
+        report.put("groups",groups.clone())
+        return
+    }
+    m.charge(1+total+groups.items.len(),128+(end-start)*128)?
+    let visible = list()
+    let placements = list()
+    for i in 0..groups.items.len() {
+        let group = groups.items[i]
+        let selected = list()
+        let ordinals = list()
+        let rows = group.get("rows")
+        for j in 0..rows.items.len() {
+            let global = rows.items[j].u()
+            if global < start || global >= end { continue }
+            selected.items.push(integer((global-start).to_i64()))
+            ordinals.items.push(integer(j.to_i64()))
+        }
+        if selected.items.is_empty() { continue }
+        m.charge(1,384)?
+        visible.items.push(single("key",group.get("key")).with("rows",move selected))
+        let placement = single("ordinal",integer(i.to_i64())).with("total_rows",integer(rows.items.len().to_i64()))
+        placements.items.push(placement.with("row_ordinals",move ordinals))
+    }
+    let request = single("offset",integer(w.offset.to_i64())).with("limit",integer(w.limit.to_i64()))
+    let info = single("request",move request).with("total_rows",integer(total.to_i64()))
+    report.put("window",info.with("groups",move placements))
+    report.put("groups",move visible)
+}
+pub fn Collection.base_properties(c: Collection,path: str,raw: Value,fields: Vec<str>,mut m: BaseMeter) -> Value fails { BaseError } {
+    let issues = list()
+    let (names,_) = c.match_types(path,raw,mut issues)
+    let values = c.path_values(path,names,raw,mut issues)
+    let properties = c.defaults(names,values).only(fields)
+    let item = single("types",texts(names)).with("properties",move properties)
+    m.cost(item,1,true)?
+    item
+}
+
+test "window offsets are echoed beyond the limit, group ordinals remain global" {
+    let w = base_window(flow("{window: {offset: 1, limit: 3}}")?)?
+    let (start,end,total) = w.range(8,3)
+    assert start == 1 && end == 3 && total == 3
+    let groups = flow("[{key: a, rows: [0]}, {key: b, rows: [1,2]}]")?
+    let report = obj()
+    let meter = BaseMeter {}
+    w.place(groups,start,end,total,mut report,mut meter)?
+    assert report.get("groups").strict(flow("[{key: b, rows: [0,1]}]")?)
+    let placement = report.get("window").get("groups")
+    assert placement.strict(flow("[{ordinal: 1, total_rows: 2, row_ordinals: [0,1]}]")?)
+    let beyond = base_window(flow("{window: {offset: 4294967295, limit: 65536}}")?)?
+    let (a,b,c) = beyond.range(7,100)
+    assert a == 7 && b == 7 && c == 7
+}
+
+test "projection scratch is bounded per row, retained data and work stay cumulative" {
+    let m = base_collection_meter(flow("{window: {offset: 0,limit: 1},max_steps: 8192,max_allocation: 1048600}")?)
+    m.begin_projection()
+    m.charge(4096,1048576)?
+    assert (try m.charge(1,1)) is .Err
+    m.end_item()
+    assert m.work == 4096 && m.allocation == 1048600
+    m.charge(1,32)?
+    m.begin_projection()
+    assert (try m.charge(4096,1)) is .Err
+    assert (try m.charge(4095,1048569)) is .Err
+    m.charge(4095,1048568)?
+    m.end_item()
+    assert m.work == 0 && m.allocation == 1048568
+    assert (try m.charge(1,0)) is .Err
+    let unwindowed = base_meter(obj())
+    unwindowed.begin_projection()
+    unwindowed.charge(20,1048576)?
+    unwindowed.end_item()
+    assert (try unwindowed.charge(1,1)) is .Err
+}

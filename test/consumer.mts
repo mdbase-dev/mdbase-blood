@@ -71,6 +71,15 @@ async function typesOnly(module: WebAssembly.Module) {
     p.results[0].frontmatter;
     return paths;
   }
+  const board = await session.executeBase('Board.base',{
+    window:{offset:0,limit:20},row_properties:['status'],inventory_order:['Board.base','task.md']
+  });
+  const positions: number[] | undefined = board.window?.groups[0]?.row_ordinals;
+  const types: string[] | undefined = board.row_properties?.[0]?.types;
+  // @ts-expect-error each page needs a positive row count
+  cold.executeBase('Board.base',{window:{offset:1}});
+  // @ts-expect-error row properties are names
+  cold.executeBase('Board.base',{row_properties:[false]});
   // @ts-expect-error deletion deltas require null
   session.sync({'a.md':true});
   // @ts-expect-error allowed direction is asc or desc

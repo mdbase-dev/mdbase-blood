@@ -16,6 +16,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   view PATH ID                      Execute a named view
   bases                             Discover Obsidian Bases views
   base PATH [INDEX]                 Run a saved view by zero-based index
+                                    [--limit N [--offset N]] [--row-properties title,status]
     --property-types JSON           Property type map (default {})
     --timezone ZONE --clock ISO     Override collection zone and host clock
   create PATH JSON                  Create from frontmatter and optional --body
@@ -46,7 +47,7 @@ function operation(argv, options) {
   const body = options.body === undefined ? {} : {body:options.body};
   const accepts = {
     query:['type','where','select','sort','limit','offset','body-in-results'],
-    base:['property-types','timezone','clock','if-revision'],
+    base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
     save:['base','to','base-path','if-revision','update-refs'],
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
   };
@@ -66,7 +67,14 @@ function operation(argv, options) {
       check(1,2);
       const index = Number(b ?? 0);
       if (!/^\d+$/.test(b ?? '0') || !Number.isSafeInteger(index)) throw Error('Invalid view index');
-      return {op:'execute_base',path:a,index,...rev,clock:options.clock ?? new Date().toISOString(),
+      let window;
+      if (options.limit!==undefined) {
+        const {limit,offset='0'}=options;
+        if (![limit,offset].every(n=>/^\d+$/.test(n) && Number.isSafeInteger(Number(n)))) throw Error('Invalid view window');
+        window={offset:Number(offset),limit:Number(limit)};
+      } else if (options.offset!==undefined) throw Error('--offset requires --limit for a saved view');
+      const row_properties=options['row-properties']===undefined?undefined:csv(options['row-properties']);
+      return {op:'execute_base',path:a,index,...rev,window,row_properties,clock:options.clock ?? new Date().toISOString(),
         timezone:options.timezone,property_types:json(options['property-types'] ?? '{}')};
     }
     case 'query': {
@@ -147,7 +155,7 @@ async function main() {
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
-    base:string, 'base-path':string, to:string, 'property-types':string, clock:string, timezone:string, interval:string, count:string
+    base:string, 'base-path':string, to:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
   if (positionals[0]==='watch') return watch(positionals,values);

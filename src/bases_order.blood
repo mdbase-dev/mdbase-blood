@@ -75,7 +75,7 @@ priv fn BaseOrder.after(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value,dirs: Ve
 // in an infallible sort callback or expose a partial permutation on failure.
 pub fn BaseOrder.permutation(o: BaseOrder,mut m: BaseMeter,rows: Value,dirs: Vec<str>) -> Vec<u64> fails { BaseError } {
     let n = rows.items.len()
-    if n > 10000 || dirs.len() > 32 { fail exhausted("ordering_shape") }
+    if n > m.max_rows() || dirs.len() > 32 { fail exhausted("ordering_shape") }
     for row in rows.items {
         m.charge(1,0)?
         if row.items.len() != dirs.len() { fail unavailable("sort_keys_incomplete") }
@@ -143,7 +143,7 @@ priv fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails 
     }
 }
 pub fn BaseOrder.groups(o: BaseOrder,mut m: BaseMeter,values: Value) -> Value fails { BaseError } {
-    if values.items.len() > 10000 { fail exhausted("group_rows") }
+    if values.items.len() > m.max_rows() { fail exhausted("group_rows") }
     let out = list()
     let slots: Map<str,u64> = Map.new()
     for i in 0..values.items.len() {

@@ -44,9 +44,41 @@ function render(record) {
   inventory_order.splice(random(inventory_order.length+1),0,record.path);
   const action={op:'execute_base',path:record.path,index:record.index,property_types:record.property_types,
     now_ms:1781075828070,timezone:'UTC',inventory_order};
-  return {op:'collection',files,operations:[action]};
+  const n=record.records.length;
+  const windows=[{offset:0,limit:1},{offset:1,limit:3},{offset:random(n),limit:1+random(7)},
+    {offset:random(2)?0xffffffff:n+1,limit:0x10000}];
+  return {op:'collection',files,operations:[action,...windows.map(window=>({
+    ...action,window,row_properties:['status','priority','absent']
+  }))]};
 }
-let views=0,cells=0,rows=0;
+let views=0,cells=0,rows=0,pages=0,pageRows=0,placed=0;
+
+// Derive the expected page solely from the full ordered Rust capture.
+// A page is a slice of the global order, not a slice of each group.
+function checkPage(where,page,request,want,records) {
+  assert.equal(page.valid,true,where+' '+JSON.stringify(page.error));
+  const {offset,limit}=request;
+  const slice=want.rows.slice(offset,offset+limit);
+  assert.deepEqual(page.rows.map(({path,cells})=>({path,cells})),slice.map(r=>({
+    path:records.get(r.id).path,cells:r.cells
+  })),where+' visible cells');
+  assert.deepEqual(page.row_properties,slice.map(r=>{
+    const {status,priority}=records.get(r.id).note;
+    return {types:[],properties:{status,priority}};
+  }),where+' effective properties');
+  const groups=[],placements=[];
+  for(const [ordinal,{key,rows}] of want.groups.entries()) {
+    const group=rows.map((index,i)=>[index-offset,i]).filter(([local])=>local>=0 && local<slice.length);
+    if(!group.length) continue;
+    groups.push({key,rows:group.map(([local])=>local)});
+    placements.push({ordinal,total_rows:rows.length,row_ordinals:group.map(([,i])=>i)});
+    placed+=group.length;
+  }
+  assert.deepEqual(page.groups,groups,where+' visible groups');
+  assert.deepEqual(page.window,{request,total_rows:want.rows.length,groups:placements},where+' global placement');
+  pages++;
+  pageRows+=slice.length;
+}
 function check(inputs) {
   const expected=oracle(inputs);
   const tasks=inputs.map(render);
@@ -67,6 +99,10 @@ function check(inputs) {
       assert.deepEqual(row.cells,want.rows[j].cells,where+' '+row.path+' cells');
       cells+=row.cells.length;
     }
+    const records=new Map(view.records.map(r=>[r.id,r]));
+    for(let j=1;j<tasks[i].operations.length;j++) {
+      checkPage(where+' page '+j,actual[i].results[j],tasks[i].operations[j].window,want,records);
+    }
     views++;
     rows+=want.rows.length;
   }
@@ -76,3 +112,4 @@ for(let i=0;i<16;i++) {
   check(cases.flatMap(view=>Array.from({length:4},()=>({...view,records:shuffled(view.records)}))));
 }
 console.log('Captured inventory, both engines vs Rust',views,'TaskNotes views,',rows,'rows,',cells,'cells');
+console.log('Pages derived from Rust order',pages,'pages,',pageRows,'rows,',placed,'group placements');

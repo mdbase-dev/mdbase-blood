@@ -123,7 +123,16 @@ export interface Base {
   projection?: Fields;
 }
 export interface BaseList { valid: true; bases: Base[]; diagnostics: Diagnostic[] }
+export interface BaseWindow { offset: number; limit: number }
+export interface BaseGroupPlacement { ordinal: number; total_rows: number; row_ordinals: number[] }
+export interface BaseWindowInfo { request: BaseWindow; total_rows: number; groups: BaseGroupPlacement[] }
+export interface BaseRowProperties { types: string[]; properties: Fields }
 export interface BaseOptions extends Conditional {
+  window?: BaseWindow;
+  row_properties?: readonly string[];
+  max_allocation?: number;
+  max_steps?: number;
+  cancelled?: boolean;
   index?: number;
   property_types?: Record<string, string>;
   observations?: Record<string, Fields>;
@@ -136,6 +145,8 @@ export interface BaseOptions extends Conditional {
 export type Cell = { value: Value } | { unavailable: string };
 export interface BaseResult {
   valid: true;
+  window?: BaseWindowInfo;
+  row_properties?: BaseRowProperties[];
   path: string;
   revision: string;
   view: View;

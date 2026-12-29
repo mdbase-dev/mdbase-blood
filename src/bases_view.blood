@@ -45,29 +45,37 @@ pub fn BaseEval.project(mut ctx: BaseEval,plan: BaseView,id: str,display: bool) 
     if !match_value.yes() { return .None }
     let group_count = if plan.group == "" { 0u64 } else { 1u64 }
     let semantic = plan.directions.len()+group_count+plan.summaries.len()
-    let count = semantic+if display { plan.columns.items.len() } else { 0u64 }
-    ctx.meter.charge(count+1,count*64)?
+    ctx.meter.charge(semantic+1,semantic*64)?
     let row = BaseRow {id:id.clone()}
-    for i in 0..count {
-        ctx.strict = i < semantic
-        if !ctx.strict {
-            let col = i-semantic
-            let reason = plan.program.unavailable[col].clone()
-            if reason == "" { reason = ctx.display_reason(plan.columns.items[col])? }
-            if reason != "" {
-                ctx.meter.cost(nil(),1,true)?
-                row.cells.items.push(single("unavailable",string(reason)))
-                continue
-            }
-        }
+    for i in 0..semantic {
         let value = ctx.eval(plan.program,plan.program.root.args[i+1],obj())?
         ctx.meter.cost(value,1,true)?
         if i < plan.directions.len() { row.sort.items.push(move value) }
         else if i < plan.directions.len()+group_count { row.group = move value }
-        else if i < semantic { row.inputs.items.push(move value) }
-        else { row.cells.items.push(single("value",value.base_plain())) }
+        else { row.inputs.items.push(move value) }
     }
+    if display { row.cells = ctx.display_columns(plan)? }
     .Some(move row)
+}
+pub fn BaseEval.display_columns(mut ctx: BaseEval,plan: BaseView) -> Value fails { BaseError } {
+    let count = plan.columns.items.len()
+    let cells = list()
+    let offset = plan.program.root.args.len()-count
+    ctx.meter.charge(count,count*64)?
+    ctx.strict = false
+    for i in 0..count {
+        let reason = plan.program.unavailable[i].clone()
+        if reason == "" { reason = ctx.display_reason(plan.columns.items[i])? }
+        if reason != "" {
+            ctx.meter.cost(nil(),1,true)?
+            cells.items.push(single("unavailable",string(reason)))
+            continue
+        }
+        let value = ctx.eval(plan.program,plan.program.root.args[offset+i],obj())?
+        ctx.meter.cost(value,1,true)?
+        cells.items.push(single("value",value.base_plain()))
+    }
+    cells
 }
 pub fn BaseView.select(plan: BaseView,rows: Vec<BaseRow>,order: BaseOrder,mut m: BaseMeter,limit: u64) -> BaseSelection fails { BaseError } {
     let keys = list()

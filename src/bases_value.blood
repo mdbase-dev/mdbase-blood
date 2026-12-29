@@ -93,6 +93,11 @@ pub struct BaseMeter {
     work: u64 = 2000000
     allocation: u64 = 1048576
     cancelled: bool = false
+    windowed: bool = false
+    step_floor: u64 = 0
+    byte_floor: u64 = 0
+    scratch: bool = false
+    remaining: u64 = 0
 }
 priv fn constrained_int(input: Value, maximum: u64) -> u64 {
     if !(input.kind is .Int) || input.i() < 0 || input.i().to_u64() >= maximum { return maximum }
@@ -102,14 +107,46 @@ pub fn base_meter(args: Value) -> BaseMeter {
     BaseMeter {work:constrained_int(args.get("max_steps"),2000000),
         allocation:constrained_int(args.get("max_allocation"),1048576),cancelled:args.get("cancelled").yes()}
 }
+// Windowed directory requests have a cumulative budget and the ordinary
+// per-source work and allocation bounds. Temporary semantic bindings die
+// with the row. All work and retained output are charged across the scan.
+pub fn base_collection_meter(args: Value) -> BaseMeter {
+    if !args.has("window") { return base_meter(args) }
+    BaseMeter {work:constrained_int(args.get("max_steps"),64000000),
+        allocation:constrained_int(args.get("max_allocation"),134217728),cancelled:args.get("cancelled").yes(),windowed:true}
+}
+pub fn BaseMeter.begin_item(mut m: BaseMeter) {
+    if !m.windowed { return }
+    m.step_floor = if m.work > 2000000 { m.work-2000000 } else { 0u64 }
+    m.byte_floor = if m.allocation > 1048576 { m.allocation-1048576 } else { 0u64 }
+}
+pub fn BaseMeter.begin_projection(mut m: BaseMeter) {
+    m.begin_item()
+    if m.windowed {
+        m.scratch = true
+        m.remaining = m.allocation-m.byte_floor
+    }
+}
+pub fn BaseMeter.end_item(mut m: BaseMeter) {
+    m.scratch = false
+    m.remaining = 0
+    m.step_floor = 0
+    m.byte_floor = 0
+}
+pub fn BaseMeter.max_rows(m: BaseMeter) -> u64 { if m.windowed { 65536 } else { 10000 } }
 pub fn BaseMeter.check(m: BaseMeter) fails { BaseError } {
     if m.cancelled { fail BaseError {code:"query_cancelled",detail:"cancelled"} }
 }
 pub fn BaseMeter.charge(mut m: BaseMeter, steps: u64, bytes: u64) fails { BaseError } {
-    if steps > m.work { fail exhausted("work") }
-    if bytes > m.allocation { fail exhausted("allocation_estimate") }
+    if steps > m.work-m.step_floor { fail exhausted("work") }
+    if m.scratch {
+        if bytes > m.remaining { fail exhausted("allocation_estimate") }
+        m.remaining -= bytes
+    } else {
+        if bytes > m.allocation-m.byte_floor { fail exhausted("allocation_estimate") }
+        m.allocation -= bytes
+    }
     m.work -= steps
-    m.allocation -= bytes
 }
 pub fn BaseMeter.text(mut m: BaseMeter, size: u64, scale: u64) fails { BaseError } {
     if scale > 0 && size > 18446744073709551615u64/scale { fail exhausted("allocation_estimate") }
