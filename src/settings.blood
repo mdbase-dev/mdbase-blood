@@ -1,0 +1,143 @@
+namespace mdbase
+
+// Collection discovery can continue with defaults if a configuration fails
+// to load. Mutations require a valid configuration. A missing file is valid.
+priv fn Collection.config_issue(mut c: Collection, code: str, message: str) {
+    let level = if code == "unknown_config_key" { "warning" } else { "error" }
+    if level == "error" { c.config_valid = false }
+    let item = diagnostic(code,level,message).with("path",string("mdbase.yaml"))
+    c.diagnostics.items.push(move item)
+}
+pub fn plausible_timezone(tz: str) -> bool {
+    if tz == "UTC" { return true }
+    if !tz.contains("/") { return false }
+    for seg in tz.split("/") {
+        if at(seg,0) < 'A' || at(seg,0) > 'Z' { return false }
+        for i in 0..seg.len() {
+            let ch = seg.byte(i)
+            if !name_start(ch) && !digit(ch) && ch != '-' && ch != '+' { return false }
+        }
+    }
+    true
+}
+priv fn config_folder(s: str) -> Option<str> {
+    let i = 0u64
+    let j = s.len()
+    while i < j && s.byte(i) == '/' { i += 1 }
+    while j > i && s.byte(j-1) == '/' { j -= 1 }
+    if j <= i { return .None }
+    let path = part(s,i,j)
+    for k in path.split("/") {
+        if k == "." || k == ".." || k.is_empty() { return .None }
+    }
+    .Some(move path)
+}
+priv fn string_list_value(v: Value) -> bool {
+    if v.kind != .List { return false }
+    for x in v.items { if x.kind != .Text { return false } }
+    true
+}
+priv fn Collection.setting(mut c: Collection, key: str, v: Value) -> bool {
+    match key {
+        "timezone" => {
+            if !plausible_timezone(v.or_text("")) {
+                c.config_issue("invalid_timezone","settings.timezone is not an IANA zone")
+                return true
+            }
+            c.timezone = v.text.clone()
+        }
+        "types_folder" | "contracts_folder" => {
+            let path = config_folder(v.or_text("")) ?? { return false }
+            if key == "types_folder" { c.types_folder = move path }
+            else { c.contracts_folder = move path }
+        }
+        "record_extensions" => {
+            if !string_list_value(v) || v.items.is_empty() { return false }
+            c.extensions = []
+            for ext in v.items {
+                let i = 0u64
+                while at(ext.text,i) == '.' { i += 1 }
+                c.extensions.push(std.text.ascii_lower_str(tail(ext.text,i)))
+            }
+        }
+        "validation" | "default_validation" => {
+            if v.text != "error" && v.text != "warn" && v.text != "off" { return false }
+            c.level = v.text.clone()
+        }
+        "explicit_type_keys" => {
+            if !string_list_value(v) { return false }
+            c.explicit = v.strings()
+        }
+        "id_field" => { if v.or_text("").is_empty() { return false } }
+        "exclude" => {
+            if !string_list_value(v) { return false }
+            let ok = true
+            for g in v.items {
+                if valid_glob(g.text) { c.exclude.push(g.text.clone()) } else { ok = false }
+            }
+            return ok
+        }
+        _ => {
+            if !key.starts_with("x-") { c.config_issue("unknown_config_key","unknown setting `$key`") }
+        }
+    }
+    true
+}
+
+pub fn Collection.configure(mut c: Collection, config: Value) {
+    if config.kind is .Missing { return }
+    // The in-memory setup API accepts a partial settings object as well as
+    // a verbatim file. An actual file always requires a concrete version.
+    let root = if config.kind is .Text { load_yaml(config.text) } else { config.clone() }
+    c.config = root.or_empty()
+    if root.kind != .Object { c.config_issue("invalid_config","mdbase.yaml is not a mapping"); return }
+    if config.kind is .Text || root.has("spec_version") {
+        let version = root.get("spec_version")
+        if version.kind != .Text { c.config_issue("invalid_config","`spec_version` is required"); return }
+        if version.text != "0.3.0" {
+            let v = version.text
+            c.config_issue("invalid_config","unsupported spec_version `$v`; this tool supports 0.3.0")
+            return
+        }
+    }
+    for key in root.keys {
+        if key != "spec_version" && key != "settings" && !key.starts_with("x-") {
+            c.config_issue("unknown_config_key","unknown config key `$key`")
+        }
+    }
+    let settings = root.get("settings")
+    if settings.kind is .Missing { return }
+    if settings.kind != .Object { c.config_issue("invalid_config","`settings` is not a mapping"); return }
+    for i in 0..settings.keys.len() {
+        let k = settings.keys[i]
+        if !c.setting(k,settings.items[i]) { c.config_issue("invalid_config","invalid value for settings.$k") }
+    }
+    if path_key(c.types_folder) == path_key(c.contracts_folder) {
+        c.config_issue("invalid_config","types_folder and contracts_folder must differ")
+    }
+    c.settings = move settings
+}
+
+
+test "a bad config permits inspection but blocks edits, including batches" {
+    for cfg in ["spec_version: '0.3'", "{}", "spec_version: 0.3.0\nsettings: 4",
+        "spec_version: 0.3.0\nsettings: {timezone: local}", "spec_version: 0.3.0\nsettings: {validation: yes}",
+        "spec_version: 0.3.0\nsettings: {exclude: ['[z-a]']}", "spec_version: 0.3.0\nsettings: {record_extensions: []}",
+        "spec_version: 0.3.0\nsettings: {types_folder: ../store}", "spec_version: 0.3.0\nsettings: {contracts_folder: _Types}"] {
+        let c = open_collection(single("config",string(cfg)).with("files",single("a.md",string("hello"))))
+        assert !c.config_valid
+        assert !c.describe().get("valid").yes()
+        assert c.execute(flow("{op:read,path:a.md}")?).field("body") == "hello"
+        assert c.execute(flow("{op:update,path:a.md,body:bye}")?).get("error").field("code") == "collection_invalid"
+        assert c.execute(flow("{op:batch,operations:[{op:delete,path:a.md}]}")?).get("error").field("code") == "collection_invalid"
+        assert c.changes.keys.is_empty()
+    }
+}
+test "normalized discovery settings, unknown keys and excluded paths" {
+    let config = "spec_version: 0.3.0\nx-app: ok\nextra: true\nsettings:\n  types_folder: /schemas/\n  record_extensions: [.MD, .base]\n  exclude: ['hide/**']\n  timezone: Australia/Melbourne\n  x-private: true\n"
+    let c = open_collection(single("config",string(config)))
+    assert c.config_valid
+    assert c.diagnostics.items.len() == 1 && c.diagnostics.items[0].field("code") == "unknown_config_key"
+    assert c.record_path("here.Md") && c.record_path("test.base")
+    assert !c.record_path("hide/a.md") && !c.record_path("schemas/a.md")
+}

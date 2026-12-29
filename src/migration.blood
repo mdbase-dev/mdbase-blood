@@ -75,7 +75,7 @@ pub fn Collection.migrate_type(c: Collection, args: Value) -> Value fails { Writ
     if !version.starts_with("0.2.") || parse_version(version) is .None { fail rejection("ambiguous_source_version") }
     let doc = parse_document(source,c.resources.field(source))
     if !doc.problem.is_empty() { fail rejection("invalid_frontmatter") }
-    let m = Migration {strict:doc.fields.get("strict").or_bool(c.settings.get("default_strict").yes())}
+    let m = Migration {strict:doc.fields.get("strict").or_bool(config.get("settings").get("default_strict").yes())}
     let contract = missing()
     let cf = c.contracts_folder
     let contract_path = "$cf/tasknotes.task.md"

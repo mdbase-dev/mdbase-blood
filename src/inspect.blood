@@ -58,7 +58,7 @@ pub fn Collection.validate_all(c: Collection) -> Value {
 test "bulk validation reports the file and excludes resources and hidden paths" {
     let files = single("one.md",string("---\nx: [\n---\n")).with("One.md",string("plain"))
     files.put(".private/oops.md",string("private"))
-    files.put("mdbase.yaml",string("spec_version: '0.3'"))
+    files.put("mdbase.yaml",string("spec_version: '0.3.0'"))
     let summary = open_collection(single("files",move files)).validate_all()
     assert summary.get("records").i() == 2
     assert summary.get("invalid_records").i() == 1

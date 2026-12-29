@@ -42,7 +42,7 @@ assert.equal(misses,0);
 // separately. Materialise the latter in frontmatter for the directory API.
 const template = Object.fromEntries(['_types/base.md','_contracts/base.md'].map(path =>
   [path,readFileSync('examples/bases/'+path,'utf8')]));
-template['mdbase.yaml'] = 'spec_version: "0.3"\nsettings:\n  record_extensions: [md, base]\n';
+template['mdbase.yaml'] = 'spec_version: "0.3.0"\nsettings:\n  record_extensions: [md, base]\n';
 const file = name => 'Views/'+name+'.base';
 function snapshot(input, patches = {}) {
   const files = {...template};

@@ -82,3 +82,36 @@ test "globstar is a whole path component and question mark takes one scalar" {
     assert !glob("files/*","files/a/b")
     assert !glob("**/a**.md","a.md")
 }
+
+// Validate against the complete grammar, including parts no current path
+// would visit. Bad exclusion patterns cannot silently expose new records.
+pub fn valid_glob(pattern: str) -> bool {
+    if pattern.starts_with("/") { return false }
+    for segment in pattern.split("/") {
+        if segment == "**" { continue }
+        if segment.contains("**") { return false }
+        let cs = codepoints(segment)
+        let i = 0u64
+        while i < cs.len() {
+            let c = cs[i]
+            i += 1
+            if c == '{' || c == '}' || c == '\\' { return false }
+            if c != '[' { continue }
+            if i < cs.len() && cs[i] == '!' { i += 1 }
+            let start = i
+            while i < cs.len() && (i == start || cs[i] != ']') {
+                if i+2 < cs.len() && cs[i+1] == '-' && cs[i+2] != ']' {
+                    if cs[i] > cs[i+2] { return false }
+                    i += 3
+                } else { i += 1 }
+            }
+            if i >= cs.len() { return false }
+            i += 1
+        }
+    }
+    true
+}
+test "invalid exclusion patterns are detected independently of record admission" {
+    for g in ["a**","/x","x/{a,b}","[","[]","[a","[z-a]","x\\y"] { assert !valid_glob(g) }
+    for g in ["**","x/*","[!a-z]","[]]","[{-}]"] { assert valid_glob(g) }
+}

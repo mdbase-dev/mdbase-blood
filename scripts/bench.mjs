@@ -27,7 +27,7 @@ assert.ok(backends.size);
 
 const path = i => 'Tasks/'+String(i).padStart(6,'0')+'.md';
 function snapshot(n, links) {
-  const files = {'mdbase.yaml':'spec_version: "0.3"\nsettings: {timezone: UTC}\n','_types/task.md':type};
+  const files = {'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {timezone: UTC}\n','_types/task.md':type};
   for (let i = 0; i<n; i++) {
     const id = String(i).padStart(6,'0');
     const due = '2027-01-'+String(1+i%28).padStart(2,'0');

@@ -7,6 +7,7 @@ pub struct Collection {
     ordinary: Value = obj()
     settings: Value = obj()
     config: Value = obj()
+    config_valid: bool = true
     types: Value = obj()
     schemas: Value = obj()
     roots: Value = obj()
@@ -67,26 +68,10 @@ pub fn open_collection(input: Value) -> Collection {
     let c = Collection {resources:input.get("resources").or_empty()}
     let files = input.get("files")
     let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
-    let parsed = if config.kind is .Text { load_yaml(config.text) } else { config.clone() }
     if config.kind is .Text { c.resources.put("mdbase.yaml",config.clone()) }
-    if config.kind != .Missing && parsed.kind != .Object {
-        c.diagnostics.items.push(diagnostic("invalid_config","error","Expected a YAML mapping in mdbase.yaml"))
-    }
-    let settings = parsed.get("settings").or_empty()
-    let tf = settings.get("types_folder").or_text("_types")
-    let cf = settings.get("contracts_folder").or_text("_contracts")
-    c.types_folder = tf.clone()
-    c.contracts_folder = cf.clone()
-    c.timezone = settings.field("timezone")
-    c.level = settings.get("validation").or_text(settings.get("default_validation").or_text("error"))
-    if settings.has("explicit_type_keys") { c.explicit = settings.get("explicit_type_keys").strings() }
-    c.exclude = settings.get("exclude").strings()
-    if settings.has("record_extensions") {
-        c.extensions = []
-        for ext in settings.get("record_extensions").strings() { c.extensions.push(std.text.ascii_lower_str(ext)) }
-    }
-    c.config = parsed.or_empty()
-    c.settings = move settings
+    c.configure(config)
+    let tf = c.types_folder.clone()
+    let cf = c.contracts_folder.clone()
     c.bindings = input.only(["event","steps"])
     setup_resources(mut c,tf,input.get("types"))
     setup_resources(mut c,cf,input.get("contracts"))

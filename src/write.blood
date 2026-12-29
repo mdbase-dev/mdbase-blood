@@ -74,6 +74,9 @@ pub fn Collection.mutation(mut c: Collection, args: Value, mut ids: IdStream) ->
 }
 
 pub fn Collection.write(mut c: Collection, args: Value) -> Value {
+    if !c.config_valid {
+        return reject("collection_invalid").with("diagnostics",c.diagnostics.clone()).with("issues",c.diagnostics.clone())
+    }
     let ids = id_stream(args)
     if args.field("op") != "batch" { return c.mutation(args,mut ids) }
     let entries = args.get("operations")
