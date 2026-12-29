@@ -22,7 +22,7 @@ priv fn yaml_lines(src: str) -> Vec<YLine> fails { YamlError } {
         let ended = line.ends_with("\n")
         let end = if line.ends_with("\r\n") { line.len()-2 } else if ended { line.len()-1 } else { line.len() }
         let text = part(line,0,end)
-        if text.contains("\r") || text.contains("\u{0}") { fail YamlError {} }
+        if text.contains("\r") { fail YamlError {} }
         let indent = spaces_before(text,0)
         result.push(YLine { text: move text, indent, start, stop, ended })
         start = stop
@@ -34,10 +34,17 @@ priv fn next_data(lines: Vec<YLine>, start: u64) -> u64 {
     let i = start
     while i < lines.len() {
         let c = at(lines[i].text,lines[i].indent)
-        if c != 0 && c != '#' { break }
+        if lines[i].indent < lines[i].text.len() && c != '#' { break }
         i += 1
     }
     i
+}
+
+priv fn document_marker(line: str,marker: str) -> bool {
+    if !line.starts_with(marker) { return false }
+    if line.len() == marker.len() { return true }
+    let rest = tail(line,marker.len())
+    white(rest.byte(0)) && (rest.trim().is_empty() || rest.trim().starts_with("#"))
 }
 
 priv fn dash(s: str, pos: u64) -> bool {
@@ -47,24 +54,46 @@ priv fn dash(s: str, pos: u64) -> bool {
 // Return the first block mapping separator and the start of a comment.
 // Hash signs inside plain words and colons in timestamps are literal.
 priv fn separators(s: str, offset: u64) -> (u64,u64) {
+    let state = YScan {}
+    scan_segment(s,offset,mut state)
+}
+
+@derive(Copy)
+priv struct YScan {
+    level: u64 = 0
+    quote: u8 = 0
+    escaped: bool = false
+    start: bool = true
+}
+
+priv fn scan_segment(s: str,offset: u64,mut state: YScan) -> (u64,u64) {
     let i = offset
     let colon = s.len()
-    let level = 0u64
-    let q = 0u8
-    let start = true
+    let level = state.level
+    let q = state.quote
+    let start = state.start
+    state.escaped = false
     while i < s.len() {
         let c = s.byte(i)
         if q != 0 {
-            if c == '\\' && q == '"' && i+1 < s.len() { i += 1 }
+            if c == '\\' && q == '"' {
+                if i+1 < s.len() { i += 1 }
+                else { state.escaped = true }
+            }
             else if c == q {
                 if q == '\'' && at(s,i+1) == '\'' { i += 1 }
                 else { q = 0 }
             }
         } else if c == '#' && (i == offset || white(at(s,i-1))) {
+            state.level = level
+            state.quote = q
+            state.start = start
             return (colon,i)
         } else if (c == '"' || c == '\'') && start {
             q = c
             start = false
+        } else if (c == '&' || c == '!') && start {
+            while i+1 < s.len() && !white(s.byte(i+1)) { i += 1 }
         } else if (c == '[' || c == '{') && start {
             level += 1
             start = true
@@ -77,7 +106,40 @@ priv fn separators(s: str, offset: u64) -> (u64,u64) {
         else if !white(c) { start = false }
         i += 1
     }
+    state.level = level
+    state.quote = q
+    state.start = start
     (colon,s.len())
+}
+
+// Read each line only once. Retrying a half-written collection would
+// register its anchors and count alias expansions again on every line.
+priv fn continued_flow(lines: Vec<YLine>,mut row: u64,parent: u64,first: str) -> str fails { YamlError } {
+    let state = YScan {}
+    let text = first.clone()
+    let _ = scan_segment(first,0,mut state)
+    while state.level != 0 || state.quote != 0 {
+        let blanks = 0u64
+        while row < lines.len() {
+            let l = lines[row]
+            let t = l.text.trim()
+            if t.is_empty() { blanks += 1 }
+            else if state.quote == 0 && t.starts_with("#") {}
+            else { break }
+            row += 1
+        }
+        if row == lines.len() { fail YamlError {} }
+        let line = lines[row].text.trim()
+        if lines[row].indent <= parent && (state.quote != 0 ||
+           !(line.starts_with("]") || line.starts_with("}"))) { fail YamlError {} }
+        if state.escaped { text = part(text,0,text.len()-1) }
+        else if blanks == 0 { text.push(" ") }
+        for _ in 0..blanks { text.push("\n") }
+        let end = scan_segment(line,0,mut state).1
+        text.push(part(line,0,end).trim_end())
+        row += 1
+    }
+    text
 }
 
 priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) -> Value fails { YamlError } {
@@ -92,12 +154,20 @@ priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) 
     }
     if indent == 0 {
         let i = row
-        while i < lines.len() && lines[i].text.len() == lines[i].indent { i += 1 }
-        indent = if i < lines.len() && lines[i].indent > parent { lines[i].indent } else { parent+1 }
+        let widest = 0u64
+        while i < lines.len() && lines[i].text.len() == lines[i].indent && lines[i].ended {
+            if lines[i].indent > widest { widest = lines[i].indent }
+            i += 1
+        }
+        if i < lines.len() && lines[i].indent < lines[i].text.len() && lines[i].indent > parent {
+            indent = lines[i].indent
+            if widest > indent { fail YamlError {} }
+        } else { indent = if widest > parent { widest } else { parent+1 } }
     }
     let result = ""
     let blanks = 0u64
     let had_text = false
+    let content_end = row
     let more = false
     let ended = false
     while row < lines.len() {
@@ -121,7 +191,11 @@ priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) 
         had_text = true
         ended = l.ended
         row += 1
+        content_end = row
     }
+    // With clip or strip, trailing blank lines are between top-level
+    // entries. A surgical replacement must leave those source bytes alone.
+    if chomp != '+' { row = content_end }
     if chomp != '-' && had_text && ended { result.push("\n") }
     if chomp == '+' { for _ in 0..blanks { result.push("\n") } }
     string(result)
@@ -189,17 +263,8 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
     } else if s.starts_with("|") || s.starts_with(">") {
         v = block_scalar(lines,mut row,parent,s)?
     } else if s.starts_with("[") || s.starts_with("{") || s.starts_with("\"") || s.starts_with("'") {
-        // Flow collections and quoted scalars may span physical lines.
-        let parsed = try inline_value(s,mut anchors)
-        while parsed.is_err() && row < lines.len() && (lines[row].indent > parent || lines[row].text.trim().starts_with("]") || lines[row].text.trim().starts_with("}")) {
-            let line = lines[row].text.trim()
-            s.push(" ")
-            s.push(line)
-            row += 1
-            parsed = try inline_value(s,mut anchors)
-        }
-        let .Ok(content) = parsed else { fail YamlError {} }
-        v = move content
+        s = continued_flow(lines,mut row,parent,s)?
+        v = inline_value(s,mut anchors)?
     } else {
         if s.starts_with("%") || s.starts_with("@") || s.starts_with("\u{60}") ||
            s.starts_with(",") || s.starts_with("]") || s.starts_with("}") ||
@@ -207,6 +272,11 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
         while row < lines.len() {
             let n = next_data(lines,row)
             if n == lines.len() || lines[n].indent <= parent { break }
+            // A comment terminates a plain scalar. A subsequent indented
+            // data line cannot silently become part of the field value.
+            let previous = lines[row-1].text
+            if separators(previous,lines[row-1].indent).1 != previous.len() { fail YamlError {} }
+            for j in row..n { if lines[j].text.len() != lines[j].indent { fail YamlError {} } }
             let l = lines[n].text
             let sep = separators(l,lines[n].indent)
             // Once the plain scalar has started, a more deeply indented
@@ -237,7 +307,7 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
         let line = lines[n].text
         if at(line,offset) == '\t' { fail YamlError {} }
         if dash(line,offset) != sequence { break }
-        if !first && offset == 0 && line.trim() == "..." { break }
+        if !first && offset == 0 && document_marker(line,"...") { break }
         row = n+1
         if sequence {
             let begin = spaces_before(line,offset+1)
@@ -276,6 +346,7 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                     else if token.is_empty() { 0u8 }
                     else if at(token,0) == 39 || at(token,0) == 34 || at(token,0) == '|' || at(token,0) == '>' || at(token,0) == '[' || at(token,0) == '{' || at(token,0) == '*' { at(token,0) }
                     else { 2u8 }
+                if row > n+1 && (style == 91 || style == 123) { comment = "" }
                 let last = row-1
                 let j = row
                 while j < lines.len() {
@@ -297,13 +368,13 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
 pub fn parse_yaml(s: str, mut layout: Vec<Entry>) -> Value fails { YamlError } {
     let lines = yaml_lines(s)?
     let row = next_data(lines,0)
-    if row < lines.len() && lines[row].text.trim() == "---" { row = next_data(lines,row+1) }
-    if row == lines.len() || (lines[row].text.trim() == "..." && next_data(lines,row+1) == lines.len()) { return missing() }
-    let anchors = Anchors {}
+    if row < lines.len() && document_marker(lines[row].text,"---") { row = next_data(lines,row+1) }
+    if row == lines.len() || (document_marker(lines[row].text,"...") && next_data(lines,row+1) == lines.len()) { return missing() }
+    let anchors = Anchors {yaml: true}
     let offset = lines[row].indent
     let v = block(lines,mut row,mut anchors,0,offset,mut layout)?
     row = next_data(lines,row)
-    if row < lines.len() && lines[row].text.trim() == "..." { row = next_data(lines,row+1) }
+    if row < lines.len() && document_marker(lines[row].text,"...") { row = next_data(lines,row+1) }
     if row != lines.len() { fail YamlError {} }
     v
 }
@@ -322,4 +393,31 @@ test "Plain scalar continuations may begin with a minus and a space" {
     assert doc.fields.get("formulas").field("delta") == "(end - start)"
     assert doc.fields.get("order").kind is .List
     assert parse_document("broken.base","a: x\n  - field: value\n").problem == "yaml_syntax"
+}
+
+test "flow mappings use YAML separation, explicit tags and single-pair shorthand" {
+    let doc = parse_document("a.base","x: [\n  &v {a:b, c: !!int '2'}, # note\n  'count': 3, *v\n]\n")
+    assert doc.problem == ""
+    assert doc.fields.get("x").json() == "[{\"a:b\":null,\"c\":2},{\"count\":3},{\"a:b\":null,\"c\":2}]"
+    assert parse_document("a.base","x: [!bad hi]").problem == "yaml_syntax"
+    assert parse_document("a.base","x: [a: b: c]").problem == "yaml_syntax"
+    assert flow("{path:a.md}")?.field("path") == "a.md"
+}
+
+test "multiline flow counts each alias once" {
+    let text = "x: [&ref 42,\n"
+    for _ in 0..110 { text.push("  *ref,\n") }
+    text.push("]\n")
+    let doc = parse_document("a.base",text)
+    assert doc.problem == ""
+    assert doc.fields.get("x").items.len() == 111
+}
+
+test "folded quotes preserve comments, blank lines and escaped line breaks" {
+    let doc = parse_document("a.base","x: \"First\\\n  second\n\n  next\"\ny: 'a\n  # quoted' # comment\n")
+    assert doc.problem == ""
+    assert doc.fields.field("x") == "Firstsecond\nnext"
+    assert doc.fields.field("y") == "a # quoted"
+    assert parse_document("a.base","x: a # end\n  more\n").problem == "yaml_syntax"
+    assert parse_document("a.base","x: >\n   \n  less\n").problem == "yaml_syntax"
 }

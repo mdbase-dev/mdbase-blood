@@ -120,6 +120,7 @@ pub fn quoted(s: str, mut pos: u64) -> str fails { YamlError } {
 }
 
 pub struct Anchors {
+    yaml: bool = false
     table: Map<str, Value> = Map.new()
     uses: u64 = 0
     expanded: u64 = 0
@@ -148,12 +149,107 @@ priv fn alias(mut anchors: Anchors, name: str) -> Value fails { YamlError } {
 }
 
 priv fn flow_end(c: u8) -> bool { c == ',' || c == '}' || c == ']' }
+// Document values use YAML's separation rule. In {a:b, c: d}, "a:b"
+// is a key with an empty value. A quoted key also permits JSON's "c":1.
+// Keep the replay protocol's compact bare-key form out of document input.
+priv fn flow_sep(s: str,i: u64) -> bool {
+    let c = at(s,i)
+    white(c) || i == s.len() || flow_end(c) || c == '[' || c == '{'
+}
+
+priv fn flow_props(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fails { YamlError } {
+    let anchor = ""
+    let tag = ""
+    while at(s,i) == '!' || at(s,i) == '&' {
+        if at(s,i) == '&' {
+            if !anchor.is_empty() { fail YamlError {} }
+            anchor = label(s,mut i)?
+        } else {
+            if !tag.is_empty() { fail YamlError {} }
+            let a = i
+            i += 1
+            if at(s,i) == '<' {
+                while i < s.len() && at(s,i) != '>' { i += 1 }
+                if i == s.len() { fail YamlError {} }
+                i += 1
+            } else { while !flow_sep(s,i) { i += 1 } }
+            tag = part(s,a,i)
+        }
+        if !white(at(s,i)) { fail YamlError {} }
+        skip(s,mut i)
+    }
+    if at(s,i) == '*' { fail YamlError {} }
+    let begin = i
+    let v = if flow_end(at(s,i)) { nil() } else { flow_value(s,mut i,mut anchors,depth+1)? }
+    if !tag.is_empty() { v = tagged(tag,part(s,begin,i).trim_end(),v)? }
+    if !anchor.is_empty() { anchors.table.insert(anchor,v.clone()) }
+    v
+}
+
+priv fn yaml_flow(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fails { YamlError } {
+    let map = at(s,i) == '{'
+    let close = if map { '}' } else { ']' }
+    let out = if map { obj() } else { list() }
+    let seen: Set<str> = Set.new()
+    i += 1
+    skip(s,mut i)
+    while at(s,i) != close {
+        let begin = i
+        let item = flow_value(s,mut i,mut anchors,depth+1)?
+        let end = i
+        skip(s,mut i)
+        let quoted_key = at(s,begin) == '"' || at(s,begin) == '\''
+        let pair = at(s,i) == ':' && (flow_sep(s,i+1) || (quoted_key && i == end))
+        if map || pair {
+            if item.kind is .List | .Object || at(s,begin) == '*' { fail YamlError {} }
+            let key = if item.kind is .Text { item.text.clone() } else { part(s,begin,end).trim_end() }
+            let v = nil()
+            if pair {
+                i += 1
+                skip(s,mut i)
+                if at(s,i) != ',' && at(s,i) != close { v = flow_value(s,mut i,mut anchors,depth+1)? }
+            }
+            if map {
+                if !seen.insert(key.clone()) { fail YamlError {} }
+                out.keys.push(move key)
+                out.items.push(move v)
+            } else { out.items.push(single(key,move v)) }
+        } else { out.items.push(move item) }
+        skip(s,mut i)
+        if at(s,i) == close { break }
+        if at(s,i) != ',' { fail YamlError {} }
+        i += 1
+        skip(s,mut i)
+    }
+    i += 1
+    out
+}
+
+priv fn flow_scalar(s: str,mut i: u64) -> Value fails { YamlError } {
+    let c = at(s,i)
+    if i >= s.len() || c == '%' || c == '@' || c == 96 || c == '#' || c == '|' || c == '>' ||
+        ((c == '?' || c == ':' || c == '-') && flow_sep(s,i+1)) { fail YamlError {} }
+    let a = i
+    while i < s.len() {
+        let ch = s.byte(i)
+        if flow_end(ch) || ch == '[' || ch == '{' || (ch == ':' && flow_sep(s,i+1)) { break }
+        i += 1
+    }
+    if i == a { fail YamlError {} }
+    plain(part(s,a,i).trim_end())
+}
+
 priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Value fails { YamlError } {
     if depth > 64 { fail YamlError {} }
     skip(s, mut i)
     let c = at(s,i)
     if c == '"' || c == '\'' { return string(quoted(s, mut i)?) }
     if c == '*' { return alias(mut anchors, label(s,mut i)?)? }
+    if anchors.yaml {
+        if c == '[' || c == '{' { return yaml_flow(s,mut i,mut anchors,depth)? }
+        if c == '&' || c == '!' { return flow_props(s,mut i,mut anchors,depth)? }
+        if depth > 0 { return flow_scalar(s,mut i)? }
+    }
     if c == '&' {
         let key = label(s, mut i)?
         let v = flow_value(s,mut i,mut anchors,depth+1)?

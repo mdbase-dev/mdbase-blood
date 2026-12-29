@@ -169,3 +169,11 @@ test "writing an anchor keeps its alias stable and malformed YAML resists change
     args.put("body",string("ok"))
     assert write_record(args).field("document") == "---\nx: [1\n---\nok"
 }
+
+test "replacing a block keeps trailing blank lines unless the scalar owns them" {
+    let args = flow("{path:a.md,remove:[x]}")?
+    args.put("source",string("---\nx: |-\n  word\n\n\nnext: 2\n---\n"))
+    assert write_record(args).field("document") == "---\n\n\nnext: 2\n---\n"
+    args.put("source",string("---\nx: |+\n  word\n\n\nnext: 2\n---\n"))
+    assert write_record(args).field("document") == "---\nnext: 2\n---\n"
+}
