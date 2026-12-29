@@ -1,0 +1,65 @@
+namespace mdbase
+
+// Capture the ordered writes with their original preconditions. A separate,
+// sorted snapshot difference is returned only by standalone type-pack apply.
+pub fn helper_resource_op(path: str,after: Value,old: Value) -> Value {
+    let put = after.kind is .Text
+    let op = single("kind",string(if put { "resource_put" } else { "resource_delete" }))
+    op.put("path",string(path))
+    if put {
+        op.put("doc",after.clone())
+        op.put("mustNotExist",boolean(old.kind != .Text))
+    }
+    if old.kind is .Text { op.put("baseRevision",old.clone()) }
+    op
+}
+priv fn helper_plan_op(wire: Value) -> Value {
+    let op = single("op",wire.get("kind")).with("path",wire.get("path"))
+    if wire.has("doc") {
+        op.put("document",wire.get("doc"))
+        op.put("must_not_exist",wire.get("mustNotExist"))
+    }
+    if wire.has("baseRevision") { op.put("base_revision",wire.get("baseRevision")) }
+    op
+}
+
+priv fn helper_plan_error(err: WriteError) -> WriteError {
+    let reason = err.error.get("details").get("reason")
+    let path = err.resource_path
+    let text = if reason.text == "not_a_resource_path" { "`$path` is not a resource path" }
+        else if err.error.field("code") == "invalid_record" { "`$path` would leave the configuration or a type invalid" }
+        else { err.error.get("message").or_text(reason.or_text(err.error.field("code"))) }
+    let details = single("reason",move reason).with("issues",helper_issues(err.issues))
+    WriteError {error:expr_error("type_pack_apply_failed",text).with("details",move details)}
+}
+pub fn Collection.helper_apply_pack(c: Collection,review: Value,updates: Value,revisions: Value) -> Value fails { WriteError } {
+    let wire = list()
+    let ops = list()
+    for i in 0..updates.keys.len() {
+        let path = updates.keys[i]
+        let op = helper_resource_op(path,updates.items[i],revisions.get(path))
+        ops.items.push(helper_plan_op(op))
+        wire.items.push(move op)
+    }
+    let writes = list()
+    let deletes = list()
+    if !ops.items.is_empty() {
+        let h = RecordHistory {catalog:c.clone(),assets:c.resources.clone(),schemas:c.resource_schemas()}
+        for path in c.resources.keys { let _ = h.asset_keys.insert(path_key(path)) }
+        let mutation = single("source",string("api")).with("stage",string("head")).with("ops",move ops)
+        if (try h.apply(mutation,"")) is .Err(e) { fail helper_plan_error(e) }
+        let paths = updates.keys.clone()
+        paths.sort()
+        for path in paths {
+            let before = c.resources.get(path)
+            let after = h.assets.get(path)
+            if before.strict(after) { continue }
+            if after.kind is .Text { writes.items.push(single("path",string(path)).with("document",move after)) }
+            else { deletes.items.push(string(path)) }
+        }
+    }
+    let out = single("assessment",review.clone()).with("ops",move wire)
+    out.put("writes",move writes)
+    out.put("deletes",move deletes)
+    out
+}

@@ -52,7 +52,7 @@ pub fn merge_seed(base: str, live: str, desired: str) -> str fails { WriteError 
     let d = parse_document("seed.md",desired)
     if !b.problem.is_empty() || !l.problem.is_empty() || !d.problem.is_empty() ||
         b.opening.is_empty() || l.opening.is_empty() || d.opening.is_empty() {
-        fail contract_failure("type_pack_conflict","Cannot read type frontmatter")
+        fail contract_failure("type_pack_conflict","A version has no frontmatter")
     }
     for k in ["kind","name"] {
         if !l.fields.get(k).strict(d.fields.get(k)) { fail contract_failure("type_pack_conflict","The type $k differs") }

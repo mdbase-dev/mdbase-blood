@@ -1,0 +1,167 @@
+namespace mdbase
+
+priv fn pack_wire_error(e: WriteError) -> WriteError {
+    let code = e.error.field("code")
+    if code == "invalid_input" || code == "type_pack_apply_failed" || e.error.has("details") { return e.clone() }
+    let message = e.error.get("message").or_text(code)
+    helper_error(diagnostic(code,"error",message).with("tier",string("request")))
+}
+pub fn helper_pack_error(code: str,msg: str) -> WriteError {
+    pack_wire_error(contract_failure(code,msg))
+}
+
+pub fn helper_prepared_pack(input: Value) -> TypePack fails { WriteError } {
+    let manifest = helper_string(input,"manifest")?
+    let sources = helper_resources(input.get("sources"))?
+    match try load_pack_sources(manifest,"",sources) {
+        .Ok(p) => p
+        .Err(e) => fail pack_wire_error(e)
+    }
+}
+pub fn helper_load_pack(input: Value) -> Value fails { WriteError } {
+    let pack = helper_prepared_pack(input)?
+    let rows = list()
+    for r in pack.resources.items {
+        let baselines = list()
+        for b in r.get("baselines").items {
+            baselines.items.push(single("digest",b.get("digest")).with("version",b.get("version")))
+        }
+        rows.items.push(r.with("baselines",move baselines))
+    }
+    pack.identity().with("resources",move rows)
+}
+priv fn helper_receipt(pack: Value) -> Value {
+    if pack.kind != .Object { return nil() }
+    let out = pack.only(["id","version","digest","installed_by"])
+    out.put("digest",string(pack_hash(pack.field("digest"))))
+    let rows = list()
+    for r in pack.get("resources").items {
+        let row = resource_receipt(r)
+        row.put("digest",string(pack_hash(r.field("digest"))))
+        let origin = pack_hash(r.field("origin_digest"))
+        row.put("origin_digest",if origin.is_empty() { nil() } else { string(origin) })
+        rows.items.push(move row)
+    }
+    out.put("resources",move rows)
+    out
+}
+
+priv fn lock_error() -> WriteError { helper_pack_error("invalid_type_pack","mdbase.lock.yaml is not a valid lock") }
+// Receipt inspection accepts foreign installer IDs and keeps lock order.
+// The directory writer performs stricter checks before trusting any path.
+pub fn helper_parse_lock(input: Value) -> Value fails { WriteError } {
+    let lock = load_yaml(helper_string(input,"source")?)
+    if lock.field("kind") != "mdbase.type-pack-lock" || !lock.get("lock_version").strict(integer(1)) ||
+       lock.get("packs").kind != .List { fail lock_error() }
+    let entries = list()
+    for p in lock.get("packs").items {
+        for key in ["id","version","installed_by"] { if p.get(key).kind != .Text { fail lock_error() } }
+        if pack_hash(p.field("digest")).is_empty() || p.get("resources").kind != .List { fail lock_error() }
+        for r in p.get("resources").items {
+            for key in ["kind","target","source"] { if r.get(key).kind != .Text { fail lock_error() } }
+            if pack_hash(r.field("digest")).is_empty() || (r.field("mode") != "managed" && r.field("mode") != "seed") { fail lock_error() }
+        }
+        entries.items.push(helper_receipt(p))
+    }
+    single("packs",move entries)
+}
+
+priv fn helper_options(raw: Value) -> PackOptions fails { WriteError } {
+    if raw.kind is .Missing { fail helper_input("`options.installed_by` is required") }
+    if raw.get("installed_by").kind != .Text {
+        fail helper_input("`options.installed_by` (a reverse-domain installer id) is required")
+    }
+    let overrides = raw.get("target_overrides").or_empty()
+    for target in overrides.items {
+        if target.kind != .Text { fail helper_input("`options.target_overrides` values are paths") }
+    }
+    let adopt = raw.get("adopt").or_empty()
+    for i in 0..adopt.keys.len() {
+        let hash = pack_hash(adopt.items[i].text)
+        if hash.is_empty() {
+            let target = std.json.encode(adopt.keys[i])
+            fail helper_input("`options.adopt[$target]` is a `sha256:…` digest")
+        }
+        adopt.items[i] = string(hash)
+    }
+    let keep = raw.get("preserve_seed_targets").or_list()
+    if keep.items.len() != keep.strings().len() { fail helper_input("`options.preserve_seed_targets` are paths") }
+    let args = single("installed_by",raw.get("installed_by"))
+    args.put("target_overrides",move overrides)
+    args.put("adopt",move adopt)
+    args.put("preserve_seed_targets",move keep)
+    args.put("allow_downgrade",boolean(raw.get("allow_downgrade").yes()))
+    let opts = pack_options(args)?
+    opts.package_050 = true
+    opts
+}
+priv fn helper_pack_call(input: Value,apply: bool) -> Value fails { WriteError } {
+    let pack = helper_prepared_pack(input)?
+    let resources = helper_resources(input.get("resources"))?
+    let opts = helper_options(input.get("options"))?
+    let args = obj()
+    if apply {
+        let expected = pack_hash(input.field("expected_digest"))
+        if expected.is_empty() {
+            fail helper_input("`expected_digest` (the assessment digest from `assess_type_pack`) is required")
+        }
+        args.put("expected_digest",string(expected))
+    }
+    let c = helper_snapshot(resources)
+    c.stage_pack(pack,move opts,args)?
+}
+pub fn helper_type_pack(input: Value,apply: bool) -> Value fails { WriteError } {
+    match try helper_pack_call(input,apply) {
+        .Ok(reply) => reply
+        .Err(e) => fail pack_wire_error(e)
+    }
+}
+
+priv fn helper_reason(item: Value) -> Value {
+    let message = item.field("message")
+    if message.is_empty() { return nil() }
+    let path = item.field("target")
+    let reason = if message == "The retired managed resource was modified" { "retired managed resource was modified" }
+        else { message.clone() }
+    if at(reason,0) >= 128 { return string("$path: $reason") }
+    let head = std.text.ascii_lower_str(part(reason,0,1))
+    let rest = tail(reason,1)
+    string("$path: $head$rest")
+}
+pub fn helper_assessment(report: Value,prior: Value,lock_text: str,updates: Value) -> Value {
+    let out = report.only(["status","applicable","pack","lock_action","lock_digest","assessment_digest"])
+    out.put("current",helper_receipt(prior))
+    out.put("lock_document",string(lock_text))
+    out.put("issues",helper_issues(report.get("issues")))
+    let resources = list()
+    for r in report.get("resources").items {
+        let item = r.only(["kind","mode","source","target","action","live","result"])
+        item.put("document",updates.get(r.field("target")))
+        item.put("origin",r.get("origin_digest"))
+        item.put("reason",helper_reason(r))
+        let baseline = if r.has("upgrade_baseline_digest") {
+            single("digest",r.get("upgrade_baseline_digest")).with("version",r.get("upgrade_baseline_version"))
+        } else { nil() }
+        item.put("upgrade_baseline",move baseline)
+        resources.items.push(move item)
+    }
+    out.put("resources",move resources)
+    out
+}
+pub fn helper_authorize(review: Value,expected: str) fails { WriteError } {
+    if expected != review.field("assessment_digest") {
+        fail contract_failure("concurrent_modification","the desired pack, collection or options changed after assessment")
+    }
+    if review.get("applicable").yes() { return }
+    let issues = review.get("issues")
+    if review.field("status") != "conflict" && !issues.items.is_empty() {
+        let message = issues.items[0].field("message")
+        fail invalid_pack("the staged collection is invalid: $message")
+    }
+    let reasons: Vec<str> = []
+    for r in review.get("resources").items {
+        if r.get("reason").kind is .Text { reasons.push(r.field("reason")) }
+    }
+    let text = join_text(reasons,"; ")
+    fail contract_failure("type_pack_conflict","the pack cannot be applied: $text")
+}

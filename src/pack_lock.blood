@@ -44,11 +44,12 @@ pub struct PackOptions {
     preserve: Vec<str>
     downgrade: bool
     setup: bool = false
+    package_050: bool = false
 }
 pub fn pack_options(args: Value) -> PackOptions fails { WriteError } {
     let installer = args.get("installed_by").or_text("dev.mdbase.blood")
     if (args.has("installed_by") && args.get("installed_by").kind != .Text) || !pack_identifier(installer) {
-        fail invalid_pack("Invalid installer identity")
+        fail invalid_pack("`installed_by` must be a reverse-domain identifier")
     }
     for key in ["adopt","target_overrides"] {
         if args.has(key) && args.get(key).kind != .Object { fail invalid_pack("Expected mapping for $key") }

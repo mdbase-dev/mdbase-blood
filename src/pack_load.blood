@@ -17,34 +17,51 @@ pub fn hash_string(s: str) -> bool {
     true
 }
 
+// Hash::parse accepts both token and hex forms. A manifest resource
+// declaration separately requires the sha256: prefix.
+pub fn pack_hash(s: str) -> str {
+    let hex = if s.starts_with("sha256:") { tail(s,7) } else { s.clone() }
+    if hex.len() != 64 { return "" }
+    let lower = std.text.ascii_lower_str(hex)
+    let token = "sha256:$lower"
+    if hash_string(token) { token } else { "" }
+}
+
 priv fn baselines(resource: Value, desired: str) -> Value fails { WriteError } {
     if !resource.has("upgrade_from") { return list() }
     if resource.field("mode") != "seed" || resource.field("kind") != "type" {
-        fail invalid_pack("Only seed types can specify upgrade baselines")
+        fail invalid_pack("upgrade_from is only valid on seed type resources")
     }
     let items = resource.get("upgrade_from").array()
-    if items.items.is_empty() { fail invalid_pack("Empty upgrade baseline list") }
-    let seen: Vec<str> = [resource.field("digest")]
+    if items.items.is_empty() { fail invalid_pack("upgrade_from is an empty list") }
+    let seen: Vec<str> = []
     let path = resource.field("target")
     let target = parse_document(path,desired)
-    if !target.problem.is_empty() || target.opening.is_empty() { fail invalid_pack("Invalid seed document") }
+    if !target.problem.is_empty() || target.opening.is_empty() { fail invalid_pack("the seed type has no frontmatter") }
+    let normalized = list()
     for entry in items.items {
-        if !entry.except(["document","digest","version"]).keys.is_empty() { fail invalid_pack("Unknown baseline member") }
-        let hash = entry.field("digest")
+        if entry.kind != .Object { fail invalid_pack("an upgrade baseline is a mapping") }
+        if !entry.except(["document","digest","version"]).keys.is_empty() { fail invalid_pack("an upgrade baseline has an unknown member") }
+        let hash = pack_hash(entry.field("digest"))
         let raw = entry.field("document")
-        if seen.contains(hash) || hash != revision(raw) { fail invalid_pack("Invalid or duplicated baseline digest") }
+        if !hash_string(hash) || entry.get("document").kind != .Text { fail invalid_pack("an upgrade baseline needs `digest` and `document`") }
+        if hash != revision(raw) { fail invalid_pack("an upgrade baseline's digest does not match its document") }
+        if seen.contains(hash) { fail invalid_pack("upgrade baselines must have distinct digests") }
+        if hash == resource.field("digest") { fail invalid_pack("an upgrade baseline cannot be the desired document") }
         seen.push(hash.clone())
         let doc = parse_document(path,raw)
-        if !doc.problem.is_empty() || doc.opening.is_empty() || doc.fields.field("name") != target.fields.field("name") ||
-            doc.fields.field("kind") != target.fields.field("kind") { fail invalid_pack("Wrong seed type in upgrade baseline") }
+        if !doc.problem.is_empty() || doc.opening.is_empty() { fail invalid_pack("an upgrade baseline has no frontmatter") }
+        if doc.fields.field("name") != target.fields.field("name") ||
+            doc.fields.field("kind") != target.fields.field("kind") { fail invalid_pack("an upgrade baseline must be the same type kind and name") }
         if entry.has("version") {
             let version = entry.get("version")
             if version.kind != .Int || version.i() <= 0 || !version.strict(doc.fields.get("version")) {
-                fail invalid_pack("Baseline version differs from its document")
+                fail invalid_pack("an upgrade baseline's version differs from its document")
             }
         }
+        normalized.items.push(entry.with("digest",string(hash)))
     }
-    items
+    normalized
 }
 priv fn pack_identifier(id: str) -> bool {
     id.len() >= 3 && id.len() <= 150 && !id.contains("..") &&
@@ -56,31 +73,38 @@ priv fn pack_identifier(id: str) -> bool {
 // Discovery and a fully verified load use the same parsed manifest rules.
 priv fn pack_manifest(text: str) -> Value fails { WriteError } {
     let manifest = load_yaml(text)
-    if manifest.field("kind") != "mdbase.type-pack" { fail invalid_pack("Expected an mdbase.type-pack manifest") }
+    if manifest.kind != .Object { fail invalid_pack("the manifest is not a YAML mapping") }
     for key in manifest.keys {
         if key.starts_with("x-") { continue }
         match key {
             "kind" | "id" | "version" | "name" | "description" | "resources" => {}
-            _ => fail invalid_pack("Unknown manifest member $key")
+            _ => fail invalid_pack("unknown manifest member `$key`")
         }
     }
+    if manifest.field("kind") != "mdbase.type-pack" { fail invalid_pack("`kind` must be mdbase.type-pack") }
     let id = manifest.field("id")
-    if !pack_identifier(id) { fail invalid_pack("Invalid pack id") }
-    if parse_version(manifest.field("version")) is .None { fail invalid_pack("Invalid pack version") }
+    if !pack_identifier(id) { fail invalid_pack("`id` is not a pack identifier") }
+    if parse_version(manifest.field("version")) is .None { fail invalid_pack("`version` is not a semantic version") }
     let declared = manifest.get("resources")
-    if declared.kind != .List || declared.items.is_empty() { fail invalid_pack("Expected a nonempty resources list") }
+    if declared.kind != .List || declared.items.is_empty() { fail invalid_pack("`resources` must be a non-empty list") }
     let seen: Set<str> = Set.new()
-    for r in declared.items {
-        if !r.except(["kind","mode","source","target","digest","upgrade_from"]).keys.is_empty() { fail invalid_pack("Unknown resource member") }
+    for i in 0..declared.items.len() {
+        let r = declared.items[i]
+        if r.kind != .Object { fail invalid_pack("resource $i is not a mapping") }
+        let extra = r.except(["kind","mode","source","target","digest","upgrade_from"])
+        if !extra.keys.is_empty() {
+            let k = extra.keys[0]
+            fail invalid_pack("resource $i: unknown member `$k`")
+        }
         let mode = r.field("mode")
         let kind = r.field("kind")
         let source = r.field("source")
         let target = r.field("target")
         if (mode != "managed" && mode != "seed") || (kind != "contract" && kind != "type" && kind != "schema") ||
-            check_path(source) != "ok" || check_path(target) != "ok" || !seen.insert(path_key(target)) {
-            fail invalid_pack("Invalid resource or duplicate target $target")
+            check_path(source) != "ok" || check_path(target) != "ok" || !r.field("digest").starts_with("sha256:") || pack_hash(r.field("digest")).is_empty() {
+            fail invalid_pack("resource $i lacks a valid kind, mode, source, target or digest")
         }
-        if !hash_string(r.field("digest")) { fail invalid_pack("Invalid digest for $source") }
+        if !seen.insert(path_key(target)) { fail invalid_pack("two resources target `$target`") }
     }
     manifest
 }
@@ -99,16 +123,22 @@ pub fn pack_sources(text: str) -> Value fails { WriteError } {
 
 pub fn load_pack(assets: Value, path: str) -> TypePack fails { WriteError } {
     if !assets.has(path) { fail invalid_pack("Missing pack manifest") }
-    let manifest = pack_manifest(assets.field(path))?
+    load_pack_sources(assets.field(path),directory(path),assets)?
+}
+pub fn load_pack_sources(text: str,folder: str,assets: Value) -> TypePack fails { WriteError } {
+    let manifest = pack_manifest(text)?
     let id = manifest.field("id")
     let version = parse_version(manifest.field("version")) ?? { fail invalid_pack("Invalid pack version") }
     let resources = list()
     for r in manifest.get("resources").items {
         let source = r.field("source")
-        let file = assets.get(join_path(directory(path),source))
-        if file.kind != .Text || r.field("digest") != revision(file.text) { fail invalid_pack("Missing source or digest mismatch for $source") }
-        let upgrade = baselines(r,file.text)?
-        let item = r.without("upgrade_from")
+        let file = assets.get(join_path(folder,source))
+        if file.kind != .Text { fail invalid_pack("missing source `$source`") }
+        let hash = pack_hash(r.field("digest"))
+        if hash != revision(file.text) { fail invalid_pack("digest mismatch for `$source`") }
+        let normalized = r.with("digest",string(hash))
+        let upgrade = baselines(normalized,file.text)?
+        let item = normalized.without("upgrade_from")
         item.put("baselines",move upgrade)
         item.put("document",move file)
         resources.items.push(move item)

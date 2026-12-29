@@ -103,7 +103,7 @@ priv fn RecordHistory.check_registry(h: RecordHistory,stage: ResourceStage,mode:
             }
         }
         if h.catalog.config_valid && issues.items.is_empty() { continue }
-        if !mode.recover { fail WriteError {error:issue("invalid_record"),issues:move issues} }
+        if !mode.recover { fail WriteError {error:issue("invalid_record"),issues:move issues,resource_path:path.clone()} }
         for problem in issues.items { r.warn("",problem.field("code")) }
     }
 }
@@ -129,7 +129,11 @@ pub fn RecordHistory.finish_resources(mut h: RecordHistory,mut stage: ResourceSt
 pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMode,mut stage: ResourceStage,mut r: Receipt)
     fails { WriteError } {
     let path = op.field("path")
-    if !stage.allowed.contains(path) { fail file_metadata_error("not_a_resource_path") }
+    if !stage.allowed.contains(path) {
+        let err = file_metadata_error("not_a_resource_path")
+        err.resource_path = path.clone()
+        fail err
+    }
     let current = h.assets.get(path)
     let token = op.get("base_revision")
     if token.kind is .Text && (current.kind != .Text || revision(current.text) != token.text) {

@@ -20,8 +20,10 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
     for r in pack.resources.items {
         let from = r.field("target")
         let target = opts.overrides.get(from).or_text(from)
-        c.check_target(target,r.field("kind"))?
-        if !used.insert(path_key(target)) { fail invalid_pack("Duplicate pack target $target") }
+        if opts.package_050 {
+            if check_path(target) != "ok" { fail invalid_pack("target override `$from` → `$target` is not valid") }
+        } else { c.check_target(target,r.field("kind"))? }
+        if !used.insert(path_key(target)) { fail invalid_pack("target overrides would place two pack resources at one path") }
         original.push(from.clone())
         if r.field("mode") == "seed" { seeds.push(target.clone()) }
         let resolved = r.with("target",string(target))
@@ -32,14 +34,19 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         targets.put(target,move resolved)
     }
     for key in opts.overrides.keys {
-        if !original.contains(key) || opts.overrides.get(key).kind != .Text { fail invalid_pack("Unknown override or invalid path") }
+        if !original.contains(key) || opts.overrides.get(key).kind != .Text {
+            let target = opts.overrides.field(key)
+            fail invalid_pack("target override `$key` → `$target` is not valid")
+        }
     }
     for target in opts.preserve {
-        if !seeds.contains(target) { fail invalid_pack("Only seed targets may be preserved") }
+        if !seeds.contains(target) { fail invalid_pack("`$target` is not a seed target of this pack") }
     }
     for key in opts.adopt.keys {
-        if !targets.has(key) || !hash_string(opts.adopt.field(key)) { fail invalid_pack("Invalid adoption target or digest") }
+        if !targets.has(key) { fail invalid_pack("`$key` is not a target of this pack") }
+        if !hash_string(opts.adopt.field(key)) { fail invalid_pack("Invalid adoption digest") }
     }
+    if opts.package_050 { return targets }
     for receipt in receipts.items {
         if receipt.field("id") == pack.id { continue }
         for entry in receipt.get("resources").items {
@@ -152,7 +159,7 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
     for entry in old.items {
         let target = entry.field("target")
         if targets.has(target) { continue }
-        c.check_target(target,entry.field("kind"))?
+        if !opts.package_050 { c.check_target(target,entry.field("kind"))? }
         let live = c.resources.get(target)
         let item = plan_retirement(entry,live)
         item.origin = entry.get("origin_digest")
@@ -168,9 +175,12 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
 }
 pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackOptions,args: Value) -> Value fails { WriteError } {
     let lock = c.resources.get("mdbase.lock.yaml")
-    let receipts = pack_lock(lock)?
+    let receipts = match try pack_lock(lock) {
+        .Ok(rows) => rows
+        .Err(e) => { if opts.package_050 { fail invalid_pack("mdbase.lock.yaml is not a valid lock") }; fail e }
+    }
     let prior = receipts.get(pack.id)
-    if !opts.setup && !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
+    if !opts.setup && !opts.package_050 && !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
     let targets = c.pack_targets(pack,opts,receipts)?
     let plan = c.plan_resources(targets,prior,opts)?
     let changed = for r in targets.items {
@@ -220,9 +230,15 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
     out.put("lock_digest",string(revision(lock_text)))
     out.put("issues",move problems)
     out.put("staged_catalog",staged.describe())
+    if opts.package_050 {
+        let assessment = helper_assessment(out,prior,lock_text,plan.updates)
+        if !args.has("expected_digest") { return assessment }
+        helper_authorize(assessment,args.field("expected_digest"))?
+        out = move assessment
+    }
     if opts.setup && prior.kind is .Object { out.put("installed",prior.clone()) }
-    if (opts.setup && ok) || args.field("op") == "apply_type_pack" {
-        if !opts.setup {
+    if (opts.setup && ok) || opts.package_050 || args.field("op") == "apply_type_pack" {
+        if !opts.setup && !opts.package_050 {
             if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
             if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }
             if !ok {
@@ -255,9 +271,12 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
                 if !updates.has(path) { updates.put(path,plan.updates.items[i].clone()) }
             }
             plan.updates = move updates
-            out.put("backups",move backups)
-            out.put("staged_catalog",staged.describe())
+            if !opts.package_050 {
+                out.put("backups",move backups)
+                out.put("staged_catalog",staged.describe())
+            }
         }
+        if opts.package_050 { return c.helper_apply_pack(out,plan.updates,plan.revisions)? }
         out.put("implementations",integer(staged.implementors.items.len().to_i64()))
         if !args.get("dry_run").yes() {
             staged.changes = c.changes.overlay(plan.updates)
