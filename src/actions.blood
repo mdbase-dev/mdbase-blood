@@ -1,0 +1,156 @@
+namespace mdbase
+
+pub fn selected_implementation(selector: Value, who: Value) -> bool {
+    if selector.kind is .Missing | .Null { return true }
+    if selector.kind is .Text { return selector.text == who.field("application") }
+    if selector.kind != .Object || selector.keys.is_empty() { return false }
+    for key in selector.keys {
+        if !who.has(key) || !who.get(key).strict(selector.get(key)) { return false }
+    }
+    true
+}
+pub fn Bridge.choose_provider(b: Bridge, req: Value, selector: Value) -> Value fails { WriteError } {
+    let selected = missing()
+    for provider in b.providers.items {
+        let client = provider.field("client")
+        if !compatible_ref(req,provider.get("contract")) || !selected_implementation(selector,provider.get("identity")) { continue }
+        if !b.allows(client,"register_provider",req.field("id")) { continue }
+        let identity = b.identity(client) ?? { continue }
+        if !identity.strict(provider.get("identity")) { continue }
+        if selected.kind != .Missing { fail rejection("ambiguous_provider") }
+        selected = provider.clone()
+    }
+    if selected.kind is .Missing {
+        if selector.kind != .Missing && selector.kind != .Null { fail rejection("requested_provider_unavailable") }
+        fail rejection("no_provider")
+    }
+    selected
+}
+pub fn before_deadline(deadline: Value, now: str) -> bool {
+    deadline.kind is .Missing || ((rfc3339(deadline.text) is .Some) && (compare_values(deadline,string(now)) is .Some(.Greater)))
+}
+pub fn Bridge.admit(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let client = cmd.field("client")
+    let req = cmd.get("contract")
+    b.authorize(client,"invoke",req.field("id"))?
+    let caller = b.identity(client)?
+    let intent = cmd.only(["input","contract","requested_provider","idempotency_key","deadline","correlation_id","causation_id"])
+        .with("caller",caller.clone())
+    let request_id = if cmd.has("request_id") { cmd.field("request_id") } else { b.next_id("req")? }
+    checked_arg(!request_id.is_empty())?
+    let request_key = digest(single("client",string(client)).with("id",string(request_id)))
+    if b.requests.has(request_key) {
+        let prior = b.invocations.get(b.requests.field(request_key))
+        if prior.field("intent_digest") != digest(intent) { fail rejection("request_id_conflict") }
+        if !prior.get("deduplicate").yes() { fail rejection("duplicate_request") }
+        return valid_result(true).with("duplicate",boolean(true)).with("invocation",move prior)
+    }
+    if !before_deadline(cmd.get("deadline"),b.now) { fail rejection("deadline_exceeded") }
+    let provider = b.choose_provider(req,cmd.get("requested_provider"))?
+    let def = b.resolve(provider.get("contract"),"action")?
+    if !valid_payload(def,"input_schema",cmd.get("input")) { fail rejection("invalid_action_input") }
+    let mode = def.get("behavior").get("idempotency").or_text("none")
+    let dedup = provider.field("idempotency") == "request" && mode != "none"
+    if mode == "required" && (!dedup || cmd.field("idempotency_key").is_empty()) { fail rejection("idempotency_required") }
+    if cmd.has("idempotency_key") && !dedup { fail rejection("idempotency_unsupported") }
+    let id = b.next_id("inv")?
+    let invocation = cmd.only(["input","idempotency_key","deadline","correlation_id","causation_id"])
+    invocation.put("request_id",string(request_id))
+    invocation.put("caller",move caller)
+    invocation.put("caller_client",string(client))
+    invocation.put("invocation_id",string(id))
+    invocation.put("attempt_id",string(b.next_id("attempt")?))
+    invocation.put("intent_digest",string(digest(intent)))
+    invocation.put("deduplicate",boolean(dedup))
+    invocation.put("contract",provider.get("contract"))
+    invocation.put("provider",provider.get("identity"))
+    invocation.put("provider_client",provider.get("client"))
+    invocation.put("provider_id",provider.get("id"))
+    invocation.put("declaration_digest",provider.get("digest"))
+    invocation.put("handler_id",provider.get("handler_id"))
+    invocation.put("admitted_at",string(b.now))
+    invocation.put("status",string("admitted"))
+    b.requests.put(request_key,string(id))
+    b.invocations.put(id,invocation.clone())
+    valid_result(true).with("duplicate",boolean(false)).with("invocation",move invocation)
+}
+
+priv fn Bridge.finish(mut b: Bridge, inv: Value, status: str, problem: str, output: Value) -> Value fails { WriteError } {
+    let result = inv.only(["request_id","invocation_id","attempt_id","contract","provider","handler_id","declaration_digest","correlation_id","causation_id"])
+    result.put("status",string(status))
+    result.put("outcome_id",string(b.next_id("out")?))
+    result.put("completed_at",string(b.now))
+    if !problem.is_empty() { result.put("error",issue(problem)) }
+    else if output.kind != .Missing { result.put("output",output.clone()) }
+    let done = inv.with("status",string(status)).with("outcome",result.clone())
+    b.invocations.put(inv.field("invocation_id"),move done)
+    valid_result(true).with("outcome",move result)
+}
+pub fn Bridge.advance(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let op = cmd.field("op")
+    let client = cmd.field("client")
+    let id = cmd.field("invocation_id")
+    let inv = b.invocations.get(id)
+    if inv.kind is .Missing { fail rejection("unknown_invocation") }
+    let ref = inv.get("contract")
+    let def = b.resolve(ref,"action")?
+    let name = ref.field("id")
+    let provider = b.providers.get(inv.field("provider_id"))
+    let caller = inv.field("caller_client")
+    if op == "complete" {
+        b.authorize(client,"register_provider",name)?
+        if inv.field("provider_client") != client || !inv.get("provider").equal(b.identity(client)?) ||
+            provider.field("digest") != inv.field("declaration_digest") { fail rejection("unauthorized") }
+        if cmd.field("attempt_id") != inv.field("attempt_id") { fail rejection("stale_attempt") }
+    } else {
+        b.authorize(client,"invoke",name)?
+        if caller != client || !inv.get("caller").equal(b.identity(client)?) { fail rejection("unauthorized") }
+    }
+    if inv.has("outcome") {
+        if op == "complete" { fail rejection("attempt_already_completed") }
+        return valid_result(true).with("outcome",inv.get("outcome"))
+    }
+    if op == "cancel" {
+        if inv.field("status") == "admitted" { return b.finish(inv,"cancelled","cancelled",missing())? }
+        if provider.field("cancellation") != "cooperative" || def.get("behavior").field("cancellation") != "cooperative" {
+            fail rejection("cancellation_unsupported")
+        }
+        b.invocations.put(id,inv.with("cancellation_requested",boolean(true)))
+        return valid_result(true).with("cancel",inv.only(["invocation_id","attempt_id","provider_id"]))
+    }
+    if op == "abandon" {
+        if inv.field("status") != "running" { fail rejection("invalid_invocation_state") }
+        return b.finish(inv,"outcome_indeterminate","outcome_indeterminate",missing())?
+    }
+    if op == "dispatch" {
+        if inv.field("status") != "admitted" { fail rejection("already_dispatched") }
+        if !before_deadline(inv.get("deadline"),b.now) { return b.finish(inv,"rejected","deadline_exceeded",missing())? }
+        let who = inv.field("provider_client")
+        if provider.field("digest") != inv.field("declaration_digest") || !b.allows(who,"register_provider",name) ||
+            !inv.get("provider").equal(b.identity(who)?) { fail rejection("provider_unavailable") }
+        let active = inv.with("status",string("running")).with("dispatched_at",string(b.now))
+        b.invocations.put(id,active.clone())
+        return valid_result(true).with("dispatch",move active)
+    }
+    if inv.field("status") != "running" { fail rejection("invalid_invocation_state") }
+    match cmd.field("status") {
+        "succeeded" => {
+            if !valid_payload(def,"output_schema",cmd.get("output")) { return b.finish(inv,"failed","invalid_action_output",missing())? }
+            b.finish(inv,"succeeded","",cmd.get("output"))?
+        }
+        "cancelled" => {
+            if !inv.get("cancellation_requested").yes() { fail rejection("cancellation_not_requested") }
+            b.finish(inv,"cancelled","cancelled",missing())?
+        }
+        "rejected" => b.finish(inv,"rejected","request_rejected",missing())?
+        "failed" => {
+            if cmd.has("error") && !valid_payload(def,"error_schema",cmd.get("error")) {
+                return b.finish(inv,"failed","invalid_action_error",missing())?
+            }
+            b.finish(inv,"failed","handler_failure",missing())?
+        }
+        "outcome_indeterminate" => b.finish(inv,"outcome_indeterminate","outcome_indeterminate",missing())?
+        _ => fail rejection("invalid_action_status")
+    }
+}
+

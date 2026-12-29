@@ -1,0 +1,219 @@
+namespace mdbase
+
+// The trusted host supplies authenticated clients, permissions and time.
+// Only the protocol state is serializable across calls. Neither claims in
+// an action payload nor a successfully resolved contract grant authority.
+pub struct Bridge {
+    clients: Value
+    now: str
+    scope: str
+    capabilities: Vec<str>
+    contracts: Value
+    sources: Value
+    providers: Value
+    subscribers: Value
+    events: Value
+    invocations: Value
+    requests: Value
+    closed: Value
+    sequence: i64
+}
+pub fn open_bridge(args: Value) -> Bridge fails { WriteError } {
+    let s = args.get("state")
+    let scope = args.get("scope").or_text(s.field("scope"))
+    if scope.is_empty() || (s.has("scope") && s.field("scope") != scope) { fail rejection("invalid_scope") }
+    let now = args.field("now")
+    if rfc3339(now) is .None { fail rejection("invalid_clock") }
+    Bridge {
+        clients:args.get("clients").or_empty(), now:move now, scope:move scope, capabilities:args.get("capabilities").strings(),
+        contracts:s.get("contracts").or_empty(), sources:s.get("sources").or_empty(),
+        providers:s.get("providers").or_empty(), subscribers:s.get("subscribers").or_empty(),
+        events:s.get("events").or_empty(), invocations:s.get("invocations").or_empty(),
+        requests:s.get("requests").or_empty(), closed:s.get("closed").or_empty(), sequence:s.get("sequence").i()
+    }
+}
+pub fn Bridge.state(b: Bridge) -> Value {
+    let out = single("scope",string(b.scope)).with("sequence",integer(b.sequence))
+    out.put("contracts",b.contracts.clone())
+    out.put("sources",b.sources.clone())
+    out.put("providers",b.providers.clone())
+    out.put("subscribers",b.subscribers.clone())
+    out.put("events",b.events.clone())
+    out.put("invocations",b.invocations.clone())
+    out.put("requests",b.requests.clone())
+    out.put("closed",b.closed.clone())
+    out
+}
+pub fn Bridge.next_id(mut b: Bridge, kind: str) -> str fails { WriteError } {
+    if b.sequence < 0 || b.sequence >= std.i64.MAX { fail rejection("sequence_exhausted") }
+    b.sequence += 1
+    let token = digest(single("scope",string(b.scope)).with("sequence",integer(b.sequence)))
+    let suffix = part(token,7,39)
+    "$kind-$suffix"
+}
+pub fn Bridge.allows(b: Bridge, client: str, action: str, id: str) -> bool {
+    if b.closed.has(client) || !b.clients.has(client) { return false }
+    let grant = b.clients.get(client).get("allow").get(action)
+    grant.yes() || grant.includes(string("*")) || (!id.is_empty() && grant.includes(string(id)))
+}
+pub fn Bridge.authorize(b: Bridge, client: str, action: str, id: str) fails { WriteError } {
+    if !b.allows(client,action,id) { fail rejection("unauthorized") }
+}
+pub fn Bridge.identity(b: Bridge, client: str) -> Value fails { WriteError } {
+    let x = b.clients.get(client).get("identity")
+    if x.field("application").is_empty() || x.field("implementation").is_empty() || x.field("version").is_empty() {
+        fail rejection("unauthorized")
+    }
+    x.only(["application","implementation","version","instance_id"])
+}
+pub fn contract_key(ref: Value) -> str {
+    let name = ref.field("id")
+    let version = ref.field("version")
+    "$name@$version"
+}
+pub fn exact_ref(def: Value) -> Value { def.only(["id","version"]).with("digest",string(digest(def))) }
+pub fn compatible_ref(requirement: Value, exact: Value) -> bool {
+    requirement.field("id") == exact.field("id") && !requirement.field("version").is_empty() &&
+    version_matches(exact.field("version"),requirement.field("version")) &&
+    (!requirement.has("digest") || requirement.field("digest") == exact.field("digest"))
+}
+pub fn Bridge.resolve(b: Bridge, req: Value, kind: str) -> Value fails { WriteError } {
+    let selected = missing()
+    for def in b.contracts.items {
+        if def.field("contract_type") != kind || def.field("id") != req.field("id") { continue }
+        if !compatible_ref(req,exact_ref(def)) { continue }
+        if selected.kind != .Missing {
+            let current = parse_version(selected.field("version")) ?? { fail rejection("invalid_contract") }
+            let next = parse_version(def.field("version")) ?? { continue }
+            if version_order(next,current) != .Greater { continue }
+        }
+        selected = def.clone()
+    }
+    if selected.kind is .Missing { fail rejection("contract_not_found") }
+    selected
+}
+pub fn valid_payload(def: Value, key: str, value: Value) -> bool {
+    if !def.has(key) { return true }
+    if value.kind is .Missing { return false }
+    let schema = def.get(key)
+    !has_errors(validate_schema(schema,schema,value,def.field("id")))
+}
+pub fn Bridge.register_contracts(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let defs = cmd.get("artifacts")
+    checked_arg(defs.kind is .List && !defs.items.is_empty())?
+    let staged = obj()
+    let refs = list()
+    for artifact in defs.items {
+        b.authorize(cmd.field("client"),"register_contract",artifact.field("id"))?
+        let def = contract_definition(cmd.get("assets"),cmd.field("path"),artifact)?
+        let kind = def.field("contract_type")
+        if (kind == "event" && !def.has("data_schema")) || (kind == "action" && !def.has("input_schema")) {
+            fail rejection("invalid_contract")
+        }
+        for key in contract_members(kind) { if def.has(key) && !schema_shape(def.get(key)) { fail rejection("invalid_schema") } }
+        let key = contract_key(def)
+        let ref = exact_ref(def)
+        if (staged.has(key) && !staged.get(key).equal(def)) || (b.contracts.has(key) && !b.contracts.get(key).equal(def)) {
+            fail rejection("contract_digest_conflict")
+        }
+        refs.items.push(move ref)
+        staged.put(key,move def)
+    }
+    b.contracts = b.contracts.overlay(staged)
+    valid_result(true).with("contracts",move refs)
+}
+pub fn Bridge.register(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let op = cmd.field("op")
+    let client = cmd.field("client")
+    let req = cmd.get("contract")
+    b.authorize(client,op,req.field("id"))?
+    let identity = b.identity(client)?
+    let provider = op == "register_provider"
+    let def = b.resolve(req,if provider { "action" } else { "event" })?
+    let name = cmd.field("id")
+    checked_arg(!name.is_empty())?
+    let declaration = single("client",string(client)).with("identity",move identity).with("requirement",req.clone())
+    if op == "subscribe" {
+        if b.subscribers.has(name) { fail rejection("duplicate_subscription") }
+        b.subscribers.put(name,move declaration)
+        return valid_result(true).with("subscription",string(name))
+    }
+    if (provider && b.providers.has(name)) || (!provider && b.sources.has(name)) { fail rejection("duplicate_declaration") }
+    let binding = cmd.get("binding")
+    let schema = if provider { "provider_schema" } else { "source_schema" }
+    if (cmd.has("binding") && binding.kind != .Object) || !valid_payload(def,schema,binding.or_empty()) { fail rejection("invalid_binding") }
+    declaration.put("contract",exact_ref(def))
+    declaration.put("id",string(name))
+    if provider {
+        checked_arg(!cmd.field("handler_id").is_empty())?
+        declaration = declaration.overlay(cmd.only(["handler_id","cancellation","idempotency","binding","limits"]))
+    } else {
+        checked_arg(!cmd.field("source").is_empty())?
+        declaration = declaration.overlay(cmd.only(["source","ordering","binding"]))
+    }
+    let hash = digest(declaration)
+    declaration.put("digest",string(hash))
+    if provider { b.providers.put(name,declaration.clone()) } else { b.sources.put(name,declaration.clone()) }
+    valid_result(true).with("declaration",move declaration)
+}
+
+
+test "contract registration is atomic and independent roles deny by default" {
+    let args = flow("{scope: demo, now:'2026-01-01T00:00:00Z', clients:{app:{allow:{register_contract:true}}}}")?
+    let b = open_bridge(args)?
+    let a = flow("{kind: mdbase.contract, contract_type: event, id: app.started, version: 1.0.0, data_schema:{dialect: json-schema-2020-12, value:{type: object}}}")?
+    let x = a.with("data_schema",flow("{dialect: json-schema-2020-12, value: false}")?)
+    let cmd = single("client",string("app")).with("artifacts",Value {kind:.List,items:[a.clone(),move x]})
+    assert (try b.register_contracts(cmd)) is .Err && b.contracts.keys.is_empty()
+    assert b.register_contracts(cmd.with("artifacts",a.array()))?.get("valid").yes()
+    assert !b.allows("app","publish","app.started")
+}
+
+
+pub fn without_client(entries: Value, client: str) -> Value {
+    let kept = obj()
+    for i in 0..entries.keys.len() {
+        if entries.items[i].field("client") != client { kept.put(entries.keys[i],entries.items[i].clone()) }
+    }
+    kept
+}
+pub fn Bridge.command(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let client = cmd.field("client")
+    for capability in cmd.get("requires").array().strings() {
+        if !b.capabilities.contains(capability) { fail rejection("unsupported_transport_capability") }
+    }
+    if !b.clients.has(client) || b.closed.has(client) { fail rejection("unauthorized") }
+    match cmd.field("op") {
+        "check" => valid_result(true).with("capabilities",texts(b.capabilities))
+        "register_contracts" => b.register_contracts(cmd)?
+        "register_provider" | "register_source" | "subscribe" => b.register(cmd)?
+        "publish" => b.publish(cmd)?
+        "admit" => b.admit(cmd)?
+        "dispatch" | "complete" | "cancel" | "abandon" => b.advance(cmd)?
+        "dispose" => {
+            b.subscribers = without_client(b.subscribers,client)
+            b.providers = without_client(b.providers,client)
+            b.sources = without_client(b.sources,client)
+            b.closed.put(client,boolean(true))
+            valid_result(true)
+        }
+        _ => fail rejection("unsupported_operation")
+    }
+}
+pub fn run_bridge(input: Value) -> Value {
+    let b = match try open_bridge(input) {
+        .Ok(state) => state
+        .Err(e) => return e.result()
+    }
+    let results = list()
+    for cmd in input.get("commands").items {
+        let sequence = b.sequence
+        let result = match try b.command(cmd) {
+            .Ok(x) => x
+            .Err(e) => { b.sequence = sequence; e.result() }
+        }
+        results.items.push(move result)
+    }
+    single("results",move results).with("state",b.state())
+}
+

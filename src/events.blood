@@ -1,0 +1,67 @@
+namespace mdbase
+
+pub fn event_identity(source: str, id: str) -> str {
+    digest(single("source",string(source)).with("id",string(id)))
+}
+pub fn event_envelope(declaration: Value, cmd: Value, id: str, now: str) -> Value fails { WriteError } {
+    let ref = declaration.get("contract")
+    let who = declaration.get("identity")
+    let name = ref.field("id")
+    let version = ref.field("version")
+    let hash = ref.field("digest")
+    let when = cmd.get("time").or_text(now)
+    if rfc3339(when) is .None { fail rejection("invalid_event_time") }
+    let e = single("specversion",string("1.0")).with("id",string(id)).with("source",declaration.get("source"))
+    e.put("type",string(name))
+    e.put("time",string(when))
+    if cmd.has("subject") { e.put("subject",cmd.get("subject")) }
+    e.put("datacontenttype",string("application/json"))
+    e.put("dataschema",string("urn:mdbase:contract:$name:$version:$hash"))
+    e.put("mdbaseprofile",string("0.1"))
+    e.put("mdbasecontractversion",string(version))
+    e.put("mdbasecontractdigest",string(hash))
+    e.put("mdbaseapplication",who.get("application"))
+    e.put("mdbaseimplementation",who.get("implementation"))
+    e.put("mdbaseimplementationversion",who.get("version"))
+    if cmd.has("correlation_id") { e.put("correlationid",cmd.get("correlation_id")) }
+    if cmd.has("causation_id") { e.put("causationid",cmd.get("causation_id")) }
+    for key in e.keys {
+        if cmd.has(key) && !e.get(key).strict(cmd.get(key)) { fail rejection("inconsistent_event_envelope") }
+    }
+    e.put("data",cmd.get("data"))
+    e
+}
+pub fn Bridge.publish(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    let source = b.sources.get(cmd.field("source_id"))
+    let client = cmd.field("client")
+    let ref = source.get("contract")
+    let name = ref.field("id")
+    b.authorize(client,"publish",name)?
+    if source.kind is .Missing { fail rejection("no_source") }
+    if source.field("client") != client || !b.identity(client)?.equal(source.get("identity")) { fail rejection("unauthorized") }
+    let def = b.resolve(ref,"event")?
+    if !valid_payload(def,"data_schema",cmd.get("data")) { fail rejection("invalid_event_data") }
+    let id = if cmd.has("id") { cmd.field("id") } else { b.next_id("evt")? }
+    checked_arg(!id.is_empty())?
+    let e = event_envelope(source,cmd,id,b.now)?
+    let key = event_identity(e.field("source"),id)
+    let existing = b.events.get(key)
+    if existing.kind != .Missing {
+        if !existing.except(["time"]).strict(e.except(["time"])) || (cmd.has("time") && e.field("time") != existing.field("time")) {
+            fail rejection("event_id_conflict")
+        }
+        return valid_result(true).with("duplicate",boolean(true)).with("event",move existing).with("deliveries",list())
+    }
+    let deliveries = list()
+    for i in 0..b.subscribers.keys.len() {
+        let sub = b.subscribers.items[i]
+        let owner = sub.field("client")
+        if !b.allows(owner,"subscribe",name) || !compatible_ref(sub.get("requirement"),ref) { continue }
+        let identity = b.identity(owner) ?? { continue }
+        if !identity.strict(sub.get("identity")) { continue }
+        deliveries.items.push(single("subscription",string(b.subscribers.keys[i])).with("client",string(owner)).with("event",e.clone()))
+    }
+    b.events.put(key,e.clone())
+    valid_result(true).with("duplicate",boolean(false)).with("event",move e).with("deliveries",move deliveries)
+}
+

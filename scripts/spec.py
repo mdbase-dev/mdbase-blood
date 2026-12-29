@@ -11,6 +11,7 @@ import sys
 
 import yaml
 from pack_cases import run_pack, check_pack_field
+from interop_cases import run_interop
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / '.reference/runtime/conformance/spec'
@@ -222,13 +223,16 @@ def matches(expected, actual):
 def evaluate(batch, backend):
     results, pending = [], []
     for c in batch:
-        if c.op in ('assess_type_pack','apply_type_pack'):
+        if c.op.startswith('interop_') or c.op in ('assess_type_pack','apply_type_pack'):
             if pending:
                 results.extend(execute(pending, backend))
                 pending = []
             def invoke(entry):
                 return execute([(c.id, entry)], backend)[0]
-            results.append(run_pack(c, invoke, artifact_inputs, Loader))
+            if c.op.startswith('interop_'):
+                results.append(run_interop(c, invoke))
+            else:
+                results.append(run_pack(c, invoke, artifact_inputs, Loader))
         else:
             pending.append((c.id, request(c)))
     return results + (execute(pending, backend) if pending else [])
