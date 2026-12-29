@@ -1,0 +1,114 @@
+namespace mdbase
+
+pub fn base_integer(n: f64) -> Option<i64> {
+    if n.is_finite() && n >= -9223372036854775808.0 && n < 9223372036854775808.0 { .Some(n.trunc().to_i64()) } else { .None }
+}
+pub fn BaseEval.round_digits(mut ctx: BaseEval, v: f64, precision: f64) -> Value fails { BaseError } {
+    ctx.meter.charge(8,0)?
+    if !precision.is_finite() || precision.fract() != 0.0 || precision < 0.0 || precision > 15.0 {
+        fail unsupported("round_precision")
+    }
+    let scale = 1.0f64
+    for _ in 0..precision.to_u64() { scale = scale*10.0 }
+    let n = v*scale
+    if !n.is_finite() { fail unsupported("round_number_range") }
+    if n.abs() >= 4503599627370496.0 { return number(n/scale) }
+    let floor = n.floor()
+    let rounded = if n-floor < 0.5 { floor } else { floor+1.0 }
+    number(rounded/scale)
+}
+pub fn BaseEval.span_value(mut ctx: BaseEval, span: BaseSpan) -> Value fails { BaseError } {
+    ctx.meter.charge(1,128)?
+    let value = span.value()
+    value.text = span.humanize()?
+    value
+}
+pub fn BaseEval.parse_span(mut ctx: BaseEval, text: str) -> BaseSpan fails { BaseError } {
+    ctx.meter.charge(text.len()+8,128)?
+    base_span(text)?
+}
+priv fn BaseEval.shift_date(mut ctx: BaseEval, date: BaseDate, delta: BaseSpan, sign: f64) -> Value fails { BaseError } {
+    if delta.parts[0].fract() != 0.0 || delta.parts[1].fract() != 0.0 { fail unsupported("fractional_calendar_duration") }
+    let months = base_integer(sign*(delta.parts[0]*12.0+delta.parts[1])) ?? { fail unsupported("date_range") }
+    let ms = delta.fixed()*sign
+    if ms.fract() != 0.0 { fail unsupported("submillisecond_date") }
+    if !ms.is_finite() || ms.abs() > 9007199254740991.0 { fail unsupported("date_range") }
+    ctx.meter.charge(8,256)?
+    date.months(months)?.shift_ms(ms.to_i64())?.value()
+}
+priv fn BaseEval.duration_op(mut ctx: BaseEval, op: str, a: Value, b: Value) -> Value fails { BaseError } {
+    if a.kind is .BaseDate && (op == "+" || op == "-") {
+        if b.kind is .BaseDate && op == "-" {
+            let span = BaseSpan {}
+            span.parts[7] = (a.items[0].i()-b.items[0].i()).to_f64()
+            return ctx.span_value(span)?
+        }
+        let delta = match b.kind {
+            .BaseSpan => b.span()
+            .Text => ctx.parse_span(b.text)?
+            _ => fail unsupported("date_arithmetic")
+        }
+        let date = a.as_base_date(ctx.zone)?
+        return ctx.shift_date(date,delta,if op == "+" { 1.0 } else { -1.0 })?
+    }
+    if op == "+" && a.kind is .BaseSpan && b.kind is .BaseSpan {
+        return ctx.span_value(a.span().plus(b.span())?)?
+    }
+    if op == "*" && a.kind is .BaseSpan && b.numeric() { return ctx.span_value(a.span().scaled(b.f())?)? }
+    if op == "*" && a.numeric() && b.kind is .BaseSpan {
+        let message = "Invalid operator between Number and Duration"
+        ctx.meter.text(message.len(),1)?
+        return fault(message)
+    }
+    missing()
+}
+pub fn BaseEval.arithmetic(mut ctx: BaseEval, profile: BaseProfile,op: str,lhs: Value,rhs: Value) -> Value fails { BaseError } {
+    if lhs.kind is .Fault { return lhs.clone() }
+    if rhs.kind is .Fault { return rhs.clone() }
+    if profile.spans() {
+        let result = ctx.duration_op(op,lhs,rhs)?
+        if !(result.kind is .Missing) { return result }
+    }
+    if (op == "+" || op == "-") && lhs.kind is .BaseDate { fail unsupported("date_arithmetic") }
+    if op == "+" && (lhs.kind is .Text || rhs.kind is .Text) {
+        let out = ctx.render(lhs)?
+        let right = ctx.render(rhs)?
+        ctx.meter.text(out.len()+right.len(),1)?
+        out.push(right)
+        return string(out)
+    }
+    if op == "==" || op == "!=" { return boolean(ctx.equal(lhs,rhs)? == (op == "==")) }
+    let relation = op == "<" || op == ">" || op == "<=" || op == ">="
+    if relation && lhs.kind is .Text && rhs.kind is .Text {
+        if beyond_bmp(lhs.text) || beyond_bmp(rhs.text) { fail unsupported("non_bmp_string_order") }
+        return boolean(ordered_test(lhs.text.cmp(rhs.text),op))
+    }
+    let left = ctx.as_number(lhs)?
+    let right = ctx.as_number(rhs)?
+    if left.kind is .Fault { return left }
+    if right.kind is .Fault { return right }
+    let a = left.f()
+    let b = right.f()
+    if relation {
+        if !a.is_finite() || !b.is_finite() { fail unsupported("non_finite_comparison") }
+        return boolean(ordered_test(compare_f64(a,b),op))
+    }
+    let result = match op {
+        "+" => a+b
+        "-" => a-b
+        "*" => a*b
+        "/" => a/b
+        "%" => a%b
+        _ => fail unsupported("binary_operator")
+    }
+    floating(result)
+}
+
+test "Bases arithmetic uses binary64 and ECMAScript tie rounding" {
+    let ctx = BaseEval {}
+    assert ctx.round_digits(-1.5,0.0)?.f() == -1.0
+    assert ctx.arithmetic(.Primitive,"%",number(-7.5),number(2.0))?.f() == -1.5
+    assert ctx.arithmetic(.Calendar,"/",number(1.0),number(0.0))?.base_string() == "Infinity"
+    let year = parse_base_date("2024-02-29",ctx.zone)?.value()
+    assert ctx.arithmetic(.Duration,"+",year,string("1 year"))?.text == "2025-02-28"
+}

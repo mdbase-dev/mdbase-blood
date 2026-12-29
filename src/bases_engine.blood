@@ -1,0 +1,174 @@
+namespace mdbase
+
+// A program is immutable and reusable. The meter belongs to the request,
+// while the cache and the raw properties belong to a single captured row.
+pub struct BaseEval {
+    meter: BaseMeter = BaseMeter {}
+    zone: Zone = Zone {initial:0}
+    now: i64 = 0
+    clock: bool = false
+    record: Value = obj()
+    hints: Value = obj()
+    captured: bool = false
+    file: Value = missing()
+    links: Value = missing()
+    cache: Value = obj()
+    depth: u64 = 0
+    strict: bool = false
+}
+pub fn BaseEval.capture_clock(mut ctx: BaseEval, name: str, millis: i64) fails { BaseError } {
+    if name.len() > 64 { fail unsupported("timezone_name") }
+    ctx.meter.charge(1,256)?
+    if name != "UTC" && name != "Z" && name != "utc" && name != "" && name != "local" &&
+        !name.starts_with("+") && !name.starts_with("-") { ctx.meter.charge(1,524288)? }
+    ctx.zone = base_zone(name)?
+    ctx.meter.charge(1,128)?
+    let date = base_date_ms(millis,false,ctx.zone)?
+    ctx.now = date.ms
+    ctx.clock = true
+}
+pub fn BaseEval.require(ctx: BaseEval, p: BaseProgram) fails { BaseError } {
+    if p.needs.file && ctx.file.kind is .Missing { fail unavailable("file_metadata_not_captured") }
+    if p.needs.clock && !ctx.clock { fail unsupported("clock_not_captured") }
+}
+pub fn BaseEval.convert(mut ctx: BaseEval,v: Value,property: bool,depth: u64) -> Value fails { BaseError } {
+    if depth > 32 { fail exhausted("value_depth") }
+    ctx.meter.charge(1,128)?
+    match v.kind {
+        .Int | .Float => {
+            if !v.f().is_finite() { fail unsupported("non_json_input_number") }
+            number(v.f())
+        }
+        .Text => {
+            if property && v.text.starts_with("[[") && v.text.ends_with("]]") { fail unsupported("link_property") }
+            ctx.meter.text(v.text.len(),1)?
+            v.clone()
+        }
+        .List => {
+            ctx.meter.text(v.items.len(),128)?
+            let out = list()
+            for item in v.items { out.items.push(ctx.convert(item,property,depth+1)?) }
+            out
+        }
+        .Object => {
+            if v.field("type") == "Link" { fail unsupported("link_value") }
+            let names = v.keys.clone()
+            names.sort()
+            let out = obj()
+            for key in names {
+                ctx.meter.text(key.len(),6)?
+                out.put(key,ctx.convert(v.get(key),false,depth+1)?)
+            }
+            out
+        }
+        .Bool => v.clone()
+        _ => nil()
+    }
+}
+pub fn BaseEval.note(mut ctx: BaseEval, profile: BaseProfile, name: str) -> Value fails { BaseError } {
+    let hint = ctx.hints.field(name)
+    let raw = ctx.record.get(name)
+    if hint == "date" || hint == "datetime" || hint == "link" {
+        if ctx.captured && raw.kind is .Null { fail unsupported("typed_empty_property_unqualified") }
+        if profile is .Primitive || hint == "link" { fail unsupported("typed_property") }
+        if raw.kind is .Missing | .Null { return nil() }
+        if !(raw.kind is .Text) { fail unsupported("date_property_type") }
+        if !ctx.clock { fail unsupported("clock_not_captured") }
+        return ctx.date_text(raw.text)?
+    }
+    if raw.kind is .Missing { return nil() }
+    ctx.convert(raw,true,1)?
+}
+pub fn BaseEval.date_text(mut ctx: BaseEval, text: str) -> Value fails { BaseError } {
+    ctx.meter.charge(1,1024)?
+    ctx.meter.charge(1,128)?
+    parse_base_date(text,ctx.zone)?.value()
+}
+pub fn BaseEval.render(mut ctx: BaseEval, v: Value) -> str fails { BaseError } {
+    if v.kind is .BaseLink { fail unsupported("link_property") }
+    ctx.meter.cost(v,1,true)?
+    v.base_string()
+}
+pub fn BaseEval.equal(mut ctx: BaseEval, a: Value,b: Value) -> bool fails { BaseError } {
+    if a.kind is .BaseLink || b.kind is .BaseLink { fail unsupported("link_property") }
+    if a.base_nonfinite() || b.base_nonfinite() { fail unsupported("non_finite_comparison") }
+    if a.kind is .BaseDate && b.kind is .BaseDate { return a.items[0].i() == b.items[0].i() }
+    ctx.meter.cost(a,1,true)?
+    ctx.meter.cost(b,1,true)?
+    a.base_plain().equal(b.base_plain())
+}
+pub fn BaseEval.property(mut ctx: BaseEval, v: Value,key: str) -> Value fails { BaseError } {
+    ctx.meter.text(key.len(),6)?
+    if v.kind is .BaseLink { fail unsupported("link_property") }
+    if v.kind is .Null | .Fault { return v.clone() }
+    if v.kind is .BaseDate {
+        let date = v.as_base_date(ctx.zone)?
+        ctx.meter.charge(1,0)?
+        return number(date.property(key)?.to_f64())
+    }
+    if key == "length" && v.kind is .List | .Text {
+        if v.kind is .Text && beyond_bmp(v.text) { fail unsupported("non_bmp_string_index") }
+        return number(v.length().to_f64())
+    }
+    if v.kind is .List {
+        let parsed: Option<i64> = try std.num.parse_i64(key)
+        if parsed is .Some(idx) {
+            let n = if idx < 0 { v.items.len().to_i64()+idx } else { idx }
+            if n >= 0 && n.to_u64() < v.items.len() { return ctx.meter.duplicate(v.items[n.to_u64()])? }
+        }
+    } else if v.kind is .Object {
+        if v.has(key) { return ctx.meter.duplicate(v.get(key))? }
+        return nil()
+    }
+    let kind = v.base_type()
+    let q = string(key).json()
+    fault("Cannot find $q on type $kind")
+}
+pub fn BaseEval.as_number(mut ctx: BaseEval, v: Value) -> Value fails { BaseError } {
+    match v.kind {
+        .Int | .Float => v.clone()
+        .Null => number(0.0)
+        .Bool => number(if v.yes() { 1.0 } else { 0.0 })
+        .BaseDate => number(v.items[0].i().to_f64())
+        .BaseSpan => {
+            let span = v.span()
+            if span.parts[0] != 0.0 || span.parts[1] != 0.0 { fail unsupported("calendar_duration_number") }
+            ctx.meter.charge(6,0)?
+            number(span.fixed())
+        }
+        .BaseLink => fail unsupported("link_property")
+        .Text => {
+            let s = v.text
+            if s == "" || std.text.trim(s) != s { fail unsupported("string_number_coercion") }
+            let lower = std.text.ascii_lower_str(s)
+            let special: Vec<str> = ["nan","inf","infinity","+nan","+inf","+infinity","-nan","-inf","-infinity"]
+            if special.contains(lower) {
+                fail unsupported("non_finite_string_number")
+            }
+            let normalized = if s.starts_with("+") { tail(s,1) } else { s.clone() }
+            if normalized.starts_with(".") { normalized = "0$normalized" }
+            if normalized.starts_with("-.") { normalized = normalized.replace("-.","-0.") }
+            if normalized.ends_with(".") { normalized.push("0") }
+            if (try std.num.parse_f64(normalized)) is .Ok(n) {
+                if !n.is_finite() { fail unsupported("non_finite_string_number") }
+                return number(n)
+            }
+            ctx.meter.text(s.len(),6)?
+            let q = string(s).json()
+            fault("Unable to parse $q as a number.")
+        }
+        _ => {
+            let kind = v.base_type()
+            fault("Cannot convert $kind to number")
+        }
+    }
+}
+
+test "Bases nested values keep numeric and null coercion apart from errors" {
+    let e = BaseEval {}
+    let v = e.convert(single("a",integer(1)),true,1)?
+    assert e.property(v,"a")?.f() == 1.0
+    assert e.as_number(string("1e3"))?.f() == 1000.0
+    assert e.as_number(nil())?.f() == 0.0
+    assert e.as_number(obj())?.kind is .Fault
+}

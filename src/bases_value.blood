@@ -1,0 +1,150 @@
+namespace mdbase
+
+// Bases has different truthiness, empty, coercion and equality rules from
+// CEL. Keep dates, durations, links and source errors tagged until output.
+pub fn Value.base_truth(v: Value) -> bool {
+    match v.kind {
+        .Missing | .Null | .Fault => false
+        .Bool => v.yes()
+        .Int | .Float => v.f() != 0.0 && !v.f().is_nan()
+        .Text => v.text != ""
+        _ => true
+    }
+}
+pub fn Value.base_empty(v: Value) -> bool {
+    match v.kind {
+        .Missing | .Null => true
+        .Text => v.text == ""
+        .Float => v.f().is_nan()
+        .List | .Object => v.items.is_empty()
+        _ => false
+    }
+}
+pub fn Value.base_type(v: Value) -> str {
+    match v.kind {
+        .Bool => "Boolean"
+        .Int | .Float => "Number"
+        .Text => "String"
+        .BaseDate => "Date"
+        .BaseSpan => "Duration"
+        .BaseLink => "Link"
+        .List => "List"
+        .Object => "Object"
+        .Fault => "Error"
+        _ => "Null"
+    }
+}
+pub fn Value.base_plain(v: Value) -> Value {
+    match v.kind {
+        .Missing => nil()
+        .Fault => failure(v.text)
+        .BaseDate | .BaseSpan | .BaseLink => string(v.text)
+        .Float => if !v.f().is_finite() { string(v.base_string()) } else { v.clone() }
+        .List | .Object => {
+            let out = Value {kind:v.kind,keys:v.keys.clone()}
+            for item in v.items { out.items.push(item.base_plain()) }
+            out
+        }
+        _ => v.clone()
+    }
+}
+pub fn Value.base_string(v: Value) -> str {
+    match v.kind {
+        .Missing | .Null => ""
+        .List => {
+            let parts: Vec<str> = []
+            for item in v.items { parts.push(item.base_string()) }
+            join_text(parts,",")
+        }
+        .Object => v.base_plain().json()
+        .Float => match v.text {
+            "+Inf" => "Infinity"
+            "-Inf" => "-Infinity"
+            _ => v.text.clone()
+        }
+        _ => v.text.clone()
+    }
+}
+pub fn Value.base_depth(v: Value) -> u64 {
+    let depth = 1u64
+    if v.kind is .List | .Object {
+        for child in v.items {
+            let d = child.base_depth()+1
+            if d > depth { depth = d }
+        }
+    }
+    depth
+}
+pub fn Value.base_nonfinite(v: Value) -> bool {
+    if v.kind is .Fault { return true }
+    if v.kind is .Float { return !v.f().is_finite() }
+    if v.kind is .List | .Object {
+        for child in v.items { if child.base_nonfinite() { return true } }
+    }
+    false
+}
+pub fn beyond_bmp(s: str) -> bool {
+    for c in s.chars() { if c > 65535 { return true } }
+    false
+}
+
+pub struct BaseMeter {
+    work: u64 = 2000000
+    allocation: u64 = 1048576
+    cancelled: bool = false
+}
+priv fn constrained_int(input: Value, maximum: u64) -> u64 {
+    if !(input.kind is .Int) || input.i() < 0 || input.i().to_u64() >= maximum { return maximum }
+    input.i().to_u64()
+}
+pub fn base_meter(args: Value) -> BaseMeter {
+    BaseMeter {work:constrained_int(args.get("max_steps"),2000000),
+        allocation:constrained_int(args.get("max_allocation"),1048576),cancelled:args.get("cancelled").yes()}
+}
+pub fn BaseMeter.check(m: BaseMeter) fails { BaseError } {
+    if m.cancelled { fail BaseError {code:"query_cancelled",detail:"cancelled"} }
+}
+pub fn BaseMeter.charge(mut m: BaseMeter, steps: u64, bytes: u64) fails { BaseError } {
+    if steps > m.work { fail exhausted("work") }
+    if bytes > m.allocation { fail exhausted("allocation_estimate") }
+    m.work -= steps
+    m.allocation -= bytes
+}
+pub fn BaseMeter.text(mut m: BaseMeter, size: u64, scale: u64) fails { BaseError } {
+    if scale > 0 && size > 18446744073709551615u64/scale { fail exhausted("allocation_estimate") }
+    m.charge(1,size*scale)?
+}
+pub fn BaseMeter.cost(mut m: BaseMeter,v: Value,depth: u64,render: bool) fails { BaseError } {
+    if depth > 32 { fail exhausted("value_depth") }
+    m.charge(1,128)?
+    match v.kind {
+        .Text | .Fault | .BaseDate | .BaseSpan | .BaseLink => m.text(v.text.len(),if render {6u64} else {1u64})?
+        .List | .Object => {
+            for i in 0..v.items.len() {
+                if v.kind is .Object { m.text(v.keys[i].len(),6)? }
+                m.cost(v.items[i],depth+1,render)?
+            }
+        }
+        _ => {}
+    }
+}
+pub fn BaseMeter.duplicate(mut m: BaseMeter,v: Value) -> Value fails { BaseError } {
+    m.cost(v,1,false)?
+    v.clone()
+}
+pub fn BaseMeter.copy_scope(mut m: BaseMeter,scope: Value) -> Value fails { BaseError } {
+    let out = obj()
+    for i in 0..scope.keys.len() {
+        m.text(scope.keys[i].len(),6)?
+        out.put(scope.keys[i],m.duplicate(scope.items[i])?)
+    }
+    out
+}
+
+test "Bases values preserve empty list truth and fatal refusals are not cell errors" {
+    assert list().base_truth() && list().base_empty()
+    assert !fault("x").base_truth() && !fault("x").base_empty()
+    let m = BaseMeter {allocation:130}
+    assert (try m.cost(string("abc"),1,true)) is .Err(err) && err.detail == "allocation_estimate"
+    assert floating(std.f64.INFINITY).base_plain().text == "Infinity"
+}
