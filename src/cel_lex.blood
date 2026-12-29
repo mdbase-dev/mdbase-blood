@@ -1,0 +1,206 @@
+namespace mdbase
+
+pub struct CompileError { message: str, offset: u64 }
+pub fn compile_error(message: str, offset: u64) -> CompileError { CompileError {message:message.clone(),offset} }
+pub fn CompileError.describe(err: CompileError, src: str) -> str {
+    let line = 1u64
+    let column = 1u64
+    let pos = 0u64
+    for cp in src.chars() {
+        if pos >= err.offset { break }
+        if cp == 10 { line += 1; column = 1 } else { column += 1 }
+        pos += std.text.scalar_len(src.byte(pos))
+    }
+    let msg = err.message
+    "$msg at line $line, column $column"
+}
+
+pub fn uint_value(n: u64) -> Value { Value {kind:.UInt,text:std.text.show(n)} }
+pub fn bytes_value(data: Vec<u8>) -> Value { Value {kind:.Bytes,text:std.enc.hex_str(data)} }
+pub fn floating(n: f64) -> Value {
+    if n.is_finite() { return number(n) }
+    Value {kind:.Float,text:if n != n { "NaN" } else if n > 0.0 { "+Inf" } else { "-Inf" }}
+}
+
+@derive(Copy, Eq)
+pub enum TokenKind { Punct, Word, Literal, Magnitude, End }
+pub struct Token {
+    kind: TokenKind = .Punct
+    word: str = ""
+    literal: Value = missing()
+    offset: u64
+}
+priv fn token(v: Value, offset: u64) -> Token { Token {kind:.Literal,literal:v.clone(),offset} }
+
+priv fn cel_number(s: str, mut i: u64) -> Token fails { CompileError } {
+    let start = i
+    let hex = at(s,i) == '0' && (at(s,i+1) == 'x' || at(s,i+1) == 'X')
+    if hex {
+        i += 2
+        while hex_value(at(s,i)) < 16 { i += 1 }
+        if i == start+2 { fail compile_error("invalid hex literal",start) }
+    } else {
+        let float = false
+        while digit(at(s,i)) { i += 1 }
+        if at(s,i) == '.' && digit(at(s,i+1)) {
+            float = true
+            i += 1
+            while digit(at(s,i)) { i += 1 }
+        }
+        if at(s,i) == 'e' || at(s,i) == 'E' {
+            let j = i+1
+            if at(s,j) == '+' || at(s,j) == '-' { j += 1 }
+            if digit(at(s,j)) {
+                float = true
+                i = j
+                while digit(at(s,i)) { i += 1 }
+            }
+        }
+        if float {
+            let t = part(s,start,i)
+            if t.starts_with(".") { t = "0$t" }
+            let n = std.num.parse_f64(t) ?? { fail compile_error("invalid double literal",start) }
+            return token(floating(n),start)
+        }
+    }
+    let text = part(s,if hex { start+2 } else { start },i)
+    let n = digits_base(text,if hex { 16u64 } else { 10u64 })
+    if at(s,i) == 'u' || at(s,i) == 'U' {
+        i += 1
+        let v = n ?? { fail compile_error("uint literal out of range",start) }
+        return token(uint_value(v),start)
+    }
+    if !hex && text == "9223372036854775808" { return Token {kind:.Magnitude,offset:start} }
+    let v = n ?? { fail compile_error("int literal out of range",start) }
+    if v > std.i64.MAX.to_u64() { fail compile_error("int literal out of range",start) }
+    token(integer(v.to_i64()),start)
+}
+
+priv fn cel_escape(s: str, mut i: u64, bytes: bool, mut result: Vec<u8>) fails { CompileError } {
+    let start = i
+    i += 1
+    if i >= s.len() { fail compile_error("trailing backslash",start) }
+    let c = s.byte(i)
+    i += 1
+    let cp = 0u32
+    match c {
+        'a' => cp = 7, 'b' => cp = 8, 't' => cp = 9, 'n' => cp = 10, 'v' => cp = 11
+        'f' => cp = 12, 'r' => cp = 13
+        '\\' | '\'' | '"' | 96 | '?' => cp = c.to_u32()
+        'X' | 'x' | 'u' | 'U' => {
+            let unicode = c == 'u' || c == 'U'
+            if bytes && unicode { fail compile_error("\\u escapes are not allowed in bytes",start) }
+            let width = if c == 'u' { 4u64 } else if c == 'U' { 8u64 } else { 2u64 }
+            for _ in 0..width {
+                let d = hex_value(at(s,i))
+                if d >= 16 {
+                    fail compile_error(if unicode { "invalid unicode escape" } else { "invalid \\x escape" },start)
+                }
+                cp = cp*16+d.to_u32()
+                i += 1
+            }
+            if cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { fail compile_error("invalid unicode escape",start) }
+        }
+        '0' | '1' | '2' | '3' => {
+            cp = (c-'0').to_u32()
+            for _ in 0..2u64 {
+                let d = hex_value(at(s,i))
+                if d >= 8 { fail compile_error("invalid octal escape",start) }
+                cp = cp*8+d.to_u32()
+                i += 1
+            }
+        }
+        _ => {
+            let name = std.text.from_scalar(c.to_u32())
+            fail compile_error("invalid escape \\$name",start)
+        }
+    }
+    if bytes || cp < 128 { result.push(cp.to_u8()) }
+    else {
+        let t = std.text.from_scalar(cp)
+        for j in 0..t.len() { result.push(t.byte(j)) }
+    }
+}
+
+priv fn quote_mark(c: u8) -> bool { c == '"' || c == '\'' }
+priv fn cel_string(s: str, mut i: u64, quote_pos: u64, raw: bool, bytes: bool) -> Token fails { CompileError } {
+    let offset = i
+    let q = at(s,quote_pos)
+    let triple = at(s,quote_pos+1) == q && at(s,quote_pos+2) == q
+    let width = if triple { 3u64 } else { 1u64 }
+    i = quote_pos + width
+    let data: Vec<u8> = []
+    loop {
+        if i == s.len() { fail compile_error("unterminated string literal",quote_pos) }
+        let c = s.byte(i)
+        if c == q && (!triple || (at(s,i+1) == q && at(s,i+2) == q)) {
+            i += width
+            break
+        }
+        if !triple && (c == '\n' || c == '\r') { fail compile_error("line break in a single-line string literal",quote_pos) }
+        if c == '\\' && !raw { cel_escape(s,mut i,bytes,mut data)? }
+        else { data.push(c); i += 1 }
+    }
+    if bytes { return token(bytes_value(data),offset) }
+    let text = std.text.from_utf8_slice(data) ?? { fail compile_error("invalid UTF-8 in string literal",quote_pos) }
+    token(string(text),offset)
+}
+
+pub fn lex_cel(s: str) -> Vec<Token> fails { CompileError } {
+    if s.len() > 65536 { fail compile_error("expression source exceeds the limit of 65536 bytes",0) }
+    let out: Vec<Token> = []
+    let i = 0u64
+    while i < s.len() {
+        let offset = i
+        let c = s.byte(i)
+        let d = at(s,i+1)
+        if white(c) || c == 12 { i += 1; continue }
+        if c == '/' && d == '/' { i = s.find_from("\n",i) ?? s.len(); continue }
+        let a = std.text.ascii_lower(c)
+        let b = std.text.ascii_lower(d)
+        if quote_mark(c) {
+            out.push(cel_string(s,mut i,offset,false,false)?)
+        } else if (a == 'r' || a == 'b') && quote_mark(d) {
+            out.push(cel_string(s,mut i,offset+1,a == 'r',a == 'b')?)
+        } else if ((a == 'r' && b == 'b') || (a == 'b' && b == 'r')) && quote_mark(at(s,i+2)) {
+            out.push(cel_string(s,mut i,offset+2,true,true)?)
+        } else if name_start(c) {
+            i += 1
+            while name_start(at(s,i)) || digit(at(s,i)) { i += 1 }
+            let word = part(s,offset,i)
+            match word {
+                "true" | "false" | "null" => out.push(token(plain(word),offset))
+                "in" => out.push(Token {word:"in",offset})
+                "as" | "break" | "const" | "continue" | "else" | "for" | "function" | "if" | "import" |
+                "let" | "loop" | "package" | "namespace" | "return" | "var" | "void" | "while" =>
+                    fail compile_error("reserved word `$word`",offset)
+                _ => out.push(Token {kind:.Word, word:move word, offset})
+            }
+        } else if digit(c) || (c == '.' && digit(d)) {
+            out.push(cel_number(s,mut i)?)
+        } else {
+            if ((c == '<' || c == '>' || c == '!' || c == '=') && d == '=') ||
+               ((c == '&' || c == '|') && d == c) || ((c == '.' || c == '[') && d == '?') { i += 2 }
+            else {
+                match c {
+                    '(' | ')' | '[' | ']' | '{' | '}' | '.' | ',' | ':' | '?' | '!' | '-' | '+' | '*' | '/' | '%' |
+                    '<' | '>' => i += 1
+                    _ => {
+                        let name = std.text.from_scalar(std.text.scalar_at(s,i))
+                        fail compile_error("unexpected character '$name'",offset)
+                    }
+                }
+            }
+            out.push(Token {word:part(s,offset,i),offset})
+        }
+    }
+    out.push(Token {kind:.End,offset:s.len()})
+    out
+}
+
+test "CEL tokens handle escaped scalars, raw bytes, comments, integer and float forms" {
+    let tokens = lex_cel("0xabU .2e-1 r'\\w' b'\\xff' '\\u00e9' // ok")?
+    assert tokens[0].literal.kind is .UInt && tokens[0].literal.text == "171"
+    assert tokens[1].literal.text == "0.02" && tokens[2].literal.text == "\\w"
+    assert tokens[3].literal.text == "ff" && tokens[4].literal.text == "é"
+}

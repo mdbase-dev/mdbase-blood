@@ -3,7 +3,7 @@ namespace mdbase
 // Numeric comparison deliberately avoids converting the integer side to
 // f64 until the truncated integer parts are known to be equal.
 pub fn Value.i(v: Value) -> i64 { std.num.parse_i64(v.text) ?? 0 }
-pub fn Value.f(v: Value) -> f64 { std.num.parse_f64(v.text) ?? 0.0 }
+pub fn Value.f(v: Value) -> f64 { match v.text { "NaN" => std.f64.NAN, "+Inf" => std.f64.INFINITY, "-Inf" => std.f64.NEG_INFINITY, _ => std.num.parse_f64(v.text) ?? 0.0 } }
 pub fn Value.numeric(v: Value) -> bool { v.kind is .Float | .Int }
 pub fn Value.yes(v: Value) -> bool { v.kind is .Bool && v.text == "true" }
 pub fn Value.includes(v: Value, x: Value) -> bool {

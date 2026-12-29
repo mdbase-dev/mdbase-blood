@@ -1,0 +1,209 @@
+namespace mdbase
+
+// Keep CEL expressions independent of their activation. A query can reuse the
+// syntax tree (including precompiled literal regular expressions) for each row.
+@derive(Copy, Eq)
+pub enum ExprKind { Literal, Ident, Field, Index, Presence, List, Map, Call, Macro, Unary, Binary, Conditional, Regex }
+pub struct Expr {
+    kind: ExprKind
+    name: str = ""
+    value: Value = missing()
+    args: Vec<Expr> = []
+    optional: bool = false
+    method: bool = false
+    pattern: Option<Pattern> = .None
+}
+priv struct CelParser { tokens: Vec<Token>, i: u64 = 0 }
+priv fn CelParser.error(p: CelParser, msg: str) -> CompileError { compile_error(msg,p.tokens[p.i].offset) }
+priv fn CelParser.at_word(p: CelParser, word: str) -> bool { p.tokens[p.i].word == word }
+priv fn CelParser.eat(mut p: CelParser, word: str) -> bool {
+    if !p.at_word(word) { return false }
+    p.i += 1
+    true
+}
+priv fn CelParser.expect(mut p: CelParser, word: str) fails { CompileError } {
+    if !p.eat(word) { fail p.error("expected `$word`") }
+}
+priv fn CelParser.bump(mut p: CelParser) -> Token {
+    let token = p.tokens[p.i].clone()
+    if p.i+1 < p.tokens.len() { p.i += 1 }
+    token
+}
+
+priv fn known_function(name: str) -> bool {
+    match name {
+        "size" | "contains" | "startsWith" | "endsWith" | "matches" | "lower" | "upper" | "string" |
+        "int" | "uint" | "double" | "bool" | "bytes" | "dyn" | "type" | "hasValue" | "value" |
+        "orValue" | "or" | "optional.of" | "optional.none" | "optional.ofNonZeroValue" |
+        "timestamp" | "duration" | "now" | "today" | "date" | "startOfDay" |
+        "addDays" | "addMonths" | "addYears" | "daysUntil" | "year" | "month" | "day" | "dayOfWeek" |
+        "getFullYear" | "getMonth" | "getDayOfMonth" | "getDate" | "getDayOfWeek" | "getDayOfYear" |
+        "getHours" | "getMinutes" | "getSeconds" | "getMilliseconds" |
+        "inFolder" | "hasTag" | "hasLink" | "link" | "asFile" | "asLink" => true
+        _ => false
+    }
+}
+
+priv fn CelParser.call(p: CelParser, name: str, method: bool, move args: Vec<Expr>) -> Expr fails { CompileError } {
+    if !method && name == "has" {
+        if args.len() != 1 || args[0].kind != .Field || args[0].optional {
+            fail p.error("has() needs a field selection, as in has(a.b)")
+        }
+        let field = args[0].clone()
+        field.kind = .Presence
+        return field
+    }
+    if method && (name == "all" || name == "exists" || name == "exists_one" || name == "map" || name == "filter") {
+        if args.len() < 2 || args[1].kind != .Ident { fail p.error("$name() needs an iteration variable") }
+        if args.len() != 3 && (name != "map" || args.len() != 4) { fail p.error("wrong number of arguments to $name()") }
+        return Expr {kind:.Macro,name:name.clone(),method,args:move args}
+    }
+    if !known_function(name) { fail p.error("undeclared function `$name`") }
+    if name == "matches" && args.len() == 2 && args[1].kind is .Literal && args[1].value.kind is .Text {
+        match try compile_pattern(args[1].value.text) {
+            .Ok(re) => return Expr {kind:.Regex,name:name.clone(),method,args:move args,pattern:.Some(move re)}
+            .Err(e) => {
+                let reason = e.message
+                fail p.error("invalid pattern: $reason")
+            }
+        }
+    }
+    Expr {kind:.Call,name:name.clone(),method,args:move args}
+}
+
+priv fn precedence(op: str) -> u64 {
+    match op {
+        "||" => 1
+        "&&" => 2
+        "<" | "<=" | ">" | ">=" | "==" | "!=" | "in" => 3
+        "+" | "-" => 4
+        "*" | "/" | "%" => 5
+        _ => 0
+    }
+}
+priv fn CelParser.arguments(mut p: CelParser, close: str, mut args: Vec<Expr>, depth: u64) fails { CompileError } {
+    if p.eat(close) { return }
+    loop {
+        args.push(p.expression(0,depth+1)?)
+        if close == "}" {
+            p.expect(":")?
+            args.push(p.expression(0,depth+1)?)
+        }
+        if !p.eat(",") { p.expect(close)?; return }
+        if p.eat(close) { return }
+    }
+}
+
+priv fn CelParser.primary(mut p: CelParser, depth: u64) -> Expr fails { CompileError } {
+    let tok = p.bump()
+    if tok.kind is .End { fail p.error("unexpected end of expression") }
+    if tok.kind is .Magnitude { fail p.error("int literal out of range") }
+    if tok.kind is .Literal { return Expr {kind:.Literal,value:move tok.literal} }
+    if tok.word == "(" {
+        let inner = p.expression(0,depth+1)?
+        p.expect(")")?
+        return inner
+    }
+    if tok.word == "[" || tok.word == "{" {
+        let map = tok.word == "{"
+        let args: Vec<Expr> = []
+        p.arguments(if map { "}" } else { "]" },mut args,depth+1)?
+        return Expr {kind:if map { .Map } else { .List },args:move args}
+    }
+    if tok.word == "." {
+        tok = p.bump()
+        if tok.kind != .Word { fail p.error("expected an identifier") }
+    }
+    if tok.kind != .Word { fail p.error("unexpected token") }
+    let name = move tok.word
+    if name == "optional" && p.at_word(".") && p.i+2 < p.tokens.len() &&
+       p.tokens[p.i+1].kind is .Word && p.tokens[p.i+2].word == "(" {
+        name.push(".")
+        name.push(p.tokens[p.i+1].word)
+        p.i += 2
+    }
+    if p.eat("(") {
+        let args: Vec<Expr> = []
+        p.arguments(")",mut args,depth)?
+        return p.call(name,false,move args)?
+    }
+    Expr {kind:.Ident,name:move name}
+}
+
+priv fn CelParser.member(mut p: CelParser, depth: u64) -> Expr fails { CompileError } {
+    let op = ""
+    if p.at_word("!") || p.at_word("-") {
+        let sign = p.tokens[p.i].word.clone()
+        let odd = false
+        while p.eat(sign) { odd = !odd }
+        if odd { op = sign.clone() }
+    }
+    let value = if op == "-" && p.tokens[p.i].kind is .Magnitude {
+        p.i += 1
+        op = ""
+        Expr {kind:.Literal,value:integer(std.i64.MIN)}
+    } else { p.primary(depth)? }
+    let level = depth
+    while p.at_word(".") || p.at_word(".?") || p.at_word("[") || p.at_word("[?") {
+        let suffix = p.bump().word
+        level += 1
+        if level > 100 { fail p.error("expression nesting exceeds the limit of 100") }
+        let optional = suffix.ends_with("?")
+        if suffix.starts_with("[") {
+            let index = p.expression(0,level+1)?
+            p.expect("]")?
+            value = Expr {kind:.Index,optional,args:[move value,move index]}
+        } else {
+            let token = p.bump()
+            if token.kind != .Word { fail p.error("expected a field or method name") }
+            if !optional && p.eat("(") {
+                let args: Vec<Expr> = [move value]
+                p.arguments(")",mut args,level)?
+                value = p.call(token.word,true,move args)?
+            } else {
+                value = Expr {kind:.Field,name:move token.word,optional,args:[move value]}
+            }
+        }
+    }
+    if op.is_empty() { return value }
+    Expr {kind:.Unary,name:move op,args:[move value]}
+}
+
+priv fn CelParser.expression(mut p: CelParser, min: u64, depth: u64) -> Expr fails { CompileError } {
+    if depth > 100 { fail p.error("expression nesting exceeds the limit of 100") }
+    let left = p.member(depth)?
+    let level = depth
+    loop {
+        let prec = precedence(p.tokens[p.i].word)
+        if prec == 0 || prec < min { break }
+        let name = p.bump().word
+        level += 1
+        if level > 100 { fail p.error("expression nesting exceeds the limit of 100") }
+        let right = p.expression(prec+1,level)?
+        left = Expr {kind:.Binary,name:move name,args:[move left,move right]}
+    }
+    if min == 0 && p.eat("?") {
+        let yes = p.expression(1,depth)?
+        p.expect(":")?
+        let no = p.expression(0,depth+1)?
+        return Expr {kind:.Conditional,args:[move left,move yes,move no]}
+    }
+    left
+}
+
+pub fn compile_cel(s: str) -> Expr fails { CompileError } {
+    let p = CelParser { tokens:lex_cel(s)? }
+    let expr = p.expression(0,1)?
+    if p.tokens[p.i].kind != .End { fail p.error("unexpected token after the expression") }
+    expr
+}
+
+test "CEL compiles literal patterns and validates function and macro names" {
+    let re = compile_cel("name.matches(r'^a\\w+')")?
+    assert re.kind is .Regex
+    let expr = compile_cel("a.?b[?0].orValue(1) + 2 * 3 == 7 ? [1,2].map(i, i+1) : []")?
+    assert expr.kind is .Conditional && expr.args[0].name == "==" && expr.args[1].kind is .Macro
+    assert (try compile_cel("bad(42)")).is_err()
+    assert (try compile_cel("xs.exists(42,'yes')")).is_err()
+    assert (try compile_cel("a.matches(r'\\p{L}')")).is_err()
+}

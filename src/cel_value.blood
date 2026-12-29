@@ -1,0 +1,226 @@
+namespace mdbase
+
+// CEL uses additional kinds internally. Conversion to the mdbase model is a
+// single explicit step. The only map keys in persisted data are strings.
+pub fn fault(msg: str) -> Value { Value {kind:.Fault,text:msg.clone()} }
+pub fn Value.u(v: Value) -> u64 { std.num.parse_u64(v.text) ?? 0 }
+pub fn Value.is_map(v: Value) -> bool { v.kind is .Object | .Dictionary }
+pub fn Value.is_num(v: Value) -> bool { v.numeric() || v.kind is .UInt }
+pub fn Value.typename(v: Value) -> str {
+    match v.kind {
+        .Null | .Missing => "null_type"
+        .Int => "int"
+        .UInt => "uint"
+        .Float => "double"
+        .Text => "string"
+        .Bool => "bool"
+        .Bytes => "bytes"
+        .Object | .Dictionary => "map"
+        .List => "list"
+        .Optional => "optional_type"
+        .Timestamp => "google.protobuf.Timestamp"
+        .Duration => "google.protobuf.Duration"
+        .Fault => "error"
+    }
+}
+pub fn Value.length(v: Value) -> u64 {
+    match v.kind {
+        .Dictionary => v.items.len()/2
+        .Bytes => v.text.len()/2
+        .Text => std.text.char_count(v.text)
+        _ => v.items.len()
+    }
+}
+pub fn overload(name: str, args: Vec<Value>) -> Value {
+    let msg = "no such overload: $name("
+    for i in 0..args.len() {
+        if i > 0 { msg.push(", ") }
+        msg.push(args[i].typename())
+    }
+    msg.push(")")
+    fault(msg)
+}
+
+pub fn optional_value(move v: Value) -> Value {
+    if v.kind is .Missing { return Value {kind:.Optional} }
+    Value {kind:.Optional,items:[move v]}
+}
+pub fn Value.lookup(v: Value, key: Value) -> Value {
+    if v.kind is .Object && key.kind is .Text { return v.get(key.text) }
+    if v.kind is .Dictionary {
+        let i = 0u64
+        while i+1 < v.items.len() {
+            if cel_equal(v.items[i],key) { return v.items[i+1].clone() }
+            i += 2
+        }
+    }
+    missing()
+}
+
+pub fn Value.persist(v: Value) -> Value {
+    match v.kind {
+        .Optional => if v.items.is_empty() { nil() } else { v.items[0].persist() }
+        .Timestamp | .Duration => string(v.text)
+        .Float => if v.f().is_finite() { v.clone() } else { missing() }
+        .UInt => if v.u() <= std.i64.MAX.to_u64() { integer(v.u().to_i64()) } else { missing() }
+        .Bytes | .Dictionary | .Fault => missing()
+        .List | .Object => {
+            let out = Value {kind:v.kind,keys:v.keys.clone()}
+            for child in v.items {
+                let x = child.persist()
+                if x.kind is .Missing { return missing() }
+                out.items.push(move x)
+            }
+            out
+        }
+        _ => v.clone()
+    }
+}
+pub fn Value.display(v: Value) -> str {
+    if v.kind is .Int | .Float | .UInt | .Text { return v.text.clone() }
+    let output = v.persist()
+    if output.kind is .Missing { v.typename() } else { output.json() }
+}
+
+priv fn uint_order(n: u64, y: Value) -> std.Ordering {
+    if y.kind is .UInt { return n.cmp(y.u()) }
+    if y.kind is .Int {
+        if y.i() < 0 { return .Greater }
+        return n.cmp(y.i().to_u64())
+    }
+    let f = y.f()
+    if f < 0.0 { return .Greater }
+    if f >= 18446744073709551616.0 { return .Less }
+    if n == f.to_u64() { compare_f64(n.to_f64(),f) } else { n.cmp(f.to_u64()) }
+}
+pub fn numeric_order(a: Value, b: Value) -> Option<std.Ordering> {
+    if (a.kind is .Float && a.f().is_nan()) || (b.kind is .Float && b.f().is_nan()) { return .None }
+    if a.kind is .UInt { return .Some(uint_order(a.u(),b)) }
+    if b.kind is .UInt { return .Some(reverse_order(uint_order(b.u(),a))) }
+    .Some(compare_numbers(a,b))
+}
+pub fn cel_equal(a: Value, b: Value) -> bool {
+    if a.is_num() && b.is_num() { return numeric_order(a,b) is .Some(.Equal) }
+    if a.is_map() && b.is_map() {
+        if a.length() != b.length() { return false }
+        for i in 0..a.length() {
+            let k = if a.kind is .Object { string(a.keys[i]) } else { a.items[i*2].clone() }
+            let index = if a.kind is .Object { i } else { i*2+1 }
+            if !cel_equal(a.items[index],b.lookup(k)) { return false }
+        }
+        return true
+    }
+    if a.kind != b.kind || a.text != b.text || a.items.len() != b.items.len() { return false }
+    for i in 0..a.items.len() { if !cel_equal(a.items[i],b.items[i]) { return false } }
+    true
+}
+
+pub fn cel_select(v: Value, key: Value, field: bool, presence: bool, maybe: bool) -> Value {
+    if maybe && v.kind is .Optional {
+        if v.items.is_empty() { return v.clone() }
+        return cel_select(v.items[0],key,field,presence,true)
+    }
+    let got = missing()
+    if v.is_map() {
+        got = v.lookup(key)
+        if presence { return boolean(got.kind != .Missing) }
+    } else if field {
+        let name = key.text
+        let kind = v.typename()
+        return fault("cannot select field `$name` from $kind")
+    } else if v.kind is .List {
+        let i = std.u64.MAX
+        if key.kind is .Int {
+            if key.i() >= 0 { i = key.i().to_u64() }
+        } else if key.kind is .UInt { i = key.u() }
+        else if key.kind is .Float && key.f() >= 0.0 && key.f() < 4294967296.0 && key.f().fract() == 0.0 {
+            i = key.f().to_u64()
+        } else { return overload("_[_]",[v.clone(),key.clone()]) }
+        if i < v.items.len() { got = v.items[i].clone() }
+    } else { return overload("_[_]",[v.clone(),key.clone()]) }
+    if maybe { return optional_value(move got) }
+    if got.kind != .Missing { return got }
+    let name = key.display()
+    if v.kind is .List { fault("index out of range: $name") } else { fault("no such key: $name") }
+}
+
+priv fn int_op(op: str, a: i64, b: i64) -> Value {
+    let overflow = fault("int overflow")
+    let n = match op {
+        "+" => a.checked_add(b) ?? { return overflow }
+        "-" => a.checked_sub(b) ?? { return overflow }
+        "*" => a.checked_mul(b) ?? { return overflow }
+        "/" => {
+            if b == 0 { return fault("division by zero") }
+            a.checked_div(b) ?? { return overflow }
+        }
+        _ => {
+            if b == 0 { return fault("modulus by zero") }
+            a.checked_rem(b) ?? { return overflow }
+        }
+    }
+    integer(n)
+}
+priv fn uint_op(op: str, a: u64, b: u64) -> Value {
+    let overflow = fault("uint overflow")
+    let n = match op {
+        "+" => a.checked_add(b) ?? { return overflow }
+        "-" => a.checked_sub(b) ?? { return overflow }
+        "*" => a.checked_mul(b) ?? { return overflow }
+        "/" => a.checked_div(b) ?? { return fault("division by zero") }
+        _ => a.checked_rem(b) ?? { return fault("modulus by zero") }
+    }
+    uint_value(n)
+}
+
+pub fn cel_binary(op: str, x: Value, y: Value) -> Value {
+    if op == "==" || op == "!=" { return boolean(cel_equal(x,y) == (op == "==")) }
+    if op == "in" {
+        if y.kind is .List {
+            for item in y.items { if cel_equal(x,item) { return boolean(true) } }
+            return boolean(false)
+        }
+        if y.is_map() { return boolean(y.lookup(x).kind != .Missing) }
+        return overload("@in",[x.clone(),y.clone()])
+    }
+    let op_name = "_$op"
+    op_name.push("_")
+    if op == "<" || op == ">" || op == "<=" || op == ">=" {
+        let order = if x.is_num() && y.is_num() {
+            numeric_order(x,y) ?? { return boolean(false) }
+        } else if x.kind == y.kind && (x.kind is .Text | .Bytes | .Bool) {
+            std.text.cmp(x.text,y.text)
+        } else if x.kind == y.kind && (x.kind is .Duration | .Timestamp) {
+            if x.items[0].i() != y.items[0].i() { x.items[0].i().cmp(y.items[0].i()) } else { x.items[1].i().cmp(y.items[1].i()) }
+        } else { return overload(op_name,[x.clone(),y.clone()]) }
+        return boolean(ordered_test(order,op))
+    }
+    if x.kind == y.kind {
+        if x.kind is .Int { return int_op(op,x.i(),y.i()) }
+        if x.kind is .UInt { return uint_op(op,x.u(),y.u()) }
+        if x.kind is .Float && op != "%" {
+            let a = x.f()
+            let b = y.f()
+            return floating(match op { "+" => a+b, "-" => a-b, "*" => a*b, _ => a/b })
+        }
+        if op == "+" && (x.kind is .Text | .Bytes) {
+            let out = x.clone()
+            out.text.push(y.text)
+            return out
+        }
+        if op == "+" && x.kind is .List {
+            let out = x.clone()
+            for v in y.items { out.items.push(v.clone()) }
+            return out
+        }
+    }
+    overload(op_name,[x.clone(),y.clone()])
+}
+
+test "CEL heterogeneous equality and checked arithmetic" {
+    assert cel_equal(uint_value(1),number(1.0))
+    assert !cel_equal(uint_value(std.u64.MAX),number(18446744073709551616.0))
+    assert cel_binary("+",integer(std.i64.MAX),integer(1)).text == "int overflow"
+    assert cel_binary("/",integer(7),integer(-2)).text == "-3"
+    assert cel_binary("/",number(1.0),number(0.0)).text == "+Inf"
+}

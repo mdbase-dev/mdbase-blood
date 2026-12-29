@@ -1,0 +1,185 @@
+namespace mdbase
+
+pub struct EvalClock {
+    instant: Value = missing()
+    today: str = ""
+    timezone: str = ""
+}
+
+priv fn zero_value(v: Value) -> bool {
+    match v.kind {
+        .Bool => !v.yes()
+        .Int | .UInt | .Float => v.text == "0"
+        .Text | .Bytes => v.text.is_empty()
+        .Timestamp | .Duration => v.items[0].i() == 0 && v.items[1].i() == 0
+        _ => v.items.is_empty()
+    }
+}
+priv fn bad_conversion(v: Value, kind: str) -> Value {
+    let t = v.json()
+    fault("cannot convert $t to $kind")
+}
+
+priv fn convert_cel(name: str, x: Value) -> Value {
+    if name == "dyn" { return x.clone() }
+    if name == "type" { return string(x.typename()) }
+    if name == x.typename() { return x.clone() }
+    let t = if x.text.starts_with("+") { tail(x.text,1) } else { x.text.clone() }
+    match name {
+        "string" => {
+            if x.kind is .Bytes {
+                let bytes = std.enc.hex_decode_vec(x.text) ?? { return fault("invalid bytes") }
+                let s = std.text.from_utf8_slice(bytes) ?? { return fault("bytes are not valid UTF-8") }
+                return string(s)
+            }
+            if x.is_num() || (x.kind is .Bool | .Timestamp | .Duration) { return string(x.text) }
+        }
+        "bytes" if x.kind is .Text => return bytes_value(std.text.into_bytes(x.text.clone()).into_vec())
+        "bool" if x.kind is .Text => {
+            return match x.text {
+                "true" | "TRUE" | "True" | "t" | "1" => boolean(true)
+                "false" | "FALSE" | "False" | "f" | "0" => boolean(false)
+                _ => bad_conversion(x,"bool")
+            }
+        }
+        "int" => {
+            if x.kind is .Timestamp { return x.items[0].clone() }
+            if x.kind is .UInt {
+                if x.u() > std.i64.MAX.to_u64() { return fault("int overflow") }
+                return integer(x.u().to_i64())
+            }
+            if x.kind is .Float {
+                let d = x.f()
+                if !d.is_finite() || d <= -9223372036854775808.0 || d >= 9223372036854775808.0 { return fault("int overflow") }
+                return integer(d.to_i64())
+            }
+            if x.kind is .Text {
+                let n = std.num.parse_i64(t) ?? { return bad_conversion(x,name) }
+                return integer(n)
+            }
+        }
+        "uint" => {
+            if x.kind is .Int {
+                if x.i() < 0 { return fault("uint overflow") }
+                return uint_value(x.i().to_u64())
+            }
+            if x.kind is .Float {
+                let d = x.f()
+                if !d.is_finite() || d < 0.0 || d >= 18446744073709551616.0 { return fault("uint overflow") }
+                return uint_value(d.to_u64())
+            }
+            if x.kind is .Text {
+                let n = digits_base(t,10) ?? { return bad_conversion(x,name) }
+                return uint_value(n)
+            }
+        }
+        "double" => {
+            if x.kind is .UInt { return floating(x.u().to_f64()) }
+            if x.kind is .Int { return floating(x.i().to_f64()) }
+            if x.kind is .Text {
+                match std.text.ascii_lower_str(t) {
+                    "inf" | "infinity" => return floating(std.f64.INFINITY)
+                    "-inf" | "-infinity" => return floating(std.f64.NEG_INFINITY)
+                    "nan" | "-nan" => return floating(std.f64.NAN)
+                    _ => {}
+                }
+                let n = std.num.parse_f64(t) ?? { return bad_conversion(x,name) }
+                return floating(n)
+            }
+        }
+        _ => {}
+    }
+    missing()
+}
+
+priv fn strip_hash(s: str) -> str {
+    let pos = 0u64
+    while at(s,pos) == '#' { pos += 1 }
+    tail(s,pos)
+}
+pub fn cel_call(name: str, method: bool, args: Vec<Value>, clock: EvalClock) -> Value {
+    let n = args.len()
+    if n == 0 {
+        if name == "optional.none" { return optional_value(missing()) }
+        if name == "now" && !method {
+            if clock.instant.kind is .Timestamp { return clock.instant.clone() }
+            return fault("now() is not available in this context")
+        }
+        if name == "today" && !method {
+            if !clock.today.is_empty() { return string(clock.today) }
+            return fault("today() is not available in this context")
+        }
+    }
+    if n == 1 {
+        let a = args[0]
+        if name == "size" && (a.kind is .Text | .List | .Bytes | .Dictionary | .Object) { return integer(a.length().to_i64()) }
+        if method && a.kind is .Text {
+            if name == "lower" { return string(lowercase(a.text)) }
+            if name == "upper" { return string(uppercase(a.text)) }
+        }
+        if !method {
+            let v = convert_cel(name,a)
+            if v.kind != .Missing { return v }
+        }
+        if name == "optional.of" { return optional_value(a.clone()) }
+        if name == "optional.ofNonZeroValue" { return optional_value(if zero_value(a) { missing() } else { a.clone() }) }
+        if a.kind is .Optional {
+            if name == "hasValue" { return boolean(!a.items.is_empty()) }
+            if name == "value" {
+                if a.items.is_empty() { return fault("optional.none() has no value") }
+                return a.items[0].clone()
+            }
+        }
+    }
+    if n == 2 {
+        let a = args[0]
+        let b = args[1]
+        if a.kind is .Optional {
+            if name == "orValue" { return if a.items.is_empty() { b.clone() } else { a.items[0].clone() } }
+            if name == "or" && b.kind is .Optional { return if a.items.is_empty() { b.clone() } else { a.clone() } }
+        }
+        if a.kind is .Text && b.kind is .Text {
+            match name {
+                "contains" => return boolean(a.text.contains(b.text))
+                "startsWith" => return boolean(a.text.starts_with(b.text))
+                "endsWith" => return boolean(a.text.ends_with(b.text))
+                "matches" => {
+                    let result = regex_match(b.text,a.text)
+                    if result.kind is .Bool { return result }
+                    let reason = result.field("error")
+                    return fault("invalid pattern: $reason")
+                }
+                _ => {}
+            }
+        }
+        if method && a.is_map() && b.kind is .Text {
+            if name == "inFolder" {
+                let f = a.lookup(string("folder"))
+                if f.kind != .Text { return fault("inFolder() needs `file.folder`") }
+                let want = b.text.trim_matches("/")
+                return boolean(want.is_empty() || want == f.text || f.text.starts_with("$want/"))
+            }
+            if name == "hasTag" {
+                let tags = a.lookup(string("tags"))
+                if tags.kind != .List { return fault("hasTag() needs `file.tags`") }
+                let want = strip_hash(b.text)
+                if want.is_empty() { return boolean(false) }
+                for tag in tags.items {
+                    if tag.kind != .Text { continue }
+                    let t = strip_hash(tag.text)
+                    if t == want || t.starts_with("$want/") { return boolean(true) }
+                }
+                return boolean(false)
+            }
+        }
+    }
+    overload(name,args)
+}
+
+test "CEL optional values, encodings and Unicode mappings" {
+    let clock = EvalClock {}
+    assert cel_call("string",false,[cel_call("bytes",false,[string("🦊")],clock)],clock).text == "🦊"
+    assert cel_call("upper",true,[string("Straße")],clock).text == "STRASSE"
+    assert cel_call("lower",true,[string("ÉCLAIR")],clock).text == "éclair"
+    assert cel_call("orValue",true,[optional_value(missing()),string("n/a")],clock).text == "n/a"
+}

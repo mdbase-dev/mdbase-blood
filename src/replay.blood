@@ -51,6 +51,7 @@ pub fn replay(input: str) -> str {
 
 pub fn dispatch(args: Value) -> Value {
     match args.field("op") {
+        "cel" if args.get("expression").kind is .Text => replay_cel(args.field("expression"),args.get("record"))
         "regex_match" if args.get("pattern").kind is .Text && args.get("text").kind is .Text => regex_match(args.field("pattern"),args.field("text"))
         "detect_moves" => detect_moves(args)
         "write" if args.get("path").kind is .Text && args.get("source").kind is .Text => write_record(args)

@@ -141,3 +141,43 @@ test "Unicode 17 full folding, canonical order, Hangul and NFC" {
     assert nfc("각") == "각"
     assert nfc("ạ́") == "ạ́"
 }
+
+// Unicode default casing is distinct from case folding. In particular, Greek
+// capital sigma depends on neighboring cased characters past ignorable marks.
+priv fn cased_neighbor(points: Vec<u32>, pos: u64, left: bool) -> bool {
+    let j = pos
+    loop {
+        if (left && j == 0) || (!left && j+1 == points.len()) { return false }
+        if left { j -= 1 } else { j += 1 }
+        let offset = upper_bound(CASING,12,points[j])
+        if offset == 0 { return false }
+        let cls = scalar(CASING,offset-6)
+        if cls != 2 { return cls == 1 }
+    }
+}
+priv fn map_case(s: str, table: str, lower: bool) -> str {
+    let points = codepoints(s)
+    let out = ""
+    for i in 0..points.len() {
+        let cp = points[i]
+        if lower && cp == 0x3a3 && cased_neighbor(points,i,true) && !cased_neighbor(points,i,false) {
+            out.push("ς")
+            continue
+        }
+        let n = upper_bound(table,24,cp)
+        if n == 0 || scalar(table,n-24) != cp { std.text.push_scalar(mut out,cp); continue }
+        for j in 1..4u64 {
+            let x = scalar(table,n-24+j*6)
+            if x == 0 { break }
+            std.text.push_scalar(mut out,x)
+        }
+    }
+    out
+}
+pub fn lowercase(s: str) -> str { map_case(s,LOWER,true) }
+pub fn uppercase(s: str) -> str { map_case(s,UPPER,false) }
+
+test "case expansions, dotted I and final sigma" {
+    assert uppercase("ﬂß") == "FLSS"
+    assert lowercase("İΣ ΟΣ ΟΣ́Α") == "i\u{307}ς ος οσ́α"
+}

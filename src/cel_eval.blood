@@ -1,0 +1,214 @@
+namespace mdbase
+
+pub struct Activation {
+    record: Value = obj()
+    raw: Value = obj()
+    file: Value = nil()
+    bindings: Value = obj()
+    clock: EvalClock = EvalClock {}
+    unbound_null: bool = true
+}
+
+priv struct Evaluator {
+    steps: u64 = 0
+    names: Vec<str> = []
+    locals: Vec<Value> = []
+}
+
+priv fn over_limit() -> Value { fault("evaluation exceeded the limit of 1000000 steps") }
+priv fn Evaluator.ident(ev: Evaluator, ctx: Activation, name: str) -> Value {
+    let n = ev.names.len()
+    while n > 0 {
+        n -= 1
+        if ev.names[n] == name { return ev.locals[n].clone() }
+    }
+    if ctx.bindings.has(name) { return ctx.bindings.get(name) }
+    match name {
+        "record" => ctx.record.clone()
+        "raw" => ctx.raw.clone()
+        "file" => ctx.file.clone()
+        _ => {
+            if ctx.record.has(name) { return ctx.record.get(name) }
+            if ctx.unbound_null { return nil() }
+            fault("undeclared reference to `$name`")
+        }
+    }
+}
+
+// Evaluate both arms only when needed. A decisive Boolean absorbs an error
+// on either side, even when that error was encountered first.
+priv fn Evaluator.logic(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+    let or = e.name == "||"
+    let a = ev.eval(e.args[0],ctx)
+    if a.kind is .Bool && a.yes() == or { return a }
+    let b = ev.eval(e.args[1],ctx)
+    if b.kind is .Bool && b.yes() == or { return b }
+    if a.kind is .Fault { return a }
+    if b.kind is .Fault { return b }
+    if a.kind is .Bool && b.kind is .Bool { return boolean(!or) }
+    overload(if or { "_||_" } else { "_&&_" },[move a,move b])
+}
+
+priv fn Evaluator.comprehension(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+    let seq = ev.eval(e.args[0],ctx)
+    if seq.kind is .Fault { return seq }
+    let op = e.name
+    if seq.kind != .List && !seq.is_map() { return overload(op,[move seq]) }
+    let output = list()
+    let error = missing()
+    let count = 0u64
+    for i in 0..seq.length() {
+        ev.steps += 1
+        if ev.steps > 1000000 { return over_limit() }
+        let item = if seq.kind is .List { seq.items[i].clone() }
+            else if seq.kind is .Dictionary { seq.items[i*2].clone() }
+            else { string(seq.keys[i]) }
+        ev.names.push(e.args[1].name.clone())
+        ev.locals.push(item.clone())
+        let value = ev.eval(e.args[2],ctx)
+        if e.args.len() == 4 && value.kind != .Fault {
+            if value.kind != .Bool { value = overload("map",[value.clone()]) }
+            else if value.yes() { value = ev.eval(e.args[3],ctx) }
+            else { value = missing() }
+        }
+        let _ = ev.names.pop() ?? ""
+        let _ = ev.locals.pop() ?? missing()
+        if op == "all" || op == "exists" {
+            let decisive = op == "exists"
+            if value.kind is .Bool {
+                if value.yes() == decisive { return boolean(decisive) }
+            } else if error.kind is .Missing {
+                let kind = value.typename()
+                error = if value.kind is .Fault { value.clone() } else { fault("no such overload: $op(.., $kind)") }
+            }
+        } else if value.kind is .Fault { return value }
+        else if op == "map" {
+            if value.kind != .Missing { output.items.push(move value) }
+        } else if value.kind != .Bool { return overload(op,[move value]) }
+        else if value.yes() {
+            count += 1
+            if op == "filter" { output.items.push(move item) }
+        }
+    }
+    if error.kind is .Fault { return error }
+    if op == "map" || op == "filter" { return output }
+    if op == "exists_one" { return boolean(count == 1) }
+    boolean(op == "all")
+}
+
+priv fn Evaluator.mapping(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+    let result = obj()
+    let i = 0u64
+    while i < e.args.len() {
+        let key = ev.eval(e.args[i],ctx)
+        if key.kind is .Fault { return key }
+        if !(key.kind is .Text | .Int | .UInt | .Bool) {
+            let kind = key.typename()
+            return fault("unsupported map key type $kind")
+        }
+        let val = ev.eval(e.args[i+1],ctx)
+        if val.kind is .Fault { return val }
+        if result.lookup(key).kind != .Missing { return fault("duplicate key in map literal") }
+        if key.kind != .Text && result.kind is .Object {
+            let entries = Value {kind:.Dictionary}
+            for j in 0..result.keys.len() {
+                entries.items.push(string(result.keys[j]))
+                entries.items.push(result.items[j].clone())
+            }
+            result = move entries
+        }
+        if result.kind is .Object { result.put(key.text,move val) }
+        else { result.items.push(move key); result.items.push(move val) }
+        i += 2
+    }
+    result
+}
+
+priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation) -> Value {
+    ev.steps += 1
+    if ev.steps > 1000000 { return over_limit() }
+    let name = e.name
+    match e.kind {
+        .Literal => return e.value.clone()
+        .Ident => return ev.ident(ctx,name)
+        .Macro => return ev.comprehension(e,ctx)
+        .Map => return ev.mapping(e,ctx)
+        .Binary if name == "&&" || name == "||" => return ev.logic(e,ctx)
+        .Call if name == "link" || name == "asFile" || name == "asLink" || name == "hasLink" => {
+            return fault("$name() needs link resolution, which this context does not provide")
+        }
+        .Call | .List => {
+            let args: Vec<Value> = []
+            for child in e.args {
+                let result = ev.eval(child,ctx)
+                if result.kind is .Fault { return result }
+                args.push(move result)
+            }
+            if e.kind is .List { return Value {kind:.List,items:move args} }
+            return cel_call(name,e.method,args,ctx.clock)
+        }
+        _ => {}
+    }
+    let x = ev.eval(e.args[0],ctx)
+    if x.kind is .Fault { return x }
+    match e.kind {
+        .Field | .Presence => cel_select(x,string(name),true,e.kind is .Presence,e.optional)
+        .Index | .Binary => {
+            let y = ev.eval(e.args[1],ctx)
+            if y.kind is .Fault { return y }
+            if e.kind is .Index { return cel_select(x,y,false,false,e.optional) }
+            cel_binary(name,x,y)
+        }
+        .Conditional => {
+            if x.kind != .Bool { return overload("_?_:_",[move x]) }
+            if x.yes() { ev.eval(e.args[1],ctx) } else { ev.eval(e.args[2],ctx) }
+        }
+        .Unary => {
+            if name == "!" {
+                if x.kind is .Bool { return boolean(!x.yes()) }
+                return overload("!_",[move x])
+            }
+            if x.kind is .Int {
+                let n = x.i().checked_neg() ?? { return fault("int overflow") }
+                return integer(n)
+            }
+            if x.kind is .Float { return floating(-x.f()) }
+            overload("-_",[move x])
+        }
+        .Regex => {
+            if x.kind != .Text { return overload("matches",[move x]) }
+            let .Some(pattern) = e.pattern else { return fault("missing pattern") }
+            boolean(pattern.matches(x.text))
+        }
+        _ => fault("unknown expression")
+    }
+}
+
+pub fn evaluate_cel(e: Expr, ctx: Activation) -> Value {
+    let ev = Evaluator {}
+    ev.eval(e,ctx)
+}
+
+pub fn replay_cel(src: str, data: Value) -> Value {
+    let ast = match try compile_cel(src) {
+        .Ok(e) => e
+        .Err(err) => return single("compile_error",string(err.describe(src)))
+    }
+    let record = if data.kind is .Object { data.clone() } else { obj() }
+    let value = evaluate_cel(ast,Activation {record:record.clone(),raw:move record})
+    if value.kind is .Fault { return failure(value.text) }
+    let output = value.persist()
+    if output.kind is .Missing { output = string(value.display()) }
+    single("value",move output)
+}
+
+test "CEL comprehensions, presence, fallbacks, lazy conditionals and absorption" {
+    let ctx = flow("{name:'A', data:{x:1}, xs:[1,2,3]}")?
+    assert replay_cel("has(raw.data) && data.?y.orValue(name) == 'A'",ctx).get("value").yes()
+    assert replay_cel("xs.map(a,a>1,a*2)",ctx).get("value").json() == "[4,6]"
+    assert replay_cel("1/0 == 0 || true",ctx).get("value").yes()
+    assert replay_cel("[0,1].all(i, 1/i == 2)",ctx).get("value").text == "false"
+    assert replay_cel("false ? 1/0 : {42:2}[42u]",ctx).get("value").text == "2"
+    assert replay_cel("x.missing",ctx).has("error")
+    assert replay_cel("name.matches(r'\\p{L}')",ctx).has("compile_error")
+}

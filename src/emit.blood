@@ -88,7 +88,9 @@ priv fn yaml_number(v: Value) -> str {
 }
 priv fn inline_yaml(mut out: str, v: Value, style: u8, inline: bool, safe: bool) {
     match v.kind {
-        .Missing | .Null => out.push("null")
+        .Missing | .Null | .Optional | .Dictionary | .Fault => out.push("null")
+        .Duration | .Timestamp | .Bytes => out.push(yaml_quote(v.text))
+        .UInt => out.push(v.text)
         .Int | .Float | .Bool => out.push(yaml_number(v))
         .Text => {
             let s = v.text

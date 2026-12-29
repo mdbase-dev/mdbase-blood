@@ -115,7 +115,14 @@ pub fn matches_type(spec: Value, path: str, fields: Value) -> bool {
     for i in 0..clause.keys.len() {
         if !where_matches(select_one(fields,clause.keys[i]),clause.items[i]) { return false }
     }
-    !spec.has("expr")
+    if spec.has("expr") {
+        let src = spec.get("expr")
+        let code = if src.kind is .Text { src.text.clone() } else { src.field("$$expr") }
+        let ast = compile_cel(code) ?? { return false }
+        let file = single("path",string(path))
+        return evaluate_cel(ast,Activation {record:fields.clone(),raw:fields.clone(),file:move file}).yes()
+    }
+    true
 }
 
 pub fn type_applies(t: Value, path: str, fields: Value, keys: Vec<str>) -> bool {
