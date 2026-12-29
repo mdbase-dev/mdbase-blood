@@ -14,40 +14,68 @@ pub fn Collection.describe(c: Collection) -> Value {
     result
 }
 
-pub fn Collection.validate_all(c: Collection) -> Value {
-    let result = c.describe()
-    let diagnostics = c.diagnostics.clone()
-    let collisions: Map<str,u64> = Map.new()
-    let duplicates = groups(c.files.keys)
-    for i in 0..duplicates.items.len() {
-        for name in duplicates.items[i].items { collisions.insert(name.text.clone(),i) }
+// Record positions, link targets, collisions and uniqueness are tied to
+// exactly one immutable snapshot. A write must replace the entire index.
+pub struct RecordIndex {
+    records: Vec<Record> = []
+    refs: LinkIndex = LinkIndex {}
+    unique: UniqueIndex = UniqueIndex {}
+    collisions: Map<str,u64> = Map.new()
+    duplicates: Value = list()
+}
+
+pub fn Collection.record_index(c: Collection) -> RecordIndex {
+    let result = RecordIndex {unique:c.unique_index(),duplicates:groups(c.files.keys),
+        refs:LinkIndex {id:c.settings.field("id_field"),active:true}}
+    for i in 0..result.duplicates.items.len() {
+        for name in result.duplicates.items[i].items { result.collisions.insert(name.text.clone(),i) }
     }
-    let invalid_count = 0i64
-    let records: Vec<Record> = []
-    let unique = c.unique_index()
-    let refs = LinkIndex {id:c.settings.field("id_field"),active:true}
     for i in 0..c.files.keys.len() {
         let r = c.record(c.files.keys[i],c.files.items[i].text)
-        refs.add_path(c,i)
-        refs.add_identity(r.persisted,i)
-        unique.add(r,i)
-        records.push(move r)
+        result.refs.add_path(c,i)
+        result.refs.add_identity(r.persisted,i)
+        result.unique.add(r,i)
+        result.records.push(move r)
     }
-    for r in records {
-        let path = r.path
-        let issues = c.single_issues(r)
-        if (try collisions.get(path)) is .Ok(index) {
-            let diag = diagnostic("path_collision","warning","Several records have the same normalized path")
-            diag.put("details",single("paths",duplicates.items[index].clone()))
-            issues.items.push(move diag)
-        }
+    result
+}
+
+priv fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64) -> Option<Value> {
+    let issues = c.single_issues(r)
+    if (try idx.collisions.get(r.path)) is .Ok(i) {
+        let diag = diagnostic("path_collision","warning","Several records have the same normalized path")
+        diag.put("details",single("paths",idx.duplicates.items[i].clone()))
+        issues.items.push(move diag)
+    }
+    issues.extend(c.link_issues_in(r,mut links,idx.refs))
+    let duplicates = idx.unique.issues(r,c.files,mut remaining) ?? { return .None }
+    issues.extend(duplicates)
+    .Some(move issues)
+}
+
+pub fn RecordIndex.read(idx: RecordIndex,c: Collection,args: Value) -> Value {
+    let path = args.field("path")
+    let i = idx.refs.paths.get(path) ?? { return c.read(args) }
+    let validate = args.field("op") == "validate"
+    let links = obj()
+    let budget = 16777216u64
+    let r = idx.records[i]
+    let issues = idx.issues(c,r,mut links,mut budget) ?? { return reject("validation_budget_exceeded") }
+    r.read_result(level_issues(issues,c.level,validate),move links,validate)
+}
+
+pub fn Collection.validate_all(c: Collection) -> Value { c.record_index().validate_all(c) }
+pub fn RecordIndex.validate_all(idx: RecordIndex,c: Collection) -> Value {
+    let result = c.describe()
+    let diagnostics = c.diagnostics.clone()
+    let invalid_count = 0i64
+    let budget = 16777216u64
+    for r in idx.records {
         let links = obj()
-        issues.extend(c.link_issues_in(r,mut links,refs))
-        let duplicates_here = unique.issues(r,c.files) ?? { return reject("validation_budget_exceeded") }
-        issues.extend(duplicates_here)
+        let issues = idx.issues(c,r,mut links,mut budget) ?? { return reject("validation_budget_exceeded") }
         let visible = level_issues(issues,c.level,true)
         if has_errors(visible) { invalid_count += 1 }
-        for item in visible.items { diagnostics.items.push(item.with("path",string(path))) }
+        for item in visible.items { diagnostics.items.push(item.with("path",string(r.path))) }
     }
     result.put("invalid_records",integer(invalid_count))
     result.put("valid",boolean(!has_errors(diagnostics)))

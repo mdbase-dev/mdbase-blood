@@ -1,0 +1,152 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+import {openNativeSession, wasmSessions, plan, nativeEngine} from '../lib/node.mjs';
+import {instantiate} from '../lib/wasm.mjs';
+
+const binary = process.env.MDBASE_DEV ? 'build/dev' : 'build/mdbase';
+const wasm = readFileSync(binary + '.wasm');
+const open = {native:(files,opts) => openNativeSession(files,{...opts,executable:binary}), wasm:await wasmSessions(wasm)};
+const files = {
+  'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {timezone: UTC}\n',
+  '_types/task.md':readFileSync('examples/tasks/_types/task.md','utf8'),
+  'A.md':'---\ntype: task\ntitle: A\nstatus: open\n---\n💐 [[B]]',
+  'B.md':'---\ntype: task\ntitle: B\nstatus: done\n---\nBack to [[A]]',
+  'other.txt':'Ordinary bytes.\n',
+  'archive.json':'{}'
+};
+const opts = {now:()=> '2026-01-01T00:00:00Z', seed:()=> '00'.repeat(32)};
+
+for (const [name, create] of Object.entries(open)) {
+  test(name + ' session plans, version checks and atomic writes', async t => {
+    const db = await create(files, opts);
+    t.after(() => db.close());
+    assert.equal(db.version,1);
+    assert.equal(db.catalog.records,2);
+    assert.deepEqual(await db.snapshot(),files);
+    const edit = {op:'update',path:'A.md',patch:{priority:1}};
+    const before = await db.read('A.md');
+    assert.equal(before.effective_frontmatter.priority,3);
+    const preview = await db.plan([edit,{op:'read',path:'A.md'}]);
+    assert.equal(preview.results[1].effective_frontmatter.priority,1);
+    assert.deepEqual(await db.snapshot(),files);
+    const invalid = await db.run([edit,{op:'update',path:'B.md',patch:{title:'A'}}]);
+    assert.equal(invalid.valid,false);
+    assert.deepEqual(await db.snapshot(),files);
+    assert.equal(db.version,1);
+    const [committed,stale] = await Promise.all([db.run(edit,{ifVersion:db.version}),db.run(edit,{ifVersion:db.version})]);
+    assert.equal(committed.valid,true);
+    assert.deepEqual(committed.changes,preview.changes);
+    assert.equal(stale.error.code,'concurrent_modification');
+    assert.equal(db.version,2);
+    assert.equal((await db.read('A.md')).effective_frontmatter.priority,1);
+    assert.deepEqual((await db.query({where:'priority == 1'})).paths,['A.md']);
+    const old = await db.snapshot();
+    const bad = await db.sync({'mdbase.yaml':'spec_version: "0.1"\n'});
+    assert.equal(bad.valid,false);
+    assert.deepEqual(await db.snapshot(),old);
+    assert.equal((await db.sync({'../outside.md':'hello'})).valid,false);
+    assert.equal((await db.sync({'test.md':42})).valid,false);
+    assert.equal(db.version,2);
+    const synced = await db.sync({'C.md':old['A.md'],'A.md':null,'other.txt':'new'}, {ifVersion:2});
+    assert.equal(synced.version,3);
+    assert.equal(synced.catalog.records,2);
+    assert.deepEqual((await db.query({where:'priority == 1'})).paths,['C.md']);
+    assert.equal((await db.snapshot())['other.txt'],'new');
+    await assert.rejects(db.read('A.md'), /not_found/);
+    await db.close();
+    await db.close();
+    await assert.rejects(db.read('C.md'),/closed/);
+  });
+
+  test(name + ' cached operations match full scans before and after invalidation', async t => {
+    const db = await create(files, opts);
+    t.after(() => db.close());
+    const engine = nativeEngine(binary);
+    for (const changes of [{},{'c.md':files['A.md'],'C.md':files['A.md'],'A.md':null},
+          {'c.md':'---\ntitle: Red\n---\n[[C]]','_types/task.md':null},
+          {'c.md':'---\na: [\n---','C.md':null}]) {
+      assert.ok((await db.sync(changes)).valid);
+      const snapshot = await db.snapshot();
+      const operations = [{op:'describe'},{op:'validate_all'},{op:'query'},{op:'get_types'},
+        ...Object.keys(snapshot).filter(k=>/^[^/]+\.md$/.test(k)).flatMap(path=>[{op:'read',path},{op:'validate',path}])];
+      const {version,...cached} = await db.plan(operations);
+      assert.equal(version, db.version);
+      assert.deepEqual(cached,plan(engine,snapshot,operations,opts));
+    }
+  });
+
+  test(name + ' sessions isolate state and support exact integers', async t => {
+    const a = await create({}, opts);
+    t.after(() => a.close());
+    const b = await create({}, opts);
+    t.after(() => b.close());
+    const x = 9223372036854775807n;
+    await a.create('x.md',{id:x});
+    assert.equal((await a.read('x.md')).frontmatter.id,x);
+    assert.deepEqual(await b.snapshot(),{});
+    await a.close();
+    await b.create('x.md',{id:1});
+    assert.equal((await b.read('x.md')).frontmatter.id,1);
+    await assert.rejects(create({'x.md':false}),/invalid_files/);
+  });
+}
+
+test('raw wasm handle cannot be reused, lost to a short buffer or clobbered by another request', async () => {
+  const {e,alloc} = await instantiate(wasm);
+  const p = alloc(4096);
+  const id = e.mdbase_session_new();
+  assert.notEqual(id,0n);
+  const command = (msg,handle=id) => {
+    const input = typeof msg === 'string' ? Buffer.from(msg) : msg;
+    new Uint8Array(e.memory.buffer,p,input.length).set(input);
+    return e.mdbase_session_command(handle,p,input.length);
+  };
+  const output = n => {
+    assert.equal(e.mdbase_session_output(id,p,4096),n);
+    return JSON.parse(Buffer.from(e.memory.buffer,p,Number(n)));
+  };
+  assert.equal(command(new Uint8Array([255])),0n);
+  assert.equal(command('{}',0n),0n);
+  const size = command('{"action":"open","files":{}}');
+  assert.ok(size>0n);
+  assert.equal(e.mdbase_session_output(id,p,1),size);
+  assert.equal(command('{"action":"open","files":{"s.md":""}}'),0n);
+  assert.equal(output(size).version,1);
+  assert.equal(e.mdbase_session_output(id,p,4096),0n);
+  assert.deepEqual(output(command('{"action":"snapshot"}')).files,{});
+  assert.equal(e.mdbase_session_close(id),1);
+  const id2 = e.mdbase_session_new();
+  assert.notEqual(id2,id);
+  assert.equal(command('{}'),0n);
+  assert.equal(e.mdbase_session_close(id),0);
+  assert.equal(e.mdbase_session_close(id2),1);
+  e.blood_free(p,4096);
+});
+
+test('native stdio accepts split UTF-8, recovers from bad frames and consumes a final partial line', async t => {
+  const child = spawn(binary,['--session']);
+  t.after(()=>child.kill());
+  const lines = createInterface({input:child.stdout});
+  const replies = [];
+  lines.on('line',s=>replies.push(JSON.parse(s)));
+  const done = once(child,'close');
+  const text = '🧊'.repeat(15000);
+  const data = Buffer.from(JSON.stringify({action:'open',files:{'x.md':text}})+'\r\n');
+  child.stdin.write(data.subarray(0, data.indexOf(0xf0)+2));
+  child.stdin.write(data.subarray(data.indexOf(0xf0)+2));
+  child.stdin.write(Buffer.from([255,10]));
+  child.stdin.end('{"action":"snapshot"}');
+  assert.equal((await done)[0],0);
+  assert.equal(replies.length,3);
+  assert.equal(replies[0].valid,true);
+  assert.equal(replies[1].valid,false);
+  assert.equal(replies[2].files['x.md'],text);
+});
+
+test('native client reports missing executable',async () => {
+  await assert.rejects(openNativeSession({},{executable:'build/no-such-executable'}), /ENOENT/);
+});

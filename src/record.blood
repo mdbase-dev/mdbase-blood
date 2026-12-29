@@ -155,6 +155,9 @@ pub fn Collection.read(c: Collection, args: Value) -> Value {
     let r = c.record(path,source.text)
     let links = obj()
     let issues = c.validate(r,mut links,validate)
+    r.read_result(move issues,move links,validate)
+}
+pub fn Record.read_result(r: Record,move issues: Value,move links: Value,validate: bool) -> Value {
     let out = r.result()
     out.put("valid",boolean(!has_errors(issues)))
     if validate {

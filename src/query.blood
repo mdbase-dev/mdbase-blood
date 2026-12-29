@@ -76,6 +76,9 @@ pub fn query_budget() -> Value {
     error.result()
 }
 pub fn Collection.query(c: Collection, args: Value) -> Value {
+    c.query_records(args,[])
+}
+pub fn Collection.query_records(c: Collection,args: Value,records: Vec<Record>) -> Value {
     let plan = match try compile_query(args) {
         .Ok(value) => value
         .Err(e) => return e.result()
@@ -90,8 +93,11 @@ pub fn Collection.query(c: Collection, args: Value) -> Value {
     let grouped = !plan.groups.is_empty() || !plan.summaries.is_empty()
     let budget = MetadataBudget {}
     for i in 0..c.files.keys.len() {
-        let r = c.record(c.files.keys[i],c.files.items[i].text)
-        let row = c.query_row(plan,r,clock,context,mut diagnostics) ?? { continue }
+        let candidate = if records.is_empty() {
+            let r = c.record(c.files.keys[i],c.files.items[i].text)
+            c.query_row(plan,r,clock,context,mut diagnostics)
+        } else { c.query_row(plan,records[i],clock,context,mut diagnostics) }
+        let row = candidate ?? { continue }
         if grouped && (rows.len() >= 1000 || !budget.admit(row)) { return query_budget() }
         rows.push(move row)
     }

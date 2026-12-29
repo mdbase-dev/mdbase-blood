@@ -56,6 +56,21 @@ In a browser, import `Collection` and `wasmEngine` from [lib/index.mjs](lib/inde
 - `folder.plan(operations)` binds an edit to a snapshot of the directory. Call the returned `apply()` method to commit that plan once. Reopen the directory for subsequent edits. The host checks the original file bytes again before writing.
 - The adapters preserve signed 64-bit integers via `bigint` on hosts with lossless JSON support. Unsafe JS integers are rejected. Use the exported `parse` and `stringify` at JSON boundaries.
 
+For repeated reads or queries, keep a [session](docs/sessions.md) open. The async API keeps the parsed records and indexes in Blood between commands. Writes and file notifications can include a snapshot version.
+
+```js
+import { openSession } from './lib/node.mjs';
+
+const db = await openSession({ 'hello.md': 'Hello!' }); // or { backend: 'native' } as the second argument
+try {
+  const { version } = db;
+  await db.run({ op: 'update', path: 'hello.md', patch: { status: 'open' } }, { ifVersion: version });
+  console.log((await db.query({ where: 'status == "open"' })).paths);
+} finally {
+  await db.close();
+}
+```
+
 The [operation wire format](docs/architecture.md) also works without Node. For example, the native executable accepts one JSON request per line on stdin.
 
 ```sh
@@ -83,6 +98,7 @@ These run locally against the checked-in code and fixtures. For live comparisons
 ```sh
 make oracle
 make conformance
+node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write
 node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links
 ```
 

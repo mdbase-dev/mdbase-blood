@@ -1,0 +1,56 @@
+# Resident collections
+
+A session owns one collection in Blood. It caches parsed records, path and ID lookup, normalized collisions and unique values. Use one session per collection. The two adapters expose the same asynchronous methods.
+
+```js
+// Node
+import { openSession } from '../lib/node.mjs';
+const db = await openSession(files, { backend: 'native' }); // default 'wasm'
+```
+
+```js
+// Browser or worker
+import { wasmSessions } from '../lib/index.mjs';
+const open = await wasmSessions(await fetch('/mdbase.wasm').then(r => r.arrayBuffer()));
+const db = await open(files);
+```
+
+`files` is a mapping of canonical relative paths to UTF-8 text. Include configuration, schemas and any other resources the collection needs. The host must apply its own file access and size policies. The JavaScript layer passes a clock and per-mutation random seed unless supplied by the caller. An optional second argument to `open` accepts `now` and `seed` functions for deterministic use.
+
+```js
+try {
+  const { version } = db;
+  const operations = [
+    { op: 'update', path: 'a.md', patch: { status: 'open' } },
+    { op: 'query', where: 'status == "open"' }
+  ];
+  const preview = await db.plan(operations, { ifVersion: version });
+  if (preview.valid) {
+    const result = await db.run(operations, { ifVersion: version });
+    if (result.valid) console.log(result.results[1].paths);
+  }
+} finally {
+  await db.close();
+}
+```
+
+- `db.version` starts at one. `db.catalog` is a copy of the latest accepted catalog. `await db.snapshot()` exports every current text file.
+- `plan` previews. `run` publishes changes only after the catalog and every operation succeed. Use the `valid` flag before accepting a result. Changes in a failed response describe the draft and should be discarded. A second call recomputes time and random defaults unless you pass the original inputs.
+- `await db.sync({'a.md': text, 'deleted.md': null}, {ifVersion})` imports a group of external file changes. A broken catalog or an unsafe path rejects the whole group. Individual invalid notes can be imported and inspected with `plan` or `validate_all`.
+- A stale version returns `concurrent_modification`. Use `if_revision` on an individual mutation when only its source note must match. Neither condition locks the filesystem.
+- `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, `listBases` and `executeBase`.
+- State is in memory only. Use the [directory adapter](recovery.md) for disk writes. WASM calls execute on the calling thread, so use a worker for large collections. A native session owns a subprocess. Always close it.
+
+## Protocol
+
+Run `build/mdbase --session`. Send one JSON object per line and read one JSON reply per line, in order. The native input limit is 128 MiB per line. A final unterminated line is processed at EOF. The first command opens a collection. A successful repeat open replaces the previous snapshot. Every reply includes the current version.
+
+```json
+{"action":"open","files":{"a.md":"hello\n"}}
+{"action":"run","operations":[{"op":"read","path":"a.md"}]}
+{"action":"plan","operations":[{"op":"delete","path":"a.md"}],"if_version":1}
+{"action":"sync","changes":{"b.md":"new\n"},"if_version":1}
+{"action":"snapshot"}
+```
+
+The [WASM ABI](../src/session_abi.blood) uses the same messages without line framing. Call `mdbase_session_new()` and preserve the nonzero 64-bit opaque handle exactly, including the high bit. Call `mdbase_session_command(handle, ptr, len)` with UTF-8 input. It executes once and returns the reply size. Call `mdbase_session_output(handle, ptr, capacity)` to copy the reply. Insufficient capacity returns the required size without consuming it. A command with an outstanding reply, a stale handle or invalid UTF-8 returns zero. Free host buffers using their original allocation sizes. `mdbase_session_close(handle)` drops the state and returns true once. Never use a handle in another WASM instance.

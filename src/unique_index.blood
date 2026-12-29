@@ -11,7 +11,6 @@ pub struct UniqueRule {
 }
 pub struct UniqueIndex {
     rules: Vec<UniqueRule> = []
-    remaining: u64 = 16777216
 }
 pub fn Collection.unique_index(c: Collection) -> UniqueIndex {
     let result = UniqueIndex {}
@@ -59,9 +58,8 @@ pub fn duplicate_issue(name: str,field: str,paths: Vec<str>) -> Value {
     d.put("details",single("paths",texts(paths)))
     d
 }
-pub fn UniqueIndex.issues(mut index: UniqueIndex,r: Record,files: Value) -> Option<Value> {
+pub fn UniqueIndex.issues(index: UniqueIndex,r: Record,files: Value,mut remaining: u64) -> Option<Value> {
     let issues = list()
-    let remaining = index.remaining
     for name in r.names {
         for rule in index.rules {
             if rule.owner != name || !rule.applies(r) { continue }
@@ -87,7 +85,6 @@ pub fn UniqueIndex.issues(mut index: UniqueIndex,r: Record,files: Value) -> Opti
             }
         }
     }
-    index.remaining = remaining
     .Some(move issues)
 }
 
@@ -112,7 +109,8 @@ test "bulk indexes match single-record uniqueness over scope, null and fanout" {
     for i in 0..c.files.keys.len() { index.add(c.record(c.files.keys[i],c.files.items[i].text),i) }
     let r = c.record("x/1.md",c.files.items[0].text)
     let by_scan = c.unique_issues(r,"")
-    let fast = index.issues(r,c.files) ?? { fail YamlError {} }
+    let budget = 16777216u64
+    let fast = index.issues(r,c.files,mut budget) ?? { fail YamlError {} }
     assert fast.items.len() == 3 && fast.strict(by_scan)
     assert fast.items[1].get("details").get("paths").items.len() == 3
     assert fast.items[2].get("details").get("paths").items.len() == 2

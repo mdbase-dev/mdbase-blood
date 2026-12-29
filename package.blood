@@ -1,1 +1,1 @@
-Package { name: "mdbase", ffi: Ffi { symbols: ["mdbase_replay"] } }
+Package { name: "mdbase", ffi: Ffi { symbols: ["mdbase_replay", "mdbase_session_*"] } }

@@ -2,8 +2,43 @@ namespace mdbase
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
+        let args = std.os.args()
+        if !args.is_empty() && args[0] == "--session" {
+            serve()?
+            return
+        }
         let input = std.sys.Stdio.read_all_bytes(128 * 1024 * 1024)?.to_str()?
         std.sys.Stdio.write_out(replay(input))?
+    }
+}
+
+// Read byte chunks so that UTF-8 and line boundaries can span pipe writes.
+// A rejected frame is consumed in full before processing the next command.
+priv fn serve() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let session = Session {}
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let oversized = false
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        let start = 0u64
+        for i in 0..n+1 {
+            if i < n && chunk.byte(i) != 10 { continue }
+            if !oversized {
+                if line.len() + (i-start) > 134217728 { oversized = true }
+                else { line.push_bytes(chunk.view_range(start,i)) }
+            }
+            if i == n && (n != 0 || (line.is_empty() && !oversized)) { break }
+            let answer = if oversized { reject("input_too_large").with("version",integer(session.version)).json() }
+            else { session.message(line.to_str() ?? "") }
+            std.sys.Stdio.write_out(answer)?
+            std.sys.Stdio.write_out("\n")?
+            line.clear()
+            oversized = false
+            start = i+1
+        }
+        if n == 0 { return }
     }
 }
 

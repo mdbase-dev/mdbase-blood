@@ -1,0 +1,161 @@
+namespace mdbase
+
+// A session owns a single snapshot and all of the indexes derived from it.
+// The host never receives a pointer to a record or mutable access to a map.
+pub struct Session {
+    current: Collection = Collection {}
+    index: RecordIndex = RecordIndex {}
+    version: i64 = 0
+}
+
+priv fn check_files(files: Value,allow_deletions: bool) -> bool {
+    if files.kind != .Object { return false }
+    for i in 0..files.keys.len() {
+        if check_path(files.keys[i]) != "ok" { return false }
+        if files.items[i].kind is .Text { continue }
+        if !allow_deletions || files.items[i].kind != .Null { return false }
+    }
+    true
+}
+
+// Apply a sparse patch in one pass without doing a linear search for every
+// unchanged path. Record order is stable for replacements, including sync.
+pub fn Collection.snapshot(c: Collection,changes: Value) -> Value {
+    let keys: Map<str,u64> = Map.new()
+    let seen: Set<u64> = Set.new()
+    let out = obj()
+    for i in 0..changes.keys.len() { keys.insert(changes.keys[i].clone(),i) }
+    for kind in 0..3u64 {
+        let source = if kind == 0 { c.files } else if kind == 1 { c.resources } else { c.ordinary }
+        for i in 0..source.keys.len() {
+            let path = source.keys[i]
+            if (try keys.get(path)) is .Ok(j) {
+                let _ = seen.insert(j)
+                if changes.items[j].kind is .Null { continue }
+                out.items.push(changes.items[j].clone())
+            } else { out.items.push(source.items[i].clone()) }
+            out.keys.push(path.clone())
+        }
+    }
+    for i in 0..changes.keys.len() {
+        if seen.contains(i) || changes.items[i].kind is .Null { continue }
+        out.keys.push(changes.keys[i].clone())
+        out.items.push(changes.items[i].clone())
+    }
+    out
+}
+
+priv fn Session.replace(mut s: Session,move files: Value) -> Value {
+    let next = open_collection(single("files",move files))
+    let catalog = next.describe()
+    if !catalog.get("valid").yes() { return reject("collection_invalid").with("catalog",move catalog) }
+    if s.version == std.i64.MAX { return reject("version_exhausted") }
+    let index = next.record_index()
+    s.current = move next
+    s.index = move index
+    s.version += 1
+    valid_result(true).with("catalog",move catalog)
+}
+
+priv fn Session.lookup(s: Session,args: Value) -> Option<Value> {
+    let c = s.current
+    match args.field("op") {
+        "query" => .Some(c.query_records(args,s.index.records))
+        "read" | "validate" => .Some(s.index.read(c,args))
+        "validate_all" => .Some(s.index.validate_all(c))
+        "describe" => .Some(c.describe())
+        "list_bases" | "execute_base" => .Some(c.bases(args))
+        "list_views" => .Some(c.list_views())
+        "execute_view" => .Some(c.execute_view(args))
+        "get_types" => .Some(c.get_types(args))
+        _ => .None
+    }
+}
+
+priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value {
+    if operations.kind != .List || operations.items.is_empty() { return reject("invalid_request") }
+    let all_read = true
+    let results = list()
+    for op in operations.items {
+        let x = s.lookup(op) ?? { all_read = false; break }
+        results.items.push(move x)
+    }
+    let changes = obj()
+    if !all_read {
+        // Mixed operations must observe earlier writes. Only the draft can
+        // see them until every operation, including reads, has succeeded.
+        let draft = s.current.clone()
+        results = list()
+        for op in operations.items { results.items.push(draft.execute(op)) }
+        changes = draft.changes.clone()
+    }
+    let valid = for x in results.items {
+        if !x.get("valid").or_bool(true) || x.has("error") { break false }
+    } else { true }
+    if valid && commit && !changes.keys.is_empty() {
+        let next = s.current.snapshot(changes)
+        let saved = s.replace(move next)
+        if !saved.get("valid").yes() { return saved }
+    }
+    let out = valid_result(valid)
+    out.put("results",move results)
+    out.put("changes",move changes)
+    out.put("catalog",s.current.describe())
+    out
+}
+
+priv fn Session.request(mut s: Session,args: Value) -> Value {
+    if args.has("if_version") && !args.get("if_version").strict(integer(s.version)) {
+        return reject("concurrent_modification")
+    }
+    let action = args.field("action")
+    if action == "open" {
+        let files = args.get("files")
+        if !check_files(files,false) { return reject("invalid_files") }
+        return s.replace(move files)
+    }
+    if s.version == 0 { return reject("collection_not_open") }
+    match action {
+        "snapshot" => valid_result(true).with("files",s.current.snapshot(obj()))
+        "sync" => {
+            let delta = args.get("changes")
+            if !check_files(delta,true) { return reject("invalid_files") }
+            if delta.keys.is_empty() { return valid_result(true).with("catalog",s.current.describe()) }
+            let next = s.current.snapshot(delta)
+            s.replace(move next)
+        }
+        "run" | "plan" => s.execute(args.get("operations"),action == "run")
+        _ => reject("invalid_request")
+    }
+}
+pub fn Session.command(mut s: Session,args: Value) -> Value {
+    let result = s.request(args)
+    result.put("version",integer(s.version))
+    result
+}
+pub fn Session.message(mut s: Session,text: str) -> str {
+    let args = flow(text) ?? { return reject("invalid_request").with("version",integer(s.version)).json() }
+    s.command(args).json()
+}
+
+test "session snapshots change only on a valid commit, never on plans or stale writes" {
+    let s = Session {}
+    assert !s.command(flow("{action:snapshot}")?).get("valid").yes()
+    let files = flow("{'n.md':'---\nlevel: 1\n---\n','a/other.txt':x}")?
+    let opened = s.command(single("action",string("open")).with("files",files.clone()))
+    assert opened.get("valid").yes() && s.version == 1
+    let plan = flow("{action:plan,operations:[{op:update,path:n.md,patch:{level:2}},{op:read,path:n.md}]}")?
+    let preview = s.command(plan)
+    assert preview.get("results").items[1].get("frontmatter").get("level").i() == 2
+    assert s.current.snapshot(obj()).equal(files)
+    let failure = s.command(flow("{action:run,operations:[{op:delete,path:n.md},{op:read,path:n.md}]}")?)
+    assert !failure.get("valid").yes() && s.version == 1
+    assert s.command(plan.with("action",string("run"))).get("valid").yes() && s.version == 2
+    let query = flow("{action:run,operations:[{op:query,where:'level == 2'}]}")?
+    assert s.command(query).get("results").items[0].get("paths").items.len() == 1
+    let erase = flow("{action:sync,if_version:1,changes:{n.md:null}}")?
+    assert s.command(erase).get("error").field("code") == "concurrent_modification"
+    assert s.command(erase.with("if_version",integer(2))).get("valid").yes()
+    assert s.command(query).get("results").items[0].get("paths").items.is_empty()
+    assert s.version == 3 && s.current.snapshot(obj()).equal(files.without("n.md"))
+}

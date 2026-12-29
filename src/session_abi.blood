@@ -1,0 +1,44 @@
+namespace mdbase
+
+// One outstanding reply per handle. A small destination causes a copy retry,
+// never a second evaluation of the command that may have just mutated state.
+priv struct SessionWire {
+    state: Session = Session {}
+    output: str = ""
+}
+
+@export("mdbase_session_new")
+pub fn session_new() -> u64 {
+    match std.hot.try_box_new(SessionWire {}) {
+        .Ok(id) => id
+        .Err(_) => 0
+    }
+}
+
+@export("mdbase_session_command")
+pub fn session_command(id: u64,input: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(input) ?? { return 0 }
+    let .Some(held) = std.hot.try_box_take<SessionWire>(id) else { return 0 }
+    let n = 0u64
+    if held.output.is_empty() {
+        held.output = held.state.message(text)
+        n = held.output.len()
+    }
+    if std.hot.try_box_put(id,move held) is .Some { return 0 }
+    n
+}
+
+@export("mdbase_session_output")
+pub fn session_output(id: u64,mut dest: [u8]) -> u64 {
+    let .Some(held) = std.hot.try_box_take<SessionWire>(id) else { return 0 }
+    let n = held.output.len()
+    if n <= dest.len() {
+        for i in 0..n { dest[i] = held.output.byte(i) }
+        held.output = ""
+    }
+    if std.hot.try_box_put(id,move held) is .Some { return 0 }
+    n
+}
+
+@export("mdbase_session_close")
+pub fn session_close(id: u64) -> bool { std.hot.try_box_drop<SessionWire>(id) }

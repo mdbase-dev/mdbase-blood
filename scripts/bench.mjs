@@ -2,7 +2,7 @@
 // UTF-8 wire format, catalog load, query/validation, and response, without
 // directory scanning. Native starts a process. WASM reuses the module.
 import {readFileSync} from 'node:fs';
-import {rustBytes, requestForRust, withRevisions, instant} from './rust-collection.mjs';
+import {rustBytes, requestForRust, withRevisions} from './rust-collection.mjs';
 import {performance} from 'node:perf_hooks';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
@@ -19,29 +19,12 @@ const {values} = parseArgs({options:{
 const sizes = values.sizes.split(',').map(Number);
 const runs = Number(values.runs);
 assert(sizes.every(n=>Number.isSafeInteger(n)&&n>0&&n<=50000) && Number.isSafeInteger(runs)&&runs>=1);
-const type = readFileSync('examples/tasks/_types/task.md','utf8');
+import {path,query,snapshot} from './bench-data.mjs';
 const backends = new Map();
 if (['both','native'].includes(values.backend)) backends.set('native',nativeEngine(values.build+'/mdbase'));
 if (['both','wasm'].includes(values.backend)) backends.set('wasm',await wasmEngine(readFileSync(values.build+'/mdbase.wasm')));
 assert.ok(backends.size);
 
-const path = i => 'Tasks/'+String(i).padStart(6,'0')+'.md';
-function snapshot(n, links) {
-  const files = {'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {timezone: UTC}\n','_types/task.md':type};
-  for (let i = 0; i<n; i++) {
-    const id = String(i).padStart(6,'0');
-    const due = '2027-01-'+String(1+i%28).padStart(2,'0');
-    files[path(i)] = [
-      '---','type: task','title: Task '+id,'status: '+(i%4?'open':'done'),
-      'priority: '+(1+i%5),'due: '+due,'tags: [task, area/'+i%11+']','---',
-      'A short note for task '+id+'.',links?'See [['+path((i+1)%n).slice(0,-3)+']].':'',''
-    ].join('\n');
-  }
-  return files;
-}
-const clock = instant;
-const query = {op:'query',types:['task'],where:'status == "open" && priority <= 3',select:['title','due'],
-  order_by:[{field:'priority'},{field:'due'}],limit:25,clock};
 const op = {
   describe: [{op:'describe'}],
   query: [query],
