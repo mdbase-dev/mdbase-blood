@@ -1,0 +1,147 @@
+namespace mdbase
+
+// The host persists the complete result of one transition in a transaction.
+// A failed transition returns the original state. No callback may run until
+// the transaction containing its dispatch intent has committed.
+pub struct Runtime {
+    bridge: Bridge
+    policy: Value
+    time: i64
+    cursor: i64
+    retained: i64
+    journal: Value
+    receipts: Value
+    runs: Value
+    reservations: Value
+    timers: Value
+}
+pub fn open_runtime(input: Value) -> Runtime fails { WriteError } {
+    let state = input.get("state")
+    let b = open_bridge(input.with("state",state.get("bridge")))?
+    let instant = parse_timestamp(b.now)
+    if instant.kind != .Timestamp { fail rejection("invalid_clock") }
+    let now = instant.items[0].i()*1000+instant.items[1].i()/1000000
+    Runtime {
+        bridge:move b, policy:input.get("policy"),time:now,
+        cursor:state.get("cursor").i(),retained:state.get("retained_after").i(),
+        journal:state.get("journal").or_empty(),receipts:state.get("receipts").or_empty(),
+        runs:state.get("runs").or_empty(),reservations:state.get("reservations").or_empty(),
+        timers:state.get("timers").or_empty()
+    }
+}
+pub fn Runtime.state(rt: Runtime) -> Value {
+    let out = single("bridge",rt.bridge.state()).with("cursor",integer(rt.cursor)).with("retained_after",integer(rt.retained))
+    out.put("journal",rt.journal.clone())
+    out.put("receipts",rt.receipts.clone())
+    out.put("runs",rt.runs.clone())
+    out.put("reservations",rt.reservations.clone())
+    out.put("timers",rt.timers.clone())
+    out
+}
+pub fn Runtime.permits(rt: Runtime, client: str, id: str, requirements: Value) -> bool {
+    let grant = rt.policy.get(client)
+    let allowed = grant.get("actions")
+    if !allowed.includes(string(id)) && !allowed.includes(string("*")) { return false }
+    for capability in requirements.get("capabilities").strings() {
+        if !grant.get("capabilities").includes(string(capability)) { return false }
+    }
+    true
+}
+pub fn runtime_template(template: Value, bindings: Value, instant: str) -> Value fails { WriteError } {
+    let clock = captured_clock(single("clock",string(instant)),"UTC")
+    let ctx = Activation {bindings:bindings.clone(),clock:move clock,unbound_null:false}
+    let errors = list()
+    let result = template_eval(Collection {},ctx,template,0,mut errors)
+    if !errors.items.is_empty() { fail WriteError {error:errors.items[0].clone(),issues:move errors} }
+    result
+}
+pub fn runtime_test(condition: Value, bindings: Value, now: str) -> bool fails { WriteError } {
+    if condition.kind is .Missing { return true }
+    let result = runtime_template(condition,bindings,now)?
+    if result.kind != .Bool { fail rejection("expression_type_error") }
+    result.yes()
+}
+pub fn runtime_duration(text: str) -> i64 fails { WriteError } {
+    let i = 0u64
+    while digit(at(text,i)) { i += 1 }
+    let units = match tail(text,i) {
+        "ms" => 1u64, "s" => 1000u64, "m" => 60000u64, "h" => 3600000u64, "d" => 86400000u64
+        _ => fail rejection("invalid_duration")
+    }
+    let n = digits_base(part(text,0,i),10) ?? { fail rejection("invalid_duration") }
+    if n == 0 || n > 315360000000/units { fail rejection("invalid_duration") }
+    (n*units).to_i64()
+}
+pub fn runtime_instant(ms: i64) -> str {
+    let s = floor_div(ms,1000)
+    format_timestamp(s,(ms-s*1000)*1000000)
+}
+
+
+pub fn Runtime.preflight(rt: Runtime, client: str, workflow: Value, source_id: str, trigger_id: str) -> Value fails { WriteError } {
+    let source = rt.bridge.sources.get(source_id)
+    if source.kind is .Missing { fail rejection("event_source_unavailable") }
+    let event = source.get("contract")
+    rt.bridge.authorize(client,"subscribe",event.field("id"))?
+    rt.bridge.authorize(source.field("client"),"register_source",event.field("id"))?
+    let trigger = missing()
+    for t in workflow.get("triggers").items {
+        if !trigger_id.is_empty() && t.field("id") != trigger_id { continue }
+        if !compatible_ref(t.get("event"),event) { continue }
+        if trigger.kind != .Missing { fail rejection("ambiguous_trigger") }
+        trigger = t.clone()
+    }
+    if trigger.kind is .Missing { fail rejection("event_source_unavailable") }
+    let id = workflow.field("id")
+    let steps = workflow.get("steps")
+    if workflow.field("type") != "runtime_workflow" { fail rejection("runtime_record_type_unknown") }
+    if !workflow.get("enabled").yes() || id.is_empty() || trigger.field("id").is_empty() ||
+        steps.kind != .List || steps.items.is_empty() || steps.items.len() > 1024 { fail rejection("invalid_workflow") }
+    if trigger.has("debounce") || trigger.has("minimum_interval") { fail rejection("unsupported_trigger_policy") }
+    let plans = list()
+    let names: Set<str> = Set.new()
+    for step in steps.items {
+        if step.field("id").is_empty() || !names.insert(step.field("id")) { fail rejection("invalid_workflow_step") }
+        let req = step.get("action")
+        let action = req.field("id")
+        rt.bridge.authorize(client,"invoke",action)?
+        let p = rt.bridge.choose_provider(req,step.get("provider"))?
+        let def = rt.bridge.resolve(p.get("contract"),"action")?
+        if !rt.permits(client,action,workflow.get("requires")) || !rt.permits(client,action,step.get("requires")) {
+            fail rejection("capability_denied")
+        }
+        if def.get("behavior").field("idempotency") == "required" && p.field("idempotency") != "request" {
+            fail rejection("idempotency_unavailable")
+        }
+        let plan = step.with("contract",p.get("contract")).with("provider_declaration",p.clone())
+        plan.put("provider_declaration_digest",p.get("digest"))
+        plan.put("handler_id",p.get("handler_id"))
+        plans.items.push(move plan)
+    }
+    let out = single("workflow_id",string(id)).with("revision",string(digest(workflow))).with("client",string(client))
+    out.put("source_declaration_digest",source.get("digest"))
+    out.put("event",move event)
+    out.put("trigger",move trigger)
+    out.put("steps",move plans)
+    out.put("run",workflow.get("run").or_empty())
+    out.put("vars",workflow.get("vars").or_empty())
+    out.put("requires",workflow.get("requires").or_empty())
+    out
+}
+pub fn runtime_validate(input: Value, cmd: Value) -> Value fails { WriteError } {
+    let record = cmd.get("value")
+    let kind = record.field("type")
+    let catalog = open_collection(single("resources",input.get("resources")))
+    if !kind.starts_with("runtime_") || !catalog.types.has(kind) { fail rejection("runtime_record_type_unknown") }
+    if has_errors(catalog.diagnostics) { fail WriteError {error:issue("invalid_catalog"),issues:catalog.diagnostics.clone()} }
+    let issues = validate_schema(catalog.roots.get(kind),catalog.schemas.get(kind),record,kind)
+    valid_result(!has_errors(issues)).with("diagnostics",move issues)
+}
+test "workflow inputs evaluate against the event clock and bindings" {
+    let data = flow("{event:{data:{name: 'x'}}, vars:{p: 'p'}}")?
+    let value = runtime_template(flow("{title: {$$expr: 'vars.p + event.data.name'}}")?,data,"2026-01-01T00:00:00Z")?
+    assert value.field("title") == "px"
+    assert runtime_duration("3m")? == 180000
+    assert (try runtime_duration("999999999999999999999999h")) is .Err
+}
+

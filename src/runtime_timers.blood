@@ -1,0 +1,53 @@
+namespace mdbase
+
+pub fn Runtime.schedule(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let id = cmd.field("timer_id")
+    let gen = cmd.get("generation").i()
+    let prior = rt.timers.get(id)
+    if id.is_empty() || rfc3339(cmd.field("fire_at")) is .None || !cmd.has("data") { fail rejection("invalid_timer") }
+    if gen <= 0 || prior.get("generation").i() != gen-1 { fail rejection("stale_timer_generation") }
+    let source = rt.bridge.sources.get(cmd.field("source_id"))
+    let client = cmd.field("client")
+    if source.kind is .Missing || source.field("client") != client { fail rejection("event_source_unavailable") }
+    rt.bridge.authorize(client,"publish",source.get("contract").field("id"))?
+    let timer = cmd.only(["timer_id","generation","fire_at","source_id","client","data","workflows","runner"])
+    timer.put("source_digest",source.get("digest"))
+    timer.put("contract",source.get("contract"))
+    timer.put("status",string("scheduled"))
+    timer.put("missed_run_policy",string("fire_once"))
+    rt.timers.put(id,timer.clone())
+    valid_result(true).with("timer",move timer)
+}
+pub fn Runtime.tick(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let fired = list()
+    let ids = rt.timers.keys.clone()
+    ids.sort()
+    for key in ids {
+        if cmd.has("timer_id") && key != cmd.field("timer_id") { continue }
+        let timer = rt.timers.get(key)
+        if cmd.has("generation") && !timer.get("generation").strict(cmd.get("generation")) { fail rejection("stale_timer_generation") }
+        if timer.field("status") != "scheduled" || before_deadline(timer.get("fire_at"),rt.bridge.now) { continue }
+        let source = rt.bridge.sources.get(timer.field("source_id"))
+        if source.field("digest") != timer.field("source_digest") { fail rejection("event_source_unavailable") }
+        let gen = timer.get("generation").i()
+        let pub_args = timer.only(["source_id","client"]).with("id",string("timer:$key:$gen"))
+        let data = timer.get("data")
+        let kind = timer.get("contract").field("id")
+        if kind == "mdbase.runtime.timer.fired" || kind == "timer.fired" {
+            let clock = captured_clock(single("clock",timer.get("fire_at")),"UTC")
+            let late = rt.time-clock_millis(clock)
+            data = timer.only(["generation","timer_id","data"]).with("scheduled_for",timer.get("fire_at"))
+                .with("fired_at",string(rt.bridge.now)).with("late_by_ms",integer(late))
+        }
+        pub_args.put("data",move data)
+        let args = single("publication",move pub_args).with("workflows",timer.get("workflows").or_list()).with("client",timer.get("runner"))
+        let admitted = rt.admit_event(args)?
+        timer.put("status",string("fired"))
+        timer.put("cursor",admitted.get("cursor"))
+        timer.put("fired_at",string(rt.bridge.now))
+        rt.timers.put(key,timer.clone())
+        fired.items.push(move timer)
+    }
+    valid_result(true).with("fired",move fired)
+}
+

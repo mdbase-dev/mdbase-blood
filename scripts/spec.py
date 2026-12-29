@@ -223,7 +223,17 @@ def matches(expected, actual):
 def evaluate(batch, backend):
     results, pending = [], []
     for c in batch:
-        if c.op.startswith('interop_') or c.op in ('assess_type_pack','apply_type_pack'):
+        if c.op.startswith('runtime_'):
+            if pending:
+                results.extend(execute(pending, backend))
+                pending = []
+            payload = json.dumps(dict(op=c.op, data=c.data), ensure_ascii=False).encode()
+            scenario = subprocess.run(['node','--no-warnings','scripts/runtime-cases.mjs',backend],
+                                      cwd=ROOT, input=payload, stdout=subprocess.PIPE)
+            if scenario.returncode:
+                raise RuntimeError('runtime scenario failed: ' + c.id)
+            results.append(json.loads(scenario.stdout))
+        elif c.op.startswith('interop_') or c.op in ('assess_type_pack','apply_type_pack'):
             if pending:
                 results.extend(execute(pending, backend))
                 pending = []

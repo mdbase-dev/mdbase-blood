@@ -1,0 +1,199 @@
+namespace mdbase
+
+pub fn current_step(run: Value) -> Value {
+    let index = run.get("position").u()
+    let steps = run.get("plan").get("steps")
+    if index >= steps.items.len() { return missing() }
+    steps.items[index].clone()
+}
+pub fn end_run(mut run: Value, status: str, error: str) -> Value fails { WriteError } {
+    transition(mut run,status)?
+    let out = valid_result(true).with("status",string(status))
+    if !error.is_empty() {
+        run.put("error",issue(error))
+        out.put("error",issue(error))
+    }
+    out
+}
+priv fn next_step(mut run: Value) {
+    let position = run.get("position").i()
+    run.put("position",integer(position+1))
+    run.put("item_index",integer(0))
+    run = run.except(["items","item_results"])
+}
+pub fn advance_step(mut run: Value, step: Value, result: Value) {
+    let bindings = run.get("bindings")
+    let outputs = bindings.get("steps").or_empty()
+    let id = step.field("id")
+    if run.has("items") {
+        let index = run.get("item_index").i()+1
+        let results = run.get("item_results").or_list()
+        results.items.push(result.clone())
+        if index.to_u64() < run.get("items").items.len() {
+            run.put("item_results",move results)
+            run.put("item_index",integer(index))
+            return
+        }
+        outputs.put(id,move results)
+    } else { outputs.put(id,result.clone()) }
+    bindings.put("steps",move outputs)
+    run.put("bindings",move bindings)
+    next_step(mut run)
+}
+priv fn step_input(mut run: Value, step: Value) -> Value fails { WriteError } {
+    let iteration = step.get("for_each")
+    let bindings = run.get("bindings")
+    let now = run.field("admitted_at")
+    if iteration.kind != .Missing {
+        if !run.has("items") {
+            let items = runtime_template(iteration.get("items"),bindings,now)?
+            let limits = run.get("plan").get("run").get("limits")
+            let max = if limits.has("max_items") { limits.get("max_items").u() } else { 1000u64 }
+            if items.kind != .List { fail rejection("invalid_iteration") }
+            if items.items.len() > max || items.items.len() > 10000 { fail rejection("iteration_limit") }
+            run.put("items",move items)
+        }
+        let items = run.get("items")
+        let index = run.get("item_index").u()
+        if index >= items.items.len() { next_step(mut run); return missing() }
+        let alias = iteration.get("as").or_text("item")
+        if bindings.has(alias) { fail rejection("invalid_iteration_binding") }
+        bindings.put(alias,items.items[index].clone())
+        bindings.put("index",integer(index.to_i64()))
+    }
+    if !runtime_test(step.get("if"),bindings,now)? {
+        advance_step(mut run,step,single("skipped",boolean(true)))
+        return missing()
+    }
+    runtime_template(step.get("input").or_empty(),bindings,now)?
+}
+
+
+priv fn Runtime.start_action(mut rt: Runtime, mut run: Value, step: Value, value: Value) -> Value fails { WriteError } {
+    let client = run.get("plan").field("client")
+    let ref = step.get("contract")
+    let provider = step.get("provider_declaration")
+    let def = rt.bridge.resolve(ref,"action")?
+    let intent = single("client",string(client)).with("contract",ref.clone()).with("input",value.clone())
+    intent.put("correlation_id",run.get("id"))
+    intent.put("causation_id",run.get("bindings").get("event").get("id"))
+    if run.has("deadline") { intent.put("deadline",run.get("deadline")) }
+    if provider.field("idempotency") == "request" && def.get("behavior").get("idempotency").or_text("none") != "none" {
+        let identity = run.only(["id","position","item_index"])
+        intent.put("idempotency_key",string(digest(identity)))
+    }
+    let admitted = rt.bridge.admit_pinned(intent,provider)?
+    admitted.get("invocation")
+}
+priv fn save_attempt(mut run: Value, pending: Value, outcome: Value) {
+    let history = run.get("attempts").or_list()
+    history.items.push(single("invocation",pending.clone()).with("outcome",outcome.clone()))
+    run.put("attempts",move history)
+    run = run.except(["pending","dispatch_token"])
+}
+priv fn Runtime.retry_action(mut rt: Runtime, mut run: Value, prior: Value) -> Value fails { WriteError } {
+    if !prior.get("deduplicate").yes() { fail rejection("outcome_indeterminate") }
+    let id = prior.field("invocation_id")
+    let inv = rt.bridge.invocations.get(id)
+    if inv.field("status") != "running" || inv.field("attempt_id") != prior.field("attempt_id") { fail rejection("stale_attempt") }
+    save_attempt(mut run,prior,single("status",string("indeterminate")).with("error",issue("outcome_indeterminate")))
+    inv = inv.without("dispatched_at")
+    inv.put("attempt_id",string(rt.bridge.next_id("attempt")?))
+    inv.put("status",string("admitted"))
+    rt.bridge.invocations.put(id,inv.clone())
+    inv
+}
+priv fn Runtime.next_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Value fails { WriteError } {
+    let plan = run.get("plan")
+    let client = plan.field("client")
+    let old = run.get("pending")
+    let recovering = old.kind is .Object
+    if recovering && run.field("dispatch_token") == cmd.field("token") { fail rejection("attempt_pending") }
+    if recovering && (!old.get("deduplicate").yes() || run.get("cancel_requested").yes() || !before_deadline(run.get("deadline"),rt.bridge.now)) {
+        let outcome = single("status",string("outcome_indeterminate")).with("error",issue("outcome_indeterminate"))
+        save_attempt(mut run,old,outcome)
+        return end_run(mut run,"indeterminate","outcome_indeterminate")?
+    }
+    if run.get("cancel_requested").yes() { return end_run(mut run,"cancelled","cancelled")? }
+    if !before_deadline(run.get("deadline"),rt.bridge.now) { return end_run(mut run,"failed","deadline_exceeded")? }
+    for _ in 0..10001u64 {
+        let step = current_step(run)
+        if step.kind is .Missing { return end_run(mut run,"succeeded","")? }
+        let action = step.get("contract").field("id")
+        if !rt.permits(client,action,plan.get("requires")) || !rt.permits(client,action,step.get("requires")) ||
+            !rt.bridge.allows(client,"invoke",action) {
+            if recovering {
+                save_attempt(mut run,old,single("status",string("outcome_indeterminate")))
+                return end_run(mut run,"indeterminate","outcome_indeterminate")?
+            }
+            return end_run(mut run,"failed","capability_denied")?
+        }
+        let inv = if recovering { rt.retry_action(mut run,old)? } else {
+            let input = match try step_input(mut run,step) {
+                .Ok(v) => v
+                .Err(err) => return end_run(mut run,"failed",err.error.field("code"))?
+            }
+            if input.kind is .Missing { continue }
+            match try rt.start_action(mut run,step,input) {
+                .Ok(v) => v
+                .Err(err) => return end_run(mut run,"failed",err.error.field("code"))?
+            }
+        }
+        let dispatch = single("op",string("dispatch")).with("client",string(client)).with("invocation_id",inv.get("invocation_id"))
+        let answer = rt.bridge.advance(dispatch)?
+        if !answer.has("dispatch") { fail rejection("invalid_invocation_state") }
+        run.put("pending",answer.get("dispatch"))
+        run.put("dispatch_token",cmd.get("token"))
+        return answer.with("status",string("running"))
+    }
+    end_run(mut run,"failed","iteration_limit")?
+}
+
+
+priv fn Runtime.complete_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Value fails { WriteError } {
+    let pending = run.get("pending")
+    if pending.kind != .Object { fail rejection("no_pending_attempt") }
+    let outcome = cmd.get("outcome")
+    for key in ["request_id","attempt_id","invocation_id","contract","provider","declaration_digest","handler_id"] {
+        if !pending.get(key).strict(outcome.get(key)) { fail rejection("outcome_evidence_mismatch") }
+    }
+    let request = outcome.only(["attempt_id","invocation_id","status","output","error"])
+        .with("op",string("complete")).with("client",cmd.get("provider_client"))
+    let completed = rt.bridge.advance(request)?.get("outcome")
+    save_attempt(mut run,pending,completed)
+    let state = completed.field("status")
+    let step = current_step(run)
+    let result = if state == "outcome_indeterminate" { end_run(mut run,"indeterminate","outcome_indeterminate")? }
+    else if state == "cancelled" { end_run(mut run,"cancelled","cancelled")? }
+    else if state != "succeeded" && run.get("plan").get("run").field("on_error") != "continue" {
+        end_run(mut run,"failed",completed.get("error").field("code"))?
+    } else {
+        advance_step(mut run,step,completed)
+        if current_step(run).kind is .Missing { end_run(mut run,"succeeded","")? }
+        else if run.get("cancel_requested").yes() { end_run(mut run,"cancelled","cancelled")? }
+        else { valid_result(true).with("status",string("running")) }
+    }
+    result.with("outcome",move completed)
+}
+pub fn Runtime.advance(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let id = cmd.field("run_id")
+    let run = rt.runs.get(id)
+    if run.kind is .Missing { fail rejection("unknown_run") }
+    rt.lease(run,cmd)?
+    if run.field("status") != "running" { fail rejection("invalid_run_transition") }
+    let answer = if cmd.field("op") == "next" { rt.next_action(mut run,cmd)? } else { rt.complete_action(mut run,cmd)? }
+    run.put("updated_at",string(rt.bridge.now))
+    rt.runs.put(id,move run)
+    answer
+}
+test "for_each freezes inputs, preserves order and exposes prior outputs" {
+    let run = flow("{bindings:{event:{data:{items:['a','b']}}}, admitted_at:'2026-01-01T00:00:00Z', position:0, item_index:0}")?
+    let step = flow("{id:it, for_each:{items:{$$expr:'event.data.items'}, as:'word'}, input:{label:{$$expr:'word'}}}")?
+    assert step_input(mut run,step)?.field("label") == "a"
+    advance_step(mut run,step,string("A"))
+    assert step_input(mut run,step)?.field("label") == "b"
+    advance_step(mut run,step,string("B"))
+    assert run.get("bindings").get("steps").get("it").equal(flow("[A,B]")?)
+    assert run.get("position").i() == 1
+}
+

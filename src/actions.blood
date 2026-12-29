@@ -29,7 +29,8 @@ pub fn Bridge.choose_provider(b: Bridge, req: Value, selector: Value) -> Value f
 pub fn before_deadline(deadline: Value, now: str) -> bool {
     deadline.kind is .Missing || ((rfc3339(deadline.text) is .Some) && (compare_values(deadline,string(now)) is .Some(.Greater)))
 }
-pub fn Bridge.admit(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+pub fn Bridge.admit(mut b: Bridge, cmd: Value) -> Value fails { WriteError } { b.admit_pinned(cmd,missing())? }
+pub fn Bridge.admit_pinned(mut b: Bridge, cmd: Value, pinned: Value) -> Value fails { WriteError } {
     let client = cmd.field("client")
     let req = cmd.get("contract")
     b.authorize(client,"invoke",req.field("id"))?
@@ -46,7 +47,12 @@ pub fn Bridge.admit(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
         return valid_result(true).with("duplicate",boolean(true)).with("invocation",move prior)
     }
     if !before_deadline(cmd.get("deadline"),b.now) { fail rejection("deadline_exceeded") }
-    let provider = b.choose_provider(req,cmd.get("requested_provider"))?
+    let provider = if pinned.kind is .Missing { b.choose_provider(req,cmd.get("requested_provider"))? } else {
+        let selected = b.providers.get(pinned.field("id"))
+        if !selected.strict(pinned) || !compatible_ref(req,selected.get("contract")) ||
+            !b.allows(selected.field("client"),"register_provider",req.field("id")) { fail rejection("provider_unavailable") }
+        selected
+    }
     let def = b.resolve(provider.get("contract"),"action")?
     if !valid_payload(def,"input_schema",cmd.get("input")) { fail rejection("invalid_action_input") }
     let mode = def.get("behavior").get("idempotency").or_text("none")

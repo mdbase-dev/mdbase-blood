@@ -107,7 +107,7 @@ pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Va
 pub fn expr_error(code: str, message: str) -> Value {
     issue(code).with("message",string(message))
 }
-priv fn template_eval(c: Collection, ctx: Activation, v: Value, depth: u64, mut errors: Value) -> Value {
+pub fn template_eval(c: Collection, ctx: Activation, v: Value, depth: u64, mut errors: Value) -> Value {
     if depth > 64 { errors.items.push(expr_error("expression_evaluation_error","Workflow template limit exceeded")); return nil() }
     if v.keys.len() == 1 && v.has("$$expr") {
         let source = expression_text(v)

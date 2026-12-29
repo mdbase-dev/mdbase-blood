@@ -1,0 +1,145 @@
+namespace mdbase
+
+pub fn terminal(status: str) -> bool {
+    status == "succeeded" || status == "failed" || status == "cancelled" || status == "indeterminate"
+}
+pub fn permitted_transition(from: str, to: str) -> bool {
+    match from {
+        "admitted" => to == "queued" || to == "running"
+        "queued" => to == "running" || to == "cancelled"
+        "running" => to == "waiting" || terminal(to)
+        "waiting" => to == "queued" || to == "cancelled"
+        _ => false
+    }
+}
+pub fn transition(mut run: Value, to: str) fails { WriteError } {
+    if !permitted_transition(run.field("status"),to) { fail rejection("invalid_run_transition") }
+    run.put("status",string(to))
+    if to != "running" { run = run.without("lease") }
+}
+pub fn Runtime.busy(rt: Runtime, group: str, before: str) -> bool {
+    for r in rt.runs.items {
+        if r.field("id") == before { break }
+        if r.field("group") == group && !terminal(r.field("status")) { return true }
+    }
+    false
+}
+priv fn Runtime.enqueue(mut rt: Runtime, plan: Value, event: Value, cursor: i64) -> Value fails { WriteError } {
+    let workflow = plan.field("workflow_id")
+    let trigger = plan.get("trigger")
+    let trigger_id = trigger.field("id")
+    let event_id = event.field("id")
+    let instant = rt.bridge.now
+    let bindings = single("event",event.clone()).with("steps",obj())
+    let vars = runtime_template(plan.get("vars"),bindings,instant)?
+    bindings.put("vars",move vars)
+    if !runtime_test(trigger.get("if"),bindings,instant)? { return missing() }
+    let rules = plan.get("run")
+    let grouping = rules.get("concurrency")
+    let policy = grouping.get("policy").or_text("queue")
+    if policy != "skip" && policy != "queue" && policy != "replace" && policy != "allow" { fail rejection("invalid_concurrency") }
+    let group = if grouping.has("group") { runtime_template(grouping.get("group"),bindings,instant)? } else { string(workflow) }
+    checked_arg(group.kind is .Text && !group.text.is_empty())?
+    let custom = rules.get("idempotency").get("key")
+    let key = if custom.kind is .Missing { string("$workflow:$event_id:$trigger_id") } else { runtime_template(custom,bindings,instant)? }
+    checked_arg(key.kind is .Text && !key.text.is_empty())?
+    let reservation = digest(single("workflow",string(workflow)).with("key",key.clone()))
+    if rt.reservations.has(reservation) { fail rejection("idempotency_conflict") }
+    let id = rt.bridge.next_id("run")?
+    rt.reservations.put(reservation,string(id))
+    let run = single("id",string(id)).with("status",string("queued")).with("workflow",string(workflow))
+    run.put("cursor",integer(cursor))
+    run.put("group",group.clone())
+    run.put("policy",string(policy))
+    run.put("idempotency_key",move key)
+    run.put("admitted_at",string(instant))
+    run.put("plan",plan.clone())
+    run.put("bindings",move bindings)
+    run.put("generation",integer(0))
+    run.put("position",integer(0))
+    run.put("item_index",integer(0))
+    run.put("attempts",list())
+    let limits = rules.get("limits")
+    if limits.has("timeout") { run.put("deadline",string(runtime_instant(rt.time+runtime_duration(limits.field("timeout"))?))) }
+    if policy == "skip" && rt.busy(group.text,"") {
+        transition(mut run,"cancelled")?
+        run.put("skipped",boolean(true))
+    }
+    if policy == "replace" {
+        for i in 0..rt.runs.items.len() {
+            let prior = rt.runs.items[i].clone()
+            if prior.field("group") != group.text || terminal(prior.field("status")) { continue }
+            prior.put("cancel_requested",boolean(true))
+            if !prior.has("pending") && prior.field("status") != "running" { transition(mut prior,"cancelled")? }
+            rt.runs.items[i] = move prior
+        }
+    }
+    rt.runs.put(id,move run)
+    string(id)
+}
+
+
+pub fn Runtime.admit_event(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let pub_args = cmd.get("publication")
+    let source_id = pub_args.field("source_id")
+    let published = rt.bridge.publish(pub_args)?
+    let source = rt.bridge.sources.get(source_id)
+    let event = published.get("event")
+    let key = event_identity(event.field("source"),event.field("id"))
+    let receipt = rt.receipts.get(key)
+    let identity = if pub_args.has("time") { event.clone() } else { event.without("time") }
+    let hash = digest(single("event",move identity).with("source_digest",source.get("digest")))
+    // There is one journal and one compact replay ledger. The ephemeral
+    // bridge must not retain another copy of pruned event bodies.
+    rt.bridge.events = rt.bridge.events.without(key)
+    if receipt.kind != .Missing {
+        if hash != receipt.field("digest") { fail rejection("event_id_conflict") }
+        return valid_result(true).with("duplicate",boolean(true)).with("cursor",receipt.get("cursor"))
+            .with("run_ids",receipt.get("run_ids")).with("deliveries",list())
+    }
+    if rt.cursor >= std.i64.MAX || rt.cursor < 0 { fail rejection("cursor_exhausted") }
+    rt.cursor += 1
+    let cursor = rt.cursor
+    let ids = list()
+    for wf in cmd.get("workflows").items {
+        if !wf.get("enabled").yes() { continue }
+        for trigger in wf.get("triggers").items {
+            if !compatible_ref(trigger.get("event"),source.get("contract")) { continue }
+            let plan = rt.preflight(cmd.field("client"),wf,source_id,trigger.field("id"))?
+            let id = rt.enqueue(plan,event,cursor)?
+            if id.kind is .Text { ids.items.push(move id) }
+        }
+    }
+    let entry = single("cursor",integer(cursor)).with("run_ids",ids.clone()).with("digest",string(hash))
+    rt.receipts.put(key,entry.clone())
+    rt.journal.put("$cursor",entry.with("event",move event).with("source",source.clone()))
+    valid_result(true).with("duplicate",boolean(false)).with("cursor",integer(cursor)).with("run_ids",move ids)
+        .with("deliveries",published.get("deliveries"))
+}
+pub fn Runtime.read_journal(rt: Runtime, after: i64) -> Value {
+    if after < rt.retained {
+        return reject("cursor_expired").with("reset_required",boolean(true)).with("retained_after",integer(rt.retained))
+    }
+    let entries = list()
+    for row in rt.journal.items { if row.get("cursor").i() > after { entries.items.push(row.clone()) } }
+    valid_result(true).with("events",move entries).with("cursor",integer(rt.cursor)).with("retained_after",integer(rt.retained))
+}
+pub fn Runtime.prune(mut rt: Runtime, through: i64) -> Value fails { WriteError } {
+    if through < rt.retained || through > rt.cursor { fail rejection("invalid_cursor") }
+    let keep = obj()
+    for i in 0..rt.journal.items.len() {
+        let row = rt.journal.items[i]
+        if row.get("cursor").i() > through { keep.put(rt.journal.keys[i],row.clone()) }
+    }
+    rt.journal = move keep
+    rt.retained = through
+    valid_result(true).with("retained_after",integer(through))
+}
+test "terminal runs cannot be reopened and a waiting run must queue first" {
+    assert permitted_transition("queued","running")
+    assert !permitted_transition("waiting","running")
+    for from in ["succeeded","failed","cancelled","indeterminate"] {
+        for to in ["queued","running","cancelled","succeeded"] { assert !permitted_transition(from,to) }
+    }
+}
+

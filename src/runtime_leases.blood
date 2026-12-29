@@ -1,0 +1,98 @@
+namespace mdbase
+
+pub fn Runtime.lease(rt: Runtime, run: Value, cmd: Value) fails { WriteError } {
+    let current = run.get("lease")
+    if current.kind != .Object || current.field("token").is_empty() || current.field("token") != cmd.field("token") ||
+        current.field("owner") != cmd.field("worker") || current.get("expires_ms").i() <= rt.time { fail rejection("stale_lease") }
+}
+priv fn lease_length(cmd: Value) -> i64 fails { WriteError } {
+    let ms = if cmd.has("lease_ms") { cmd.get("lease_ms").i() } else { 30000i64 }
+    if ms < 1 || ms > 86400000 { fail rejection("invalid_lease") }
+    ms
+}
+pub fn Runtime.claim(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let who = cmd.field("worker")
+    checked_arg(!who.is_empty())?
+    let ttl = lease_length(cmd)?
+    if cmd.has("run_id") && terminal(rt.runs.get(cmd.field("run_id")).field("status")) { fail rejection("invalid_run_transition") }
+    let chosen = missing()
+    for r in rt.runs.items {
+        if cmd.has("run_id") && cmd.field("run_id") != r.field("id") { continue }
+        if r.field("status") == "running" {
+            if r.get("lease").get("expires_ms").i() > rt.time { continue }
+        } else if r.field("status") != "queued" { continue }
+        if r.field("policy") != "allow" && rt.busy(r.field("group"),r.field("id")) { continue }
+        chosen = r.clone()
+        break
+    }
+    if chosen.kind is .Missing { fail rejection("no_work") }
+    let recovery = chosen.field("status") == "running"
+    if !recovery { transition(mut chosen,"running")? }
+    let token = rt.bridge.next_id("lease")?
+    let lease = single("owner",string(who)).with("token",string(token)).with("expires_ms",integer(rt.time+ttl))
+    let id = chosen.field("id")
+    chosen.put("lease",lease.clone())
+    rt.runs.put(id,move chosen)
+    valid_result(true).with("lease",move lease).with("run_id",string(id)).with("recovered",boolean(recovery))
+}
+pub fn Runtime.control(mut rt: Runtime, cmd: Value) -> Value fails { WriteError } {
+    let id = cmd.field("run_id")
+    let run = rt.runs.get(id)
+    if run.kind is .Missing { fail rejection("unknown_run") }
+    let op = cmd.field("op")
+    let out = valid_result(true)
+    match op {
+        "cancel" => {
+            if terminal(run.field("status")) { return out.with("status",run.get("status")) }
+            run.put("cancel_requested",boolean(true))
+            if run.has("pending") {
+                let invocation = run.get("pending")
+                let who = run.get("plan").field("client")
+                let request = single("op",string("cancel")).with("client",string(who)).with("invocation_id",invocation.get("invocation_id"))
+                let result = rt.bridge.advance(request) ?? valid_result(false)
+                if result.has("cancel") { out.put("cancel",result.get("cancel")) }
+            } else { transition(mut run,"cancelled")? }
+        }
+        "resume" => {
+            if !cmd.has("generation") || !run.get("generation").strict(cmd.get("generation")) { fail rejection("stale_checkpoint") }
+            transition(mut run,"queued")?
+            run = run.without("wait")
+        }
+        "renew" => {
+            rt.lease(run,cmd)?
+            let lease = run.get("lease").with("expires_ms",integer(rt.time+lease_length(cmd)?))
+            run.put("lease",lease.clone())
+            out.put("lease",move lease)
+        }
+        "checkpoint" => {
+            rt.lease(run,cmd)?
+            if run.has("pending") { fail rejection("attempt_pending") }
+            let generation = run.get("generation").i()
+            if generation == std.i64.MAX || !cmd.get("generation").strict(integer(generation)) { fail rejection("stale_checkpoint") }
+            run.put("generation",integer(generation+1))
+            run.put("wait",cmd.get("wait"))
+            run.put("updated_at",string(rt.bridge.now))
+            out.put("generation",integer(generation+1))
+            transition(mut run,"waiting")?
+        }
+        _ => fail rejection("unsupported_operation")
+    }
+    out.put("status",run.get("status"))
+    rt.runs.put(id,move run)
+    out
+}
+
+test "leases are bounded, owner-checked, renewable and monotonic across recovery" {
+    let rt = open_runtime(flow("{scope: q, now:'2026-01-01T00:00:00Z'}")?)?
+    rt.runs.put("work",flow("{id:work,group:group,status:queued, generation: 0}")?)
+    let req = flow("{worker:one,run_id:work,lease_ms:500}")?
+    let claim = rt.claim(req)?
+    assert (try rt.claim(req)) is .Err
+    let creds = req.with("token",claim.get("lease").get("token"))
+    rt.lease(rt.runs.get("work"),creds)?
+    assert (try rt.lease(rt.runs.get("work"),creds.with("worker",string("two")))) is .Err
+    rt.time += 500
+    assert rt.claim(req)?.get("recovered").yes()
+    assert (try rt.lease(rt.runs.get("work"),creds)) is .Err
+}
+

@@ -1,0 +1,32 @@
+namespace mdbase
+
+pub fn Runtime.command(mut rt: Runtime, input: Value, cmd: Value) -> Value fails { WriteError } {
+    match cmd.field("op") {
+        "bridge" => rt.bridge.command(cmd.get("command"))?
+        "validate_record" => runtime_validate(input,cmd)?
+        "preflight" => {
+            let plan = rt.preflight(cmd.field("client"),cmd.get("workflow"),cmd.field("source_id"),cmd.field("trigger_id"))?
+            valid_result(true).with("plan",move plan)
+        }
+        "admit_event" => rt.admit_event(cmd)?
+        "read_journal" => rt.read_journal(cmd.get("after").i())
+        "prune" => rt.prune(cmd.get("through").i())?
+        "claim" => rt.claim(cmd)?
+        "next" | "complete" => rt.advance(cmd)?
+        "checkpoint" | "resume" | "renew" | "cancel" => rt.control(cmd)?
+        "schedule" => rt.schedule(cmd)?
+        "tick" => rt.tick(cmd)?
+        _ => fail rejection("unsupported_operation")
+    }
+}
+pub fn run_runtime(input: Value) -> Value {
+    let state = input.get("state").or_empty()
+    let rt = match try open_runtime(input) {
+        .Ok(r) => r
+        .Err(e) => return e.result().with("state",move state)
+    }
+    match try rt.command(input,input.get("command")) {
+        .Ok(row) => if row.get("valid").yes() { row.with("state",rt.state()) } else { row.with("state",move state) }
+        .Err(e) => e.result().with("state",move state)
+    }
+}

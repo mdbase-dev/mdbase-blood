@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { loadReplay } from './wasm.mjs';
+import { loadReplay } from '../lib/wasm.mjs';
 
 const run = (name, input) => execFileSync('build/' + name, { input, maxBuffer: 128 << 20, encoding: 'utf8' });
 const wasm = await loadReplay(readFileSync('build/mdbase.wasm'));
