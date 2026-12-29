@@ -1,0 +1,82 @@
+namespace mdbase
+
+// Registry keys use normalized semver. Conflicting definitions make that
+// exact version unusable, even if a third copy agrees with one side.
+pub fn Collection.register_contract(mut c: Collection, path: str, source: Value) {
+    let def = match try contract_definition(c.resources,path,source) {
+        .Ok(d) => d
+        .Err(e) => {
+            c.diagnostics.items.push(e.error.with("severity",string("error")).with("path",string(path)))
+            return
+        }
+    }
+    let id = def.field("id")
+    let version = def.field("version")
+    let key = "$id@$version"
+    if c.contracts.has(key) {
+        if !c.contracts.get(key).equal(def) {
+            c.diagnostics.items.push(diagnostic("data_contract_conflict","error","Conflicting definitions of $key").with("path",string(path)))
+            c.contracts.put(key,nil())
+        }
+        return
+    }
+    c.contracts.put(key,move def)
+}
+pub fn Collection.lookup_contract(c: Collection, id: str, version: str) -> Value {
+    let found = missing()
+    let best: Option<Version> = .None
+    for def in c.contracts.items {
+        if def.field("id") != id || !version_matches(def.field("version"),version) { continue }
+        let candidate = parse_version(def.field("version")) ?? { continue }
+        if best is .Some(current) && version_order(candidate,current) != .Greater { continue }
+        found = def.clone()
+        best = .Some(move candidate)
+    }
+    found
+}
+pub fn Collection.resolve_implementations(mut c: Collection) {
+    for i in 0..c.types.keys.len() {
+        let key = c.types.keys[i]
+        let t = c.types.items[i]
+        let name = t.field("name")
+        for declared in t.get("implements").items {
+            let id = declared.field("contract")
+            let def = c.lookup_contract(id,declared.field("version"))
+            if def.field("contract_type") != "record" {
+                c.diagnostics.items.push(diagnostic("data_contract_unresolved","error","Could not resolve record contract $id").with("type",string(name)))
+                continue
+            }
+            let entry = match try check_implementation(def,t,c.schemas.get(key)) {
+                .Ok(binding) => binding
+                .Err(e) => {
+                    c.diagnostics.items.push(e.error.with("severity",string("error")).with("type",string(name)))
+                    continue
+                }
+            }
+            let resolved = entry.with("type",string(name)).with("version",def.get("version"))
+            resolved.put("digest",string(implementation_digest(digest(def),t,entry)))
+            c.implementors.items.push(move resolved)
+        }
+    }
+}
+pub fn Collection.for_contract(c: Collection, id: str, version: str) -> Value {
+    let out = list()
+    for binding in c.implementors.items {
+        if !id.is_empty() && binding.field("contract") != id { continue }
+        if version_matches(binding.field("version"),version) { out.items.push(binding.clone()) }
+    }
+    out
+}
+test "registry resolves highest compatible local contract and detects conflicts" {
+    let c = Collection {}
+    let def = flow("{kind: mdbase.contract, contract_type: record, id: app.note, version: 1.1.0, record_schema: {dialect: json-schema-2020-12, ref: ../../schemas/note.json}}")?
+    c.resources.put("schemas/note.json",string("{\"type\":\"object\"}"))
+    c.register_contract("_contracts/app/note.md",def)
+    c.register_contract("_contracts/app/other.md",def.with("version",string("1.3.0+build")))
+    c.register_contract("_contracts/app/v2.md",def.with("version",string("2.0.0")))
+    assert c.lookup_contract("app.note","^1.0.0").field("version") == "1.3.0"
+    c.resources.put("schemas/note.json",string("false"))
+    c.register_contract("_contracts/app/other.md",def.with("version",string("1.3.0")))
+    assert has_errors(c.diagnostics)
+    assert c.lookup_contract("app.note","^1.0.0").field("version") == "1.1.0"
+}

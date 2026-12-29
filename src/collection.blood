@@ -9,6 +9,7 @@ pub struct Collection {
     schemas: Value = obj()
     roots: Value = obj()
     contracts: Value = obj()
+    implementors: Value = list()
     resources: Value = obj()
     diagnostics: Value = list()
     changes: Value = obj()
@@ -61,7 +62,7 @@ priv fn setup_resources(mut c: Collection, folder: str, data: Value) {
     }
 }
 pub fn open_collection(input: Value) -> Collection {
-    let c = Collection {}
+    let c = Collection {resources:input.get("resources").or_empty()}
     let files = input.get("files")
     let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
     let parsed = if config.kind is .Text { load_yaml(config.text) } else { config.clone() }
@@ -89,7 +90,7 @@ pub fn open_collection(input: Value) -> Collection {
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind != .Text { continue }
-        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" {
+        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") {
             c.resources.put(path,files.items[i].clone())
         }
     }
@@ -100,11 +101,12 @@ pub fn open_collection(input: Value) -> Collection {
         let doc = parse_document(path,c.resources.field(path))
         if path.starts_with("$tf/") {
             c.register_type(path,doc.fields,files)
-        } else if path.starts_with("$cf/") { c.contracts.put(path,doc.fields.clone()) }
+        } else if path.starts_with("$cf/") { c.register_contract(path,doc.fields) }
     }
     let names = c.types.keys.clone()
     names.sort()
     c.types = c.types.only(names)
+    c.resolve_implementations()
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind is .Text && c.record_path(path) {

@@ -41,16 +41,6 @@ pub fn mapped_record(fields: Value, data: Value) -> Value {
     out
 }
 
-pub fn Collection.lookup_contract(c: Collection, id: str, version: str) -> Value {
-    let found = missing()
-    for def in c.contracts.items {
-        if def.field("kind") != "mdbase.contract" || def.field("id") != id { continue }
-        if !version.is_empty() && def.field("version") != version { continue }
-        if found.kind != .Missing && !def.equal(found) { return missing() }
-        found = def.clone()
-    }
-    found
-}
 pub fn implementations(t: Value, id: str, version: str) -> Value {
     let result = list()
     for binding in t.get("implements").items {
@@ -60,21 +50,16 @@ pub fn implementations(t: Value, id: str, version: str) -> Value {
     }
     result
 }
-pub fn Collection.contract_schema(c: Collection, def: Value) -> Value {
-    let source = def.get("record_schema")
-    if source.has("value") { return source.get("value") }
-    let path = source.field("ref")
-    if c.resources.has(path) { return load_yaml(c.resources.field(path)) }
-    missing()
-}
 pub fn Collection.contract_view(c: Collection, r: Record, id: str, version: str) -> Value {
     let choices = list()
-    for name in r.names { choices.extend(implementations(c.type_named(name),id,version)) }
+    for item in c.for_contract(id,version).items {
+        if r.names.contains(item.field("type")) { choices.items.push(item.clone()) }
+    }
     if choices.items.is_empty() { return missing() }
     if choices.items.len() > 1 { return nil() }
     let binding = choices.items[0]
     let contract = c.lookup_contract(id,binding.field("version"))
-    let schema = c.contract_schema(contract)
+    let schema = contract.get("record_schema")
     if schema.kind is .Missing { return nil() }
     let view = mapped_record(binding.get("fields"),r.effective)
     if view.kind is .Missing || has_errors(validate_schema(schema,schema,view,id)) { return nil() }
@@ -84,12 +69,11 @@ pub fn Collection.get_contract(c: Collection, args: Value) -> Value {
     let id = args.field("contract")
     let version = args.field("version")
     if args.field("op") == "get_data_contracts" {
-        let items = list()
-        for t in c.types.items { items.extend(implementations(t,id,version)) }
+        let items = c.for_contract(id,version)
         let defs = list()
         for def in c.contracts.items {
             if !id.is_empty() && def.field("id") != id { continue }
-            if !version.is_empty() && def.field("version") != version { continue }
+            if !version_matches(def.field("version"),version) { continue }
             defs.items.push(def.clone())
         }
         return valid_result(true).with("implementations",move items).with("contracts",move defs)

@@ -12,7 +12,7 @@ pub fn schema_source(assets: Value, path: str, wrapper: Value) -> Option<SchemaS
         let hash = reference.find("#") ?? reference.len()
         let target = relative_target(directory(path),part(reference,0,hash)) ?? { return .None }
         if !assets.has(target) { return .None }
-        root = load_yaml(assets.field(target))
+        root = asset_value(target,assets.get(target))
         fragment = tail(reference,hash)
     }
     let entry = schema_fragment(root,fragment)
