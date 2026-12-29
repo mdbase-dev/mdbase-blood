@@ -262,9 +262,15 @@ test('state directories are bound to one folder, with no redirects through symli
   const c=await create(a);
   const original=await c.create({path:'One.md',body:'one\n'});
   await c.close();
+  const path=join(stateDir,'blood-v1.sqlite');
+  fs.chmodSync(path,0o644);
   await assert.rejects(create(b),problem('store'));
+  assert.equal(fs.statSync(path).mode&0o777,0o644);
   const reopen=await Collection.open(a,{stateDir});
-  try { assert.equal((await reopen.get('One.md')).id,original.id); }
+  try {
+    assert.equal((await reopen.get('One.md')).id,original.id);
+    assert.equal(fs.statSync(path).mode&0o777,0o600);
+  }
   finally { await reopen.close(); }
   fs.symlinkSync(stateDir,join(top,'link'));
   await assert.rejects(Collection.open(a,{stateDir:join(top,'link','child')}),problem('invalid_path'));
