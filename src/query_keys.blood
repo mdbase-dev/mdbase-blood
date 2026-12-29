@@ -31,12 +31,15 @@ pub fn compare_keys(a: Vec<SortKey>, b: Vec<SortKey>) -> std.Ordering {
 pub fn query_field(field: str, ctx: Activation, names: Vec<str>, aliases: Value) -> Value {
     if aliases.has(field) { return aliases.get(field) }
     if field == "types" { return texts(names) }
+    query_source(field,ctx.record,ctx.raw,ctx.file,ctx.bindings)
+}
+pub fn query_source(field: str,record: Value,source: Value,file: Value,bindings: Value) -> Value {
     let path = field.split(".")
-    if path.len() == 2 && path[0] == "projection" { return ctx.bindings.get("projection").get(path[1]) }
-    if path.len() == 2 && path[0] == "file" { return ctx.file.get(path[1]) }
+    if path.len() == 2 && path[0] == "projection" { return bindings.get("projection").get(path[1]) }
+    if path.len() == 2 && path[0] == "file" { return file.get(path[1]) }
     let raw = path.len() > 1 && path[0] == "raw"
     let first = if raw { 1u64 } else { 0u64 }
-    let v = if raw { ctx.raw.get(path[first]) } else { ctx.record.get(path[first]) }
+    let v = if raw { source.get(path[first]) } else { record.get(path[first]) }
     for j in first+1..path.len() { v = v.get(path[j]) }
     v
 }

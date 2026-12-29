@@ -55,7 +55,6 @@ priv fn simple_predicate(e: Expr) -> bool {
 pub fn QueryPlan.plain_page(plan: QueryPlan) -> bool {
     if !plan.projections.is_empty() || !plan.groups.is_empty() || !plan.summaries.is_empty() || plan.context.kind != .Missing { return false }
     for col in plan.select { if col.expr is .Some { return false } }
-    for col in plan.order { if col.field.contains(".") { return false } }
     if plan.predicate is .Some(expr) { return simple_predicate(expr) }
     true
 }
@@ -110,10 +109,29 @@ pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,positio
     }
     .Some(c.order_row(plan,r,position))
 }
+// Sort on the same persisted values as query_row. A plain page cannot
+// have computed aliases or caller projections. Direct path and name
+// tie-breakers need no allocation of the complete CEL activation.
+priv fn Record.order_input(r: Record,field: str) -> Value {
+    match field {
+        "types" => return texts(r.names)
+        "file.path" => return string(r.path)
+        _ => {}
+    }
+    if !field.contains(".") { return r.effective().get(field) }
+    let file = obj()
+    if field.starts_with("file.") {
+        file = r.file()
+        r.with_time(mut file)
+        file.put("body",string(r.doc.body))
+    }
+    query_source(field,r.effective(),r.persisted(),file,obj())
+}
+
 pub fn Collection.order_row(c: Collection,plan: QueryPlan,r: Record,position: u64) -> QueryRow {
     let row = QueryRow {path:r.path.clone(),position}
     for col in plan.order {
-        let v = if col.field == "types" { texts(r.names) } else { r.effective().get(col.field) }
+        let v = r.order_input(col.field)
         row.order.push(c.sort_value(col,move v,r.names,false))
     }
     row

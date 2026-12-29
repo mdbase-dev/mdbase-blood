@@ -14,6 +14,38 @@ const measured = {...query, 'x-blood-index':true};
 const name = 'x-blood-index';
 
 for(const [backend,start] of Object.entries(open)) {
+  test(backend+' retains file and nested sort keys across body, field, time and inventory changes',async t=>{
+    const body=(rank,tail)=>'---\nstatus: open\ncontext: {rank: '+rank+'}\n---\n'+tail;
+    const files={'b/B.md':body(1,'#blue'), 'a/C.md':body(3,'#blue #green'),'a/11.md':body(2,'hello')};
+    const db=await start(files);
+    t.after(()=>db.close());
+    const request=(field,direction='asc')=>({
+      where:'status == "open"',order_by:[{field,direction},{field:'file.path',direction:'desc'}],
+      limit:2,select:['file.path','file.mtime','file.tags','context.rank'],[name]:true,
+    });
+    for(const field of ['file.path','file.name','file.basename','file.folder','file.ext',
+        'file.mtime','file.tags','file.body','context.rank','raw.context.rank']){
+      async function compare(mode){
+        const fast=await db.query(request(field));
+        assert.equal(fast.meta[name]?.mode,mode,field);
+        delete fast.meta[name];
+        const scan=await db.query({...request(field),'x-blood-full-scan':true});
+        assert.deepEqual(fast,scan,field);
+      }
+      await compare('build');
+      await compare('reuse');
+      await db.sync({},{mtimes:{'a/C.md':800,'b/B.md':2,'a/11.md':4}});
+      await db.sync({},{mtimes:{'a/C.md':1}});
+      await compare('refresh');
+      await db.sync({'a/C.md':body(0,'#tag #three '+field)});
+      await compare('refresh');
+      await db.sync({'a/11.md':null,'z.md':body(0,'00')});
+      await compare('refresh');
+      await db.sync({'a/11.md':files['a/11.md'],'z.md':null});
+      await compare('refresh');
+    }
+  });
+
   test(backend+' scans the same snapshot without using or replacing resident query indexes',async t=>{
     const files=snapshot(512,false);
     const db=await start(files);

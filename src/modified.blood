@@ -58,6 +58,9 @@ priv fn Session.set_modified(mut s: Session,path: str,v: Value) -> bool {
         let _ = s.current.mtimes.remove(path)
         s.index.records[pos].mtime = .None
     }
+    // An order containing file.mtime can be retained even when no source
+    // bytes changed. Notify it of the updated timestamp.
+    s.pages.changed(pos)
     true
 }
 pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
