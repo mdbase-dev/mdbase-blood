@@ -1,11 +1,18 @@
 # Watching a collection
 
-Open a disposable copy in an editor and leave one of these running. The first prints a `ready` line with the catalog, then a line per observed change batch. The second includes the query result in each line. Both use newline-delimited JSON. You can add `--native` to use the native engine. Use Ctrl+C to exit or `--count 2` to stop after two batches.
+Watch a trusted local folder directly with the [standalone executable](native.md) or use the Node CLI. Both write newline-delimited JSON. The first line has `kind: "ready"`, the current version and the catalog. Subsequent `change` lines carry a new version and an `events` array. Use Ctrl+C to exit or `--count 2` to stop after two event batches.
 
 ```sh
-node bin/mdbase-blood.mjs -C examples/tasks watch
-node bin/mdbase-blood.mjs -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority --limit 10
+build/mdbase -C examples/tasks watch
+build/mdbase -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority --limit 10
+build/mdbase -C examples/bases watch base Views/Estimates.base --property-types '{"due":"date"}' --limit 1
 ```
+
+`watch query` includes a fresh `query` result on every line. `watch base` includes the `base` result and supports saved view options including index, paging and row properties. An invalid initial query or view stops the command. A later evaluation failure leaves the events intact, adds `query_error` or `base_error` to that line and keeps watching. Supply `--clock` to evaluate each batch at a fixed instant. Polling alone does not emit clock ticks.
+
+The watcher is read-only and rejects `--apply`. Use `--interval MS` to change the one-second polling interval. Both CLIs wait at least five seconds before reporting membership changes. A temporarily missing file that returns at its original path can end that wait early. Scans retry after busy journals and invalid catalogs, report the problem to stderr once per distinct failure and preserve the last accepted state.
+
+To use the Node CLI, substitute `node bin/mdbase-blood.mjs` for `build/mdbase`. That route defaults to WASM and accepts `--native` to run Blood in a subprocess.
 
 ## Node
 
@@ -25,7 +32,7 @@ console.log((await notes.query(query)).paths);
 // When the application closes, call unsubscribe() and await notes.close().
 ```
 
-The directory watcher exposes `read`, `query`, `plan`, `snapshot`, `version` and `catalog`. Previews have no effect on disk or the watched state. Use the normal [directory writer](recovery.md) to apply an edit. An optional `AbortSignal` stops polling. `await using` works on hosts with explicit resource management.
+The directory watcher exposes `read`, `query`, `listBases`, `executeBase`, `plan`, `snapshot`, `version` and `catalog`. Previews have no effect on disk or the watched state. Use the normal [directory writer](recovery.md) to apply an edit. An optional `AbortSignal` stops polling. `await using` works on hosts with explicit resource management.
 
 - Live mode scans once a second by default. CLI `--interval MS` or Node `intervalMs` sets the interval. Each scan compares the observed files with the last accepted state. A file appearing or disappearing opens a window for detecting moves. The watcher waits at least five seconds from the first such observation to publish the final changes in that window. Node `windowMs` can extend that period. While a window is pending, reads still reflect the prior state.
 - For manual reconciliation, set `intervalMs:0` and call `await notes.refresh()` after a complete external batch. Each manual scan in this mode is an independent observation window. In live mode `refresh()` forces a full scan and respects a pending move window. The result contains `version`, `events` and `pending`. Overlapping scans run in order.
@@ -42,4 +49,4 @@ The wire command is `sync` with an extra `watch` object. Supply a unique `id` pr
 
 Every event includes `id`, `observed_at`, `kind` and `path`. Creations, modifications and renames include current effective frontmatter. Renames include `previous_path` and are followed by a modification if content or path-stored values changed. A body-only modification has an empty `changed_fields` list. Config, type, contract, schema and lock changes identify their source path. A catalog change can alter a query even when no notes changed, so refresh on catalog events too.
 
-[Tests for session observations](../test/observe.test.mjs) exercise the protocol on both engines. [Filesystem tests](../test/watch.test.mjs) cover a move split across live polls, stale reads during a journal lock, rejected catalogs and listener failures, as well as the CLI.
+[Tests for session observations](../test/observe.test.mjs) exercise the protocol on both engines. [Filesystem tests](../test/watch.test.mjs) cover a move split across live polls, stale reads during a journal lock, rejected catalogs and listener failures, as well as the CLI. [CLI integration tests](../test/live-directory.test.mjs) change a paged view, break and restore its definition, then check recovery after a refused scan and a real move.

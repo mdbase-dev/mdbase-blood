@@ -177,7 +177,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
     match action {
         "snapshot" => valid_result(true).with("files",s.current.snapshot(obj()))
         "sync" => {
-            let delta = args.get("changes")
+            let .Some(delta) = args.peek("changes") else { return reject("invalid_files") }
             if !check_files(delta,true) { return reject("invalid_files") }
             let watch = args.get("watch")
             if watch.kind != .Missing && (watch.field("id").is_empty() || watch.field("observed_at").is_empty()) {

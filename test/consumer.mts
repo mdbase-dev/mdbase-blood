@@ -68,6 +68,8 @@ if ((await watcher.query(query)).paths[0] !== path) throw Error('live read');
 await watcher.close();
 
 async function typesOnly(module: WebAssembly.Module) {
+  await watcher.listBases();
+  (await watcher.executeBase('views/test.base',{window:{offset:0,limit:1}})).rows;
   await using session = await openWasmSession(module,files);
   const p = await session.plan({op:'query',...query});
   // @ts-expect-error check whether the version and the plan were accepted

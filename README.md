@@ -107,10 +107,11 @@ Use the [external record history](docs/history.md) to replay observed edits acro
 node bin/mdbase-blood.mjs history examples/history.json --archive | node bin/mdbase-blood.mjs --native history -
 ```
 
-Use [`watch query`](docs/watch.md) to follow edits made by the CLI or another application. It emits a query result at startup and after each observed change batch.
+Use [`watch query` or `watch base`](docs/watch.md) to follow edits made by the CLI or another application. Both emit a result at startup and after each observed change batch.
 
 ```sh
-node bin/mdbase-blood.mjs -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority
+build/mdbase -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority
+build/mdbase -C examples/bases watch base Views/Estimates.base --property-types '{"due":"date"}' --limit 1
 ```
 
 Use `make shared` for the [native library, C header and Python adapter](docs/embedding.md). The Python module uses `ctypes` from the standard library. `make embedding` checks the C and Python callers.

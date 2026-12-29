@@ -3,6 +3,7 @@ namespace mdbase
 // Command syntax mirrors the JS host. Only valid plans with an explicit
 // --apply can reach the disk journal. Sessions stay entirely in memory.
 priv struct Invocation {
+    watching: bool = false
     root: str = "."
     name: str = ""
     positional: Vec<str> = []
@@ -22,6 +23,7 @@ priv fn usage() -> str {
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
     out.push("  rename FROM TO [--update-refs] | save PATH EDITED --base ORIGINAL [--to PATH]\n")
     out.push("  run JSON_OR_DASH     One operation or a list from JSON or stdin\n")
+    out.push("  watch [query | base PATH [INDEX]] [--interval MS] [--count N]\n")
     out.push("  recover              Inspect an interrupted write, --apply to recover\n")
     out.push("  session              Open directory and accept session commands on stdin\n\n")
     out.push("Use --if-revision HASH on an edit. Add --apply to commit a valid plan.\n")
@@ -79,14 +81,22 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         } else if cmd.name.is_empty() { cmd.name = arg.clone() }
         else { cmd.positional.push(arg.clone()) }
     }
+    if cmd.name == "watch" {
+        cmd.watching = true
+        if !cmd.positional.is_empty() {
+            cmd.name = cmd.positional.try_remove(0) ?? ""
+            if cmd.name != "query" && cmd.name != "base" { fail cli_error("Expected watch, watch query or watch base") }
+        }
+    }
     let options = cli_options(cmd.name)
+    if cmd.watching { options.push("interval"); options.push("count") }
     for key in cmd.options.keys {
         if !options.contains(key) { fail cli_error("Unexpected option --$key") }
     }
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" => n == 0
+        "help" | "describe" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "watch" => n == 0
         "validate" => n <= 1
         "read" | "delete" | "run" | "resource" | "delete-resource" => n == 1
         "base" => n == 1 || n == 2
@@ -261,6 +271,11 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
     let cmd = invocation(args)?
     if cmd.name == "help" {
         std.sys.Stdio.write_out(usage()) ?? { fail cli_error("Failed to write help") }
+        return 0
+    }
+    if cmd.watching {
+        let operation = if cmd.name == "watch" { missing() } else { cmd.operation()? }
+        watch_directory(directory_root(cmd.root)?,operation,cmd.options)?
         return 0
     }
     if cmd.name == "recover" {

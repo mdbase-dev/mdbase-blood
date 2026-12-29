@@ -132,9 +132,10 @@ test('CLI prints a fresh filtered query per edit and exits after --count', {time
   const {createInterface} = await import('node:readline');
   const {once} = await import('node:events');
   const root = fixture(t);
-  for (const flag of [[],['--native']]) {
+  for (const [exe,argv] of [[process.env.MDBASE_DEV?'build/dev':'build/mdbase',[]],
+    [process.execPath,['bin/mdbase-blood.mjs']],[process.execPath,['bin/mdbase-blood.mjs','--native']]]) {
     writeFileSync(join(root,'a.md'),note);
-    const child = spawn(process.execPath,['bin/mdbase-blood.mjs','-C',root,...flag,
+    const child = spawn(exe,[...argv,'-C',root,
       'watch','query','--interval','75','--count','2','--where',filtered.where,'--limit','1']);
     t.after(()=>{if (child.exitCode===null) child.kill('SIGTERM');});
     const exit = once(child,'close');

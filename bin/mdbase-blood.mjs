@@ -15,7 +15,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   delete-resource PATH              Remove a resource, optional --if-revision HASH
   validate [PATH]                   Check one record or the whole collection
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
-  watch [query]                     Stream ready and change batches as NDJSON
+  watch [query | base PATH [INDEX]]  Stream ready and change batches as NDJSON
     --interval MS --count N         Poll interval and optional batch count
   views                             List named collection views
   view PATH ID                      Execute a named view
@@ -53,7 +53,7 @@ function operation(argv, options) {
   const body = options.body === undefined ? {} : {body:options.body};
   const accepts = {
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
-    query:['type','where','select','sort','limit','offset','body-in-results'],
+    query:['type','where','select','sort','limit','offset','body-in-results','clock'],
     base:['property-types','timezone','clock','if-revision','limit','offset','row-properties'],
     save:['base','to','base-path','if-revision','update-refs'],
     create:['body'],update:['body','if-revision'],delete:['if-revision'],rename:['if-revision','update-refs'],
@@ -97,6 +97,7 @@ function operation(argv, options) {
     case 'query': {
       check(0);
       const q = {op:'query', where:options.where, include_body:options['body-in-results']};
+      if (options.clock !== undefined) q.clock = options.clock;
       if (options.type) q.types = csv(options.type);
       if (options.select) q.select = csv(options.select);
       if (options.sort) q.order_by = csv(options.sort).map(field => field.startsWith('-') ?
@@ -125,16 +126,20 @@ function operation(argv, options) {
 
 async function watch(argv, values) {
   const {interval, count, ...options} = values;
-  if (argv.length>2 || (argv[1] && argv[1]!=='query') || options.apply) throw Error('Expected watch or watch query without --apply');
+  const mode=argv[1];
+  if ((argv.length>1 && !['query','base'].includes(mode)) || options.apply)
+    throw Error('Expected watch, watch query or watch base without --apply');
   const positive = (value,name)=>{
     if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(+value)) throw Error('Invalid '+name);
     return +value;
   };
   const intervalMs = interval===undefined ? 1000 : positive(interval,'interval');
   const until = count===undefined ? Infinity : positive(count,'count');
-  if (!argv[1] && Object.keys(options).some(key=>!['native','directory','compact'].includes(key)))
-    throw Error('Use watch query for query options');
-  const query = argv[1] && operation(['query'],options);
+  if (!mode && Object.keys(options).some(key=>!['native','directory','compact'].includes(key)))
+    throw Error('Use watch query or watch base for view options');
+  const request = mode && operation(argv.slice(1),options);
+  if (mode==='base' && options.clock===undefined) delete request.clock;
+  const refresh = live=>mode==='base' ? live.executeBase(request.path,request) : live.query(request);
   const done = Promise.withResolvers();
   const stop = ()=>done.resolve();
   const emit = row=>process.stdout.write(stringify(row)+'\n');
@@ -144,16 +149,16 @@ async function watch(argv, values) {
   process.once('SIGTERM',stop);
   try {
     const first = {kind:'ready',version:live.version,catalog:live.catalog};
-    if (query) first.query = await live.query(query);
+    if (mode) first[mode] = await refresh(live);
     emit(first);
     live.onError(error=>process.stderr.write('mdbase-blood watch: '+error.message+'\n'));
     live.onChange(async batch=>{
       if (emitted>=until) return;
       emitted++;
       const row = {kind:'change',version:batch.version,events:batch.events};
-      if (query) {
-        try { row.query = await live.query(query); }
-        catch (error) { row.query_error = error.message; }
+      if (mode) {
+        try { row[mode] = await refresh(live); }
+        catch (error) { row[mode+'_error'] = error.message; }
       }
       emit(row);
       if (emitted>=until) stop();

@@ -2,6 +2,8 @@
 
 `make native` builds `build/mdbase`. Run it from a terminal or a child process. The directory commands open UTF-8 files, perform the operation in Blood and print compact JSON. A mutation prints its preview unless `--apply` is specified. Session commands only change in-memory state.
 
+Use [`watch`, `watch query` or `watch base`](watch.md) to stream changes from a directory. All three commands run inside the standalone Blood process.
+
 ## Read and query
 
 ```sh

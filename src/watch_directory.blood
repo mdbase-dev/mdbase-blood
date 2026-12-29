@@ -1,0 +1,209 @@
+namespace mdbase
+
+// Only a successful observation advances the accepted stamp set. The
+// session owns the bytes. On a cache hit the scanner sends no new text.
+priv struct LiveDirectory {
+    db: Session = Session {}
+    stamps: Map<str,FileStamp> = Map.new()
+    verified: u64 = 0
+    pending: Option<u64> = .None
+}
+
+priv fn file_identity(stamp: FileStamp) -> str {
+    let a = stamp.dev
+    let b = stamp.hi
+    let c = stamp.lo
+    "$a:$b:$c"
+}
+priv fn observation_id(mut ids: Value,path: str,stamp: FileStamp) {
+    if !stamp.regular || (stamp.lo == 0 && stamp.hi == 0) { return }
+    ids.keys.push(path.clone())
+    ids.items.push(string(file_identity(stamp)))
+}
+
+priv fn observation_error(result: Value) -> CliError {
+    let problems = result.get("catalog").get("diagnostics")
+    let detail = if problems.items.is_empty() { result.get("error").json() } else { problems.items[0].json() }
+    cli_error("Observation rejected: $detail")
+}
+
+priv fn open_live(move cut: DirectoryCut,now: u64) -> LiveDirectory fails { CliError } {
+    let live = LiveDirectory {stamps:move cut.stamps,verified:now}
+    let result = live.db.command(single("action",string("open")).with("files",move cut.files))
+    if !result.get("valid").yes() { fail observation_error(result) }
+    live
+}
+
+// New or missing paths are tentative for at least five seconds. A
+// temporary disappearance during an atomic save cancels its own window
+// once the old set of paths returns. Content edits can then flow at once.
+priv fn LiveDirectory.observe(mut live: LiveDirectory,move cut: DirectoryCut,now: u64,
+                              full: bool,origin: str,when: str) -> Value fails { CliError } {
+    let structural = cut.stamps.len() != live.stamps.len()
+    if !structural {
+        for path in cut.stamps.keys_view() {
+            if !live.stamps.contains(path) { structural = true; break }
+        }
+    }
+    if structural {
+        let start = live.pending ?? now
+        live.pending = .Some(start)
+        if now < start || now-start < 5000000000 { return list() }
+    } else { live.pending = .None }
+
+    let previous = obj()
+    let current = obj()
+    if structural {
+        for path in live.stamps.keys_view() {
+            if cut.stamps.contains(path) { continue }
+            cut.files.keys.push(path.clone())
+            cut.files.items.push(nil())
+            if (try live.stamps.get(path)) is .Ok(old) { observation_id(mut previous,path,old) }
+        }
+        for path in cut.stamps.keys_view() {
+            if live.stamps.contains(path) { continue }
+            if (try cut.stamps.get(path)) is .Ok(new) { observation_id(mut current,path,new) }
+        }
+    }
+    let events = list()
+    if !cut.files.keys.is_empty() {
+        let version = live.db.version
+        let watch = single("id",string("watch_$origin-$version")).with("observed_at",string(when))
+        watch.put("previous_ids",move previous)
+        watch.put("file_ids",move current)
+        let request = single("action",string("sync")).with("changes",move cut.files)
+        let result = live.db.command(request.with("watch",move watch))
+        if !result.get("valid").yes() { fail observation_error(result) }
+        events = result.get("events")
+    }
+    live.stamps = move cut.stamps
+    if full { live.verified = now }
+    live.pending = .None
+    events
+}
+
+priv fn live_instant() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    format_timestamp(now/1000000000,now%1000000000)
+}
+priv fn LiveDirectory.poll(mut live: LiveDirectory,root: str,origin: str) -> Value needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    let now = std.sys.Clock.now()
+    let full = now < live.verified || now-live.verified >= 30000000000
+    let cut = if full { scan_directory(root,false,true,Map.new<str,FileStamp>())? }
+        else { scan_directory(root,false,true,live.stamps)? }
+    live.observe(move cut,now,full,origin,live_instant())?
+}
+
+priv fn watch_number(flags: Value,key: str,fallback: u64) -> u64 fails { CliError } {
+    if !flags.has(key) { return fallback }
+    let text = flags.field(key)
+    if text.is_empty() || !digit(at(text,0)) || at(text,0) == '0' { fail cli_error("Invalid --$key") }
+    let n = cli_number(text)?.u()
+    if n == 0 || (key == "interval" && n > 2147483647) { fail cli_error("Invalid --$key") }
+    n
+}
+
+// An invalid view on startup is a usage error. If a valid view later
+// disappears, keep its event and let a future batch repair the view.
+priv fn LiveDirectory.report(mut live: LiveDirectory,operation: Value,move events: Value,ready: bool) needs { std.sys.Clock,std.sys.Stdio } fails { CliError } {
+    let row = single("version",integer(live.db.version))
+    if ready {
+        row.put("kind",string("ready"))
+        row.put("catalog",live.db.current.describe())
+    } else {
+        row.put("kind",string("change"))
+        row.put("events",move events)
+    }
+    if operation.kind is .Object {
+        let field = if operation.field("op") == "query" { "query" } else { "base" }
+        let op = operation.clone()
+        if !op.has("clock") { op.put("clock",string(live_instant())) }
+        let request = single("action",string("plan")).with("operations",op.array())
+        let reply = live.db.command(request)
+        let answers = reply.get("results")
+        if answers.items.is_empty() { fail observation_error(reply) }
+        let result = answers.items[0]
+        if reply.get("valid").yes() { row.put(field,result.clone()) }
+        else {
+            let detail = result.get("error").json()
+            let message = "Watch $field failed: $detail"
+            if ready { fail cli_error(message) }
+            row.put("${field}_error",string(message))
+        }
+    }
+    cli_output(row)?
+}
+
+priv fn watch_directory(root: str,operation: Value,flags: Value) needs { std.sys.Clock,std.sys.Stdio,std.sys.Fs,std.sys.Random } fails { CliError } {
+    let interval = watch_number(flags,"interval",1000)?
+    let limit = watch_number(flags,"count",0)?
+    let start = scan_directory(root,false,true,Map.new<str,FileStamp>())?
+    let live = open_live(move start,std.sys.Clock.now())?
+    let origin = cli_seed()?
+    live.report(operation,list(),true)?
+    let emitted = 0u64
+    let error = ""
+    loop {
+        std.sys.Clock.sleep(std.time.millis(interval.to_i64()))
+        match try live.poll(root,origin) {
+            .Err(e) => {
+                if error != e.message {
+                    error = e.message.clone()
+                    std.sys.Stdio.eprintln("mdbase-blood watch: $error")
+                }
+            }
+            .Ok(events) => {
+                error = ""
+                if events.items.is_empty() { continue }
+                live.report(operation,move events,false)?
+                emitted += 1
+                if emitted == limit { return }
+            }
+        }
+    }
+}
+
+test "live scans reuse only accepted stamps, count skipped bytes and reconcile on a full read" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/live/inner")?
+        std.sys.Fs.write("/live/mdbase.yaml",b"spec_version: '0.3.0'\n")?
+        std.sys.Fs.write("/live/a.md",b"blue")?
+        std.sys.Fs.write("/live/inner/mdbase.yaml",b"ignored")?
+        std.sys.Fs.write("/live/inner/hidden.md",b"private")?
+        let start = scan_directory("/live",false,true,Map.new<str,FileStamp>())?
+        let budget = start.remaining
+        let live = open_live(move start,0)?
+        let cached = scan_directory("/live",false,true,live.stamps)?
+        assert !cached.files.has("a.md") && cached.files.has("mdbase.yaml")
+        assert cached.stamps.len() == 3 && cached.remaining == budget
+        assert live.observe(move cached,1,false,"batch","now")?.items.is_empty()
+        assert live.db.version == 1
+
+        // Model a timestamp collision by seeding the memo with the new stamp.
+        std.sys.Fs.write("/live/a.md",b"pink")?
+        live.stamps.insert("a.md",file_stamp("/live/a.md")?)
+        let repeat = scan_directory("/live",false,true,live.stamps)?
+        assert live.observe(move repeat,2,false,"batch","now")?.items.is_empty()
+        let verified = scan_directory("/live",false,true,Map.new<str,FileStamp>())?
+        let events = live.observe(move verified,30000000000,true,"batch","now")?
+        assert events.items.len() == 1
+        assert events.items[0].field("kind") == "record_modified"
+        assert live.db.current.files.field("a.md") == "pink"
+        assert live.db.version == 2 && live.verified == 30000000000
+    }
+}
+
+test "a transient disappearance cancels the move window without inventing events" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/live")?
+        std.sys.Fs.write("/live/a.md",b"green")?
+        let live = open_live(scan_directory("/live",false,true,Map.new<str,FileStamp>())?,0)?
+        let absent = DirectoryCut {watching:true}
+        assert live.observe(move absent,500,false,"batch","now")?.items.is_empty()
+        assert live.pending is .Some && live.db.version == 1
+        let same = scan_directory("/live",false,true,live.stamps)?
+        assert live.observe(move same,501,false,"batch","now")?.items.is_empty()
+        assert live.pending is .None && live.db.version == 1
+        assert live.db.current.files.field("a.md") == "green"
+    }
+}
