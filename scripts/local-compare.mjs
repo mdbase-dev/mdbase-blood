@@ -85,7 +85,7 @@ async function trace(backend,name,actions) {
   async function step(label,action) {
     let answer,result;
     try {
-      answer=await action();
+      answer=await action(c);
       result={ok:answer??null};
     } catch(e) {
       if(e.name!=='MdbaseError')throw e;
@@ -354,7 +354,59 @@ async function provisioned(paths) {
   };
 }
 
-const programs={basics,guarded,faults,editor,generated};
+// The library's 1,000-op admission limit and its 1,000 change page
+// limit are independent. Start partway into one version. Never assume the
+// two stores assigned random IDs in the same relative order.
+async function limits({open,run,step,backend}) {
+  await open({timezone:'UTC'});
+  const ops=Array.from({length:1003},(_,i)=>({op:'create',path:'items/'+i+'.md',body:'row '+i}));
+  const old=await run('changes');
+  assert.equal(await run('batch',ops),undefined);
+  const created=[...await run('batch',ops.slice(0,3)),...await run('batch',ops.slice(3))];
+  const first=await stepPage(old.cursor,true);
+  const second=await stepPage(first.cursor,false);
+  const last=await stepPage(second.cursor,false);
+  assert.deepEqual([first.changes.length,second.changes.length,last.changes.length],[1000,3,0],backend);
+  const union=[...first.changes,...second.changes];
+  assert.equal(new Set(union.map(row=>row.id)).size,1003);
+  const expected=new Map(created.map(r=>[r.id,r.path]));
+  for(const row of union) {
+    assert.equal(row.kind,'put');
+    assert.equal(row.path,expected.get(row.id));
+  }
+  async function stepPage(cursor,split) {
+    let page;
+    await step('change page',async c=>{
+      page=await c.changes(cursor);
+      assert.equal(page.reset,false);
+      assert.equal(page.cursor.split(':').length,split?3:2);
+      return {length:page.changes.length,reset:page.reset};
+    });
+    return page;
+  }
+}
+
+async function portable({open,run,changes}) {
+  await open({timezone:'UTC'});
+  const source=await run('create',{path:'Source.md',frontmatter:{label:'ok'}});
+  await changes();
+  for(const path of ['','NUL.md','CON.md','Notes/COM1.md','Data/trail ./X.md','Test|x.md','./Test.md',
+      '.hidden.md','.obsidian/s.md','.mdbase/A.md','𓄿'.repeat(64)+'.md','Alpha../x.md','A.md ',
+      'A:.md','record/.x.md','../outside.md','a//b.md','NFD/e\u0301.md','X'.repeat(260)+'.md',
+      'x/'.repeat(520)+'nn.md','foo~1.md','Notes/xx?.md','node_modules/A.md','Directory/quote".md']){
+    await run('create',{path,body:'Test\n'});
+  }
+  await run('rename',source,'Source.md');
+  await run('rename',source,'NUL.md');
+  await run('batch',[{op:'update',target:source,set:{label:'invalid'}},{op:'create',path:'COM1.md',body:'no'}]);
+  await run('batch',[{op:'create',path:'one.md'},{op:'create',path:'one.md'}]);
+  await run('batch',[{op:'update',target:source,body:'ok'},{op:'update',target:source,body:'oops'}]);
+  await run('get',source);
+  await changes();
+  await run('query');
+}
+
+const programs={basics,guarded,faults,editor,generated,portable,limits};
 if(suites.test('library'))programs.library=await provisioned(['examples/setup/reading.json']);
 if(values.apps.length && suites.test('apps'))programs.apps=await provisioned(values.apps);
 

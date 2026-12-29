@@ -118,6 +118,9 @@ pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Valu
     let message = match reason {
         "duplicate_value" if !member.is_empty() => "another record holds the same `$member`"
         "invalid_request" if !member.is_empty() => "`$member` is not a list"
+        "path_too_long" => "paths are limited to 1024 bytes"
+        "invalid_path" => "the path is empty"
+        "unsafe_path" if path == ".mdbase" || path.starts_with(".mdbase/") => "`.mdbase/` is reserved"
         "unsafe_path" => "`$path` is not a safe collection path"
         "invalid_frontmatter" => "the record's frontmatter is not a mapping; a structured update cannot change it"
         "revision" => "the record changed since it was read"
@@ -133,6 +136,10 @@ pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Valu
         "renamed" if !member.is_empty() => "the record is at `$member`, not `$from`"
         "invalid_request" if op.field("op") == "rename" && from == path => "`from` and `to` are the same path"
         "invalid_request" if op.has("document") => "`document` cannot be combined with `frontmatter` or `body`"
+        _ if code == "too_large" && ops.items.len() > 1000 => {
+            let count = ops.items.len()
+            "$count operations; the limit is 1000"
+        }
         _ if code == "invalid_record" => "`$path` would not be valid"
         _ if e.error.has("message") => e.error.field("message")
         _ if !reason.is_empty() => reason.replace("_"," ")
@@ -162,6 +169,14 @@ pub fn RecordHistory.local_result(h: RecordHistory,batch: LocalBatch,receipt: Va
         let holder = h.holder(id)
         let item = single("id",string(id)).with("path",string(holder.path))
         if holder.live {
+            // The planner also supports purely in-memory histories. A real
+            // folder validates every final name before committing the draft.
+            let portable = check_path(holder.path)
+            if portable != "ok" {
+                let path = string(holder.path).json()
+                let detail = "$path is not a portable collection path ($portable)"
+                return invalid(local_rejection("invalid_request","unsafe_path",detail,list()))
+            }
             item.put("document",string(holder.document))
             item.put("revision",string(revision(holder.document)))
         }
