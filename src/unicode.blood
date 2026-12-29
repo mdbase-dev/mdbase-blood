@@ -1,0 +1,143 @@
+namespace mdbase
+
+// Six ASCII hex digits per scalar. Fixed-width records allow binary search
+// over static data without rebuilding a map on each WASM invocation.
+priv fn scalar(table: str, offset: u64) -> u32 {
+    let cp = 0u32
+    for i in offset..offset + 6 { cp = cp * 16 + hex_value(table.byte(i)).to_u32() }
+    cp
+}
+
+priv fn upper_bound(table: str, width: u64, cp: u32) -> u64 {
+    let lo = 0u64
+    let hi = table.len() / width
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if scalar(table, mid * width) <= cp { lo = mid + 1 } else { hi = mid }
+    }
+    lo * width
+}
+
+priv fn combining(cp: u32) -> u32 {
+    if cp < 0x300 { return 0 }
+    let i = upper_bound(CLASSES, 12, cp)
+    if i == 0 { 0 } else { scalar(CLASSES, i - 6) }
+}
+
+pub fn is_mark(cp: u32) -> bool {
+    let i = upper_bound(MARKS, 12, cp)
+    i > 0 && scalar(MARKS, i - 6) == 1
+}
+
+priv fn decompose(cp: u32, mut out: Vec<u32>) {
+    if cp >= 0xac00 && cp < 0xd7a4 {
+        let j = cp - 0xac00
+        out.push(0x1100 + j / 588)
+        out.push(0x1161 + (j % 588) / 28)
+        if j % 28 != 0 { out.push(0x11a7 + j % 28) }
+        return
+    }
+    if cp >= 0xc0 {
+        let i = upper_bound(DECOMP, 18, cp)
+        if i > 0 && scalar(DECOMP,i - 18) == cp {
+            decompose(scalar(DECOMP,i - 12), mut out)
+            let b = scalar(DECOMP,i - 6)
+            if b != 0 { decompose(b, mut out) }
+            return
+        }
+    }
+    out.push(cp)
+}
+
+priv fn composed(a: u32, b: u32) -> u32 {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 {
+        return 0xac00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28
+    }
+    if a >= 0xac00 && a < 0xd7a4 && (a - 0xac00) % 28 == 0 && b > 0x11a7 && b < 0x11c3 {
+        return a + (b - 0x11a7)
+    }
+    let lo = 0u64
+    let hi = COMPOSE.len() / 18
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let x = scalar(COMPOSE, mid * 18)
+        let y = scalar(COMPOSE, mid * 18 + 6)
+        if x == a && y == b { return scalar(COMPOSE, mid * 18 + 12) }
+        if x < a || (x == a && y < b) { lo = mid + 1 } else { hi = mid }
+    }
+    0
+}
+
+pub fn codepoints(s: str) -> Vec<u32> {
+    let points: Vec<u32> = []
+    for c in s.chars() { points.push(c) }
+    points
+}
+
+pub fn nfd_points(s: str) -> Vec<u32> {
+    let chars: Vec<u32> = []
+    for c in s.chars() { decompose(c,mut chars) }
+    let i = 0u64
+    while i < chars.len() {
+        if combining(chars[i]) == 0 { i += 1; continue }
+        let start = i
+        while i < chars.len() && combining(chars[i]) != 0 { i += 1 }
+        if i == start + 1 { continue }
+        // Sort by combining class with the original index as a stable tie-break.
+        let order: Vec<u64> = []
+        for j in start..i { order.push((combining(chars[j]).to_u64() << 56) | j) }
+        order.sort()
+        let reordered: Vec<u32> = []
+        for item in order { reordered.push(chars[item & 0x00ffffffffffffff]) }
+        for j in 0..order.len() { chars[start+j] = reordered[j] }
+    }
+    chars
+}
+
+pub fn nfc(s: str) -> str {
+    let out: Vec<u32> = []
+    let start = std.u64.MAX
+    let prev = 0u32
+    for cp in nfd_points(s) {
+        let cls = combining(cp)
+        if start != std.u64.MAX && (out.len() == start + 1 || (prev != 0 && prev < cls)) {
+            let combined = composed(out[start],cp)
+            if combined != 0 { out[start] = combined; continue }
+        }
+        if cls == 0 { start = out.len() }
+        out.push(cp)
+        prev = cls
+    }
+    let result = ""
+    for cp in out { std.text.push_scalar(mut result, cp) }
+    result
+}
+
+pub fn fold(s: str) -> str {
+    let out = ""
+    for cp in s.chars() {
+        let i = upper_bound(FOLD,24,cp)
+        if i > 0 && scalar(FOLD,i-24) == cp {
+            for j in 1..4u64 {
+                let v = scalar(FOLD,i-24+j*6)
+                if v == 0 { break }
+                std.text.push_scalar(mut out,v)
+            }
+        } else { std.text.push_scalar(mut out,cp) }
+    }
+    out
+}
+
+pub fn path_key(s: str) -> str {
+    for i in 0..s.len() {
+        if s.byte(i) >= 128 { return nfc(fold(nfc(s))) }
+    }
+    std.text.ascii_lower_str(s)
+}
+
+test "Unicode 17 full folding, canonical order, Hangul and NFC" {
+    assert path_key("Straße/ΣΊΣΥΦΟΣ/İstanbul/ﬁle.md") == "strasse/σίσυφοσ/i̇stanbul/file.md"
+    assert path_key("Café") == "café"
+    assert nfc("각") == "각"
+    assert nfc("ạ́") == "ạ́"
+}

@@ -1,0 +1,19 @@
+namespace mdbase
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let input = std.sys.Stdio.read_all_bytes(128 * 1024 * 1024)?.to_str()?
+        std.sys.Stdio.write_out(replay(input))?
+    }
+}
+
+@export("mdbase_replay")
+pub fn wasm_replay(input: [u8], mut dest: [u8]) -> u64 {
+    let source = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = replay(source)
+    if result.len() <= dest.len() {
+        for i in 0..result.len() { dest[i] = result.byte(i) }
+    }
+    result.len()
+}
+

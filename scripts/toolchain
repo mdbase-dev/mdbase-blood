@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Project-local, pinned install. No shell configuration or system packages changed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(cat .blood-version)
+case "$(uname -sm)" in
+    "Linux x86_64") platform=linux-x86_64; digest=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 ;;
+    "Linux aarch64") platform=linux-arm64; digest=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870 ;;
+    "Darwin arm64") platform=macos-arm64; digest=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028 ;;
+    *) echo "Unsupported host. Install Blood $version manually." >&2; exit 1 ;;
+esac
+mkdir -p .tools
+cd .tools
+name="blood-$version-$platform.tar.gz"
+curl --retry 3 -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/$name" -o "$name"
+printf '%s  %s\n' "$digest" "$name" | shasum -a 256 -c -
+tar -xf "$name"
+rm "$name"
+./blood --version

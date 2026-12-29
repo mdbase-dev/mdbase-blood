@@ -1,0 +1,141 @@
+namespace mdbase
+
+// Value keeps map insertion order. Missing is distinct from an explicit YAML null.
+@derive(Copy, Eq)
+pub enum Kind { Missing, Null, Bool, Int, Float, Text, List, Object }
+
+pub struct Value {
+    kind: Kind = .Missing
+    text: str = ""
+    keys: Vec<str> = []
+    items: Vec<Value> = []
+}
+
+pub fn missing() -> Value { Value {} }
+pub fn nil() -> Value { Value { kind: .Null } }
+pub fn string(s: str) -> Value { Value { kind: .Text, text: s.clone() } }
+pub fn boolean(b: bool) -> Value { Value { kind: .Bool, text: if b { "true" } else { "false" } } }
+pub fn integer(i: i64) -> Value { Value { kind: .Int, text: std.text.show(i) } }
+pub fn number(f: f64) -> Value { Value { kind: .Float, text: decimal(f) } }
+pub fn obj() -> Value { Value { kind: .Object } }
+pub fn list() -> Value { Value { kind: .List } }
+pub fn single(k: str, move v: Value) -> Value {
+    Value { kind: .Object, keys: [k.clone()], items: [move v] }
+}
+pub fn failure(message: str) -> Value { single("error", string(message)) }
+pub fn Value.has(v: Value, k: str) -> bool { v.keys.contains(k) }
+pub fn Value.get(v: Value, k: str) -> Value {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == k { return v.items[i].clone() }
+    }
+    missing()
+}
+pub fn Value.field(v: Value, k: str) -> str {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == k && v.items[i].kind is .Text { return v.items[i].text.clone() }
+    }
+    ""
+}
+pub fn Value.put(mut v: Value, k: str, move x: Value) {
+    for i in 0..v.keys.len() {
+        if v.keys[i] == k {
+            v.items[i] = move x
+            return
+        }
+    }
+    v.keys.push(k.clone())
+    v.items.push(move x)
+}
+pub fn Value.strings(v: Value) -> Vec<str> {
+    let result: Vec<str> = []
+    if v.kind is .List {
+        for item in v.items {
+            if item.kind is .Text { result.push(item.text.clone()) }
+        }
+    }
+    result
+}
+pub fn Value.equal(v: Value, other: Value) -> bool {
+    if v.kind != other.kind {
+        return (v.kind is .Int | .Float) && (other.kind is .Int | .Float) && v.text == other.text
+    }
+    if v.text != other.text || v.items.len() != other.items.len() { return false }
+    for i in 0..v.items.len() {
+        if v.kind is .Object {
+            if !v.items[i].equal(other.get(v.keys[i])) { return false }
+        } else if !v.items[i].equal(other.items[i]) { return false }
+    }
+    true
+}
+pub fn Value.json(v: Value) -> str {
+    let s = ""
+    append_json(mut s, v)
+    s
+}
+priv fn append_json(mut out: str, v: Value) {
+    match v.kind {
+        .Missing | .Null => out.push("null")
+        .Text => out.push(std.json.encode(v.text))
+        .List | .Object => {
+            let map = v.kind is .Object
+            out.push(if map { "{" } else { "[" })
+            for i in 0..v.items.len() {
+                if i != 0 { out.push(",") }
+                if map { out.push(std.json.encode(v.keys[i])); out.push(":") }
+                append_json(mut out, v.items[i])
+            }
+            out.push(if map { "}" } else { "]" })
+        }
+        _ => out.push(v.text)
+    }
+}
+
+// ECMAScript notation cutoffs on top of the shortest round-tripping digits.
+pub fn decimal(f: f64) -> str {
+    if f == 0.0 { return "0" }
+    if !f.is_finite() { return "null" }
+    let sign = if f < 0.0 { "-" } else { "" }
+    let raw = std.json.encode(f.abs())
+    let e = raw.find("e") ?? raw.len()
+    let exp = if e < raw.len() { std.num.parse_i64(raw[e + 1..raw.len()].clone().replace("+","")) ?? 0 } else { 0i64 }
+    let mant = raw[0..e].clone()
+    let digits = mant.replace(".", "")
+    let begin = 0u64
+    while begin < digits.len() && digits.byte(begin) == '0' { begin += 1 }
+    let end = digits.len()
+    while end > begin + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    let val = digits[begin..end].clone()
+    let point = (mant.find(".") ?? mant.len()).to_i64() + exp - begin.to_i64()
+    let out = sign.clone()
+    if point <= -6 || point > 21 {
+        out.push(val[0..1])
+        if val.len() > 1 { out.push("."); out.push(val[1..val.len()]) }
+        out.push(if point > 0 { "e+" } else { "e" })
+        std.text.push_i64(mut out, point - 1)
+    } else if point <= 0 {
+        out.push("0.")
+        for _ in 0..(-point).to_u64() { out.push("0") }
+        out.push(val)
+    } else if point.to_u64() >= val.len() {
+        out.push(val)
+        for _ in val.len()..point.to_u64() { out.push("0") }
+    } else {
+        out.push(val[0..point.to_u64()])
+        out.push(".")
+        out.push(val[point.to_u64()..val.len()])
+    }
+    out
+}
+
+test "ordered objects, JSON equality and numbers" {
+    let a = single("x", string("Ç"))
+    a.put("y", nil())
+    let b = single("y", nil())
+    b.put("x", string("Ç"))
+    assert a.equal(b)
+    assert a.json() == "{\"x\":\"Ç\",\"y\":null}"
+    assert !a.get("z").equal(nil())
+    assert decimal(1.0e21) == "1e+21"
+    assert decimal(0.000001) == "0.000001"
+    assert decimal(1.0 / 3.0) == "0.3333333333333333"
+}

@@ -1,0 +1,169 @@
+namespace mdbase
+
+pub fn allocate_path(requested: str, existing: Vec<str>) -> str {
+    let used: Set<str> = Set.new()
+    for p in existing { let _ = used.insert(path_key(p)) }
+    if !used.contains(path_key(requested)) { return requested.clone() }
+    let dot = requested.rfind(".") ?? requested.len()
+    let index = if dot < (requested.rfind("/") ?? 0) { requested.len() } else { dot }
+    let name = part(requested,0,index)
+    let ext = tail(requested,index)
+    let n = 2u64
+    loop {
+        let candidate = "$name ($n)$ext"
+        if !used.contains(path_key(candidate)) { return candidate }
+        n += 1
+    }
+}
+
+pub fn groups(paths: Vec<str>) -> Value {
+    let sorted = paths.clone()
+    sorted.sort()
+    let result = list()
+    let slots: Map<str,u64> = Map.new()
+    let buckets: Vec<Value> = []
+    for p in sorted {
+        let key = path_key(p)
+        let i = slots.get(key) ?? buckets.len()
+        if i == buckets.len() {
+            slots.insert(key,i)
+            buckets.push(list())
+        }
+        buckets[i].items.push(string(p))
+    }
+    for bucket in move buckets {
+        if bucket.items.len() > 1 { result.items.push(move bucket) }
+    }
+    result
+}
+
+priv fn ignorable(c: u32) -> bool {
+    match c {
+        0xad | 0x34f | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x3164 | 0xfeff | 0xffa0 => true
+        _ => (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f)
+            || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f)
+            || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfff0 && c <= 0xfff8)
+            || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a)
+            || (c >= 0xe0000 && c <= 0xe0fff)
+    }
+}
+priv fn device(s: str) -> bool {
+    let n = s.find(".") ?? s.len()
+    while n > 0 && at(s,n-1) == ' ' { n -= 1 }
+    if n > 7 { return false }
+    let stem = std.text.ascii_lower_str(part(s,0,n))
+    match stem {
+        "con" | "prn" | "aux" | "nul" | "conin$$" | "conout$$" | "clock$$" => true
+        _ => {
+            if !stem.starts_with("com") && !stem.starts_with("lpt") { return false }
+            let d = tail(stem,3)
+            (d.len() == 1 && digit(d.byte(0))) || d == "¹" || d == "²" || d == "³"
+        }
+    }
+}
+priv fn short_name(s: str) -> bool {
+    let dot = s.rfind(".") ?? 0
+    if dot != 0 && std.text.char_count(tail(s,dot+1)) > 3 { return false }
+    let name = if dot != 0 { part(s,0,dot) } else { s.clone() }
+    let sep = name.rfind("~") ?? { return false }
+    if sep == 0 || std.text.char_count(part(name,0,sep)) > 6 { return false }
+    let num = tail(name,sep+1)
+    if num.len() > 6 || num.starts_with("0") { return false }
+    digits_base(num,10).is_some()
+}
+
+pub fn check_path(path: str) -> str {
+    if path.is_empty() { return "empty_path" }
+    if path.len() > 1024 { return "path_too_long" }
+    if path.starts_with("/") { return "absolute_path" }
+    let first = true
+    for seg in path.split("/") {
+        if seg.is_empty() { return "empty_segment" }
+        if seg == "." || seg == ".." { return "dot_segment" }
+        if seg.len() > 255 { return "segment_too_long" }
+        for c in seg.chars() {
+            match c {
+                '\\' => return "backslash"
+                '<' | '>' | ':' | '"' | '|' | '?' | '*' => return "forbidden_character"
+                _ => {
+                    if c < 32 || (c >= 127 && c <= 159) { return "control_character" }
+                    if ignorable(c) { return "ignorable_character" }
+                }
+            }
+        }
+        if seg.ends_with(".") || seg.ends_with(" ") { return "trailing_dot_or_space" }
+        if device(seg) { return "reserved_name" }
+        if short_name(seg) { return "short_name_alias" }
+        let folded = std.text.ascii_lower_str(seg).replace("ſ","s").replace("K","k")
+        if first && folded == ".mdbase" { return "private_namespace" }
+        if seg.starts_with(".") { return "hidden_path" }
+        if folded == "node_modules" { return "dependency_path" }
+        first = false
+    }
+    "ok"
+}
+
+priv fn pattern_error(code: str, field: Value) -> Value {
+    let out = failure(code)
+    out.put("field",field.clone())
+    out
+}
+
+pub fn leap(y: i64) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+pub fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 => if leap(y) { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+pub fn is_date(s: str) -> bool {
+    if s.len() != 10 || at(s,4) != '-' || at(s,7) != '-' { return false }
+    for i in 0..10u64 { if i != 4 && i != 7 && !digit(at(s,i)) { return false } }
+    let y = std.num.parse_i64(part(s,0,4)) ?? 0
+    let m = std.num.parse_i64(part(s,5,7)) ?? 0
+    let d = std.num.parse_i64(tail(s,8)) ?? 0
+    m >= 1 && m <= 12 && d >= 1 && d <= days_in_month(y,m)
+}
+
+pub fn derive_path(pattern: str, fields: Value) -> Value {
+    let result = ""
+    let i = 0u64
+    let malformed = pattern_error("invalid_type",nil())
+    let err = missing()
+    while i < pattern.len() {
+        let start = pattern.find_from("{",i) ?? pattern.len()
+        let literal = part(pattern,i,start)
+        if literal.contains("}") { return malformed }
+        result.push(literal)
+        if start == pattern.len() { break }
+        let end = pattern.find_from("}",start+1) ?? { return malformed }
+        let placeholder = part(pattern,start+1,end)
+        let colon = placeholder.find(":") ?? placeholder.len()
+        let key = part(placeholder,0,colon)
+        if key.is_empty() || placeholder.contains("{") || placeholder.contains("/") || placeholder.contains("\\") { return malformed }
+        let fmt = if colon < placeholder.len() { tail(placeholder,colon+1) } else { "" }
+        if colon < placeholder.len() && !fmt.contains("YYYY") && !fmt.contains("MM") && !fmt.contains("DD") { return malformed }
+        i = end + 1
+        if err.kind != .Missing { continue }
+        let val = fields.get(key)
+        if val.kind is .Missing | .Null { err = pattern_error("path_value_missing",string(key)); continue }
+        let v = val.text.clone()
+        if v.is_empty() || v.starts_with(".") || v.contains("/") || v.contains("\\") || v.contains("\u{0}") || (!fmt.is_empty() && !is_date(v)) {
+            err = pattern_error("path_value_invalid",string(key))
+            continue
+        }
+        if fmt.is_empty() { result.push(v) }
+        else { result.push(fmt.replace("YYYY",part(v,0,4)).replace("MM",part(v,5,7)).replace("DD",tail(v,8))) }
+    }
+    if err.kind is .Missing { single("path",string(result)) } else { err }
+}
+
+test "collision, policy and path pattern" {
+    assert allocate_path("Straße.md",["STRASSE.MD"]) == "Straße (2).md"
+    assert check_path("A/") == "empty_segment"
+    assert check_path("CONIN$$.md") == "reserved_name"
+    assert check_path(".mdbaſe/a.md") == "private_namespace"
+    assert groups(["a","A","b"]).json() == "[[\"A\",\"a\"]]"
+    assert derive_path("{day:YYYY}/{day:MM-DD}.md",single("day",string("2024-02-29"))).field("path") == "2024/02-29.md"
+}

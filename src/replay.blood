@@ -1,0 +1,64 @@
+namespace mdbase
+
+// The trace digest witnesses exact output, including map order and numbers.
+// It is FNV-1a over the length (8 bytes little endian) and UTF-8 of each result.
+priv fn fingerprint(previous: u64, s: str) -> u64 {
+    let h = previous
+    let size = s.len()
+    for _ in 0..8u64 {
+        h = (h ^ (size & 255)).wrapping_mul(0x100000001b3)
+        size >>= 8
+    }
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+priv fn hex64(n: u64) -> str {
+    let out = ""
+    let alphabet = "0123456789abcdef"
+    for i in 0..16u64 {
+        let x = (n >> ((15 - i) * 4)) & 15
+        out.push(alphabet[x..x+1])
+    }
+    out
+}
+
+pub fn replay(input: str) -> str {
+    let entries = 0u64
+    let rejected = 0u64
+    let digest = 0xcbf29ce484222325u64
+    let results = ""
+    for raw in input.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let item = match try flow(line) {
+            .Ok(v) => if v.kind is .Object { dispatch(v) } else { failure("an operation is a mapping") }
+            .Err(e) => failure(e.reason)
+        }
+        if item.kind is .Missing {
+            item = failure("unknown operation or bad arguments")
+            rejected += 1
+        } else { entries += 1 }
+        let json = item.json()
+        if !results.is_empty() { results.push(",") }
+        results.push("\n")
+        results.push(json)
+        digest = fingerprint(digest,json)
+    }
+    let hash = hex64(digest)
+    "{\"entries\":$entries,\"rejected\":$rejected,\"digest\":\"$hash\",\"results\":[$results\n]}\n"
+}
+
+pub fn dispatch(args: Value) -> Value {
+    match args.field("op") {
+        "path_key" if args.get("path").kind is .Text => string(path_key(args.field("path")))
+        "check_path" if args.get("path").kind is .Text => string(check_path(args.field("path")))
+        "equivalence_groups" => groups(args.get("paths").strings())
+        "allocate_path" if args.get("requested").kind is .Text => string(allocate_path(args.field("requested"),args.get("existing").strings()))
+        "derive_path" if args.get("pattern").kind is .Text => derive_path(args.field("pattern"),args.get("frontmatter"))
+        _ => missing()
+    }
+}
+
+test "empty trace has the FNV offset basis" {
+    assert replay("# ignored\n") == "{\"entries\":0,\"rejected\":0,\"digest\":\"cbf29ce484222325\",\"results\":[\n]}\n"
+}

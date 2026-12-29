@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Blood 0.0.26 warns of an optimizer bug in Clang 23.1.4. Keep LLVM's
+# loop and SLP vectorizers off on that toolchain.
+set -eu
+cc=${CLANG:-clang}
+case "$("$cc" --version)" in
+    *'clang version 23.1.'[0-7]' '*) exec "$cc" "$@" -fno-vectorize -fno-slp-vectorize ;;
+    *) exec "$cc" "$@" ;;
+esac
