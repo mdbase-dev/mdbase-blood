@@ -90,6 +90,46 @@ for(const backend of ['native','wasm']) {
     assert.equal((await again.get('Another.md')).body,'outside');
   });
 
+  test(backend+' fast rescans replace warmed query keys, links and revisions together',async t=>{
+    const root=folder(t),c=await start(root,backend);
+    t.after(()=>c.close());
+    const [a,b,d]=await c.batch([
+      {op:'create',path:'A.md',frontmatter:{label:'Old'},body:'[[B]]'},
+      {op:'create',path:'B.md',frontmatter:{label:'Other'},body:'[[A]]'},
+      {op:'create',path:'D.md',frontmatter:{label:'More'},body:''},
+    ]);
+    const query={where:'label == "Old"',order_by:[{field:'file.path',direction:'asc'}]};
+    for(let n=0;n<2;n++) {
+      assert.deepEqual((await c.query(query)).records.map(row=>row.path),['A.md']);
+      assert.deepEqual((await c.links(b)).backlinks,[a.id]);
+    }
+    const {cursor}=await c.changes();
+    const save=(path,label,body)=>fs.writeFileSync(join(root,path),'---\nlabel: '+label+'\n---\n'+body);
+    save('A.temp','Renamed','[[D]]');
+    fs.renameSync(join(root,'A.temp'),join(root,'A.md'));
+    save('B.md','Old','[[A]]');
+    await c.rescan();
+    assert.deepEqual((await c.query(query)).records.map(row=>row.id),[b.id]);
+    assert.deepEqual((await c.links(b)).backlinks,[]);
+    assert.deepEqual((await c.links(d)).backlinks,[a.id]);
+    assert.equal((await c.get(a)).body,'[[D]]');
+    const after=await c.changes(cursor);
+    assert.deepEqual(after.changes.map(r=>r.path).sort(),['A.md','B.md']);
+    await assert.rejects(c.update(a,{body:'stale',ifRevision:a.revision}),problem('conflict'));
+    fs.utimesSync(join(root,'A.md'),new Date(),new Date(1000));
+    await c.rescan();
+    assert.deepEqual((await c.changes(after.cursor)).changes,[]);
+    const current=await c.get(a);
+    await c.update(a,{set:{flag:true},ifRevision:current.revision});
+    assert.equal((await c.get(a)).body,'[[D]]');
+    const state=async handle=>Promise.all([handle.query(query),handle.get(a),handle.links(d)]);
+    const saved=await state(c);
+    await c.close();
+    const next=await Collection.open(root,{backend:other});
+    t.after(()=>next.close());
+    assert.deepEqual(await state(next),saved);
+  });
+
   test(backend+' full lifecycle, catalog, conditional writes, aliases, disposal and reopen',async t=>{
     const root=folder(t);
     await assert.rejects(Collection.open(root,{backend}),problem('not_a_collection'));

@@ -196,6 +196,46 @@ priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Val
     valid_result(true).with("entries",move entries)
 }
 
+// All replacements must still be records at the same spelling. Check
+// the entire observation before mutating anything. A resource, a rename,
+// a new file or a deletion sends the host through full reconciliation.
+priv fn Session.local_observe(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
+    let .Some(edits) = args.peek("edits") else { return reject("invalid_request") }
+    if edits.kind != .List || edits.items.len() > 1000 || !h.track_times { return reject("invalid_request") }
+    if s.version == std.i64.MAX { return reject("version_exhausted") }
+    let positions: Vec<u64> = []
+    let seen: Set<str> = Set.new()
+    let fallback = valid_result(true).with("applied",boolean(false))
+    for item in edits.items {
+        let path = item.field("path")
+        let key = path_key(path)
+        if !seen.insert(key.clone()) || item.get("mtime").kind != .Int || item.get("file_id").kind != .Text ||
+           !(item.peek("document") is .Some(doc) && doc.kind is .Text) { return reject("invalid_request") }
+        let pos = h.by_path.get(key) ?? { return fallback }
+        let r = h.records[pos]
+        if !r.live || r.file() || r.path != path { return fallback }
+        positions.push(pos)
+    }
+    h.begin_change()
+    let result = list()
+    for i in 0..positions.len() {
+        let pos = positions[i]
+        let item = edits.items[i]
+        h.remember(pos)
+        h.records[pos].document = item.field("document")
+        h.records[pos].mtime = .Some(item.get("mtime").i())
+        let row = h.records[pos]
+        let binding = single("id",string(row.id)).with("path",string(row.path))
+        binding.put("file_id",item.get("file_id"))
+        binding.put("revision",string(revision(row.document)))
+        result.items.push(move binding)
+    }
+    s.commit_plan_reads(h)
+    h.undo = HistoryUndo {}
+    if !positions.is_empty() { s.version += 1 }
+    valid_result(true).with("applied",boolean(true)).with("bindings",move result)
+}
+
 priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
     let action = args.field("action")
     match action {
@@ -215,6 +255,7 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
             if reply.get("valid").yes() { reply.put("ok",nil()) }
             reply
         }
+        "local_observe" => s.local_observe(mut h,args)
         "local_times" => {
             let observed = args.get("mtimes")
             if !valid_mtimes(observed) { return reject("invalid_mtimes") }
@@ -269,4 +310,28 @@ pub fn Session.history_request(mut s: Session,args: Value) -> Value {
     let result = s.handle_history(mut history,args)
     s.history = .Some(move history)
     result
+}
+
+test "an outside edit updates the live record and a mixed admission changes nothing" {
+    let s = Session {}
+    let init = flow("{action:history_open,policy:local,state:{files:{a.md:old,b.md:x},mtimes:{a.md:1,b.md:2}}}")?
+    assert s.command(init).get("valid").yes()
+    let plan = flow("{action:plan,operations:[{op:query,where:'file.path == \"a.md\"'}]}")?
+    assert s.command(plan).get("valid").yes()
+    let read = flow("{action:history_holder,id:a.md}")?
+    let first = flow("{path:a.md,document:edited,mtime:3,file_id:second}")?
+    let resource = flow("{path:mdbase.yaml,document:bad,mtime:4,file_id:third}")?
+    let apply = single("action",string("local_observe"))
+    let all = first.clone().array()
+    all.items.push(move resource)
+    assert !s.command(apply.clone().with("edits",move all)).get("applied").yes()
+    assert s.command(read).get("current").field("document") == "old"
+    let result = s.command(apply.with("edits",first.array()))
+    assert result.get("applied").yes()
+    assert result.get("bindings").items[0].field("revision") == revision("edited")
+    assert s.command(read).get("current").field("document") == "edited"
+    let pos = s.index.refs.paths.get("a.md") ?? 10
+    assert pos < s.current.files.items.len()
+    assert s.current.files.items[pos].text == "edited"
+    assert s.index.records[pos].mtime is .Some(n) && n == 3
 }
