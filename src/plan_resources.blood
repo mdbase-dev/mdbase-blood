@@ -145,6 +145,7 @@ pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMod
     if current.strict(next) { return }
     let key = path_key(path)
     if (try h.by_path.get(key)) is .Ok { fail file_conflict_error("path_taken") }
+    h.remember_assets()
     let put = next.kind is .Text
     let effect = single("kind",string(if put { "put_resource" } else { "remove_resource" })).with("path",string(path))
     if put {

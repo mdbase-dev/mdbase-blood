@@ -51,6 +51,7 @@ pub fn RecordHistory.file_target(h: RecordHistory,path: str,id: str,mode: Histor
 pub fn RecordHistory.install(mut h: RecordHistory,move holder: ObservedRecord) fails { WriteError } {
     if !h.free(holder.path,holder.id) { fail file_conflict_error("path_taken") }
     let slot = h.by_id.get(holder.id) ?? { h.adopt(move holder)?; return }
+    h.remember(slot)
     if h.records[slot].live { let _ = h.by_path.remove(path_key(h.records[slot].path)) }
     h.by_path.insert(path_key(holder.path),slot)
     h.records[slot] = move holder
@@ -108,6 +109,7 @@ priv fn RecordHistory.delete_file(mut h: RecordHistory,old: ObservedRecord,op: V
         return
     }
     let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
+    h.remember(slot)
     let _ = h.by_path.remove(path_key(old.path))
     h.records[slot].live = false
     r.effects.items.push(single("kind",string("remove_file")).with("id",string(old.id)).with("path",string(old.path)))

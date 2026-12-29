@@ -33,7 +33,7 @@ pub fn RecordHistory.rewrite_file_references(mut h: RecordHistory,old: ObservedR
         let previous = h.holder(item.id)
         if previous.path != item.path { r.touch_path(previous.path) }
         if path_key(previous.path) != path_key(item.path) {
-            h.aliases.put(path_key(previous.path),string(item.id))
+            h.alias(previous.path,item.id)
             r.aliases.items.push(single("id",string(item.id)).with("path",string(previous.path)))
         }
         let effect = single("kind",string("put_record")).with("id",string(item.id)).with("path",string(item.path))

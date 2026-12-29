@@ -5,6 +5,7 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {createHash} from 'node:crypto';
 import {nativeEngine,wasmEngine,stringify} from '../lib/node.mjs';
+import {residentChecks} from './check-resident.mjs';
 import {rustBatch} from './rust-collection.mjs';
 
 const dev=process.argv.includes('--dev');
@@ -28,6 +29,7 @@ const remove = (id,guards={})=>({op:'file_delete',id,...guards});
 const settings = (include,exclude=[],max_size=null)=>({op:'sync_settings',settings:{include,exclude,max_size}});
 const mutate = (one,flags={})=>({ops:Array.isArray(one)?one:[one],...flags});
 const api={source:'api'}, recover={stage:'resurrect'}, restore={...api,...recover};
+const resident=residentChecks();
 const requests=[];
 const add = (label,state,...mutations)=>requests.push([label,{op:'record_history',state,
   mutations:mutations.map(m=>({details:true,...m}))}]);
@@ -76,6 +78,7 @@ function compare() {
     const want=rustBatch(batch.map(test=>({operations:[test]}))).map(x=>x.results[0]);
     const got=native.batch(batch);
     assert.deepEqual(wasm.batch(batch),got);
+    resident.add(batch,got);
     for(const [i,expected] of want.entries()) {
       const [label,request]=tests[i];
       const received=got[i];
@@ -249,3 +252,4 @@ for (let i=0;i<56;i++) {
 }
 compare();
 summary();
+await resident.finish();

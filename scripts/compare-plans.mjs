@@ -5,6 +5,7 @@ import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {nativeEngine,wasmEngine,stringify} from '../lib/node.mjs';
+import {residentChecks} from './check-resident.mjs';
 import {rustBatch} from './rust-collection.mjs';
 
 export const dev=process.argv.includes('--dev');
@@ -28,6 +29,7 @@ const compact=reply=>reply.valid?reply:{valid:false,index:reply.index,
   error:{code:reply.error.code,reason:reply.error.details?.reason??null}};
 const count=(o,k)=>o[k]=(o[k]??0)+1;
 export function comparison(name){
+  const resident=residentChecks();
   const pending=[], diffs=[], errors={}, effects={}, labels={}, cases={};
   const stats={traces:0,accepted:0,rejected:0,steps:0,operations:0,restored:0,fills:0,conflicts:0,rewrites:0,broken:0,issues:0};
   const add=(label,state,...mutations)=>pending.push([label,ordered({op:'record_history',state,mutations})]);
@@ -38,6 +40,7 @@ export function comparison(name){
       const rust=rustBatch(batch.map(req=>({operations:[req]})));
       const got=native.batch(batch);
       assert.deepEqual(wasm.batch(batch),got);
+      resident.add(batch,got);
       const resumes=[];
       for(const [i,request] of batch.entries()){
         const label=tests[i][0],expected=rust[i].results[0],actual=compact(got[i]);
@@ -76,7 +79,7 @@ export function comparison(name){
       }
     }
   }
-  function finish(){
+  async function finish(){
     compare();
     console.log(name,'vs Connect',JSON.stringify(stats));
     console.log('Effects',JSON.stringify(effects));
@@ -86,6 +89,7 @@ export function comparison(name){
       process.exitCode=1;
       console.error('Divergent histories',JSON.stringify(labels));
     }
+    await resident.finish();
     return {stats,effects,errors,cases,diffs};
   }
   return {add,compare,finish};

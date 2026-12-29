@@ -15,6 +15,7 @@ pub struct RecordHistory {
     catalog: Collection
     assets: Value = obj()
     retained: Value = obj()
+    undo: HistoryUndo = HistoryUndo {}
     check_roles: bool = false
     asset_keys: Set<str> = Set.new()
     schemas: Set<str> = Set.new()
@@ -74,7 +75,7 @@ pub fn RecordHistory.adopt(mut h: RecordHistory,move record: ObservedRecord) fai
     h.records.push(move record)
 }
 
-priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
+pub fn open_history(input: Value) -> RecordHistory fails { WriteError } {
     checked_arg(input.get("files").kind is .Object)?
     for key in ["ids","aliases","tombstones","objects","file_tombstones","inclusion"] { checked_arg(input.get(key).kind is .Missing | .Object)? }
     checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
@@ -146,7 +147,7 @@ priv fn open_history(input: Value) -> RecordHistory fails { WriteError } {
     h
 }
 
-priv fn RecordHistory.state(h: RecordHistory) -> Value {
+pub fn RecordHistory.state(h: RecordHistory) -> Value {
     let files = h.assets.clone()
     let ids = obj()
     let deleted = obj()
@@ -203,6 +204,7 @@ pub fn RecordHistory.remove(mut h: RecordHistory,i: u64,base: Value,mut receipt:
         return
     }
     receipt.effects.items.push(single("kind",string("remove_record")).with("id",string(r.id)).with("path",string(r.path)))
+    h.remember(i)
     let _ = h.by_path.remove(path_key(r.path))
     h.records[i].live = false
 }
@@ -238,7 +240,7 @@ priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Val
     else { h.file_op(edit,mode,mut r)? }
 }
 
-priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) -> Value fails { WriteError } {
+pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) -> Value fails { WriteError } {
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?

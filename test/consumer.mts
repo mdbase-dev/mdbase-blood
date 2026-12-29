@@ -1,6 +1,6 @@
 // Compiled in a clean project with only the local .tgz installed.
 import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
-import { loadEngine, loadTypePack, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
+import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 
 const engine = await loadEngine();
@@ -87,6 +87,15 @@ if (footprint.depth!==2||footprint.values!==3) throw Error('wrong admission foot
 admission.capture({id:'journal',new:{path:'Log.md',document:'---\nvisits: 1\n---\nHello!\n'}});
 admission.submit({op:'update',id:'journal',patch:{visits:2}},{ifVersion:1});
 if (!admission.current('journal')?.document.includes('visits: 2')) throw Error('submit failed');
+for (const backend of ['native','wasm'] as const) {
+  const live=await openHistory(admission.checkpoint(),{backend,admission:'local'});
+  try {
+    const patch={op:'update' as const,id:'journal',patch:{visits:3}};
+    await live.preview(patch);
+    await live.submit(patch,{ifVersion:0});
+    if(live.version!==1||(await live.read('Log.md')).frontmatter.visits!==3) throw Error('resident history');
+  } finally { await live.close(); }
+}
 const history = new RecordHistory(engine,{files});
 const original = history.current(path);
 if (!original) throw Error('missing history');

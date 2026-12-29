@@ -65,11 +65,11 @@ conformance: offline embedding journal-model
 	node scripts/merges.mjs
 	node scripts/saves.mjs
 	node scripts/history-differential.mjs
-	node scripts/files.mjs
-	node scripts/plans.mjs
-	node scripts/resource-history.mjs
-	node scripts/lifecycle-plans.mjs
-	node scripts/retained.mjs
+	node scripts/files.mjs --resident
+	node scripts/plans.mjs --resident
+	node scripts/resource-history.mjs --resident
+	node scripts/lifecycle-plans.mjs --resident
+	node scripts/retained.mjs --resident
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
 	node scripts/inventory.mjs

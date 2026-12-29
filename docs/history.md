@@ -45,6 +45,35 @@ Browser callers can import `RecordHistory` and `wasmEngine` from `mdbase-blood`.
 - Each receipt reports `applied`, `merged` or `conflicted` plus ordered effects, aliases and all conflict sides. `kept` is the retained side, `lost` is the concurrent alternative and `base` is their common version when available. Missing fields, deleted documents, null values and empty text are distinct.
 - `checkpoint()` returns the live files, ID map, tombstones and alias map. Opening that checkpoint with `new RecordHistory(engine, checkpoint)` starts a fresh local version count. `serialize()` includes the initial checkpoint, observations and all receipts for replay. Both can contain deleted or superseded data. Store them with the same care as the collection.
 
+## Keep the planner open
+
+`openHistory` keeps the catalog, ID map, path lookup, text and file holders inside a Blood session. Only the changes and receipts cross the interface for a write. Use `RecordHistory` when you need a complete in-memory log with synchronous methods. The resident planner keeps the current state and returns each receipt to the caller.
+
+```js
+import {openHistory} from 'mdbase-blood/node';
+
+const live = await openHistory({files:{'A.md':'---\nstatus: open\n---\n'}},
+  {backend:'native', admission:'synced'});
+try {
+  const update = {op:'update',id:'A.md',patch:{status:'done'}};
+  const ifVersion = live.version;
+  const review = await live.preview(update,{ifVersion});
+  console.log(review.effects);
+  await live.submit(update,{ifVersion});
+  console.log(await live.query({where:'status == "done"'}));
+  const next = await live.checkpoint();
+} finally {
+  await live.close();
+}
+```
+
+For browser use, import `openWasmHistory(bytes, state, options)` or call `await wasmHistories(bytes)` once and use the returned factory for multiple isolated histories. Node's `openHistory` defaults to WASM. Every method except the `version` getter is asynchronous. Instances start at version zero and advance once per accepted mutation. A checkpoint contains the state for reopening on either target. Reopening resets the local version.
+
+- `holder(id)`, `deleted(id)` and `lookup(path)` return a record or a file descriptor holder. Path lookups take the live holder first and otherwise follow the alias.
+- `submit`, `capture`, `append`, `extend` and `preview` use the same shapes as the synchronous history. A rejected batch restores previous sources, names, aliases, settings and the prior catalog. The optional `ifVersion` check runs inside Blood even when two commands are queued concurrently.
+- `read`, `query`, `executeBase` and `plan` use a live collection view. A path-based edit inside `plan` produces a preview. Commit with a typed mutation so the stable IDs and aliases stay consistent.
+- The low-level `--session`, C and WASM session interfaces accept `history_open` with `state` and `policy`, then `history_holder` with `id` or `path`, `history_plan` or `history_append` with `mutations`, `plan` with `operations` and `history_checkpoint`. Each response includes `version`. Send `if_version` to condition the next command. Only the history method can modify this snapshot.
+
 ## Limit new writes
 
 Use `submit` for application edits and `capture` for new external observations. Both fix the source and stage, check new documents before planning and check every generated record before installing the batch. A failed check leaves the version, files, tombstones and receipts unchanged.

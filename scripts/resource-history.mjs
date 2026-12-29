@@ -105,4 +105,4 @@ for (const stage of stages) {
     add('key rules',empty,m(put(k,'text')));
   compare();
 }
-finish();
+await finish();

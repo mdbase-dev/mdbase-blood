@@ -746,11 +746,26 @@ export type SourceFootprint =
       limit:'source_bytes'|'StringBytes'|'Depth'|'Values'|'EstimatedHeapBytes'; actual:number; max:number
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
+export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+  checkpoint(options?: CheckVersion): Promise<HistoryState>;
+  holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
+  deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
+  lookup(path: string): Promise<ObservedRecord|ObservedFile|undefined>;
+  preview(ops: HistoryEdits, options?: HistoryOptions & CheckVersion): Promise<HistoryReceipt>;
+  append(ops: HistoryEdits, options?: HistoryOptions & CheckVersion): Promise<HistoryReceipt>;
+  submit(ops: HistoryEdits, options?: SubmitOptions): Promise<HistoryReceipt>;
+  capture(ops: HistoryEdits, options?: SubmitOptions): Promise<HistoryReceipt>;
+  extend(mutations: readonly HistoryMutation[], options?: CheckVersion): Promise<HistoryReceipt[]>;
+}
+export type HistoryFactory = (state?: HistorySeed, options?: Options & RecordHostOptions) => Promise<HistorySession>;
+export function wasmHistories(bytes: Source): Promise<HistoryFactory>;
+export function openWasmHistory(bytes: Source, state?: HistorySeed, options?: Options & RecordHostOptions): Promise<HistorySession>;
 export class RecordHistory {
   constructor(engine: Engine, state?: HistorySeed, options?: RecordHostOptions);
   checkSource(path: string, document: string): SourceFootprint;
-  submit(ops: HistoryOperation | readonly HistoryOperation[], options?: SubmitOptions): HistoryReceipt;
-  capture(ops: HistoryOperation | readonly HistoryOperation[], options?: SubmitOptions): HistoryReceipt;
+  submit(ops: HistoryEdits, options?: SubmitOptions): HistoryReceipt;
+  capture(ops: HistoryEdits, options?: SubmitOptions): HistoryReceipt;
   get version(): number;
   checkpoint(): HistoryState;
   collection(options?: Options): Collection;
@@ -760,8 +775,8 @@ export class RecordHistory {
   file(id: string): ObservedFile | undefined;
   fileAt(path: string): ObservedFile | undefined;
   deletedFile(id: string): ObservedFile | undefined;
-  preview(ops: HistoryOperation | readonly HistoryOperation[], options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
-  append(ops: HistoryOperation | readonly HistoryOperation[], options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
+  preview(ops: HistoryEdits, options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
+  append(ops: HistoryEdits, options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
   extend(mutations: readonly HistoryMutation[], options?: {ifVersion?: number}): HistoryReceipt[];
   archive(): HistoryArchive;
   serialize(): string;

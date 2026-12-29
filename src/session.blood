@@ -8,6 +8,8 @@ pub struct Session {
     pages: QueryIndex = QueryIndex {}
     boards: BasePageIndex = BasePageIndex {}
     version: i64 = 0
+    history: Option<RecordHistory> = .None
+    admission: str = ""
 }
 
 priv fn check_files(files: Value,allow_deletions: bool) -> bool {
@@ -67,7 +69,7 @@ priv fn Session.replace(mut s: Session,files: Value,watch: Value) -> Value {
 // link stems and normalized path groups are stable. Check the whole patch
 // before the first replacement. Invalid notes still belong in an external
 // file snapshot and carry the same diagnostics as a cold load.
-priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
+pub fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
     if s.version == std.i64.MAX { return reject("version_exhausted") }
     let edits: Vec<u64> = []
     let positions: Vec<u64> = []
@@ -132,7 +134,7 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
     }
 }
 
-priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value {
+pub fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value {
     if operations.kind != .List || operations.items.is_empty() { return reject("invalid_request") }
     let changes = obj()
     let results = list()
@@ -175,6 +177,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
         return reject("concurrent_modification")
     }
     let action = args.field("action")
+    if action == "history_open" || s.history is .Some { return s.history_request(args) }
     if action == "open" {
         let .Some(files) = args.peek("files") else { return reject("invalid_files") }
         if !check_files(files,false) { return reject("invalid_files") }
@@ -202,7 +205,7 @@ pub fn Session.command(mut s: Session,args: Value) -> Value {
     result
 }
 pub fn Session.message(mut s: Session,text: str) -> str {
-    let args = flow(text) ?? { return reject("invalid_request").with("version",integer(s.version)).json() }
+    let args = session_input(text) ?? { return reject("invalid_request").with("version",integer(s.version)).json() }
     s.command(args).reply_json()
 }
 

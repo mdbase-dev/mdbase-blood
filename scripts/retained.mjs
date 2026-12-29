@@ -37,4 +37,4 @@ for(const sep of ['\n','\r\n']){
     }
   }
 }
-finish();
+await finish();

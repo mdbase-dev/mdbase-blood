@@ -42,7 +42,7 @@ pub fn RecordHistory.put_record(mut h: RecordHistory,move next: ObservedRecord,a
     let effect = single("kind",string("put_record")).with("id",string(next.id)).with("path",string(next.path))
     if alias && prior.live && prior.path != next.path {
         if path_key(prior.path) != path_key(next.path) {
-            h.aliases.put(path_key(prior.path),string(next.id))
+            h.alias(prior.path,next.id)
             r.aliases.items.push(single("id",string(next.id)).with("path",string(prior.path)))
         }
     }

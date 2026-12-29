@@ -361,10 +361,17 @@ pub fn inline_value(s: str, mut anchors: Anchors) -> Value fails { YamlError } {
 // Only file descriptors in the history envelope admit values above
 // i64::MAX. Other operations keep the ordinary YAML scalar semantics,
 // even if their text or a nested field looks like a history request.
-pub fn replay_input(s: str) -> Value fails { YamlError } {
+pub fn replay_input(s: str) -> Value fails { YamlError } { parse_request(s,false)? }
+pub fn session_input(s: str) -> Value fails { YamlError } { parse_request(s,true)? }
+priv fn parse_request(s: str,session: bool) -> Value fails { YamlError } {
     let a = Anchors {allow_unsigned:true}
     let request = inline_value(s,mut a)?
-    if a.saw_unsigned && request.field("op") != "record_history" && request.field("op") != "record_writes" && request.field("op") != "history_log" { return flow(s)? }
+    if a.saw_unsigned {
+        let op = request.field("op")
+        let history = if session { request.field("action").starts_with("history_") }
+            else { op == "record_history" || op == "record_writes" || op == "history_log" }
+        if !history { return flow(s)? }
+    }
     request
 }
 

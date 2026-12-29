@@ -72,4 +72,4 @@ for(const stage of stages) {
   }
   compare();
 }
-finish();
+await finish();

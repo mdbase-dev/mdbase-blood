@@ -1,0 +1,176 @@
+namespace mdbase
+
+// Only journal touched holders. A transaction can revisit the same ID,
+// free a path and reuse it, or cross the record/file boundary several times.
+pub struct SavedHolder {
+    slot: u64
+    previous: ObservedRecord
+}
+pub struct HistoryUndo {
+    active: bool = false
+    count: u64 = 0
+    saved: Vec<SavedHolder> = []
+    touched: Set<u64> = Set.new()
+    aliases: Value = missing()
+    inclusion: Value = missing()
+    assets: Value = missing()
+    check_roles: bool = false
+}
+
+pub fn RecordHistory.remember(mut h: RecordHistory,slot: u64) {
+    if !h.undo.active || slot >= h.undo.count || !h.undo.touched.insert(slot) { return }
+    h.undo.saved.push(SavedHolder {slot,previous:h.records[slot].clone()})
+}
+pub fn RecordHistory.alias(mut h: RecordHistory,path: str,id: str) {
+    if h.undo.active && h.undo.aliases.kind is .Missing { h.undo.aliases = h.aliases.clone() }
+    h.aliases.put(path_key(path),string(id))
+}
+pub fn RecordHistory.remember_assets(mut h: RecordHistory) {
+    if h.undo.active && h.undo.assets.kind is .Missing { h.undo.assets = h.assets.clone() }
+}
+priv fn RecordHistory.restore(mut h: RecordHistory) {
+    let undo = std.mem.replace(mut h.undo,HistoryUndo {})
+    // Clear every new binding before restoring the old paths. This covers
+    // both swaps through a temporary name and a new holder at a vacated path.
+    while h.records.len() > undo.count {
+        let row = h.records.try_pop() ?? { break }
+        let _ = h.by_id.remove(row.id)
+        if row.live { let _ = h.by_path.remove(path_key(row.path)) }
+    }
+    for saved in undo.saved {
+        let row = h.records[saved.slot]
+        if row.live { let _ = h.by_path.remove(path_key(row.path)) }
+    }
+    for saved in move undo.saved {
+        let row = saved.previous
+        if row.live { h.by_path.insert(path_key(row.path),saved.slot) }
+        h.records[saved.slot] = move row
+    }
+    if undo.aliases.kind is .Object { h.aliases = undo.aliases }
+    if undo.assets.kind is .Object {
+        h.assets = undo.assets
+        h.asset_keys = Set.new()
+        for path in h.assets.keys { let _ = h.asset_keys.insert(path_key(path)) }
+        h.catalog = staged_assets(h.assets)
+        h.schemas = h.catalog.resource_schemas()
+    }
+    h.check_roles = undo.check_roles
+    h.inclusion = undo.inclusion
+}
+
+priv fn RecordHistory.at_holder(h: RecordHistory,request: Value) -> Value {
+    let id = request.field("id")
+    if request.has("path") {
+        let key = path_key(request.field("path"))
+        if (try h.by_path.get(key)) is .Ok(i) { id = h.records[i].id.clone() }
+        else { id = h.aliases.field(key) }
+    }
+    let out = valid_result(true)
+    let pos = h.by_id.get(id) ?? { return out }
+    let row = h.records[pos]
+    let holder = single("id",string(id)).with("path",string(row.path))
+    if row.file_kind != "" {
+        holder.put("kind",string(row.file_kind))
+        holder.put("content",row.content.clone())
+    } else { holder.put("document",string(row.document)) }
+    out.put(if row.live { "current" } else { "deleted" },move holder)
+    out
+}
+
+// The read cache is disposable. Keep the exact planner snapshot even for
+// rejected catalogs, tombstones and file roles that discovery would change.
+priv fn Session.refresh_plan_reads(mut s: Session,h: RecordHistory) {
+    if s.index.refs.active { return }
+    s.current = h.text_snapshot()
+    s.index = s.current.record_index()
+    for row in h.records {
+        if row.file() { s.index.refs.objects.insert(path_key(row.path),row.path.clone()) }
+    }
+}
+priv fn Session.invalidate_plan_reads(mut s: Session) {
+    s.current = Collection {}
+    s.index = RecordIndex {}
+    s.pages = QueryIndex {}
+    s.boards = BasePageIndex {}
+}
+priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
+    if !s.index.refs.active { return }
+    if h.undo.assets.kind is .Object || h.undo.count != h.records.len() {
+        s.invalidate_plan_reads()
+        return
+    }
+    let changes = obj()
+    for saved in h.undo.saved {
+        let next = h.records[saved.slot]
+        let old = saved.previous
+        if !old.live || !next.live || old.path != next.path || old.file() || next.file() {
+            s.invalidate_plan_reads()
+            return
+        }
+        changes.keys.push(next.path.clone())
+        changes.items.push(string(next.document))
+    }
+    let version = s.version
+    if !s.patch(changes,missing()).get("valid").yes() { s.invalidate_plan_reads() }
+    s.version = version
+}
+
+priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Value,commit: bool) -> Value {
+    if mutations.kind != .List { return reject("invalid_request") }
+    let count = mutations.items.len().to_i64()
+    if std.i64.MAX-s.version < count { return reject("version_exhausted") }
+    h.undo = HistoryUndo {active:true,count:h.records.len(),inclusion:h.inclusion.clone(),check_roles:h.check_roles}
+    let entries = list()
+    for i in 0..mutations.items.len() {
+        match try h.apply(mutations.items[i],s.admission) {
+            .Ok(value) => entries.items.push(move value)
+            .Err(e) => {
+                h.restore()
+                return e.result().with("index",integer(i.to_i64()))
+            }
+        }
+    }
+    if commit {
+        s.commit_plan_reads(h)
+        h.undo = HistoryUndo {}
+        s.version += count
+    } else { h.restore() }
+    valid_result(true).with("entries",move entries)
+}
+
+priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
+    let action = args.field("action")
+    match action {
+        "history_checkpoint" => valid_result(true).with("state",h.state())
+        "history_holder" => h.at_holder(args)
+        "history_plan" | "history_append" => {
+            let .Some(batch) = args.peek("mutations") else { return reject("invalid_request") }
+            s.apply_history(mut h,batch,action == "history_append")
+        }
+        "plan" => {
+            s.refresh_plan_reads(h)
+            s.execute(args.get("operations"),false)
+        }
+        _ => reject("invalid_request")
+    }
+}
+pub fn Session.history_request(mut s: Session,args: Value) -> Value {
+    if args.field("action") == "history_open" {
+        let policy = args.field("policy")
+        if policy != "synced" && policy != "local" { return reject("invalid_request") }
+        let .Some(state) = args.peek("state") else { return reject("invalid_request") }
+        let history = match try open_history(state) {
+            .Ok(value) => value
+            .Err(e) => return e.result()
+        }
+        s.invalidate_plan_reads()
+        s.history = .Some(move history)
+        s.admission = move policy
+        s.version = 0
+        return valid_result(true)
+    }
+    let .Some(history) = s.history.take() else { return reject("collection_not_open") }
+    let result = s.handle_history(mut history,args)
+    s.history = .Some(move history)
+    result
+}

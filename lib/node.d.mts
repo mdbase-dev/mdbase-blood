@@ -1,4 +1,4 @@
-import type { Engine, Files, MigrationOptions, MigrationPlan, Operations, Options, Plan, Session, TypePack, Version, WatchEvent } from './index.mjs';
+import type { Engine, Files, HistorySeed, HistorySession, RecordHostOptions, MigrationOptions, MigrationPlan, Operations, Options, Plan, Session, TypePack, Version, WatchEvent } from './index.mjs';
 export * from './index.mjs';
 
 export function loadTypePack(engine: Engine, path: string | URL): TypePack;
@@ -54,6 +54,7 @@ export interface Recovery {
 }
 export function loadEngine(backend?: Backend): Promise<Engine>;
 export function nativeEngine(executable?: string | URL): Engine;
+export function openHistory(state?: HistorySeed, options?: SessionOptions & RecordHostOptions): Promise<HistorySession>;
 export function openSession(files?: Files, options?: SessionOptions): Promise<Session>;
 export function openNativeSession(files?: Files, options?: NativeOptions): Promise<Session>;
 export function openDirectory(engine: Engine, directory: string, options?: DirectoryOptions): Directory;

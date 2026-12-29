@@ -218,4 +218,4 @@ for(let i=0;i<512;i++){
   add('mixed',origin,...ops);
   if(i%128===127)compare();
 }
-finish();
+await finish();
