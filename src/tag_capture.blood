@@ -1,0 +1,51 @@
+namespace mdbase
+
+// A host may have parsed the exact note in Obsidian. Its list supplies
+// membership and order only for the spellings the source scanner admits.
+// Never persist host observations in the note or infer them on the next edit.
+pub fn observed_tags(fields: Value,body: str,source: str,capture: Value,mut meter: BaseMeter) -> SourceTags fails { BaseError } {
+    let tags = capture.get("tags")
+    let token = capture.field("revision")
+    if capture.kind != .Object || tags.kind != .List || token.len() != 71 {
+        fail bad_base("file_tag_capture")
+    }
+    meter.charge(source.len()+token.len(),128)?
+    if revision(source) != token { fail unavailable("file_tag_revision") }
+    meter.admit_tags(tags)?
+    let possible = scan_source_tags(fields,body,true,mut meter)?
+    if possible.exact {
+        if !possible.tags.strict(tags) { fail unavailable("file_tag_capture") }
+        return possible
+    }
+    let pending: Map<str,bool> = Map.new()
+    meter.charge(possible.bytes,possible.bytes+72*possible.tags.items.len())?
+    for tag in possible.tags.items { pending.insert(tag.text.clone(),true) }
+    let bytes = 0u64
+    for tag in tags.items {
+        if tag.kind != .Text || !tag.text.starts_with("#") || tag.text.len() <= 1 { fail bad_base("file_tag_capture") }
+        if pending.remove(tag.text) is .None { fail unavailable("file_tag_capture") }
+        bytes += tag.text.len()
+    }
+    for tag in possible.required {
+        if (pending.get(tag) ?? false) { fail unavailable("file_tag_capture") }
+    }
+    // file.hasTag also consults reliable raw frontmatter. Never let that
+    // predicate disagree with a host's file.tags projection.
+    for item in fields.get("tags").array().items {
+        if item.kind != .Text || !base_frontmatter_tag(item.text) { continue }
+        meter.charge(item.text.len(),item.text.len()+1)?
+        let spelling = strip_tag(item.text)
+        if (pending.get("#$spelling") ?? false) { fail unavailable("file_tag_capture") }
+    }
+    SourceTags {tags:tags.clone(),bytes}
+}
+
+test "observations are tied to source bytes, possible names and proven occurrences" {
+    let source = "Sure #hello *#maybe*"
+    let facts = single("revision",string(revision(source))).with("tags",texts(["#hello"]))
+    let budget = BaseMeter {}
+    assert observed_tags(obj(),source,source,facts,mut budget)?.exact
+    assert (try observed_tags(obj(),source,"other",facts,mut budget)) is .Err
+    assert (try observed_tags(obj(),source,source,facts.with("tags",list()),mut budget)) is .Err
+    assert (try observed_tags(obj(),source,source,facts.with("tags",texts(["#hello","#bogus"])),mut budget)) is .Err
+}

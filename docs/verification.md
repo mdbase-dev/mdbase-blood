@@ -70,7 +70,11 @@ The optional inputs were TaskNotes `2923993b27fa`, Reader and Reader Extension `
 
 The [source tag comparison](../scripts/source-tags.mjs) checks 9,911 documents against Connect’s `capture_source_tags`, including the recorded examples, generated Markdown, Unicode whitespace, mixed line endings and size and work limits. Native and Wasm matched 3,005 exact lists, 6,881 conservative lists and 25 refusals, including tag order and budget failure reasons.
 
-Of 1,035 tag observations, 524 are exact and the other 511 produce conservative supersets. The latter can include extra candidates. Ambiguous tag-dependent decisions can be refused. The date profile reproduces 127 observations exactly, recognizes 102 invalid inputs and refuses 41 inputs Obsidian accepts. Examples include daylight saving gaps and folds, sub-millisecond fractions and normalized invalid calendar dates.
+Of 1,035 tag observations, 524 are exact and the other 511 produce conservative supersets. The latter can include extra candidates. Ambiguous tag-dependent decisions can be refused. With the original observations supplied to the directory adapter, all 1,035 tag lists render exactly. [Observation tests](../test/bases-observations.test.mjs) cover rejected names, omitted tags, stale revisions after line-ending changes, deletion and reuse across pages.
+
+The recorded link tables have 36 supplied inputs and one extra observed row without an input. Blood reproduced the membership of 33 supplied rows across 22 groups using `group_order: 'first_seen'`. This comparison ignores the native locale's group order. Multiple links in one string, an empty link and a space-padded target refuse with `link_property`. The directory adapter resolves a same-note fragment against the source record, including `[[#head]]`. The context-free Core property profile refuses it.
+
+The date profile reproduces 127 observations exactly, recognizes 102 invalid inputs and refuses 41 inputs Obsidian accepts. Examples include daylight saving gaps and folds, sub-millisecond fractions and normalized invalid calendar dates.
 
 The full run on 29 December 2026 passed these comparisons on Linux x86-64 with Node 22.22.0 and Blood 0.0.26. This is a finite test corpus. Differential checks can share a bug with the reference and the fixture adapters model only the behavior they exercise.
 

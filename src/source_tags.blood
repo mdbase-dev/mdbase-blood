@@ -5,6 +5,8 @@ namespace mdbase
 pub struct SourceTags {
     tags: Value = list()
     bytes: u64 = 0
+    cross_check: bool = false
+    required: Vec<str> = []
     occurrences: u64 = 0
     exact: bool = true
 }
@@ -225,14 +227,22 @@ priv fn TagScan.read_line(mut scan: TagScan,body: str,offset: u64,end: u64,mut o
             }
             if !digit(s.byte(j)) { prefix = true }
         }
+        if certain && out.cross_check {
+            meter.charge(i-start,25+i-start)?
+            let spelling = part(s,start,i)
+            out.required.push("#$spelling")
+        }
         out.add(part(s,start,i),mut meter)?
         out.exact = out.exact && certain
         last = i
     }
 }
 pub fn source_tags(record: Value,body: str,mut meter: BaseMeter) -> SourceTags fails { BaseError } {
+    scan_source_tags(record,body,false,mut meter)?
+}
+pub fn scan_source_tags(record: Value,body: str,cross_check: bool,mut meter: BaseMeter) -> SourceTags fails { BaseError } {
     meter.charge(body.len()*2,0)?
-    let out = SourceTags {}
+    let out = SourceTags {cross_check}
     let raw = out.raw_tags(record,mut meter)?
     let scan = TagScan {}
     // Even without a hash, Core meters block and inline code scans. A

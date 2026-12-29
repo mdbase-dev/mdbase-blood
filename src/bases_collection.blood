@@ -78,9 +78,11 @@ priv fn Collection.base_inventory(c: Collection,inventory: Value,mut meter: Base
     }
     indices
 }
-pub fn RecordContents.base_source(doc: RecordContents,path: str,i: u64,move facts: Value,mut meter: BaseMeter) -> BaseSource fails { BaseError } {
+pub fn RecordContents.base_source(doc: RecordContents,path: str,i: u64,source: str,move facts: Value,mut meter: BaseMeter) -> BaseSource fails { BaseError } {
     if doc.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
-    let tags = source_tags(doc.fields,doc.body,mut meter)?
+    let tags = if facts.has("tag_capture") {
+        observed_tags(doc.fields,doc.body,source,facts.get("tag_capture"),mut meter)?
+    } else { source_tags(doc.fields,doc.body,mut meter)? }
     BaseSource {path:path.clone(),index:i,tags:move tags,observations:move facts}
 }
 pub fn Collection.base_observations(c: Collection,observations: Value,path: str) -> Value {
@@ -93,6 +95,8 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
     if meter.windowed && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
     let sources = Vec.with_capacity<BaseSource>(c.files.keys.len())
+    let captures = 0u64
+    for facts in observations.items { if facts.has("tag_capture") { captures += 1 } }
     for i in c.base_inventory(inventory,mut meter)? {
         let path = c.files.keys[i]
         let text = c.files.items[i].text
@@ -101,15 +105,16 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
         meter.charge(1+text.len(),text.len())?
         meter.begin_item()
         let source = if idx.refs.active {
-            idx.records[i].doc.base_source(path,i,c.base_observations(observations,path),mut meter)?
+            idx.records[i].doc.base_source(path,i,text,c.base_observations(observations,path),mut meter)?
         } else {
             let doc = parse_document(path,text).contents()
-            let entry = doc.base_source(path,i,c.base_observations(observations,path),mut meter)?
+            let entry = doc.base_source(path,i,text,c.base_observations(observations,path),mut meter)?
             entry.record = move doc.fields
             entry
         }
         if !source.tags.exact { caps.tags = false }
         let facts = source.observations
+        if facts.has("tag_capture") { captures -= 1 }
         let origin = facts.field("created_origin")
         if !(facts.get("created_ms").kind is .Int) || (origin != "create_log" && origin != "import_birth") { caps.created = false }
         if !(facts.get("modified_ms").kind is .Int) { caps.modified = false }
@@ -117,6 +122,7 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
         source.cost = before.used_before(meter)
         sources.push(move source)
     }
+    if captures > 0 { fail unavailable("file_tag_source") }
     if inventory.kind is .Missing { sources.sort_by(source_order) }
     sources
 }
@@ -212,6 +218,10 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let indexed = idx.refs.active && window.enabled
     let key = if indexed { base_order_key(args,clock.timezone) } else { missing() }
     let observations = args.get("observations")
+    let group_order = args.get("group_order")
+    if !((group_order.kind is .Missing) || group_order.text == "view" || group_order.text == "first_seen") {
+        fail bad_base("group_order")
+    }
     if indexed && !pages.entries.is_empty() && pages.entries[0].matches(key,ctx.now) {
         if !pages.entries[0].edits.pending() {
             if args.get("x-blood-index").yes() { header.put("x-blood-index",string("reuse")) }
@@ -234,6 +244,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let views = base.fields.get("views")
     ctx.meter.begin_item()
     let plan = compile_base_view(base.fields,views.items[index.u()],caps,mut ctx.meter)?
+    if group_order.text == "first_seen" && plan.group != "" { plan.group = "first_seen" }
     ctx.meter.end_item()
     let links = if indexed { LinkIndex {} } else { c.link_index() }
     let edits = BaseEdits {}

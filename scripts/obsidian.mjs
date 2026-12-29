@@ -1,25 +1,29 @@
 // Independent observations captured with the pinned Connect runtime. Exact
 // tag results must match in order, every bound must contain all real tags.
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {loadEngine,nativeEngine} from '../lib/node.mjs';
+import {loadEngine,nativeEngine,wasmEngine} from '../lib/node.mjs';
 
 const directory = '.reference/runtime/conformance/oracle/obsidian-1.12.7/';
 const read = name => JSON.parse(readFileSync(directory+name+'.json','utf8'));
 const dev = process.argv.includes('--dev');
 const engine = dev ? nativeEngine('build/dev') : await loadEngine('native');
-const wasm = dev ? undefined : await loadEngine('wasm');
+const wasm = dev ? await wasmEngine(readFileSync('build/dev.wasm')) : await loadEngine('wasm');
 const batch = rows => {
   const got = engine.batch(rows);
-  if (wasm) assert.deepEqual(wasm.batch(rows),got);
+  assert.deepEqual(wasm.batch(rows),got);
   return got;
 };
 
 let misses = 0;
+const captured=[];
 for (const name of ['common','checkbox','plain-fence','body','nested-code']) {
   const cases = read(name+'-tags.observed').cases;
-  const results = batch(cases.map(x=>({op:'bases_source_tags',
-    source:x.source ?? '---\ntags: '+JSON.stringify(x.raw_tags)+'\n---\n'+x.body})));
+  const operations=cases.map(x=>({op:'bases_source_tags',
+    source:x.source ?? '---\ntags: '+JSON.stringify(x.raw_tags)+'\n---\n'+x.body}));
+  const results=batch(operations);
+  for(const [i,{source}] of operations.entries())captured.push({source,tags:cases[i].tags});
   let exact = 0;
   for (const [i,c] of cases.entries()) {
     const answer = results[i];
@@ -144,3 +148,72 @@ for (const [i,op] of inputs.entries()) {
 console.log('Dates',accepted,'exact,',invalid,'invalid inputs,',refused,'outside the portable subset');
 assert.deepEqual([accepted,invalid,refused],[127,102,41]);
 
+
+// Give the directory evaluator the same host observations that produced
+// the recording. This checks how the engine applies them, independently
+// from the source-only extraction above.
+const revision=source=>'sha256:'+createHash('sha256').update(source).digest('hex');
+const notes='Views/Tags.base';
+const opts={op:'execute_base',path:notes,index:0,now_ms:original.now_ms,timezone:'UTC',property_types:{}};
+let checked=0;
+for(let start=0;start<captured.length;start+=64){
+  const data={...template,[notes]:'filters: file.inFolder("Notes")\nviews:\n  - type: table\n    order: [file.tags]\n'};
+  const observations={};
+  const chunk=captured.slice(start,start+64);
+  for(const [i,{source,tags}] of chunk.entries()){
+    const path='Notes/'+String(i+start).padStart(4,'0')+'.md';
+    data[path]=source;
+    observations[path]={tag_capture:{revision:revision(source),tags}};
+  }
+  const ops=[{...opts,observations,window:{offset:0,limit:64}}];
+  const [reply]=batch([{op:'collection',files:data,operations:ops}]);
+  const [view]=reply.results;
+  assert.equal(view.valid,true,JSON.stringify({start,error:view.error}));
+  assert.equal(view.matched,chunk.length);
+  for(const [i,row] of view.rows.entries()){
+    assert.equal(row.path,Object.keys(observations)[i]);
+    assert.deepEqual(row.cells,[{value:chunk[i].tags}],row.path);
+    checked++;
+  }
+}
+console.log('Revision-bound host tags',checked,'rows');
+
+// Compare group membership independently of key ordering. A named UTF-16
+// collation cannot order all observed types, including [] alongside "".
+// The second recording has an n_w row with no supplied property.
+const groupPath='Views/Groups.base';
+const raw='filters: file.inFolder("Notes")\nviews:\n  - type: table\n    order: [file.name,projects]\n    groupBy: {property: projects, direction: ASC}\n';
+const groupsOp={...opts,path:groupPath,group_order:'first_seen'};
+const groupRuns=read('links.observed').runs;
+const groupStats={supplied:0,unsupported:0,checked:0,groups:0,absent:0};
+const canonical=groups=>groups.map(ids=>[...ids].sort()).sort((a,b)=>a[0].localeCompare(b[0]));
+for(const run of groupRuns){
+  const data={...template,[groupPath]:raw};
+  for(const path of run.files)data[path]='target\n';
+  const names=new Set();
+  for(const [id,value] of Object.entries(run.notes)){
+    const path='Notes/'+id+'.md',doc='---\nprojects: '+JSON.stringify(value)+'\n---\n';
+    groupStats.supplied++;
+    if(['[[a]] and [[b]]','[[]]','[[ P ]]'].includes(value)){
+      const [reply]=batch([{op:'collection',files:{...data,[path]:doc},operations:[groupsOp]}]);
+      assert.deepEqual(reply.results[0].error,{code:'view_unsupported_construct',detail:'link_property'},id);
+      groupStats.unsupported++;
+      continue;
+    }
+    names.add(id);
+    data[path]=doc;
+  }
+  const [reply]=batch([{op:'collection',files:data,operations:[groupsOp]}]);
+  const [view]=reply.results;
+  assert.equal(view.valid,true,JSON.stringify(view.error));
+  assert.equal(view.matched,names.size);
+  const actual=view.groups.map(g=>g.rows.map(i=>view.rows[i].cells[0].value));
+  const recorded=run.groups.map(g=>g.filter(id=>names.has(id))).filter(g=>g.length);
+  assert.deepEqual(canonical(actual),canonical(recorded));
+  assert.deepEqual(actual.flat().sort(),[...names].sort());
+  assert.ok(view.groups.every((g,i)=>!i||g.rows[0]>view.groups[i-1].rows[0]));
+  groupStats.checked+=names.size;
+  groupStats.groups+=actual.length;
+  groupStats.absent+=run.groups.flat().filter(id=>!Object.hasOwn(run.notes,id)).length;
+}
+console.log('Recorded link membership',groupStats);

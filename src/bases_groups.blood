@@ -46,6 +46,12 @@ pub fn BaseView.group_rows(plan: BaseView,rows: Vec<BaseRow>,permutation: Vec<u6
     return groups.ordered(order,plan.group,mut m)?
 }
 pub fn BaseGroups.ordered(move groups: BaseGroups,order: BaseOrder,direction: str,mut m: BaseMeter) -> Vec<BaseGroup> fails { BaseError } {
+    // Some hosts only need the typed partition. Its first-encounter
+    // order is defined even when the keys have no shared collation.
+    if direction == "first_seen" {
+        for i in 0..groups.data.len() { groups.data[i].key = groups.data[i].key.base_plain() }
+        return std.mem.take(mut groups.data)
+    }
     let keys = list()
     for group in groups.data { keys.items.push(Value {kind:.List,items:[group.key.clone()]}) }
     let indices = order.permutation(mut m,keys,[direction.clone()])?

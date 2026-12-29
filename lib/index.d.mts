@@ -465,7 +465,10 @@ export interface BaseOptions extends Conditional {
   cancelled?: boolean;
   index?: number;
   property_types?: Record<string, string>;
-  observations?: Record<string, Fields>;
+  /** Optional per-source facts. A tag capture requires the revision of the complete note and exact, # prefixed tags. */
+  observations?: Record<string, Fields & {tag_capture?: {revision: string; tags: string[]}}>;
+  /** Return typed groups in first encounter order, bypassing key collation. Defaults to the order in the view. */
+  group_order?: 'view' | 'first_seen';
   /** All record paths in captured order, used to break equal sort keys. */
   inventory_order?: readonly string[];
   clock?: string;

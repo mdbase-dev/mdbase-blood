@@ -37,6 +37,27 @@ Each request checks for missing, unexpected and duplicate paths. An older captur
 
 The [verification notes](verification.md) describe the recorded TaskNotes comparison and the limits of matching Obsidian.
 
+## Applying host tag observations
+
+The source scanner can prove many tag lists, including tags in frontmatter and simple Markdown. It also recognizes cases where a spelling might be hidden by inline syntax or a block. It can still rule out a tag that never appears. A positive match in an uncertain list may need an observation from the host.
+
+If a host has Obsidian’s exact body and frontmatter tags for the same revision, it can pass the deduplicated list in native order. For example, suppose the complete note is `Sure #known and **#maybe**` and the host observed both tags.
+
+```js
+const path = 'Notes/A.md'
+const { revision } = await db.read(path)
+const observations = {
+  [path]: { tag_capture: { revision, tags: ['#known', '#maybe'] } }
+}
+const result = await db.executeBase('Views/Pick.base', { observations })
+```
+
+The revision covers the entire note, including its line endings. Use the revision from the snapshot the host parsed. Reusing the old tags with a newly read revision defeats the freshness check. A missing or changed source, a duplicate, an unknown spelling or a missing proven tag rejects the request. An exact source-only list must match in full. These checks protect against stale observations. The host is responsible for resolving ambiguous candidates. The engine never writes the observations to disk.
+
+## Groups without a shared collation
+
+The default `group_order: 'view'` sorts group keys in the direction declared by the view. Mixed types such as empty lists and strings can lack a shared ordering. A host that only needs the partition can pass `group_order: 'first_seen'`. This emits groups in the order their first row occurs after filtering and sorting. It preserves typed equality, link resolution, the original row sort, group summaries and whole-view group ordinals across pages. For example, `[[P]]` and `[[folder/P|alias]]` share one group when they resolve to the same file.
+
 ## Read part of the board
 
 ```sh
