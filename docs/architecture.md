@@ -1,0 +1,45 @@
+# Architecture and limits
+
+## Boundary
+
+All database decisions in the engine run in Blood. A host owns storage, time, entropy and authentication. An invocation has no ambient directory or network access. The Node CLI reads a snapshot and invokes the same operation runner as the browser. The native executable adds stdin and stdout. The optional Rust executable in `build/` is only a reference for tests.
+
+The low-level replay format is UTF-8. Each nonblank line is an independent object. Lines starting with `#` are ignored. The outer response has `entries`, `rejected`, `digest` and `results`. The digest covers the exact serialized results and is useful for byte-for-byte comparison. It provides no authentication. A rejected envelope and a validly executed operation that reports an application error are different outcomes.
+
+```json
+{"op":"collection","files":{"a.md":"---\nowner: Ada\n---\nText\n"},"operations":[{"op":"update","path":"a.md","patch":{"owner":"Grace"}},{"op":"read","path":"a.md"}]}
+```
+
+Within a `collection` request, subsequent operations see previous successful mutations. The collection result includes `results` and `changes`. Changes contain full file replacements and null tombstones. The low-level interface exposes successful changes even when a later operation fails. A `batch` is atomic by default and has explicit `dry_run` and `allow_partial` options. The higher-level JS host commits a plan only if it is entirely valid. To intentionally use partial batch results, inspect the low-level output and choose an explicit commit policy.
+
+For deterministic writes, inject a `clock` (ISO 8601 instant or an object with `instant`) and `seed` (32 bytes as 64 hex characters). Use fresh entropy for independent production-like writes. Explicit seeds in examples and tests serve reproducibility. The calendar tables and Unicode data are compiled into both targets.
+
+### WebAssembly
+
+`build/mdbase.wasm` targets `wasm32-unknown-unknown`. It exports its own memory. [lib/wasm.mjs](../lib/wasm.mjs) verifies that the module has no imports, calls initializers, allocates aligned buffers and frees them even on errors. A caller using `mdbase_replay(inputPtr, inputLen, outputPtr, capacity)` gets the required output length. Reissue the deterministic call with a larger buffer if necessary. A zero length signals invalid UTF-8. Memory growth invalidates any previously acquired JavaScript views.
+
+## Read and write paths
+
+1. [collection.blood](../src/collection.blood) builds a catalog from `mdbase.yaml`, types and data contracts. A real configuration file requires `spec_version: "0.3.0"`. In memory, the engine also accepts a partial settings object for hosts constructing their own snapshots.
+2. [record.blood](../src/record.blood) separates the original source, parsed fields, persisted values including path-derived fields, and effective values including read defaults. Reads include document and body revision tokens. A read default by itself doesn't dirty a file.
+3. [query_plan.blood](../src/query_plan.blood) prepares CEL expressions and orders projection dependencies. [query.blood](../src/query.blood) filters rows and computes sort keys. Grouping and summaries run before offset and limit. The grouped profile bounds metadata, including a 1,000-row limit.
+4. [write_draft.blood](../src/write_draft.blood) and [write.blood](../src/write.blood) stage mutations. [references.blood](../src/references.blood) resolves references against the old and new snapshots and can rewrite affected links on a rename. The writer preserves surrounding Markdown and reuses untouched source slices when possible. Formatting of replaced values can change.
+5. [inspect.blood](../src/inspect.blood) builds record, uniqueness and reference indexes for bulk validation. These indexes live for the operation. A fresh invocation still incurs snapshot transfer and parsing costs.
+
+### Saved views
+
+A named mdbase view and a `.base` document have different grammars. The [Bases adapter](../src/bases_collection.blood) discovers a registered `obsidian.base` data contract, selects the requested view, and executes its supported subset. [examples/bases](../examples/bases) includes the catalog and example sources. Hosts pass a property type map, a clock and a time zone when needed. A directory of arbitrary `.base` files on its own does not install that contract. An unavailable cell and a refusal to run a construct are distinct from an ordinary null value. No Obsidian process is required at runtime.
+
+### Other entry points
+
+- `collection` handles validation, reads and writes, query and view execution, type packs, setup assessment and apply, contract projections, dry-run type migration, and document validation. The dispatch list lives in [collection.blood](../src/collection.blood).
+- `runtime` runs workflow transitions with state and contextual inputs. [lib/runtime.mjs](../lib/runtime.mjs) uses a SQLite transaction per state change. A handler can perform external I/O only after the dispatch decision is committed. Recovered non-idempotent dispatches can remain indeterminate. This host does not supply a worker service or an external provider.
+- `bridge` evaluates interop commands against a set of host-supplied clients and permission decisions. Do not accept permission assertions or serialized state directly from an untrusted client.
+- Primitive document, path, CEL, regex, merge, and Bases operations are available through [replay.blood](../src/replay.blood). The [core operation log](../fixtures/core.log) contains small examples.
+
+## Current limits
+
+- Use a trusted, local, UTF-8 collection. The directory host skips symlinks, hidden paths and dependency directories. It scans known extensions including Markdown, JSON, Bases, configured record extensions and root configuration and lock files. The default caps are 50,000 files and 64 MiB of source. Native stdin accepts up to 128 MiB of encoded requests. Serialized requests can be larger than the files they contain.
+- The host uses a directory lock, byte comparisons, backups and exclusive installation of files. A non-cooperating editor can race a commit. Multiple file changes are visible incrementally. On an interruption the lock directory may remain. Preserve its contents until you have verified the originals and replacements.
+- Parsing, matching, CEL evaluation, schema validation and Bases execution implement the mdbase profiles. There are explicit limits on recursion, expression work and result size in individual paths. The implementation has no global CPU or memory quota. Run hostile workloads in an isolated host with appropriate limits.
+- A successful fixture run covers the inputs and assertions in that corpus. It does not establish equivalence for all inputs, general YAML or JSON Schema compliance, memory safety, formal correctness or production readiness. See [verification](verification.md).

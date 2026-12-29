@@ -1,0 +1,91 @@
+# mdbase-blood
+
+A working port of the [mdbase](https://mdbase.dev) Markdown database engine to [Blood](https://github.com/anomalyco/blood). One implementation builds a native executable and a freestanding WebAssembly module. It can open a directory of Markdown, validate typed records, run CEL queries and saved views, and plan edits to the original files.
+
+This is an **experimental implementation**. Use a disposable copy of a collection for write testing. Blood is pre-alpha. Keep your source files and backups independent of the binary.
+
+## Try it
+
+Use Node.js 22.18 or newer, Make, Clang and a system linker. `make setup` downloads and checks the pinned Blood 0.0.26 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
+
+```sh
+make setup
+make all
+npm run demo
+```
+
+There are no npm dependencies. The demo opens the three notes in [examples/tasks](examples/tasks). It returns **Print maps** with priority 1 and **Check permits** with priority 3. The type supplies the second priority at read time. It isn't written into the note.
+
+```sh
+bin/mdbase-blood.mjs -C examples/tasks validate
+bin/mdbase-blood.mjs -C examples/tasks read 'Tasks/Check permits.md'
+bin/mdbase-blood.mjs -C examples/tasks query \
+  --where 'status == "open"' --select title,priority --sort priority
+
+# Preview a rename that also rewrites a link in Check permits.md.
+bin/mdbase-blood.mjs -C examples/tasks rename \
+  'Tasks/Print maps.md' 'Tasks/Print survey maps.md' --update-refs
+
+# Execute a saved Obsidian Bases view with an explicit date property.
+bin/mdbase-blood.mjs -C examples/bases base Views/Estimates.base \
+  --property-types '{"due":"date"}'
+```
+
+The CLI runs WASM by default. Add `--native` to use the native executable. Writes are previews unless you specify `--apply`. A second invocation makes a fresh plan. To condition an edit on what you read, pass the returned `revision` to `--if-revision`. Run `bin/mdbase-blood.mjs --help` for other commands.
+
+## Embed it
+
+```js
+import { Collection, loadEngine, openDirectory } from './lib/node.mjs';
+
+const engine = await loadEngine();
+const folder = openDirectory(engine, 'examples/tasks');
+const tasks = new Collection(engine, folder.files);
+const note = tasks.read('Tasks/Check permits.md');
+const result = tasks.update(note.path, { status: 'done' }, { if_revision: note.revision });
+console.log(result.document); // in memory
+console.log(tasks.query({ where: 'status == "open"' }).paths);
+```
+
+In a browser, import `Collection` and `wasmEngine` from [lib/index.mjs](lib/index.mjs), then call `await wasmEngine(await response.arrayBuffer())` with a response for `build/mdbase.wasm`. The module imports no host functions. You supply a map of relative paths to UTF-8 strings. The JavaScript adapter captures time and a random seed when required. Explicit inputs make an invocation repeatable.
+
+- `collection.plan(operations)` returns diagnostics, the resulting records and a map of changed paths to complete replacement text or `null` for deletion.
+- `collection.run(operations)` advances its in-memory snapshot if all results and the catalog are valid. `collection.execute(operation)` throws on failure. The convenience methods use `execute`.
+- `folder.plan(operations)` binds an edit to a snapshot of the directory. Call the returned `apply()` method to commit that plan once. Reopen the directory for subsequent edits. The host checks the original file bytes again before writing.
+- The adapters preserve signed 64-bit integers via `bigint` on hosts with lossless JSON support. Unsafe JS integers are rejected. Use the exported `parse` and `stringify` at JSON boundaries.
+
+The [operation wire format](docs/architecture.md) also works without Node. For example, the native executable accepts one JSON request per line on stdin.
+
+```sh
+printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"op":"read","path":"hello.md"}]}' | build/mdbase
+```
+
+## What is implemented
+
+- YAML frontmatter and Markdown bodies, path and type matching, read defaults, schema validation, lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
+- CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of Obsidian Bases has its own parser and execution path.
+- Three-way Markdown and field merges, text edits, type packs, data contracts, collection setup, and a dry-run path for migrating a legacy type. The test suite exercises the TaskNotes contract.
+- Deterministic workflow and interop state transitions. A separate Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
+
+The implementation covers a substantial part of Connect's core. Connect's network sync, replica storage, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
+
+## Check the port
+
+```sh
+make check
+npm test
+```
+
+These run locally against the checked-in code and fixtures. For live comparisons, set `CONNECT` to a local mdbase-connect Git checkout containing the pinned commit. The default is `../mdbase-connect`. Rust, Cargo, Python 3 with PyYAML, Git, and the checkout are only needed for reference and conformance work.
+
+```sh
+make oracle
+make conformance
+node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links
+```
+
+[Verification notes](docs/verification.md) describe the independent comparisons, corpus boundaries, performance measurements and remaining differences.
+
+## Licensing
+
+MIT. See [LICENSE](LICENSE), [PORT-LICENSE.txt](PORT-LICENSE.txt) and [UNICODE-LICENSE.txt](UNICODE-LICENSE.txt). The build keeps the compiler, generated binaries and extracted reference checkout outside version control.

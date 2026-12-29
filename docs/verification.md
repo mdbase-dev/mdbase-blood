@@ -1,0 +1,43 @@
+# Verification
+
+## Reproduce a run
+
+The reference is the Rust core in mdbase-connect at `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. That checkout vendors [mdbase-spec](https://github.com/mdbase-dev/mdbase-spec/tree/0f10c9eed906adf8312a33e91baa6e51744f6a03) at `0f10c9eed906adf8312a33e91baa6e51744f6a03`. The comparison covers this pinned snapshot. Results may change on newer revisions.
+
+```sh
+make setup
+make offline
+CONNECT=/path/to/mdbase-connect make oracle
+make conformance
+```
+
+The offline target runs the Blood checker, linter, unit tests, a local replay comparison and host tests. No reference checkout is needed for that path. The compiler is pinned in [the version file](../.blood-version). The Linux setup here used Clang 23.1.4, which triggers a Blood compiler warning. [The compiler wrapper](../scripts/clang-safe) disables the two vectorization passes on the affected versions. Set `CLANG` to select a different Clang driver.
+
+[build-oracle](../scripts/build-oracle) extracts the pinned source and data under `.reference/` using Git archive. It builds a small test-only executable using `rcargo` if available or Cargo otherwise. The caller's checkout is left on its original branch. No engine process loads the reference binary, fixture data or expected results. To refresh the embedded reference tables intentionally, run `python3 scripts/unicode.py` and `python3 scripts/tzdb.py` against that extraction and inspect the source diff. The current tables are Unicode 17 and tzdb 2026e.
+
+The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
+
+## What each comparison establishes
+
+- [Deterministic replays](../scripts/replays.mjs) compare native, WASM, the freshly compiled Rust core and 17 pinned expected files. All 2,394 operation results and the enclosing UTF-8 bytes must agree, including object order, number spelling and trace digest. The 88 operations in the standalone `core` log are included in this count.
+- [Differential cases](../scripts/differential.mjs) generate 15,956 additional primitive operations with a fixed seed. They exercise path equivalence, body merges, edits, document parsing and writing, move detection, typed record merges, regex and CEL. The timezone portion includes 597 names at four instants spanning 1880 to 2400. Rust supplies the expected output for each run.
+- [Collection cases](../scripts/collections.mjs) generate 32 independent collections, with Unicode text, missing fields, unusual line endings and links. Each runs 36 comparisons against the Rust conformance adapters. The harness aligns key order, clock and seed at the inputs. It checks the results, diagnostics, typed error details, document bytes and revisions. It ignores human-readable diagnostic wording and distinguishes additional host metadata. Separate reads and writes check the extra fields returned for validation and batches. See `build/collection-diffs.json` for the first mismatch in each family.
+- [Specification runner](../scripts/spec.py) evaluates the assertions in 489 YAML cases, including the 413 marked `pass` and 76 marked `pending` in the pinned Rust runner. `pending` is an upstream tracking label. It is not evidence that Rust would fail the case. The runner implements subset and unordered matching for the specification's expectation language. All eight `verify_after` reads execute on the staged state and after reconstructing a fresh snapshot from the returned changes. Native and WASM results must agree before the expectations are evaluated.
+- The spec runner uses small host drivers for multi-step pack, interop and workflow scenarios. These supply fixture assets, clocks, permissions, provider outcomes and process boundaries. No expected answers are passed to Blood. [The migration smoke test](../scripts/migration_smoke.py) reopens the proposed TaskNotes catalog, creates and edits a task, then verifies effective defaults, lifecycle timestamps and contract projections.
+- [Obsidian checks](../scripts/obsidian.mjs) compare against recorded observations from Obsidian 1.12.7, without launching Obsidian. Five TaskNotes views match membership, visible group order and 288 cells, including unavailable values. The test checks 27 additional link property displays. In Kanban Board, two tied rows from different groups have a different *flat* order. The Blood implementation uses a path tiebreak. Within the groups the orders agree.
+
+Of 1,035 tag observations, 524 are exact and the other 511 produce conservative supersets. The latter can include extra candidates. Ambiguous tag-dependent decisions can be refused. The date profile reproduces 127 observations exactly, recognizes 102 invalid inputs and refuses 41 inputs Obsidian accepts. Examples include daylight saving gaps and folds, sub-millisecond fractions and normalized invalid calendar dates.
+
+The full run on 29 December 2026 passed these comparisons on Linux x86-64 with Node 22.22.0 and Blood 0.0.26. This is a finite test corpus. Differential checks can share a bug with the reference and the fixture adapters model only the behavior they exercise.
+
+## Performance method
+
+```sh
+node scripts/bench.mjs --rust --runs 5 --sizes 1000,10000 --workloads query,read,validate,links
+```
+
+The generated collection has one task type, default priority, a unique title, mixed statuses, dates and tags. The query filters and sorts the tasks, projects two columns, counts all matches and returns a page of 25. `links` adds one outgoing reference per note. The benchmark asserts correctness on every run and reports median, minimum and maximum milliseconds as JSON lines.
+
+Timing starts with a serialized UTF-8 snapshot. It includes processing, parsing source files as required by the operation, and emitting the result. It excludes the directory scan, building the fixture and checking the reply. Native Blood and the Rust adapter run in fresh processes. WASM reuses a compiled instance. The Rust adapter constructs an in-memory collection with fixture record IDs. Its timings include that work. Use this harness to study this particular snapshot workload. Connect's persistent replica, incremental query indexes, distribution builds and actual client latencies have different costs.
+
+For example, a three-run snapshot at commit `2d516a7` returned the same 10,000-note query result in median times of 117 ms (native), 289 ms (WASM) and 274 ms (Rust adapter). The single-record read took 88 ms, 138 ms and 91 ms respectively. Every invocation reloaded the full snapshot. The machine was shared and individual samples varied. Rerun the command on the target host before drawing conclusions.

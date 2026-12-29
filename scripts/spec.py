@@ -43,6 +43,7 @@ class Case:
     data: dict
     expect: dict
     status: str
+    after: dict | None
 
 
 def cases():
@@ -56,7 +57,7 @@ def cases():
                 key = test.get('id', f'{name}@g{i}.t{j}')
                 setup = {**(group.get('setup') or {}), **(test.get('setup') or {})}
                 yield Case(key, name, test['operation'], setup, test.get('input') or {},
-                           test.get('expect'), recorded[key])
+                           test.get('expect'), recorded[key], test.get('verify_after'))
 
 
 def artifact_inputs(data):
@@ -245,7 +246,35 @@ def evaluate(batch, backend):
                 results.append(run_pack(c, invoke, artifact_inputs, Loader))
         else:
             pending.append((c.id, request(c)))
-    return results + (execute(pending, backend) if pending else [])
+    results.extend(execute(pending, backend) if pending else [])
+    assert len(results) == len(batch)
+    # Check read-after-write both within the same snapshot and after
+    # reconstructing it from the actual staged bytes (including tombstones).
+    followups = []
+    for c, reply in zip(batch, results):
+        if not c.after:
+            continue
+        original = request(c)
+        read = {'op': c.after['operation'], **c.after.get('input', {})}
+        files = dict(original.get('files', {}))
+        for path, value in reply['changes'].items():
+            if value is None:
+                del files[path]
+            else:
+                files[path] = value
+        followups.extend([
+            (c.id, {**original, 'operations': original['operations'] + [read]}),
+            (c.id, {**original, 'files': files, 'operations': [read]}),
+        ])
+    if followups:
+        pending_results = iter(execute(followups, backend))
+        for c, reply in zip(batch, results):
+            if c.after:
+                same, reopened = next(pending_results), next(pending_results)
+                assert same['changes'] == reply['changes'] and not reopened['changes'], c.id
+                assert same['results'][1:] == reopened['results'], c.id
+                reply['verify_after'] = reopened['results'][0]
+    return results
 
 
 def execute(batch, backend):
@@ -294,7 +323,10 @@ def main():
         for c, reply in zip(batch, results):
             actual = reply.get('results', [reply])[0]
             totals[c.op] += 1
-            if matches(c.expect, actual):
+            if c.after and not matches(c.after['expect'], reply['verify_after']):
+                mismatches.append(dict(id=c.id,op='verify_after',status=c.status,
+                                       expected=c.after['expect'],actual=reply['verify_after']))
+            elif matches(c.expect, actual):
                 passes[c.op] += 1
                 success.append(c.id)
             else:
@@ -305,6 +337,7 @@ def main():
         print(f'{op:40} {passes[op]:3}/{totals[op]}')
     for item in mismatches[:args.details]:
         print(item['id'], item['op'], '\n  expected', str(item['expected'])[:500], '\n  actual  ', str(item['actual'])[:550])
+    print(sum(bool(c.after) for c in chosen), 'verify_after reads on staged and reopened snapshots')
     print(f'{args.backend} {len(success)}/{len(chosen)} passed, {len(mismatches)} failed')
     if mismatches:
         sys.exit(1)
