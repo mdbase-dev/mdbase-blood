@@ -1,0 +1,111 @@
+namespace mdbase
+
+// The Bases and query engines share one reducer. Preserve dates and instants
+// for the comparison kernel and CEL, but keep regular numbers as doubles.
+priv fn BaseMeter.summary_native(mut m: BaseMeter,v: Value,depth: u64) -> Value fails { BaseError } {
+    if depth > 32 { fail exhausted("view_summary_depth") }
+    let size = if v.kind is .Text { v.text.len() } else { 0u64 }
+    m.charge(1+size,128+size*4)?
+    match v.kind {
+        .Null | .Bool | .Text => v.clone()
+        .Int | .Float => {
+            if !v.f().is_finite() { fail unsupported("view_summary_value") }
+            number(v.f())
+        }
+        .BaseDate => {
+            if v.items[1].yes() { return string(v.text) }
+            let ms = v.items[0].i()
+            time_value(.Timestamp,floor_div(ms,1000),modulo(ms,1000)*1000000)
+        }
+        .Object | .List => {
+            let result = Value {kind:v.kind,keys:v.keys.clone()}
+            for key in v.keys { m.charge(1+key.len(),128+key.len()*4)? }
+            for item in v.items { result.items.push(m.summary_native(item,depth+1)?) }
+            result
+        }
+        _ => fail unsupported("view_summary_value")
+    }
+}
+priv fn BaseMeter.summary_input(mut m: BaseMeter,v: Value) -> SortKey fails { BaseError } {
+    let native = m.summary_native(v,1)?
+    let plain = native.persist()
+    if plain.kind is .Missing { fail unsupported("view_summary_value") }
+    let rank = match v.kind {
+        .Bool => 0u64
+        .Int | .Float => 1u64
+        .BaseDate => 2u64
+        .Text => 3u64
+        .List => 4u64
+        .Object => 5u64
+        _ => 6u64
+    }
+    let k = SortKey {native:move native,value:move plain,rank,desc:false}
+    if v.kind is .BaseDate {
+        if v.items[1].yes() {
+            let days = date_days(v.text) ?? { fail unsupported("view_summary_value") }
+            k.seconds = days*86400
+        } else {
+            k.seconds = k.native.items[0].i()
+            k.nanos = k.native.items[1].i()
+        }
+    }
+    k
+}
+priv fn BaseMeter.summary_output(mut m: BaseMeter,v: Value,depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("view_summary_depth") }
+    let n = v.text.len()
+    m.charge(n+1,128+n*4)?
+    match v.kind {
+        .Int => if v.i() < -9007199254740991 || v.i() > 9007199254740991 { fail unsupported("view_summary_value") }
+        .Float => if !v.f().is_finite() { fail unsupported("view_summary_value") }
+        .Null | .Bool | .Text => {}
+        .Object | .List => {
+            for key in v.keys { m.charge(1+key.len(),128+key.len()*4)? }
+            for child in v.items { m.summary_output(child,depth+1)? }
+        }
+        _ => fail unsupported("view_summary_value")
+    }
+}
+pub fn BaseView.summarize(plan: BaseView,rows: Vec<BaseRow>,selected: BaseSelection,clock: EvalClock,mut m: BaseMeter) -> Value fails { BaseError } {
+    let result = obj()
+    if plan.summaries.is_empty() { return result }
+    if rows.len() > 1000 { fail exhausted("view_summary_rows") }
+    let staged: Vec<QueryRow> = []
+    let indices: Vec<u64> = []
+    let budget = MetadataBudget {}
+    for idx in selected.order {
+        m.charge(1,64+plan.summaries.len()*128)?
+        let row = QueryRow {path:""}
+        if rows[idx].inputs.items.len() != plan.summaries.len() { fail unsupported("view_summary_arity") }
+        for input in rows[idx].inputs.items { row.inputs.push(m.summary_input(input)?) }
+        if !budget.admit(row) { fail exhausted("view_summary_metadata") }
+        indices.push(staged.len())
+        staged.push(move row)
+    }
+    m.charge((rows.len()+1)*plan.summaries.len()*4+32768,rows.len()*32)?
+    for i in 0..plan.summaries.len() {
+        let col = plan.summaries[i]
+        if col.expr is .Some(_) { m.charge(1000000,0)? }
+        m.charge(col.name.len()+1,col.name.len()+64)?
+        let value = summary(col,staged,indices,i,clock)
+        if value.kind is .Fault { fail unsupported("view_summary_evaluation") }
+        m.summary_output(value,1)?
+        result.put(col.name,move value)
+    }
+    result
+}
+
+test "Bases summaries reduce the entire selection, including rows past the source limit" {
+    let ctx = BaseEval {}
+    let view = flow("{type: table, order: [hours], limit: 1, summaries: {hours: Sum}}")?
+    let plan = compile_base_view(obj(),view,BaseCapabilities {},mut ctx.meter)?
+    let rows: Vec<BaseRow> = []
+    for i in 1..4 {
+        ctx.record = single("hours",integer(i.to_i64()))
+        if ctx.project(plan,"row",true)? is .Some(row) { rows.push(row.clone()) }
+    }
+    let selected = plan.select(rows,BaseOrder {},mut ctx.meter,plan.limit)?
+    let values = plan.summarize(rows,selected,EvalClock {},mut ctx.meter)?
+    assert values.get("hours").f() == 6.0
+    assert base_view_result(rows,selected,plan.limit).get("rows").items.len() == 1
+}

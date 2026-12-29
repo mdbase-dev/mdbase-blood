@@ -41,7 +41,7 @@ priv fn group_empty(v: Value) -> bool {
         _ => false
     }
 }
-priv fn summary(col: Column, rows: Vec<QueryRow>, members: Vec<u64>, i: u64, clock: EvalClock) -> Value {
+pub fn summary(col: Column, rows: Vec<QueryRow>, members: Vec<u64>, i: u64, clock: EvalClock) -> Value {
     let func = col.function
     if col.expr is .Some(e) {
         let values = list()
