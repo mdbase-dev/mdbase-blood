@@ -17,6 +17,8 @@ pub fn bases_dispatch(args: Value) -> Value fails { BaseError } {
         "bases_calendar" => base_expression(args,.Calendar)?
         "bases_duration_values" => base_expression(args,.Duration)?
         "bases_slice1" => base_expression(args,.Slice)?
+        "bases_file_values" => base_file_values(args)?
+        "bases_capture" => base_capture(args)?
         "bases_raw" => base_raw(args)?
         "bases_properties" => base_properties(args)?
         "bases_temporal" => base_temporal_witness(args)?

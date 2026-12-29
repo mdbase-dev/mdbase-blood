@@ -1,0 +1,182 @@
+namespace mdbase
+
+pub fn BaseEval.capture_file(mut ctx: BaseEval, input: Value) fails { BaseError } {
+    let path = input.field("path")
+    ctx.meter.capture_path(path)?
+    let size = input.get("size")
+    if size.kind is .Int && size.i() > 9007199254740991 { fail unsupported("file_size_precision") }
+    ctx.meter.charge(1,256+5*path.len())?
+    let name = basename(path)
+    let i = name.rfind(".") ?? name.len()
+    let stem = part(name,0,i)
+    let file = input.only(["created_ms","created_origin","modified_ms","tags","bounded_tags","path"])
+    if size.kind is .Int && size.i() >= 0 { file.put("size",number(size.i().to_f64())) }
+    file.put("name",string(stem))
+    file.put("basename",string(stem))
+    file.put("filename",string(name))
+    file.put("ext",if i < name.len() { string(tail(name,i+1)) } else { string("") })
+    file.put("folder",string(directory(path)))
+    ctx.file = move file
+}
+pub fn BaseEval.file_property(mut ctx: BaseEval, name: str) -> Value fails { BaseError } {
+    if ctx.file.kind is .Missing { fail unavailable("file_metadata_not_captured") }
+    match name {
+        "path" | "folder" | "name" | "basename" | "ext" | "filename" => {
+            let value = ctx.file.field(name)
+            ctx.meter.text(value.len(),6)?
+            string(value)
+        }
+        "size" => {
+            ctx.meter.charge(1,0)?
+            if !ctx.file.has("size") { fail unavailable("file_size") }
+            ctx.file.get("size")
+        }
+        "ctime" | "mtime" => {
+            if !ctx.clock { fail unavailable("file_clock_not_captured") }
+            let key = if name == "ctime" { "created_ms" } else { "modified_ms" }
+            let origin = ctx.file.field("created_origin")
+            if !(ctx.file.get(key).kind is .Int) || (name == "ctime" && origin != "create_log" && origin != "import_birth") {
+                fail unavailable("file_$name")
+            }
+            ctx.meter.charge(1,128)?
+            base_date_ms(ctx.file.get(key).i(),false,ctx.zone)?.value()
+        }
+        "tags" => {
+            let tags = ctx.file.get("tags")
+            if !(tags.kind is .List) || ctx.file.get("bounded_tags").yes() { fail unavailable("file_tags_not_captured") }
+            ctx.meter.text(tags.items.len(),128)?
+            for tag in tags.items { ctx.meter.text(tag.text.len(),6)? }
+            tags
+        }
+        _ => fail unsupported("file_field")
+    }
+}
+pub fn BaseEval.in_folder(mut ctx: BaseEval,name: str) -> bool fails { BaseError } {
+    ctx.meter.capture_text(name)?
+    let n = name.len()
+    while n > 0 && name.byte(n-1) == '/' { n -= 1 }
+    let parent = part(name,0,n)
+    let actual = ctx.file.field("folder")
+    actual == parent || actual.starts_with("$parent/")
+}
+priv fn strip_tag(s: str) -> str {
+    let i = 0u64
+    while at(s,i) == '#' { i += 1 }
+    tail(s,i)
+}
+pub fn BaseMeter.has_tag(mut m: BaseMeter, tags: Value,needles: Value) -> bool fails { BaseError } {
+    m.charge(1,0)?
+    if tags.items.len() > 4096 || needles.items.len() > 4096 { fail exhausted("capture_items") }
+    for item in needles.items {
+        m.capture_text(item.text)?
+        let needle = strip_tag(item.text)
+        for raw in tags.items {
+            m.capture_text(raw.text)?
+            let tag = strip_tag(raw.text)
+            if tag == needle || tag.starts_with("$needle/") { return true }
+        }
+    }
+    false
+}
+pub fn base_frontmatter_tag(text: str) -> bool {
+    let i = if text.starts_with("#") { 1u64 } else { 0u64 }
+    let alpha = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if base_letter(c) { alpha = true }
+        else if !digit(c) && c != '_' && c != '-' && c != '/' { return false }
+        i += 1
+    }
+    alpha
+}
+pub fn BaseEval.file_method(mut ctx: BaseEval, name: str, args: Value) -> Value fails { BaseError } {
+    if ctx.file.kind is .Missing { fail unavailable("file_metadata_not_captured") }
+    if name == "hasTag" {
+        if args.items.is_empty() { return boolean(false) }
+        ctx.meter.text(args.items.len(),128)?
+        for v in args.items {
+            if !(v.kind is .Text) { fail unsupported("file_tag_argument") }
+            if v.text.starts_with("##") { fail unsupported("tag_prefix_unqualified") }
+            ctx.meter.text(v.text.len(),1)?
+        }
+        let raw = ctx.record.get("tags").array()
+        if raw.items.len() > 4096 { fail exhausted("file_tag_count") }
+        for item in raw.items {
+            if item.kind is .Text {
+                ctx.meter.charge(1+2*item.text.len(),0)?
+                if base_frontmatter_tag(item.text) && ctx.meter.has_tag(item.array(),args)? { return boolean(true) }
+            }
+        }
+        let tags = ctx.file.get("tags")
+        if !(tags.kind is .List) { fail unavailable("file_tags_not_captured") }
+        let matched = ctx.meter.has_tag(tags,args)?
+        if matched && ctx.file.get("bounded_tags").yes() { fail unavailable("file_tags_not_captured") }
+        return boolean(matched)
+    }
+    if args.items.len() != 1 || !(args.items[0].kind is .Text) { fail unsupported("file_predicate_argument") }
+    if name == "hasProperty" { return boolean(ctx.record.has(args.items[0].text)) }
+    if name == "inFolder" { return boolean(ctx.in_folder(args.items[0].text)?) }
+    fail unsupported("file_method")
+}
+pub fn base_file_values(args: Value) -> Value fails { BaseError } {
+    let source = args.field("source")
+    if source.len() > 1048576 { fail exhausted("raw_record_bytes") }
+    let file = args.get("file")
+    let tags = file.get("tags")
+    let ctx = BaseEval {hints:args.get("property_types")}
+    if tags.items.len() > 4096 { fail exhausted("file_tag_count") }
+    let bytes = 0u64
+    for tag in tags.items {
+        bytes += tag.text.len()
+        if tag.text.len() > 4096 || bytes > 65536 { fail exhausted("file_tag_bytes") }
+    }
+    ctx.meter.charge(bytes+tags.items.len(),bytes+tags.items.len()*24)?
+    let count = check_base_types(ctx.hints)?
+    ctx.meter.charge(count+ctx.hints.keys.len(),count+ctx.hints.keys.len()*128)?
+    let program = compile_base(args.field("expression"),obj(),.Task)?
+    ctx.capture_clock(args.field("timezone"),args.get("now_ms").i())?
+    ctx.capture_file(file)?
+    for tag in tags.items { if tag.text.starts_with("##") { fail unsupported("tag_prefix_unqualified") } }
+    ctx.meter.charge(bytes+1+ctx.hints.keys.len(),0)?
+    ctx.raw_source(source,false)?
+    single("value",ctx.evaluate(program)?.base_plain())
+}
+pub fn base_capture(args: Value) -> Value fails { BaseError } {
+    let action = args.field("action")
+    let ctx = BaseEval {}
+    if action.starts_with("link_") { return single("value",ctx.meter.link_operation(args,action)?) }
+    if action == "file_has_tag" {
+        for key in ["tags","needles"] {
+            let entries = args.get(key)
+            ctx.meter.text(entries.items.len(),128)?
+            for item in entries.items { ctx.meter.text(item.text.len(),1)? }
+        }
+        return single("value",boolean(ctx.meter.has_tag(args.get("tags"),args.get("needles"))?))
+    }
+    ctx.capture_file(args)?
+    let result = match action {
+        "file_property" => ctx.file_property(args.field("property"))?
+        "file_in_folder" => boolean(ctx.in_folder(args.field("folder"))?)
+        "file_created" | "file_modified" => {
+            ctx.capture_clock(args.field("timezone"),0)?
+            ctx.file_property(if action == "file_created" { "ctime" } else { "mtime" })?.base_plain()
+        }
+        "file_as_link" => {
+            let path = args.field("path")
+            let link = BaseLink {target:path.clone(),display:args.get("display"),resolved:string(path)}
+            if link.display.kind is .Text { ctx.meter.capture_text(link.display.text)? }
+            string(link.render(mut ctx.meter)?)
+        }
+        _ => fail bad_base("capture_action")
+    }
+    single("value",move result)
+}
+
+test "Bases file bindings require evidence for negatives but accept positive frontmatter tags" {
+    let ctx = BaseEval {record:single("tags",string("work/open"))}
+    ctx.capture_file(single("path",string("Tasks/a.b.md")))?
+    assert ctx.file_property("name")?.text == "a.b"
+    assert ctx.file_method("hasTag",texts(["#work"]))?.yes()
+    assert (try ctx.file_method("hasTag",texts(["urgent"]))) is .Err
+    assert (try ctx.file_property("size")) is .Err
+}

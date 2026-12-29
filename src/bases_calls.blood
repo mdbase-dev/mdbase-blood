@@ -68,7 +68,10 @@ pub fn BaseEval.call(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value) -
     let name = target.name
     if target.kind is .Ident { return ctx.global(p,call,scope,name)? }
     if !(target.kind is .Field) { fail unsupported("call_target") }
-    if p.profile is .Task && target.args[0].bound_to("file") { fail unavailable("file_metadata_not_captured") }
+    if p.profile is .Task && target.args[0].bound_to("file") {
+        let arguments = ctx.arguments(p,call,scope)?
+        return ctx.file_method(name,arguments)?
+    }
     let v = ctx.eval(p,target.args[0],scope)?
     if v.kind is .Fault { return v }
     match name {

@@ -1,0 +1,104 @@
+namespace mdbase
+
+// Three states are significant. Missing = the host did not capture link
+// resolution, Null = it tried and found no target, Text = resolved path.
+pub struct BaseLink { target: str, display: Value = missing(), resolved: Value = missing() }
+pub fn BaseMeter.capture_text(mut m: BaseMeter, s: str) fails { BaseError } {
+    if s.len() > 4096 { fail exhausted("capture_text_bytes") }
+    m.text(s.len(),6)?
+}
+pub fn BaseMeter.capture_path(mut m: BaseMeter,path: str) fails { BaseError } {
+    m.capture_text(path)?
+    if check_path(path) != "ok" { fail unsupported("captured_file_path") }
+}
+priv fn base_link_trim(s: str) -> str fails { BaseError } {
+    let start = 0u64
+    let end = s.len()
+    while start < end && base_space(s.byte(start)) { start += 1 }
+    while start < end && base_space(s.byte(end-1)) { end -= 1 }
+    let text = part(s,start,end)
+    if !text.is_empty() {
+        let last = false
+        let first = true
+        for c in text.chars() {
+            last = std.text.is_whitespace(c)
+            if first && last { fail unsupported("link_unicode_trim") }
+            first = false
+        }
+        if last { fail unsupported("link_unicode_trim") }
+    }
+    text
+}
+pub fn BaseMeter.capture_link(mut m: BaseMeter, args: Value) -> BaseLink fails { BaseError } {
+    let link = BaseLink {target:args.field("target"),display:args.get("display"),resolved:args.get("resolved")}
+    if !args.get("raw").yes() {
+        m.capture_text(link.target)?
+        let value = base_link_trim(link.target)?
+        if value.starts_with("!") { value = base_link_trim(tail(value,1))? }
+        if value.starts_with("[[") && value.ends_with("]]") { value = part(value,2,value.len()-2) }
+        let pipe = value.find("|") ?? value.len()
+        if pipe < value.len() && !(link.display.kind is .Text) { link.display = string(tail(value,pipe+1)) }
+        link.target = part(value,0,pipe)
+    }
+    m.capture_text(link.target)?
+    if link.display.kind is .Text { m.capture_text(link.display.text)? }
+    if link.resolved.kind is .Text { m.capture_path(link.resolved.text)? }
+    m.charge(1,128)?
+    link
+}
+pub fn BaseLink.external(link: BaseLink) -> bool {
+    let text = link.target
+    if !base_letter(at(text,0)) { return false }
+    for i in 1..text.len() {
+        let c = text.byte(i)
+        if c == ':' { return true }
+        if !base_letter(c) && !digit(c) && c != '+' && c != '.' && c != '-' { return false }
+    }
+    false
+}
+pub fn BaseLink.source(link: BaseLink) -> str {
+    let target = link.target
+    if link.display.kind is .Text {
+        let display = link.display.text
+        return "[[$target|$display]]"
+    }
+    "[[$target]]"
+}
+pub fn BaseLink.render(link: BaseLink,mut m: BaseMeter) -> str fails { BaseError } {
+    let source = link.source()
+    m.text(source.len(),6)?
+    if link.external() { link.target.clone() } else { source }
+}
+pub fn BaseLink.identity(link: BaseLink) -> str fails { BaseError } {
+    if link.resolved.kind is .Missing { fail unavailable("link_resolution") }
+    if link.resolved.kind is .Text { return link.resolved.text.clone() }
+    part(link.target,0,link.target.find("#") ?? link.target.len())
+}
+pub fn BaseMeter.link_operation(mut m: BaseMeter,args: Value, action: str) -> Value fails { BaseError } {
+    let link = m.capture_link(args)?
+    match action {
+        "link_render" => string(link.render(mut m)?)
+        "link_raw" => string(link.target)
+        "link_external" => boolean(link.external())
+        "link_resolve" => {
+            if link.resolved.kind is .Missing { fail unavailable("link_resolution") }
+            link.resolved.clone()
+        }
+        "link_equals" | "link_matches" => {
+            let rhs = m.capture_link(args.get("rhs"))?
+            if action == "link_equals" { return boolean(link.identity()? == rhs.identity()?) }
+            if link.target == rhs.target { return boolean(true) }
+            if link.resolved.kind is .Missing || rhs.resolved.kind is .Missing { fail unavailable("link_resolution") }
+            boolean(link.resolved.kind is .Text && link.resolved.equal(rhs.resolved))
+        }
+        _ => fail bad_base("capture_action")
+    }
+}
+
+test "Bases link resolution distinguishes missing metadata from explicit misses" {
+    let m = BaseMeter {}
+    let args = single("target",string(" ![[Note#Heading|link]] "))
+    assert m.link_operation(args,"link_render")?.text == "[[Note#Heading|link]]"
+    assert (try m.link_operation(args,"link_resolve")) is .Err
+    assert m.link_operation(args.with("resolved",nil()),"link_resolve")?.kind is .Null
+}

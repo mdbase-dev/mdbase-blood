@@ -55,7 +55,7 @@ priv fn BaseEval.eval_node(mut ctx: BaseEval,p: BaseProgram,expr: Expr,scope: Va
             if expr.args[0].bound_to("formula") {
                 return ctx.formula(p,base_static_key(expr) ?? { fail unsupported("dynamic_formula_reference") })?
             }
-            if expr.args[0].bound_to("file") { fail unavailable("file_metadata_not_captured") }
+            if expr.args[0].bound_to("file") { return ctx.file_property(base_static_key(expr) ?? { fail unsupported("file_field") })? }
             let note = expr.args[0].bound_to("note")
             let receiver = if note { nil() } else { ctx.eval(p,expr.args[0],scope)? }
             let key = if expr.kind is .Field { name.clone() } else {
