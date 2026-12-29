@@ -18,6 +18,7 @@ pub struct BaseEdits {
     rows: Vec<BaseRow> = []
     meter: BaseMeter = BaseMeter {}
     changed: Vec<u64> = []
+    reordered: bool = false
 }
 pub fn BaseEdits.prepare(mut edits: BaseEdits,key: Value,caps: BaseCapabilities,n: u64) {
     edits.enabled = key.kind is .Object && n <= 65536 && caps.tags &&
@@ -64,13 +65,19 @@ priv fn BaseEdits.replace(mut edits: BaseEdits,slot: u64,move projected: Option<
     }
     let existed = lo < edits.rows.len() && edits.rows[lo].index == slot
     if projected is .Some(row) {
-        if existed { edits.rows[lo] = row.clone() }
+        if existed {
+            let old = edits.rows[lo]
+            if old.sort.strict(row.sort) && old.group.strict(row.group) && old.inputs.strict(row.inputs) { return }
+            edits.rows[lo] = row.clone()
+        }
         else { edits.rows.insert(lo,row.clone()) ?? { fail unavailable("view_projection_unavailable") } }
-    } else if existed { let _ = edits.rows.try_remove(lo) }
+    } else if existed { let _ = edits.rows.try_remove(lo) } else { return }
+    edits.reordered = true
 }
 priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordIndex,plan: BaseView,
                                observations: Value,mut ctx: BaseEval) -> bool fails { BaseError } {
     if !edits.enabled || edits.changed.is_empty() { return false }
+    edits.reordered = false
     let pending = std.mem.take(mut edits.changed)
     ctx.meter = edits.meter
     for pos in pending {
@@ -100,8 +107,18 @@ priv fn BaseEdits.refresh_keys(mut edits: BaseEdits,c: Collection,idx: RecordInd
 }
 pub fn BasePageOrder.refresh(mut saved: BasePageOrder,c: Collection,idx: RecordIndex,observations: Value,
                               clock: EvalClock,mut ctx: BaseEval) -> bool fails { BaseError } {
+    let settled = saved.edits.meter.used_before(saved.meter)
     let dirty = saved.edits.changed.clone()
     if !saved.edits.refresh_keys(c,idx,saved.plan,observations,mut ctx)? { return false }
+    // The display and revision come from the live record. If its key,
+    // membership, group and summary inputs did not change, the original
+    // order has exactly the same cost even when the new note is larger.
+    if !saved.edits.reordered {
+        ctx.meter.charge(settled.steps,settled.bytes)?
+        saved.meter = ctx.meter
+        saved.at = ctx.now
+        return true
+    }
     let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
     let rows = saved.edits.rows
     let probe = ctx.meter
@@ -119,4 +136,17 @@ pub fn BasePageOrder.refresh(mut saved: BasePageOrder,c: Collection,idx: RecordI
     saved.meter = ctx.meter
     saved.at = ctx.now
     true
+}
+
+test "a displayed text edit leaves order intact but an aggregate change cannot" {
+    let edits = BaseEdits {rows:[BaseRow {index:2,id:"",sort:flow("[1]")?,group:string("alpha"),inputs:flow("[3,4]")?}]}
+    let same = edits.rows[0].clone()
+    edits.replace(2,.Some(move same))?
+    edits.replace(0,.None)?
+    assert !edits.reordered
+    let different = edits.rows[0].clone()
+    different.inputs.items[1] = integer(3)
+    edits.replace(2,.Some(move different))?
+    assert edits.reordered
+    assert edits.rows[0].inputs.json() == "[3,3]"
 }

@@ -140,7 +140,7 @@ Before compacting indexed records and reserving pages, one 50,000-note run took 
 
 After adding incremental ordering, a fresh three-run comparison on the same host kept both builds and used the same inputs. For 50,000 notes the median page time after the edit went from 660.40 to 19.28 ms natively and from 886.12 to 24.66 ms in WASM. For 10,000 notes the medians went from 37.01 to 8.21 ms and from 49.61 to 8.29 ms. The WASM addressable buffer remained 297 MiB at 50,000. This compares the saved order after one edit. Load, first-page time and the cost of scanning a directory are separate.
 
-`node scripts/bench-board.mjs --size 50000 --rounds 6` also times a changing board including synchronization. It reconstructs an independent expected order from JS objects after each change and checks paths, revisions, cells, projected properties, group positions and ordinals. It covers edits to display fields, sort keys, grouping keys, membership and batches of 16 changes.
+`node scripts/bench-board.mjs --size 50000 --rounds 6` also times a changing board including synchronization. It reconstructs an independent expected order from JS objects after each change and checks paths, revisions, cells, projected properties, group positions and ordinals. It covers edits to display fields, sort keys, grouping keys, membership and batches of 16 changes. After the follow-up to reuse groups and unchanged keys, 37 pages per host at 50,000 notes checked 925 displayed cards in each build. The median time including sync was 2.39 ms for a title change, 18.69 ms for a sort change and 16.56 ms for a group change in native. In WASM it was 2.61, 19.34 and 19.94 ms respectively. These are six-sample medians for a 25-row page on one machine.
 
 ## Type inference on open
 

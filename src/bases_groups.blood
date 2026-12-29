@@ -11,7 +11,7 @@ pub struct BaseGroups {
     slots: Map<str,u64> = Map.new()
     data: Vec<BaseGroup> = []
 }
-pub fn BaseGroups.admit(mut groups: BaseGroups,order: BaseOrder,value: Value,position: u64,mut m: BaseMeter) fails { BaseError } {
+pub fn BaseGroups.admit(mut groups: BaseGroups,order: BaseOrder,value: Value,position: u64,mut m: BaseMeter) -> u64 fails { BaseError } {
     m.order_cell(value,1)?
     let key = order.group_id(mut m,value)?
     let pos = groups.slots.get(key) ?? groups.data.len()
@@ -23,6 +23,7 @@ pub fn BaseGroups.admit(mut groups: BaseGroups,order: BaseOrder,value: Value,pos
     }
     m.charge(1,16)?
     groups.data[pos].rows.push(position)
+    pos
 }
 pub fn BaseGroup.json_rows(group: BaseGroup) -> Value {
     let positions = Value {kind:.List,items:Vec.with_capacity<Value>(group.rows.len())}
@@ -40,15 +41,52 @@ pub fn BaseView.group_rows(plan: BaseView,rows: Vec<BaseRow>,permutation: Vec<u6
     let groups = BaseGroups {}
     for i in 0..permutation.len() {
         if i >= limit { break }
-        groups.admit(order,rows[permutation[i]].group,i,mut m)?
+        let _ = groups.admit(order,rows[permutation[i]].group,i,mut m)?
     }
+    return groups.ordered(order,plan.group,mut m)?
+}
+pub fn BaseGroups.ordered(move groups: BaseGroups,order: BaseOrder,direction: str,mut m: BaseMeter) -> Vec<BaseGroup> fails { BaseError } {
     let keys = list()
     for group in groups.data { keys.items.push(Value {kind:.List,items:[group.key.clone()]}) }
-    let indices = order.permutation(mut m,keys,[plan.group.clone()])?
+    let indices = order.permutation(mut m,keys,[direction.clone()])?
     let out = Vec.with_capacity<BaseGroup>(indices.len())
     for i in indices {
         let members = std.mem.take(mut groups.data[i].rows)
         out.push(BaseGroup {key:groups.data[i].key.base_plain(),rows:move members})
     }
     out
+}
+
+// Every unchanged record in an old group has the same canonical group
+// identifier. Compute it only for its first surviving member. This also
+// keeps first-occurrence spelling and stable group ties after an edit.
+pub fn BasePageOrder.regroup(saved: BasePageOrder,permutation: Vec<u64>,dirty: Vec<u64>,order: BaseOrder,mut m: BaseMeter)
+    -> Vec<BaseGroup> fails { BaseError } {
+    if saved.plan.group == "" { return [] }
+    let none = std.u64.MAX
+    let prior = Vec.with_capacity<u64>(saved.edits.records.len())
+    for _ in 0..saved.edits.records.len() { prior.push(none) }
+    let mapped = Vec.with_capacity<u64>(saved.groups.len())
+    for i in 0..saved.groups.len() {
+        mapped.push(none)
+        for pos in saved.groups[i].rows { prior[saved.positions[pos]] = i }
+    }
+    for record in dirty { prior[record] = none }
+    let groups = BaseGroups {}
+    for i in 0..permutation.len() {
+        if i >= saved.plan.limit { break }
+        let row = saved.edits.rows[permutation[i]]
+        let group = prior[saved.edits.records[row.index]]
+        let value = row.group
+        if group != none && mapped[group] != none && (value.kind is .Bool | .Null | .BaseDate | .Int | .Float | .Text) {
+            // Same order_cell, group_id and membership cost as admit().
+            let text = if value.kind is .Text { 14*value.text.len() } else { 0u64 }
+            m.charge(3+text,16)?
+            groups.data[mapped[group]].rows.push(i)
+        } else {
+            let pos = groups.admit(order,value,i,mut m)?
+            if group != none { mapped[group] = pos }
+        }
+    }
+    groups.ordered(order,saved.plan.group,mut m)?
 }

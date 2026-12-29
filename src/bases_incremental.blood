@@ -8,11 +8,11 @@ priv struct ScalarColumns {
     kinds: Vec<Kind> = []
     widths: Vec<u64> = []
 }
-priv fn ScalarColumns.observe(mut shape: ScalarColumns,sort: Value,mut m: BaseMeter) -> bool fails { BaseError } {
+priv fn ScalarColumns.observe(mut shape: ScalarColumns,sort: Value,changed: bool,mut m: BaseMeter) -> bool fails { BaseError } {
     if sort.items.len() != shape.kinds.len() { return false }
     for i in 0..sort.items.len() {
         let value = sort.items[i]
-        m.order_cell(value,1)?
+        if changed { m.order_cell(value,1)? } else { m.charge(1,0)? }
         let kind: Kind = if value.numeric() { .Int } else { value.kind }
         if kind is .Null { continue }
         if !(kind is .Int | .Bool | .BaseDate | .Text) { return false }
@@ -61,15 +61,17 @@ pub fn BasePageOrder.incremental(saved: BasePageOrder,dirty: Vec<u64>,o: BaseOrd
     for _ in 0..dirs.len() { shape.kinds.push(.Missing); shape.widths.push(0) }
     let current = Vec.with_capacity<u64>(saved.edits.records.len())
     for _ in 0..saved.edits.records.len() { current.push(n) }
+    for record in dirty { current[record] = n+1 }
     for i in 0..n {
         let row = rows[i]
-        if !shape.observe(row.sort,mut m)? { return .None }
-        current[saved.edits.records[row.index]] = i
+        let record = saved.edits.records[row.index]
+        if !shape.observe(row.sort,current[record] > n,mut m)? { return .None }
+        current[record] = i
     }
     shape.reserve(n,mut m)?
     let updates: Vec<u64> = []
     for record in dirty {
-        if current[record] != n { updates.push(current[record]) }
+        if current[record] < n { updates.push(current[record]) }
         current[record] = n
     }
     let positions = Vec.with_capacity<u64>(n)
@@ -80,7 +82,7 @@ pub fn BasePageOrder.incremental(saved: BasePageOrder,dirty: Vec<u64>,o: BaseOrd
     let scratch = BaseMeter {work:64000000}
     for candidate in updates { o.reinsert(mut positions,rows,candidate,dirs,mut scratch)? }
     if positions.len() != n { return .None }
-    let groups = saved.plan.group_rows(rows,positions,o,mut m,saved.plan.limit)?
+    let groups = saved.regroup(positions,dirty,o,mut m)?
     .Some(BaseSelection {order:move positions,groups:move groups})
 }
 
@@ -116,4 +118,26 @@ test "the conservative allowance falls back before falsely exhausting a tied-pre
     let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
     let rows = flow("[[a, title],[b, title],[c, title],[d, title]]")?
     assert order.permutation(mut m,rows,["ASC","ASC"])? == [0,1,2,3]
+}
+
+test "regroup preserves key spelling, window order and budget after a card leaves the visible prefix" {
+    let meter = base_collection_meter(single("window",obj()))
+    let view = flow("{type: table, order: [title], groupBy: {property: tag, direction: ASC}, limit: 5}")?
+    let plan = compile_base_view(obj(),view,BaseCapabilities {},mut meter)?
+    let edits = BaseEdits {records:[3,0,4,2,1,5]}
+    let values = flow("[beta,alpha,alpha,beta,alpha,new]")?
+    for i in 0..values.items.len() {
+        edits.rows.push(BaseRow {index:i,id:"",sort:list(),group:values.items[i].clone()})
+    }
+    let order = BaseOrder {nulls:"last",strings:"utf16",date_groups:"instant"}
+    let previous = plan.group_rows(edits.rows,[0,1,2,3,4,5],order,mut meter,5)?
+    let saved = BasePageOrder {key:obj(),plan:move plan,positions:edits.records.clone(),edits:move edits,
+        groups:move previous,summaries:obj(),meter,at:0}
+    saved.edits.rows[0].group = string("alpha")
+    let permutation: Vec<u64> = [5u64,2,1,0,4,3]
+    let reference = meter
+    let expected = saved.plan.group_rows(saved.edits.rows,permutation,order,mut reference,5)?
+    let placed = saved.regroup(permutation,[3],order,mut meter)?
+    assert base_group_values(placed).strict(base_group_values(expected))
+    assert meter.work == reference.work && meter.allocation == reference.allocation
 }

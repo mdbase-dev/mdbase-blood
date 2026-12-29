@@ -145,7 +145,7 @@ pub fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails {
 pub fn BaseOrder.groups(o: BaseOrder,mut m: BaseMeter,values: Value) -> Value fails { BaseError } {
     if values.items.len() > m.max_rows() { fail exhausted("group_rows") }
     let groups = BaseGroups {}
-    for i in 0..values.items.len() { groups.admit(o,values.items[i],i,mut m)? }
+    for i in 0..values.items.len() { let _ = groups.admit(o,values.items[i],i,mut m)? }
     let out = list()
     for g in groups.data { out.items.push(g.json_rows()) }
     out
