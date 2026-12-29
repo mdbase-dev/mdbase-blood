@@ -22,3 +22,15 @@ Use the same local host that started the write. Unknown owners, live process IDs
 A crash before publication or after retirement can leave private directories named `.mdbase-blood-preparing-*` or `.mdbase-blood-retired-*`. They may contain private copies of files. They are ignored by discovery and are outside the active journal. Empty new folders may survive an interrupted edit.
 
 This protocol assumes a local POSIX filesystem with reliable rename, hard links and directory sync. Tests exercise actual process kills during commits and recovery on Linux. They do not simulate controller failures or physical power loss. The lock coordinates cooperating hosts only. Other programs can observe a partially applied transaction or race filesystem calls. Mode bits are preserved on replaced files. Ownership, ACLs and extended attributes can change. Avoid writing to shared network volumes or directories controlled by untrusted users.
+
+## Process exit checks
+
+Run `make journal-model` on a local filesystem. For a disposable test location, set `MDBASE_TEST_DIR` to a private directory on that filesystem.
+
+The [state explorer](../scripts/journal-model.mjs) executes the real commit, inspect, repair and retirement functions. It snapshots files, modes and hard link relationships after changes to data, names and permissions. At each captured active state it reconstructs the files, treats the previous owners as dead, previews recovery, applies recovery and checks that a second recovery is a no-op. A new state reached within recovery is added to the same queue. A separate [test suite](../test/journal.test.mjs) kills actual processes, checks stale recovery claims and tests live ownership and external edits.
+
+The expected result comes from the initial files, the specified edits and whether the commit marker was linked. Every state with the lock released must expose all old files or all new files as appropriate. The check includes permissions, an unrelated record and the absence of hard links to live files. Empty directories and hidden retired or preparing files can remain.
+
+The model covers one create, save or delete and the six possible installation orders of all three. It treats exited recovery claims of length two or more as one class and retains the set of pending file stages, ignoring random names and multiplicities. On Linux the nine scenarios produced 1,940 active states, comprising 1,480 pre-commit states and 460 committed states. The explorer reached all five recovery actions. Counts can vary with the way Node implements recursive removal.
+
+This is bounded evidence for process interruption. It assumes completed filesystem calls and no other editors. It does not simulate torn writes, reordered persistent storage, disk failures, device power loss or all possible interleavings of live processes.

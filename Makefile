@@ -33,11 +33,13 @@ compare: all
 clean:
 	rm -rf build
 
-.PHONY: offline conformance host
+.PHONY: offline conformance host journal-model
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
+journal-model: all
+	node scripts/journal-model.mjs
 offline: check test compare host
-conformance: offline embedding
+conformance: offline embedding journal-model
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	node scripts/replays.mjs
 	PYTHONPATH=bindings/python python3 scripts/embedded_replay.py
