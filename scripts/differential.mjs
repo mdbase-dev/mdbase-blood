@@ -100,3 +100,17 @@ check('merge',array(1024,i=>{
   const nextPath = () => pick([path,path,'n.md','m.md']);
   return {op:'merge',path,paths:{first:nextPath(),second:nextPath()},types:[task],base,first:variant(),second:variant()};
 }));
+
+const escapes = ['\\p{L}','\\pN','(a)\\1','a(?=b)','a(?!b)','(?<=a)b','(?<n>a)','\\b{start}','(?U)a+',
+  '(?R)a','\\u0041','\\a','\\e','\\Z','[a[bc]]','[a&&b]','[a--b]','a{1001}','(a','a)','[a','*a','\\x{110000}',
+  '\\x{D800}','\\xZZ','a{','[[:alpah:]]','a{}','(a{500}){500}','(?P<x>a)(?P<x>b)','[\\w-z]','[z-a]'];
+const regexAlphabet = ['a','xy','ab','9','😀','café','A','_','ß','ç','\n','\r','1','!','\u000b',' '];
+const word = () => array(random(12),()=>pick(regexAlphabet)).join('');
+const atom = () => pick(['a','b','é','[a-z]','[[:word:]]','[[:^space:]]','[0-3x_]', '[^abc]','[à-ÿ]',
+  '\\d','\\w','\\W','\\s','\\S','\\D','\\x61','\\x{1F600}', '.', '(?:a|b)', '(a|.b)', '(?i:A)','(\\w+|\\d*)']);
+check('regex',[
+  ...escapes.map(pattern=>({op:'regex_match',pattern,text:'a'})),
+  ...array(2048-escapes.length,()=>({op:'regex_match', pattern:pick(['','(?i)','(?m)','(?s)','(?x)'])+
+    pick(['','^','\\A','\\b','\\B'])+array(random(4),()=>atom()+pick(['','*','?','+','{1,4}','{2,}','??','*?'])).join('')+
+    pick(['','$','\\b','\\z','|foo']),text:word()})),
+]);

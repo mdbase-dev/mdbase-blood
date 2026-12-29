@@ -1,0 +1,337 @@
+namespace mdbase
+
+// Spec 10 accepts a deliberately small subset of RE2. Compile once into a
+// regular language over Unicode scalars, with ASCII shorthand and case flags.
+pub struct PatternError { message: str }
+priv fn pattern_err(s: str) -> PatternError { PatternError { message:s.clone() } }
+@derive(Copy, Eq)
+priv struct Flags {
+    fold: bool = false
+    multiline: bool = false
+    dotall: bool = false
+    verbose: bool = false
+}
+
+priv struct RuneRange {
+    low: u32 = 0
+    high: u32 = 0
+    set: str = ""
+    negate: bool = false
+}
+priv struct RuneClass {
+    ranges: Vec<RuneRange> = []
+    negate: bool = false
+    fold: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum RegexOp { Concat, Alternate, Repeat, Class, Assert, Split, Accept }
+
+priv struct RegexNode {
+    op: RegexOp
+    argument: u64 = 0
+    min: u64 = 0
+    max: u64 = 0
+    children: Vec<RegexNode> = []
+    weight: u64 = 0
+}
+
+priv struct RegexParser {
+    s: str
+    pos: u64 = 0
+    named: Set<str> = Set.new()
+    classes: Vec<RuneClass> = []
+}
+
+priv fn rune(c: u32) -> RuneRange { RuneRange {low:c,high:c} }
+priv fn RegexParser.take(mut p: RegexParser) -> u32 fails { PatternError } {
+    if p.pos >= p.s.len() { fail pattern_err("unexpected end of pattern") }
+    let c = std.text.decode_char(p.s,p.pos)
+    p.pos += c.len
+    c.c
+}
+priv fn RegexParser.space(mut p: RegexParser, flags: Flags) {
+    if !flags.verbose { return }
+    while p.pos < p.s.len() {
+        let b = p.s.byte(p.pos)
+        if b == '#' { p.pos = p.s.find_from("\n",p.pos) ?? p.s.len() }
+        else if white(b) || b == 12 { p.pos += 1 }
+        else { break }
+    }
+}
+priv fn ascii_punctuation(c: u32) -> bool {
+    (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+}
+priv fn RegexParser.escaped(mut p: RegexParser) -> RuneRange fails { PatternError } {
+    if p.pos >= p.s.len() { fail pattern_err("trailing `\\`") }
+    let c = p.take()?
+    if ascii_punctuation(c) { return rune(c) }
+    match c {
+        'n' => rune(10), 'r' => rune(13), 't' => rune(9), 'v' => rune(11), 'f' => rune(12)
+        'w' | 'W' => RuneRange { set:"word", negate:c == 'W' }
+        's' | 'S' => RuneRange { set:"space", negate:c == 'S' }
+        'd' | 'D' => RuneRange { set:"digit", negate:c == 'D' }
+        'x' => {
+            let braced = at(p.s,p.pos) == '{'
+            if braced { p.pos += 1 }
+            let start = p.pos
+            let stop = if braced { p.s.find_from("}",p.pos) ?? { fail pattern_err("unterminated `\\x{...}`") } } else { p.pos+2 }
+            let cp = 0u32
+            let valid = stop > start && stop-start <= 8 && stop <= p.s.len()
+            if valid {
+                for i in start..stop {
+                    let v = hex_value(at(p.s,i))
+                    if v > 15 { valid = false; break }
+                    cp = cp*16+v.to_u32()
+                }
+            }
+            if !valid || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff {
+                if braced { fail pattern_err("`\\x{...}` must name a Unicode scalar value") }
+                fail pattern_err("`\\x` needs two hex digits or `\\x{...}`")
+            }
+            p.pos = stop
+            if braced { p.pos += 1 }
+            rune(cp)
+        }
+        'p' | 'P' => fail pattern_err("Unicode classes (`\\p`, `\\P`) are not supported")
+        _ => {
+            if c >= '0' && c <= '9' { fail pattern_err("backreferences and octal escapes are not supported") }
+            let name = std.text.from_scalar(c)
+            fail pattern_err("unsupported escape `\\$name`")
+        }
+    }
+}
+priv fn RegexParser.class_item(mut p: RegexParser) -> RuneRange fails { PatternError } {
+    let c = p.take()?
+    if c == '[' {
+        if at(p.s,p.pos) != ':' { fail pattern_err("nested bracket classes are not supported (escape `[` as `\\[`)") }
+        p.pos += 1
+        let end = p.s.find_from(":]",p.pos) ?? { fail pattern_err("unterminated `[:class:]`") }
+        let name = part(p.s,p.pos,end)
+        let negate = name.starts_with("^")
+        let raw = if negate { tail(name,1) } else { name.clone() }
+        p.pos = end+2
+        match raw {
+            "alnum" | "alpha" | "ascii" | "blank" | "cntrl" | "digit" | "graph" | "lower" |
+            "print" | "punct" | "space" | "upper" | "word" | "xdigit" => return RuneRange { set:move raw, negate }
+            _ => fail pattern_err("unknown ASCII class `[:$name:]`")
+        }
+    }
+    if c == '\\' { return p.escaped()? }
+    if (c == '&' || c == '~' || c == '-') && at(p.s,p.pos).to_u32() == c {
+        fail pattern_err("class set operations (`&&`, `--`, `~~`) are not supported")
+    }
+    rune(c)
+}
+
+priv fn RegexParser.bracket(mut p: RegexParser, flags: Flags) -> RuneClass fails { PatternError } {
+    p.space(flags)
+    let negated = at(p.s,p.pos) == '^'
+    if negated { p.pos += 1 }
+    let result = RuneClass { negate:negated, fold:flags.fold }
+    loop {
+        p.space(flags)
+        if p.pos >= p.s.len() { fail pattern_err("unclosed bracket class") }
+        if at(p.s,p.pos) == ']' && !result.ranges.is_empty() {
+            p.pos += 1
+            return result
+        }
+        let range = p.class_item()?
+        p.space(flags)
+        if at(p.s,p.pos) == '-' {
+            let before = p.pos
+            p.pos += 1
+            p.space(flags)
+            if at(p.s,p.pos) == '-' { fail pattern_err("class set operations (`&&`, `--`, `~~`) are not supported") }
+            if p.pos < p.s.len() && at(p.s,p.pos) != ']' {
+                let right = p.class_item()?
+                if !range.set.is_empty() || !right.set.is_empty() { fail pattern_err("a class like `\\w` cannot be a range endpoint") }
+                if range.low > right.low { fail pattern_err("a bracket range is out of order") }
+                range.high = right.low
+            } else { p.pos = before }
+        }
+        result.ranges.push(move range)
+    }
+}
+
+priv fn RegexParser.group_flags(mut p: RegexParser, mut flags: Flags) -> bool fails { PatternError } {
+    if at(p.s,p.pos) != '?' { return true }
+    p.pos += 1
+    match at(p.s,p.pos) {
+        ':' => { p.pos += 1; return true }
+        '<' => fail pattern_err("look-behind and `(?<name>...)` are not supported; use `(?P<name>...)`")
+        '=' | '!' => fail pattern_err("look-around is not supported")
+        'P' => {
+            if at(p.s,p.pos+1) != '<' { fail pattern_err("only `(?P<name>...)` named groups are supported") }
+            p.pos += 2
+            let start = p.pos
+            while p.pos < p.s.len() && at(p.s,p.pos) != '>' {
+                let c = p.s.byte(p.pos)
+                if !name_start(c) && !digit(c) { fail pattern_err("group names use ASCII letters, digits and `_`") }
+                p.pos += 1
+            }
+            if p.pos == p.s.len() || p.pos == start { fail pattern_err("unterminated or empty group name") }
+            if digit(at(p.s,start)) { fail pattern_err("a group name cannot start with a digit") }
+            let name = part(p.s,start,p.pos)
+            if p.named.contains(name) { fail pattern_err("duplicate group name `$name`") }
+            let _ = p.named.insert(name)
+            p.pos += 1
+            return true
+        }
+        _ => {}
+    }
+    let any = false
+    let on = true
+    while p.pos < p.s.len() {
+        let b = at(p.s,p.pos)
+        if b == ')' || b == ':' { break }
+        if b == '-' && on { on = false; p.pos += 1; continue }
+        match b {
+            'i' => flags.fold = on
+            's' => flags.dotall = on
+            'm' => flags.multiline = on
+            'x' => flags.verbose = on
+            _ => {
+                let name = std.text.from_scalar(p.take()?)
+                fail pattern_err("unsupported flag `$name` (the profile has i, m, s, x)")
+            }
+        }
+        p.pos += 1
+        any = true
+    }
+    if !any { fail pattern_err("empty flag group") }
+    if p.pos == p.s.len() { fail pattern_err("unterminated flag group") }
+    let group = at(p.s,p.pos) == ':'
+    p.pos += 1
+    group
+}
+
+priv fn RegexParser.count(mut p: RegexParser) -> u64 fails { PatternError } {
+    let at_start = p.pos
+    let n = 0u64
+    while digit(at(p.s,p.pos)) && p.pos-at_start < 6 {
+        n = n*10+(at(p.s,p.pos)-'0').to_u64()
+        p.pos += 1
+    }
+    if p.pos == at_start { fail pattern_err("`{` must start a counted repetition (escape it as `\\{`)") }
+    n
+}
+priv fn RegexParser.repeat_spec(mut p: RegexParser, c: u8) -> (u64,u64,u64) fails { PatternError } {
+    if c == '*' { return (0,std.u64.MAX,2) }
+    if c == '+' { return (1,std.u64.MAX,2) }
+    if c == '?' { return (0,1,2) }
+    let low = p.count()?
+    let high = low
+    if at(p.s,p.pos) == ',' {
+        p.pos += 1
+        high = if at(p.s,p.pos) == '}' { std.u64.MAX } else { p.count()? }
+        if high < low { fail pattern_err("invalid repetition range (max < min)") }
+    }
+    if at(p.s,p.pos) != '}' { fail pattern_err("`{` must start a counted repetition (escape it as `\\{`)") }
+    p.pos += 1
+    let limit = if high == std.u64.MAX { low } else { high }
+    if limit > 1000 { fail pattern_err("repetition count above 1000") }
+    (low,high,if limit == 0 { 2u64 } else { limit+1 })
+}
+
+priv fn RegexParser.atom(mut p: RegexParser, flags: Flags) -> RegexNode fails { PatternError } {
+    let b = at(p.s,p.pos)
+    if b == '^' || b == '$' {
+        p.pos += 1
+        let code = if flags.multiline { b } else if b == '^' { 'A' } else { 'z' }
+        return RegexNode {op:.Assert,argument:code.to_u64()}
+    }
+    let class = RuneClass { fold:flags.fold }
+    if b == '[' {
+        p.pos += 1
+        class = p.bracket(flags)?
+    } else if b == '.' {
+        p.pos += 1
+        class.negate = true
+        if !flags.dotall { class.ranges.push(rune(10)) }
+    } else if b == '\\' {
+        p.pos += 1
+        let ch = at(p.s,p.pos)
+        if ch == 'A' || ch == 'z' || ch == 'b' || ch == 'B' {
+            p.pos += 1
+            if (ch == 'b' || ch == 'B') && at(p.s,p.pos) == '{' { fail pattern_err("`\\b{...}` boundaries are not supported") }
+            return RegexNode {op:.Assert,argument:ch.to_u64()}
+        }
+        class.ranges.push(p.escaped()?)
+    } else {
+        let cp = p.take()?
+        if b == '}' || b == ']' {
+            let name = std.text.from_scalar(cp)
+            fail pattern_err("unbalanced `$name` (escape it)")
+        }
+        class.ranges.push(rune(cp))
+    }
+    let index = p.classes.len()
+    p.classes.push(move class)
+    RegexNode {op:.Class,argument:index,weight:1}
+}
+
+priv fn RegexParser.expression(mut p: RegexParser, inherited: Flags, depth: u64) -> RegexNode fails { PatternError } {
+    if depth > 64 { fail pattern_err("groups are nested too deeply") }
+    let flags = inherited
+    let alternatives = RegexNode { op:.Alternate }
+    let seq = RegexNode { op:.Concat }
+    let repeatable = false
+    loop {
+        p.space(flags)
+        let c = at(p.s,p.pos)
+        if p.pos == p.s.len() || c == ')' || c == '|' {
+            if c == ')' && depth == 0 { fail pattern_err("unopened group") }
+            if p.pos == p.s.len() && depth > 0 { fail pattern_err("unclosed group") }
+            if p.pos < p.s.len() { p.pos += 1 }
+            alternatives.weight += seq.weight
+            alternatives.children.push(move seq)
+            if c != '|' {
+                if depth != 0 { alternatives.weight += 1 }
+                return alternatives
+            }
+            alternatives.weight += 1
+            seq = RegexNode { op:.Concat }
+            repeatable = false
+        } else if c == '*' || c == '?' || c == '+' || c == '{' {
+            p.pos += 1
+            let spec = p.repeat_spec(c)?
+            if !repeatable { fail pattern_err("repetition without an operand") }
+            if at(p.s,p.pos) == '?' { p.pos += 1 }
+            let atom = seq.children.pop() ?? { fail pattern_err("repetition without an operand") }
+            let weight = atom.weight*spec.2
+            seq.weight += weight-atom.weight
+            seq.children.push(RegexNode {op:.Repeat,min:spec.0,max:spec.1,children:[move atom],weight})
+            repeatable = false
+        } else {
+            let node = if c == '(' {
+                p.pos += 1
+                let sub = flags
+                if !p.group_flags(mut sub)? { flags = sub; repeatable = false; continue }
+                p.expression(sub,depth+1)?
+            } else { p.atom(flags)? }
+            seq.weight += node.weight
+            seq.children.push(move node)
+            repeatable = true
+        }
+        if alternatives.weight+seq.weight > 100000 { fail pattern_err("pattern is too large") }
+    }
+}
+
+test "regex profile limits, escapes, groups and flags" {
+    let p = RegexParser {s:"(?i:^[[:alpha:]0-9_]+|🦊{1,3})\\b"}
+    let _ = p.expression(Flags {},0)?
+    let bad = RegexParser {s:"(a{1000}){1000}"}
+    assert (try bad.expression(Flags {},0)).is_err()
+}
+
+pub fn compile_pattern(source: str) -> Pattern fails { PatternError } {
+    if source.len() > 8192 { fail pattern_err("pattern is too long") }
+    let parser = RegexParser {s:source.clone()}
+    let root = parser.expression(Flags {},0)?
+    if root.weight > 100000 { fail pattern_err("pattern is too large") }
+    let code: Vec<Instruction> = [Instruction {op:.Accept}]
+    let start = compile_node(root,mut code,0)
+    Pattern {start,code:move code,classes:move parser.classes}
+}
+

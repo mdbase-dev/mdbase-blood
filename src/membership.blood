@@ -77,6 +77,7 @@ priv fn test_op(v: Value, op: str, x: Value) -> bool {
             for item in x.items { if v.includes(item) != all { return !all } }
             all
         }
+        "matches" => strings && regex_match(x.text,v.text).yes()
         "startsWith" => strings && v.text.starts_with(x.text)
         "endsWith" => strings && v.text.ends_with(x.text)
         _ => false

@@ -1,0 +1,159 @@
+namespace mdbase
+
+// Thompson NFA. Each instruction is visited at most once at each input
+// position, even for nested stars or many overlapping alternatives.
+@derive(Copy)
+priv struct Instruction {
+    op: RegexOp
+    arg: u64 = 0
+    next: u64 = 0
+}
+pub struct Pattern {
+    start: u64
+    code: Vec<Instruction>
+    classes: Vec<RuneClass>
+}
+
+priv fn compile_node(node: RegexNode, mut code: Vec<Instruction>, exit: u64) -> u64 {
+    let cursor = exit
+    match node.op {
+        .Concat => {
+            let i = node.children.len()
+            while i > 0 {
+                i -= 1
+                cursor = compile_node(node.children[i],mut code,cursor)
+            }
+        }
+        .Alternate => {
+            for i in 0..node.children.len() {
+                let alt = compile_node(node.children[i],mut code,exit)
+                if i == 0 { cursor = alt }
+                else {
+                    code.push(Instruction {op:.Split,next:cursor,arg:alt})
+                    cursor = code.len()-1
+                }
+            }
+        }
+        .Repeat => {
+            let child = node.children[0]
+            if node.max == std.u64.MAX {
+                let start = code.len()
+                code.push(Instruction {op:.Split,next:cursor})
+                let sub = compile_node(child,mut code,start)
+                code[start].arg = sub
+                cursor = start
+            } else {
+                for _ in node.min..node.max {
+                    let sub = compile_node(child,mut code,cursor)
+                    code.push(Instruction {op:.Split,next:exit,arg:sub})
+                    cursor = code.len()-1
+                }
+            }
+            for _ in 0..node.min { cursor = compile_node(child,mut code,cursor) }
+        }
+        _ => {
+            code.push(Instruction {op:node.op,next:exit,arg:node.argument})
+            cursor = code.len()-1
+        }
+    }
+    cursor
+}
+
+priv fn regex_word(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+priv fn in_range(range: RuneRange, c: u32, icase: bool) -> bool {
+    let lower = c >= 'a' && c <= 'z'
+    let upper = c >= 'A' && c <= 'Z'
+    let num = c >= '0' && c <= '9'
+    let hit = match range.set {
+        "" => {
+            if c >= range.low && c <= range.high { return true }
+            if !icase || (!lower && !upper) { return false }
+            let alt = c ^ 32
+            alt >= range.low && alt <= range.high
+        }
+        "alnum" => lower || upper || num
+        "alpha" => lower || upper
+        "ascii" => c < 128
+        "blank" => c == 9 || c == 32
+        "cntrl" => c < 32 || c == 127
+        "digit" => num
+        "graph" => c >= 33 && c <= 126
+        "lower" => lower || (upper && icase)
+        "print" => c >= 32 && c <= 126
+        "punct" => ascii_punctuation(c)
+        "space" => (c >= 9 && c <= 13) || c == 32
+        "upper" => upper || (lower && icase)
+        "word" => regex_word(c)
+        "xdigit" => num || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        _ => false
+    }
+    hit != range.negate
+}
+priv fn accepts(class: RuneClass, c: u32) -> bool {
+    for r in class.ranges { if in_range(r,c,class.fold) { return !class.negate } }
+    class.negate
+}
+
+priv fn boundary(arg: u64, pos: u64, chars: Vec<u32>) -> bool {
+    match arg {
+        'A' => pos == 0
+        'z' => pos == chars.len()
+        '^' => pos == 0 || chars[pos-1] == 10
+        '$' => pos == chars.len() || chars[pos] == 10
+        _ => {
+            let before = pos > 0 && regex_word(chars[pos-1])
+            let after = pos < chars.len() && regex_word(chars[pos])
+            (before != after) == (arg == 'b')
+        }
+    }
+}
+
+pub fn Pattern.matches(p: Pattern, text: str) -> bool {
+    let chars = codepoints(text)
+    let visited: Vec<u64> = []
+    for _ in 0..p.code.len() { visited.push(0u64) }
+    let pending: Vec<u64> = []
+    let next: Vec<u64> = []
+    for pos in 0..chars.len()+1 {
+        // Search is unanchored, so each input position is also an entry.
+        pending.push(p.start)
+        while !pending.is_empty() {
+            let pc = pending.pop() ?? { break }
+            if visited[pc] == pos+1 { continue }
+            visited[pc] = pos+1
+            let ins = p.code[pc]
+            match ins.op {
+                .Accept => return true
+                .Split => { pending.push(ins.next); pending.push(ins.arg) }
+                .Assert => if boundary(ins.arg,pos,chars) { pending.push(ins.next) }
+                .Class => {
+                    if pos < chars.len() && accepts(p.classes[ins.arg],chars[pos]) { next.push(ins.next) }
+                }
+                _ => {}
+            }
+        }
+        let empty = move pending
+        pending = move next
+        next = move empty
+    }
+    false
+}
+
+pub fn regex_match(pattern: str, text: str) -> Value {
+    match try compile_pattern(pattern) {
+        .Ok(re) => boolean(re.matches(text))
+        .Err(e) => failure(e.message)
+    }
+}
+
+test "regex matches scalars, ASCII boundaries and nested alternatives without backtracking" {
+    assert compile_pattern("(?i)^(?:c[a-z]f|tea).{1,2}$$")?.matches("CAFé😀")
+    assert !compile_pattern("^\\w+$$")?.matches("café")
+    assert compile_pattern("caf\\b")?.matches("café")
+    assert compile_pattern("(?x) ^ a \\x20 b # c")?.matches("a b")
+    assert compile_pattern("(?m)^\\d{2,}$$")?.matches("abc\n123\nxyz")
+    assert !compile_pattern("(a|aa)*b")?.matches(std.text.repeat("a",10000))
+    assert (try compile_pattern("([[:alpha:]]+|[à-ÿ]?)*)")).is_err()
+}
