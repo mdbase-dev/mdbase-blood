@@ -71,7 +71,7 @@ priv fn CelParser.call(p: CelParser, name: str, method: bool, move args: Vec<Exp
     Expr {kind:.Call,name:name.clone(),method,args:move args}
 }
 
-priv fn precedence(op: str) -> u64 {
+pub fn precedence(op: str) -> u64 {
     match op {
         "||" => 1
         "&&" => 2

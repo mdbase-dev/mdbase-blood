@@ -1,0 +1,127 @@
+namespace mdbase
+
+pub fn bad_base(detail: str) -> BaseError { BaseError {code:"view_invalid_source",detail:detail.clone()} }
+pub struct BaseToken { key: str, word: str = "", literal: Value = missing() }
+priv fn base_string(s: str, mut i: u64) -> Value fails { BaseError } {
+    let quote = s.byte(i)
+    i += 1
+    let out = ""
+    while i < s.len() {
+        if s.byte(i) == quote { i += 1; return string(out) }
+        let escaped = s.byte(i) == '\\'
+        if escaped { i += 1; if i == s.len() { break } }
+        let ch = std.text.decode_char(s,i)
+        let c: u32 = if !escaped { ch.c } else {
+            match ch.c {
+                'n' => 10u32
+                'r' => 13u32
+                't' => 9u32
+                'b' => 8u32
+                'f' => 12u32
+                _ => ch.c
+            }
+        }
+        std.text.push_scalar(mut out,c)
+        i += ch.len
+    }
+    fail bad_base("unterminated_string")
+}
+priv fn base_regexp(s: str,mut i: u64) -> Value fails { BaseError } {
+    i += 1
+    let start = i
+    let class = false
+    while i < s.len() {
+        let cp = std.text.decode_char(s,i)
+        if cp.c == '/' && !class {
+            let pattern = s[start..i].clone()
+            i += 1
+            let flags = i
+            while base_letter(at(s,i)) { i += 1 }
+            return Value {kind:.BasePattern,text:move pattern,items:[string(part(s,flags,i))]}
+        }
+        if cp.c == '[' { class = true } else if cp.c == ']' { class = false }
+        i += cp.len
+        if cp.c == '\\' && i < s.len() { i += std.text.scalar_len(s.byte(i)) }
+    }
+    fail bad_base("unterminated_regex")
+}
+priv fn base_number_literal(s: str,mut i: u64) -> Value fails { BaseError } {
+    let start = i
+    while digit(at(s,i)) { i += 1 }
+    if at(s,i) == '.' && digit(at(s,i+1)) {
+        i += 1
+        while digit(at(s,i)) { i += 1 }
+    }
+    if at(s,i) == 'e' || at(s,i) == 'E' {
+        let next = i+1
+        if at(s,next) == '+' || at(s,next) == '-' { next += 1 }
+        if digit(at(s,next)) {
+            i = next
+            while digit(at(s,i)) { i += 1 }
+        }
+    }
+    let text = s[start..i].clone()
+    if text.starts_with(".") { text = "0$text" }
+    let n = std.num.parse_f64(text) ?? { fail unsupported("non_finite_number_literal") }
+    if !n.is_finite() { fail unsupported("non_finite_number_literal") }
+    number(n)
+}
+pub fn lex_base(s: str) -> Vec<BaseToken> fails { BaseError } {
+    if s.len() > 4096 { fail exhausted("source_bytes") }
+    let out: Vec<BaseToken> = []
+    let i = 0u64
+    let completed = false
+    while i < s.len() {
+        let start = i
+        let cp = std.text.decode_char(s,i)
+        let c = s.byte(i)
+        if std.text.is_whitespace(cp.c) { i += cp.len; continue }
+        let token = if digit(c) || (c == '.' && digit(at(s,i+1))) {
+            completed = true
+            BaseToken {key:"number",literal:base_number_literal(s,mut i)?}
+        } else if c == '"' || c == '\'' {
+            completed = true
+            BaseToken {key:"string",literal:base_string(s,mut i)?}
+        } else if c == '/' && !completed {
+            completed = true
+            BaseToken {key:"regex",literal:base_regexp(s,mut i)?}
+        } else if c == '_' || c == '$' || std.text.is_alphabetic(cp.c) {
+            i += cp.len
+            while i < s.len() {
+                let ch = std.text.decode_char(s,i)
+                if ch.c != '_' && ch.c != '$' && !std.text.is_alphanumeric(ch.c) { break }
+                i += ch.len
+            }
+            completed = true
+            BaseToken {key:"name",word:s[start..i].clone()}
+        } else {
+            let next = at(s,i+1)
+            let pair = ((c == '=' || c == '!' || c == '>' || c == '<') && next == '=') ||
+                ((c == '&' || c == '|') && next == c)
+            if !pair {
+                match c {
+                    '+' | '-' | '*' | '/' | '%' | '!' | '>' | '<' | '(' | '[' | '{' | '.' | ',' | ':' | ')' | ']' | '}' => {}
+                    _ => fail bad_base("unexpected_character")
+                }
+            }
+            i += if pair { 2u64 } else { 1u64 }
+            completed = c == ')' || c == ']' || c == '}'
+            BaseToken {key:s[start..i].clone()}
+        }
+        if out.len() >= 2048 { fail exhausted("tokens") }
+        out.push(move token)
+    }
+    out.push(BaseToken {key:"end"})
+    for j in 2..out.len() {
+        if out[j-2].key == "number" && out[j-1].key == "." && out[j].key == "name" { fail unsupported("direct_numeric_member") }
+    }
+    out
+}
+
+test "Bases lexing distinguishes division from a regex, and rejects direct numeric member access" {
+    let tokens = lex_base("x / 2.5e3 + /[a/]/i")?
+    assert tokens[1].key == "/" && tokens[4].key == "regex"
+    assert tokens[2].literal.f() == 2500.0
+    assert (try lex_base("1.round()")) is .Err
+    assert lex_base("'a\\tb'")?[0].literal.text == "a\tb"
+}
