@@ -170,6 +170,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
             .Ok(result) => result
             .Err(e) => e.result()
         }
+        "type_pack_bundle" => pack_bundle(args.get("provision"))
         "type_pack_sources" => match try pack_sources(args.field("manifest")) {
             .Ok(value) => value
             .Err(e) => e.result()

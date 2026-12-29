@@ -13,8 +13,8 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   put-resource PATH FILE            Replace UTF-8 source from FILE or stdin (-)
     --create-only | --if-revision HASH
   delete-resource PATH              Remove a resource, optional --if-revision HASH
-  assess-pack DIRECTORY             Review a local mdbase-pack.yaml
-  apply-pack DIRECTORY --assessment-digest HASH
+  assess-pack PACK                  Review a local directory or JSON provision
+  apply-pack PACK --assessment-digest HASH
     --installed-by ID --adopt JSON --target-overrides JSON
     --preserve-seed-targets JSON --allow-downgrade
   validate [PATH]                   Check one record or the whole collection

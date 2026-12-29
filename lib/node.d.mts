@@ -1,7 +1,7 @@
 import type { Engine, Files, Operations, Options, Plan, Session, TypePack, Version, WatchEvent } from './index.mjs';
 export * from './index.mjs';
 
-export function loadTypePack(engine: Engine, directory: string | URL): TypePack;
+export function loadTypePack(engine: Engine, path: string | URL): TypePack;
 export type Backend = 'wasm' | 'native';
 export interface DirectoryOptions extends Options {
   maxFiles?: number;

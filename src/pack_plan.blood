@@ -6,6 +6,7 @@ pub struct ResourcePlan {
     content: Value = missing()
     baseline: Value = missing()
     origin: Value = missing()
+    reviewed: bool = false
 }
 pub fn pack_conflict(message: str) -> ResourcePlan { ResourcePlan {action:"conflict",message:message.clone()} }
 pub fn plan_managed(r: Value, live: Value, entry: Value, adopt: Value) -> ResourcePlan {
@@ -39,7 +40,7 @@ pub fn Collection.with_resources(c: Collection, resources: Value) -> Collection 
     next.changes = c.changes.clone()
     next
 }
-priv fn Collection.seed_fits(c: Collection, scope: Value, target: str, desired: str, candidate: str, anywhere: bool) -> bool {
+pub fn Collection.seed_fits(c: Collection, scope: Value, target: str, desired: str, candidate: str, anywhere: bool) -> bool {
     let proposed = c.with_resources(scope.with(target,string(candidate)))
     let name = parse_document(target,candidate).fields.field("name")
     if name.is_empty() || !proposed.types.has(std.text.ascii_lower_str(name)) { return false }

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {cpSync,existsSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {Collection,loadTypePack,loadEngine,openDirectory,openSession} from '../lib/node.mjs';
+import {Collection,loadTypePack,decodeTypePack,loadEngine,openDirectory,openSession} from '../lib/node.mjs';
 
 const root='examples/packs/reading',v1=join(root,'v1'),v2=join(root,'v2');
 const book='Book.md',target='_types/book.md',lock='mdbase.lock.yaml';
@@ -112,7 +112,11 @@ for (const [start,end] of [['standalone','wasm'],['wasm','nodeNative'],['nodeNat
     assert.match(text(dir,target),/Local notes\.\n$/);
     assert.equal(digest(text(dir,target)),fresh.resources[0].result);
     assert.equal(text(dir,book),example);
-    assert.equal(cli(end,dir,['assess-pack',v2]).status,'current');
+    const current=cli(end,dir,['assess-pack',v2]);
+    assert.equal(current.status,'current');
+    const repeated=cli(start,dir,apply(v2,current,'--apply'));
+    assert.deepEqual(repeated.applied,[]);
+    assert.deepEqual(repeated.changes,{});
     assert.equal(existsSync(join(dir,'.mdbase-blood-txn')),false);
   });
 }
@@ -171,4 +175,90 @@ test('hosts open only declared UTF-8 files and refuse links, hidden paths and ne
   symlinkSync('..',join(pack,'types'));
   run(2);
   assert.equal(existsSync(join(dir,lock)),false);
+});
+
+function provisions() {
+  const source='types/book.md',document=text(v1,source);
+  const manifest={kind:'mdbase.type-pack',id:'dev.mdbase.reading',version:'1.0.0',name:'Reading list',
+    resources:[{kind:'type',mode:'seed',source,target,digest:digest(document)}]};
+  const client={manifest,resources:[{source,document}],provides:[{id:'reading'}]};
+  const browser={manifest:text(v1,'mdbase-pack.yaml'),sources:{[source]:document}};
+  return {client,browser,source,document};
+}
+
+test('directory packs and both inline formats have one review digest across CLI hosts',async t=>{
+  const dir=scratch(t),engine=await loadEngine();
+  const {client,browser}=provisions();
+  const named=['client.json','wasm.json'].map((name,i)=>{
+    const path=join(dir,name);
+    writeFileSync(path,(i?'\uFEFF':'')+JSON.stringify(i?browser:client,null,2)+'\n');
+    return path;
+  });
+  const db=new Collection(engine,files);
+  const review=db.assessTypePack(loadTypePack(engine,v1));
+  for(const [i,body] of [client,browser].entries()){
+    const decoded=decodeTypePack(engine,body);
+    assert.deepEqual(decoded,loadTypePack(engine,named[i]));
+    assert.deepEqual(db.assessTypePack(decoded),review);
+    assert.deepEqual(db.execute({op:'assess_type_pack',provision:body}),review);
+    for(const route of ['standalone','wasm','nodeNative']){
+      const a=cli(route,dir,['assess-pack',named[i]]);
+      assert.equal(a.assessment_digest,review.assessment_digest);
+    }
+  }
+  const result=cli('wasm',dir,apply(named[0],review,'--apply'));
+  assert.equal(result.applied.length,2);
+  assert.equal(text(dir,target),browser.sources['types/book.md']);
+  assert.equal(cli('standalone',dir,['assess-pack',named[1]]).status,'current');
+});
+
+test('invalid, duplicated and unlisted JSON sources cannot install a pack',async t=>{
+  const dir=scratch(t),engine=await loadEngine();
+  const {client,browser,source,document}=provisions(),[resource]=client.resources;
+  const path=join(dir,'inline.json'),link=join(dir,'alias.json');
+  const bad=[
+    {...client,resources:[]},
+    {...client,extra:true},
+    {...client,resources:[resource,resource]},
+    {...client,resources:[{...resource,other:true}]},
+    {...client,resources:[{source:'../book.md',document}]},
+    {...client,resources:[{source,document:null}]},
+    {...browser,resources:[]},
+    {...browser,sources:{...browser.sources,unknown:'unlisted'}},
+    {...browser,sources:{[source]:document+' '}},
+    {...browser,sources:{[source]:null}},
+    JSON.stringify(browser).replace('{"manifest":','{"manifest":"bad","manifest":'),
+    JSON.stringify(browser).replace('"manifest":','manifest:'),
+    '{"manifest":null}', '[]', '', 'null'
+  ];
+  for(const input of bad){
+    const s=typeof input==='string'?input:JSON.stringify(input);
+    writeFileSync(path,s);
+    assert.throws(()=>decodeTypePack(engine,input));
+    assert.throws(()=>loadTypePack(engine,path));
+    cli('standalone',dir,['assess-pack',path],2);
+  }
+  writeFileSync(path,JSON.stringify(client));
+  symlinkSync('inline.json',link);
+  for(const route of ['standalone','wasm'])cli(route,dir,['assess-pack',link],2);
+  assert.equal(existsSync(join(dir,lock)),false);
+});
+
+test('the client uses configured folders and carries forward previously chosen destinations', async t=>{
+  const dir=scratch(t),config='mdbase.yaml';
+  writeFileSync(join(dir,config),files[config]+'settings: {types_folder: Specs/Types, contracts_folder: Specs/Contracts}\n');
+  const configured=cli('standalone',dir,['assess-pack',v1]);
+  assert.deepEqual(configured.target_overrides,{[target]:'Specs/Types/book.md'});
+  assert.deepEqual(configured.staged_catalog.types,['book']);
+  const overrides=['--target-overrides',JSON.stringify({[target]:'Specs/Types/literature.md'})];
+  const custom=cli('wasm',dir,['assess-pack',v1,...overrides]);
+  assert.notEqual(configured.assessment_digest,custom.assessment_digest);
+  cli('standalone',dir,apply(v1,custom,...overrides,'--apply'));
+  const second=cli('wasm',dir,['assess-pack',v2]);
+  assert.equal(second.status,'upgrade');
+  assert.deepEqual(second.target_overrides,custom.target_overrides);
+  cli('standalone',dir,apply(v2,second,'--apply'));
+  assert.equal(text(dir,'Specs/Types/literature.md'),text(v2,'types/book.md'));
+  assert.equal(existsSync(join(dir,target)),false);
+  assert.equal(cli('standalone',dir,['read',book]).effective_frontmatter.status,'unread');
 });

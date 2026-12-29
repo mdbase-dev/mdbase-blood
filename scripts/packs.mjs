@@ -109,7 +109,7 @@ for(const [from,source] of Object.entries(variants)){
 const bad=digest('wrong review');
 const counts={assess:0,apply:0,writes:0,blocked:0,no_op:0,stale:0};
 const issues=[];
-const packFields=['pack','assessment_digest','applicable','status','lock_action','lock_digest'];
+const packFields=['target_overrides','pack','assessment_digest','applicable','status','lock_action','lock_digest'];
 function compare(req,expected,actual,changes){
   const label=req.label;
   function check(k,x,y) {

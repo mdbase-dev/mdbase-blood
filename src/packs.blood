@@ -24,7 +24,10 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         if !used.insert(path_key(target)) { fail invalid_pack("Duplicate pack target $target") }
         original.push(from.clone())
         if r.field("mode") == "seed" { seeds.push(target.clone()) }
-        targets.put(target,r.with("target",string(target)))
+        let resolved = r.with("target",string(target))
+        let previous = tasknotes_predecessor(pack.id,r)
+        if !previous.is_empty() { resolved.put("previous",string(previous)) }
+        targets.put(target,move resolved)
     }
     for key in opts.overrides.keys {
         if !original.contains(key) || opts.overrides.get(key).kind != .Text { fail invalid_pack("Unknown override or invalid path") }
@@ -82,9 +85,9 @@ priv fn Plan.add(mut plan: Plan, item: ResourcePlan, r: Value, live: Value, reti
     let seed = r.field("mode") == "seed"
     let in_use = seed && unresolved && c.type_in_use(target)
     info.put("in_use",boolean(in_use))
-    info.put("reviewed_merge",boolean(false))
+    info.put("reviewed_merge",boolean(item.reviewed))
     info.put("requires_manual_resolution",boolean(false))
-    info.put("replaceable",boolean(if seed { unresolved && !in_use } else { !retired && item.action == "conflict" }))
+    info.put("replaceable",boolean(if seed { unresolved && (!in_use || item.reviewed) } else { !retired && item.action == "conflict" }))
     info.put("live",rev.clone())
     info.put("result",if item.content.kind is .Text { string(revision(item.content.text)) } else if item.content.kind is .Null { nil() } else { rev.clone() })
     info.put("reason",boolean(!item.message.is_empty()))
@@ -115,10 +118,19 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
         let live = c.resources.get(target)
         let adopt = opts.adopt.get(target)
         let item = if r.field("mode") == "seed" {
-            c.plan_seed(scope,r,live,entry,adopt,opts.preserve.contains(target))
-        } else { plan_managed(r,live,entry,adopt) }
-        if item.action == "conflict" && r.field("mode") == "seed" {
-            item.origin = entry.get("origin_digest")
+            let preserve = opts.preserve.contains(target)
+            if !preserve {
+                if c.task_upgrade(scope,r,live,adopt) is .Some(task) {
+                    plan.add(task,r,live,false,c)
+                    continue
+                }
+            }
+            let seed = c.plan_seed(scope,r,live,entry,adopt,preserve)
+            if seed.action == "conflict" { seed.origin = entry.get("origin_digest") }
+            seed
+        } else {
+            if adopt.kind is .Missing && r.has("previous") { adopt = r.get("previous") }
+            plan_managed(r,live,entry,adopt)
         }
         plan.add(item,r,live,false,c)
     }
@@ -135,11 +147,12 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
 }
 
 pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { WriteError } {
-    let pack = load_pack(args.get("assets"),args.field("pack"))?
+    let pack = input_pack(args)?
     let opts = pack_options(args)?
     let lock = c.resources.get("mdbase.lock.yaml")
     let receipts = pack_lock(lock)?
     let prior = receipts.get(pack.id)
+    if !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
     let targets = c.pack_targets(pack,opts,receipts)?
     let plan = c.plan_resources(targets,prior,opts)?
     let changed = for r in targets.items {
@@ -180,6 +193,7 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
     let out = valid_result(true)
     out.put("pack",pack.identity())
     out.put("assessment_digest",string(hash))
+    out.put("target_overrides",opts.overrides.clone())
     out.put("applicable",boolean(ok))
     out.put("status",string(status))
     out.put("resources",plan.entries.clone())
@@ -194,6 +208,22 @@ pub fn Collection.type_pack(mut c: Collection, args: Value) -> Value fails { Wri
         if !ok {
             let code = if status == "conflict" { "type_pack_conflict" } else { "invalid_type_pack" }
             fail WriteError {error:issue(code),issues:staged.diagnostics.clone()}
+        }
+        let backups = obj()
+        for r in targets.items {
+            let target = r.field("target")
+            if !r.has("previous") || !plan.updates.has(target) || !c.resources.has(target) { continue }
+            let n = plan.updates.keys.len()
+            c.task_backup(target,c.resources.get(target),mut plan.updates)?
+            if plan.updates.keys.len() != n {
+                let path = plan.updates.keys[n]
+                staged.resources.put(path,plan.updates.items[n].clone())
+                backups.put(target,string(path))
+            }
+        }
+        if !backups.keys.is_empty() {
+            out.put("backups",move backups)
+            out.put("staged_catalog",staged.describe())
         }
         out.put("implementations",integer(staged.implementors.items.len().to_i64()))
         if !args.get("dry_run").yes() {

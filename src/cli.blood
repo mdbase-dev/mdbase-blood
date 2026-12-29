@@ -14,7 +14,7 @@ priv fn usage() -> str {
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | types | read PATH | validate [PATH]\n")
     out.push("  resources | resource PATH | delete-resource PATH [--if-revision HASH]\n")
-    out.push("  assess-pack DIRECTORY | apply-pack DIRECTORY --assessment-digest HASH\n")
+    out.push("  assess-pack PACK | apply-pack PACK --assessment-digest HASH\n")
     out.push("       [--installed-by ID] [--adopt JSON] [--target-overrides JSON]\n")
     out.push("       [--preserve-seed-targets JSON] [--allow-downgrade]\n")
     out.push("  put-resource PATH FILE [--create-only | --if-revision HASH]\n")
@@ -312,13 +312,14 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
     }
     let edits = !collection.changes.keys.is_empty()
     if edits && has_errors(collection.diagnostics) { valid = false }
-    if operation.kind != .List && catalog.get("valid").yes() && !edits { cli_output(results.items[0])? }
+    let report_changes = edits || (apply && valid)
+    if operation.kind != .List && catalog.get("valid").yes() && !report_changes { cli_output(results.items[0])? }
     else {
         let report = valid_result(valid)
         report.put("catalog",move catalog)
         report.put("results",move results)
         report.put("changes",collection.changes.clone())
-        if edits {
+        if report_changes {
             let applied = if valid && apply { journal_commit(root,prior,collection.changes)? } else { list() }
             report.put("applied",move applied)
         }

@@ -25,6 +25,17 @@ priv fn cli_pack(directory: str,flags: Value,apply: bool) -> Value needs { std.s
     if flags.has("preserve-seed-targets") { request.put("preserve_seed_targets",cli_json(flags.field("preserve-seed-targets"))?) }
     if flags.has("adopt") { request.put("adopt",cli_object(flags.field("adopt"))?) }
 
+    if journal_stat(directory)? is .Some(st) {
+        if st.kind is .File {
+            let value = journal_read(directory,67108864)?
+            let bundle = match try provision_input(string(value)) {
+                .Ok(data) => data
+                .Err(err) => { fail cli_error(err.error.field("message")) }
+            }
+            return request.overlay(bundle)
+        }
+        if !(st.kind is .Dir) { fail cli_error("Expected a pack directory or JSON file") }
+    }
     let root = directory_root(directory)?
     let info = journal_stat(root)? ?? { fail cli_error("Missing pack directory") }
     if !(info.kind is .Dir) { fail cli_error("Expected a regular pack directory") }

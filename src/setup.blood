@@ -28,8 +28,13 @@ pub fn Collection.setup(mut c: Collection, args: Value, inventory: Value) -> Val
     let targets = 0u64
     for p in packs.items {
         let cmd = p.with("installed_by",string(app)).without("dry_run")
-        let pack = load_pack(p.get("assets"),p.field("pack"))?
+        let pack = input_pack(p)?
         let opts = pack_options(cmd)?
+        if applicable && !cmd.has("target_overrides") {
+            let prior = pack_lock(staged.resources.get("mdbase.lock.yaml"))?.get(pack.id)
+            opts.overrides = staged.default_pack_targets(pack,prior)
+            cmd.put("target_overrides",opts.overrides.clone())
+        }
         inputs.items.push(setup_pack_evidence(pack,opts))
         targets += pack.resources.items.len()
         for resource in pack.resources.items {

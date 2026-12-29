@@ -66,3 +66,21 @@ try {
 For an in-memory application, omit `dry_run` after review. `Collection` uses the same methods synchronously. In a browser supply `{pack:'mdbase-pack.yaml', assets}` with a mapping from relative names to exact UTF-8 strings. Python sessions accept `db.assess_type_pack(assets)` and `db.apply_type_pack(assets, digest)`. The raw operations are `assess_type_pack` and `apply_type_pack`. See the [integration tests](../test/packs.test.mjs) and [Python example](../test/test_embedding.py).
 
 The local directory loaders read only declared regular files, up to 50,000 files and 64 MiB including the manifest. They reject hidden components, links beneath the pack root, nested collections and nonportable paths. Preserve BOMs, newlines and final line breaks when providing source text. The sources must match the manifest. Load only trusted local folders and avoid concurrent edits to the pack tree.
+
+## Single-file distributions
+
+Both commands also take the path to a UTF-8 JSON provision, including the single file shipped by TaskNotes. There are two supported representations.
+
+- Connect clients use a `manifest` object, `resources` containing `{source, document}` entries and optional `provides` metadata.
+- Connect WASM setup uses a `manifest` string and `sources` mapping each source name to its text.
+
+In the browser, `decodeTypePack(engine, inlineProvision)` accepts either object or the corresponding JSON string. Node's `loadTypePack` accepts a path to a file or directory. Python provides `db.decode_type_pack(inline_provision)`. The raw `type_pack_bundle` operation takes `provision`. The returned `pack` and `assets` are ready for review. Inline sources are verified in memory. Unknown or duplicate rows, missing files, mismatched digests and undeclared files are rejected. No external assets are fetched.
+
+When `target_overrides` is absent, the review uses the configured type and contract folders and remembers existing lock destinations by resource kind and source path. The resolved `target_overrides` are part of the review. Supply an explicit map (including `{}`) to take full responsibility for redirection. Keep every option the same between review and application.
+
+## TaskNotes
+
+The [TaskNotes upgrade test](../scripts/tasknotes.mjs) uses Connect's historical types and rc.20 and rc.23 provisions. It checks old field names, legacy bindings and plugin configuration. The rc.23 transition to `tasknotes.task@0.3.0-rc.7` preserves recognized aliases such as `date_due`. It only applies special predecessor rules to specific published resource digests. A locally changed definition may require explicit adoption. Inspect the proposed document and backups before authorizing any replacement.
+
+A successful update can include `backups` mapping original paths to files below `<types folder>/setup-backups/<content hash>/`. The originals and upgrades are staged together. An occupied backup path with different bytes blocks the change. Existing task notes are left alone. This test checks a specific version transition. It does not predict compatibility with future TaskNotes releases.
+

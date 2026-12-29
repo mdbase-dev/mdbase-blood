@@ -1,0 +1,159 @@
+namespace mdbase
+
+// Connect #2179 records a specific TaskNotes transition. Only the exact
+// publisher documents at the original declared targets get this behavior.
+// A pack that happens to use a similar name or shape gets normal seed rules.
+priv fn tasknotes_predecessor(id: str,r: Value) -> str {
+    if id != "tasknotes.task" { return "" }
+    let target = r.field("target")
+    let desired = r.field("digest")
+    if r.field("mode") == "seed" && r.field("kind") == "type" && target == "_types/task.md" &&
+        desired == "sha256:2c2ce46f74e1058556095753dcc7784ba5dd4c997cb6a0791643fbb51e76f3d0" {
+        return "sha256:b38922c8cad6f4a5784c3b445e87916b28c3b153d386a0aaf1c4377378a6ad40"
+    }
+    if r.field("mode") != "managed" || r.field("kind") != "schema" { return "" }
+    if target == "_schemas/tasknotes/tasknotes-task.schema.json" &&
+        desired == "sha256:c496ec537805d0a265923e8f748e2a4c7ec88fc531fa1d771943ba84b4a5598b" {
+        return "sha256:ac78a55f46669d6e8bd08d608b7c25338fec8ba7606dbf54ebd6b8d4e66b7035"
+    }
+    if target == "_schemas/tasknotes/tasknotes-task-binding.schema.json" &&
+        desired == "sha256:e4eb60d768b4de3511b897002706c91a7d852d0b031a801772eef5a819e1bb24" {
+        return "sha256:4f8f3288f593ce06a04525697308173147ff957e7066f83d9a922468d06be659"
+    }
+    ""
+}
+
+priv fn old_task_binding(binding: Value) -> bool {
+    if binding.field("contract") != "tasknotes.task" { return false }
+    let requirement = binding.field("version")
+    if version_matches("0.3.0-rc.7",requirement) { return false }
+    for version in ["0.3.0-rc.6","0.3.0-rc.5","0.3.0-rc.4","0.3.0-rc.3"] {
+        if version_matches(version,requirement) { return true }
+    }
+    false
+}
+
+// Behavior preferences such as automatic archiving moved to the app
+// settings document in rc.6. They are invalid in the new record binding.
+priv fn newer_task_policy(old: Value) -> Value {
+    let next = old.except(["nlp","templating","time_tracking"])
+    for key in ["archive","recurrence","links"] {
+        let value = next.get(key)
+        if value.kind != .Object { continue }
+        match key {
+            "archive" => next.put(key,value.except(["move_on_archive","folder"]))
+            "recurrence" => next.put(key,value.without("reset_body_checkboxes"))
+            _ => next.put(key,value.without("write_format"))
+        }
+    }
+    let status = next.get("status")
+    let definitions = status.get("definitions")
+    if definitions.kind is .List {
+        for row in mut definitions.items {
+            if row.kind is .Object {
+                row = row.except(["next_status","exclude_from_cycle","auto_archive","auto_archive_delay_minutes"])
+            }
+        }
+        status.put("definitions",move definitions)
+        next.put("status",move status)
+    }
+    next
+}
+
+// Change the bound aliases in place. A plugin may spell due as date_due
+// or point it at a nested field, and may coerce older creation timestamps.
+priv fn upgraded_task(doc: Document) -> Option<str> {
+    let bindings = doc.fields.get("implements")
+    if bindings.kind != .List { return .None }
+    let index = for i in 0..bindings.items.len() {
+        if old_task_binding(bindings.items[i]) { break i }
+    } else { return .None }
+    let binding = bindings.items[index].clone()
+    let fields = binding.get("fields")
+    if fields.kind != .Object { return .None }
+    if !version_matches("0.3.0-rc.6",binding.field("version")) && binding.get("binding").kind is .Object {
+        binding.put("binding",newer_task_policy(binding.get("binding")))
+    }
+    binding.put("version",string("0.3.0-rc.7"))
+    bindings.items[index] = move binding
+    let legacy = doc.fields.get("x-tasknotes-generator").get("legacy_compatibility").yes() ||
+        doc.fields.get("x-legacy-v0.2").kind is .Object
+    let schema = doc.fields.get("schema")
+    let value = schema.get("value")
+    let properties = value.get("properties")
+    if properties.kind != .Object { return .None }
+    let names: Set<str> = Set.new()
+    for role in ["due","scheduled","dateCreated","dateModified"] {
+        if legacy && (role == "dateCreated" || role == "dateModified") { continue }
+        let alias = fields.get(role)
+        if alias.kind != .Text || !names.insert(alias.text.clone()) { continue }
+        if !properties.has(alias.text) {
+            if alias.text.contains(".") || alias.text.starts_with("/") { continue }
+            return .None
+        }
+        let choices = list()
+        choices.items.push(properties.get(alias.text))
+        choices.items.push(single("type",string("string")).with("format",string("local-date-time")))
+        properties.put(alias.text,single("anyOf",move choices))
+    }
+    value.put("properties",move properties)
+    schema.put("value",move value)
+    let fields_out = doc.fields.with("implements",move bindings).with("schema",move schema)
+    let version = doc.fields.get("version")
+    if version.numeric() && version.f() >= 1.0 && version.f() <= 5.0 && version.f().floor() == version.f() {
+        fields_out.put("version",integer(6))
+    }
+    let patch = Patch {fields:document_delta(doc.fields,fields_out)}
+    let source = patch_yaml(doc,patch,fields_out) ?? { return .None }
+    .Some(doc.assemble(doc.bom,source,doc.body))
+}
+
+pub fn Collection.task_upgrade(c: Collection,scope: Value,r: Value,live: Value,adopt: Value) -> Option<ResourcePlan> {
+    if !r.has("previous") || live.kind != .Text { return .None }
+    for baseline in r.get("baselines").items {
+        if same_seed(baseline.field("document"),live.text) { return .None }
+    }
+    let target = r.field("target")
+    let doc = parse_document(target,live.text)
+    if !doc.problem.is_empty() { return .None }
+    let old = for row in doc.fields.get("implements").items {
+        if old_task_binding(row) { break true }
+    } else { false }
+    let desired = r.field("document")
+    if !old || c.seed_fits(scope,target,desired,live.text,false) { return .None }
+    let authorized = revision(live.text) == adopt.or_text(r.field("previous"))
+    let conflict = pack_conflict("Review the existing TaskNotes type before upgrading")
+    if upgraded_task(doc) is .Some(upgraded) {
+        if c.seed_fits(scope,target,desired,upgraded,false) {
+            if authorized {
+                return .Some(ResourcePlan {action:"update",content:string(upgraded),origin:r.get("digest"),reviewed:true})
+            }
+            conflict.reviewed = true
+        }
+    }
+    if adopt.kind is .Text && authorized { return .None }
+    .Some(move conflict)
+}
+
+priv fn backup_already_saved(source: Value,path: str,live: Value) -> bool fails { WriteError } {
+    if source.has(path) {
+        if source.get(path).strict(live) { return true }
+        fail invalid_pack("The setup backup is already occupied: $path")
+    }
+    let key = path_key(path)
+    for p in source.keys {
+        if path_key(p) == key { fail invalid_pack("Setup backup name collision: $path") }
+    }
+    false
+}
+pub fn Collection.task_backup(c: Collection,target: str,live: Value,mut updates: Value) fails { WriteError } {
+    let folder = c.types_folder
+    let hash = tail(revision(live.text),7)
+    let name = basename(target)
+    let path = "$folder/setup-backups/$hash/$name.bak"
+    if !host_filename(path) || c.outside(path) || c.files.has(path) || c.ordinary.has(path) {
+        fail invalid_pack("Cannot create setup backup $path")
+    }
+    if backup_already_saved(c.resources,path,live)? || backup_already_saved(updates,path,live)? { return }
+    updates.put(path,live.clone())
+}

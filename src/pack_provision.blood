@@ -1,0 +1,109 @@
+namespace mdbase
+
+// TaskNotes and the Connect client publish manifest objects and one
+// source/document pair per asset. The WASM setup API uses manifest text
+// and a source map. Neither form can instruct a host to fetch a file.
+priv fn provision_assets(provision: Value) -> Value fails { WriteError } {
+    let manifest = provision.get("manifest")
+    let documents = obj()
+    let text = ""
+    if manifest.kind is .Object {
+        if !provision.except(["manifest","resources","provides"]).keys.is_empty() {
+            fail invalid_pack("Unknown provision member")
+        }
+        let rows = provision.get("resources")
+        if rows.kind != .List || rows.items.len() > 50000 { fail invalid_pack("Invalid provision resources") }
+        for row in rows.items {
+            let name = row.field("source")
+            let doc = row.get("document")
+            if row.keys.len() != 2 || !host_filename(name) || doc.kind != .Text || documents.has(name) {
+                fail invalid_pack("Invalid or repeated provision resource")
+            }
+            documents.put(name,move doc)
+        }
+        text = manifest.json()
+    } else if manifest.kind is .Text {
+        if provision.keys.len() != 2 || provision.get("sources").kind != .Object || provision.get("sources").keys.len() > 50000 {
+            fail invalid_pack("Expected a manifest and source map")
+        }
+        text = manifest.text.clone()
+        documents = provision.get("sources")
+    } else { fail invalid_pack("Missing type pack manifest") }
+    let sources = pack_sources(text)?.get("sources")
+    if sources.items.len() != documents.keys.len() { fail invalid_pack("Provision sources differ from manifest") }
+    let name = "mdbase-pack.yaml"
+    if documents.has(name) { fail invalid_pack("Manifest path is reserved") }
+    documents.put(name,string(text))
+    let _ = load_pack(documents,name)?
+    single("pack",string(name)).with("assets",move documents)
+}
+
+priv fn provision_input(input: Value) -> Value fails { WriteError } {
+    if input.kind is .Text {
+        if input.text.len() > 67108864 { fail invalid_pack("Pack exceeds 64 MiB") }
+        let body = if input.text.starts_with("\u{FEFF}") { tail(input.text,3) } else { input.text.clone() }
+        let parsed = strict_json(body) ?? { fail invalid_pack("Invalid pack provision") }
+        return provision_assets(parsed)?
+    }
+    provision_assets(input)?
+}
+
+pub fn pack_bundle(input: Value) -> Value {
+    match try provision_input(input) {
+        .Ok(files) => files.with("valid",boolean(true))
+        .Err(e) => e.result()
+    }
+}
+
+priv fn input_pack(args: Value) -> TypePack fails { WriteError } {
+    if !args.has("provision") { return load_pack(args.get("assets"),args.field("pack"))? }
+    if args.has("assets") || args.has("pack") { fail invalid_pack("Expected one pack input") }
+    let files = provision_input(args.get("provision"))?
+    load_pack(files.get("assets"),files.field("pack"))?
+}
+
+priv fn Collection.configured_target(c: Collection,r: Value) -> str {
+    let path = r.field("target")
+    match r.field("kind") {
+        "type" if path.starts_with("_types/") => join_path(c.types_folder,tail(path,7))
+        "contract" if path.starts_with("_contracts/") => join_path(c.contracts_folder,tail(path,11))
+        "schema" => join_path(directory(c.contracts_folder),path)
+        _ => path.clone()
+    }
+}
+
+// Keep previously reviewed locations by kind and source, except when a
+// publisher has assigned an old location to a new resource. New resources
+// follow configured folders if they can do so without a path collision.
+pub fn Collection.default_pack_targets(c: Collection,pack: TypePack,prior: Value) -> Value {
+    let result = obj()
+    let reserved: Set<str> = Set.new()
+    let occupied: Set<str> = Set.new()
+    let known = prior.get("resources")
+    let fresh: Vec<u64> = []
+    for r in pack.resources.items { let _ = reserved.insert(path_key(r.field("target"))) }
+    for i in 0..pack.resources.items.len() {
+        let r = pack.resources.items[i]
+        let declared = r.field("target")
+        let installed = for row in known.items {
+            if row.field("kind") == r.field("kind") && row.field("source") == r.field("source") { break row.field("target") }
+        } else { "" }
+        if installed.is_empty() { fresh.push(i); continue }
+        let key = path_key(installed)
+        if installed != declared && !reserved.contains(key) {
+            result.put(declared,string(installed))
+            let _ = occupied.insert(move key)
+        } else { let _ = occupied.insert(path_key(declared)) }
+    }
+    for i in fresh {
+        let r = pack.resources.items[i]
+        let declared = r.field("target")
+        let path = c.configured_target(r)
+        let key = path_key(path)
+        if path != declared && (prior.kind is .Missing || (!reserved.contains(key) && !occupied.contains(key))) {
+            result.put(declared,string(path))
+            let _ = occupied.insert(move key)
+        } else { let _ = occupied.insert(path_key(declared)) }
+    }
+    result
+}

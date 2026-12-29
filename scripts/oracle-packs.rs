@@ -34,6 +34,10 @@ fn drive(setup: &Value, row: &Value) -> Result<Value, Issue> {
         opts.adopt
             .insert(k.clone(), Hash::parse(v.as_str().unwrap()).unwrap());
     }
+    // The client planner supplies Core's default when the entire option is absent.
+    if row.get("target_overrides").is_none() {
+        opts.target_overrides = packs::default_target_overrides(&state, &pack)?;
+    }
     for (k, v) in row["target_overrides"].as_object().into_iter().flatten() {
         opts.target_overrides
             .insert(k.clone(), v.as_str().unwrap().into());
@@ -80,7 +84,7 @@ fn drive(setup: &Value, row: &Value) -> Result<Value, Issue> {
     let issues: Vec<_> = a.issues.iter().map(|issue| &issue.code).collect();
     Ok(
         json!({"valid":true,"pack":{"id":a.pack.0,"version":a.pack.1,"digest":a.pack.2.to_string()},
-        "assessment_digest":a.assessment_digest.to_string(),"applicable":a.applicable(),
+        "target_overrides":opts.target_overrides,"assessment_digest":a.assessment_digest.to_string(),"applicable":a.applicable(),
         "status":a.status.as_str(),"resources":resources,"lock_action":a.lock_action.as_str(),
         "lock_digest":a.lock_digest.to_string(),"issues":issues,"changes":changes}),
     )

@@ -258,6 +258,10 @@ class Session:
     def read(self, path: str) -> Json:
         return self.execute({"op": "read", "path": path})
 
+    def decode_type_pack(self, provision: Mapping[str, Any] | str) -> dict[str, str]:
+        """Resolve an inline provision to a verified manifest and source documents."""
+        return self.execute({"op": "type_pack_bundle", "provision": provision})["assets"]
+
     def assess_type_pack(self, assets: Mapping[str, str], *, pack: str = "mdbase-pack.yaml",
                          **options: Any) -> Json:
         return self.execute({**options, "op": "assess_type_pack", "pack": pack, "assets": dict(assets)})

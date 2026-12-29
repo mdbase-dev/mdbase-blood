@@ -62,6 +62,10 @@ export interface Deleted {
   references_updated: LinkEdit[];
   broken_links: Fields[];
 }
+export type TypePackProvision =
+  | { manifest: Fields; resources: readonly { source: string; document: string }[]; provides?: readonly Fields[] }
+  | { manifest: string; sources: Readonly<Files> };
+export function decodeTypePack(engine: Engine, provision: string | TypePackProvision): TypePack;
 export interface TypePack { pack: string; assets: Readonly<Files> }
 export interface PackOptions {
   installed_by?: string;
@@ -95,6 +99,7 @@ export interface PackAssessment {
   applicable: boolean;
   assessment_digest: string;
   status: 'install' | 'current' | 'reconfigure' | 'upgrade' | 'downgrade' | 'conflict';
+  target_overrides: Record<string,string>;
   resources: PackResource[];
   actions: PackAction[];
   lock_action: 'create' | 'update' | 'unchanged';
@@ -105,6 +110,7 @@ export interface PackAssessment {
 export interface PackApplication extends PackAssessment {
   applicable: true;
   implementations: number;
+  backups?: Record<string,string>;
 }
 export interface ResourceHeader {
   path: string;
@@ -262,6 +268,7 @@ export interface ResultsByOp {
   resource_batch: ResourceResult;
   assess_type_pack: PackAssessment;
   apply_type_pack: PackApplication;
+  type_pack_bundle: TypePack & { valid: true };
   type_pack_sources: { valid: true; sources: string[] };
   list_bases: BaseList;
   execute_base: BaseResult;

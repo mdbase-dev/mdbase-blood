@@ -31,6 +31,11 @@ class EmbeddingTests(unittest.TestCase):
         v1, v2 = bundle("v1"), bundle("v2")
         files = {"Book.md": "---\ntype: book\ntitle: The Waves\n---\n"}
         with LIB.session(files) as db:
+            source = {"manifest": v1["mdbase-pack.yaml"], "sources": {"types/book.md": v1["types/book.md"]}}
+            self.assertEqual(db.decode_type_pack(source), v1)
+            self.assertEqual(db.decode_type_pack(json.dumps(source)), v1)
+            with self.assertRaises(MdbaseError):
+                db.decode_type_pack({**source, "sources": {}})
             review = db.assess_type_pack(v1)
             self.assertTrue(review["applicable"])
             self.assertEqual(review["status"], "install")
