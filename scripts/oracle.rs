@@ -189,6 +189,37 @@ fn resources(setup: &Value, request: &Value) -> Value {
     }
 }
 
+// The fixture adapter projects conflicts to just kind and field. Expose
+// the three full sides as well, including the distinction between absent
+// fields, present nulls and empty text.
+fn merge_details(setup: &Value, input: &Value) -> Value {
+    use mdbn_core::{
+        merge::{ConflictValue, Version, merge_records},
+        state::StateView,
+    };
+    let state = collection::build(setup);
+    let version = |side: &str| Version {
+        path: input["paths"][side]
+            .as_str()
+            .or_else(|| input["path"].as_str())
+            .unwrap_or(""),
+        source: input[side].as_str().unwrap_or(""),
+    };
+    let value = |side: &ConflictValue| match side {
+        ConflictValue::Missing => json!({"missing":true}),
+        ConflictValue::Text(t) => json!({"text":t}),
+        ConflictValue::Value(v) => json!({"value":ops::from_core(v)}),
+    };
+    let m = merge_records(
+        version("base"),
+        version("first"),
+        version("second"),
+        &*state.catalog(),
+    );
+    let conflicts:Vec<_>=m.conflicts.iter().map(|c|json!({"kind":c.kind.as_str(),"field":c.field,"base":value(&c.base),"first":value(&c.first),"second":value(&c.second)})).collect();
+    json!({"path":m.path,"document":m.document,"conflicts":conflicts})
+}
+
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
     if matches!(op, "assess_type_pack" | "apply_type_pack") {
@@ -202,6 +233,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     }
     if matches!(op, "catalog" | "new_type_file") {
         return catalog::execute(setup, operation);
+    }
+    if op == "merge_details" {
+        return merge_details(setup, operation);
     }
     if op == "catalog_issues" {
         use mdbn_core::state::StateView;
@@ -238,6 +272,7 @@ fn independent(setup: &Value, operation: &Value) -> Value {
             | "batch"
             | "evaluate_cel"
             | "merge_records"
+            | "merge_strategies"
     ));
     let mut input = operation.clone();
     input.as_object_mut().unwrap().remove("op");

@@ -59,6 +59,7 @@ conformance: offline embedding journal-model
 	node scripts/moves.mjs
 	node scripts/collections.mjs
 	node scripts/backlink-differential.mjs
+	node scripts/merges.mjs
 	node scripts/saves.mjs
 	node scripts/history-differential.mjs
 	node scripts/temporal.mjs

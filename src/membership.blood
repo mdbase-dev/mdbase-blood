@@ -148,30 +148,19 @@ pub fn Inference.accepts(rule: Inference,path: str,fields: Value,zone_name: str,
     value.yes()
 }
 
-pub fn type_applies(t: Value, path: str, fields: Value, keys: Vec<str>) -> bool {
-    let explicit = false
-    for k in keys {
-        if !fields.has(k) { continue }
-        explicit = true
-        let names = fields.get(k)
-        let name = type_key(t.field("name"))
-        for id in names.array().strings() { if type_key(id) == name { return true } }
-    }
-    if explicit || !t.has("match") { return false }
-    let plan = compile_membership(t.field("name"),t.get("match")) ?? { return false }
-    let issues = list()
-    plan.accepts(path,fields,"",mut issues)
-}
-
 test "field paths, pointer indices, inferred and explicit membership" {
     let v = flow("{team:[{id:a},{id:b}], 'k/x': true}")?
     assert select_fields(v,"team[].id").json() == "[\"a\",\"b\"]"
     assert select_one(v,"/team/1/id").text == "b"
     assert select_one(v,"/k~1x").yes()
-    let t = flow("{name:task,match:{path_glob:'**/*.md', where:{'/team/0/id': {eq:a}}}}")?
-    assert type_applies(t,"t.md",v,["type","types"])
+    let source = "---\nkind: mdbase.type\nname: task\nmatch: {path_glob: '**/*.md', where: {'/team/0/id': {eq: a}}}\nschema: {dialect: json-schema-2020-12, value: {}}\n---\n"
+    let c = open_collection(single("types",single("task.md",string(source))))
+    let issues = list()
+    let (inferred,_) = c.match_types("t.md",v,mut issues)
+    assert inferred.contains("task")
     v.put("types",texts(["other"]))
-    assert !type_applies(t,"t.md",v,["type","types"])
+    let (explicit,_) = c.match_types("t.md",v,mut issues)
+    assert !explicit.contains("task")
 }
 
 test "only unambiguous rules survive and inference stays in name order" {

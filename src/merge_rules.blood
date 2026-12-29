@@ -1,0 +1,114 @@
+namespace mdbase
+
+// Declarations outrank time providers, which outrank schema sets and
+// the built-in tags strategy. Conflicting declarations are kept separate
+// from an explicit "conflict", so introspection can report the cause.
+pub struct MergeRules {
+    defaults: Value = single("tags",string("union"))
+    declared: Value = obj()
+}
+
+pub fn top_field(key: str) -> Option<str> {
+    if field_name(key) { return .Some(key.clone()) }
+    if key.starts_with("/") && !tail(key,1).contains("/") { return .Some(pointer_key(tail(key,1))) }
+    .None
+}
+
+priv fn MergeRules.declarations(mut rules: MergeRules, t: Value) {
+    // Two spellings of one field in a single definition resolve in
+    // declaration order. Only disagreements across types are errors.
+    let local = obj()
+    let merge = t.get("collection").get("merge")
+    for i in 0..merge.keys.len() {
+        if top_field(merge.keys[i]) is .Some(key) { local.put(key,merge.items[i].clone()) }
+    }
+    for i in 0..local.keys.len() {
+        let key = local.keys[i]
+        let strategy = local.items[i]
+        if rules.declared.has(key) && !rules.declared.get(key).equal(strategy) { rules.declared.put(key,nil()) }
+        else { rules.declared.put(key,strategy.clone()) }
+    }
+    for event in ["on_create","on_update"] {
+        for action in t.get("lifecycle").get(event).array().items {
+            let set = action.get("set")
+            for i in 0..set.keys.len() {
+                let provider = set.items[i]
+                if !provider.get("now").yes() && !provider.get("today").yes() { continue }
+                if top_field(set.keys[i]) is .Some(key) { rules.defaults.put(key,string("max")) }
+            }
+        }
+    }
+}
+
+// Only direct properties and unconditional constraints ($ref and allOf)
+// participate. A definition can be shared by many properties, so a property
+// walk has its own cycle guard, separate from the top-level walk.
+priv fn list_is_set(root: Value,node: Value,loc: str,depth: u64,mut seen: Set<str>) -> bool {
+    if depth > 128 || seen.contains(loc) { return false }
+    seen.insert(loc.clone())
+    if node.get("uniqueItems").yes() { return true }
+    if node.has("$$ref") && schema_reference(node.field("$$ref")) is .Some(ptr) {
+        if list_is_set(root,schema_pointer(root,ptr),ptr,depth+1,mut seen) { return true }
+    }
+    let all = node.get("allOf")
+    for i in 0..all.items.len() {
+        if list_is_set(root,all.items[i],"$loc/allOf/$i",depth+1,mut seen) { return true }
+    }
+    false
+}
+priv fn MergeRules.schema(mut rules: MergeRules,root: Value,node: Value,loc: str,depth: u64,mut seen: Set<str>) {
+    if depth > 128 || seen.contains(loc) { return }
+    seen.insert(loc.clone())
+    let props = node.get("properties")
+    for i in 0..props.keys.len() {
+        let name = props.keys[i]
+        if rules.defaults.field(name) == "max" || rules.defaults.field(name) == "union" { continue }
+        let visited: Set<str> = Set.new()
+        let key = pointer_encode(name)
+        let unique = list_is_set(root,props.items[i],"$loc/properties/$key",0,mut visited)
+        rules.defaults.put(name,string(if unique { "union" } else { "conflict" }))
+    }
+    if node.has("$$ref") && schema_reference(node.field("$$ref")) is .Some(ptr) {
+        rules.schema(root,schema_pointer(root,ptr),ptr,depth+1,mut seen)
+    }
+    let all = node.get("allOf")
+    for i in 0..all.items.len() { rules.schema(root,all.items[i],"$loc/allOf/$i",depth+1,mut seen) }
+}
+pub fn Collection.merge_rules(c: Collection,path: str,fields: Value) -> MergeRules {
+    let rules = MergeRules {}
+    let diagnostics = list()
+    let (names,_) = c.match_types(path,fields,mut diagnostics)
+    for name in names {
+        let key = type_key(name)
+        let .Some(t) = c.types.peek(key) else { continue }
+        rules.declarations(t)
+        let .Some(entry) = c.schemas.peek(key) else { continue }
+        let .Some(root) = c.roots.peek(key) else { continue }
+        let seen: Set<str> = Set.new()
+        rules.schema(root,entry,c.schema_entries.field(key),0,mut seen)
+    }
+    rules
+}
+
+pub fn MergeRules.strategy(rules: MergeRules,key: str) -> str {
+    if rules.declared.peek(key) is .Some(v) { return v.or_text("conflict") }
+    rules.defaults.get(key).or_text("conflict")
+}
+pub fn Collection.strategies(c: Collection,args: Value) -> Value {
+    let path = args.field("path")
+    let fields = parse_document(path,args.field("document")).fields
+    let rules = c.merge_rules(path,fields)
+    let all = args.get("fields").strings()
+    if args.get("fields").kind != .List {
+        all = fields.keys.clone()
+        for k in rules.defaults.keys { add_unique(mut all,k) }
+        for k in rules.declared.keys { add_unique(mut all,k) }
+    }
+    all.sort()
+    let result = obj()
+    for k in all {
+        if rules.declared.get(k).kind is .Null { return field_error("type_conflict",k) }
+        result.put(k,string(rules.strategy(k)))
+    }
+    single("strategies",move result)
+}

@@ -112,7 +112,7 @@ pub fn validate_type_rules(t: Value) -> Option<Inference> fails { WriteError } {
     if !(coll.kind is .Missing | .Object) { fail invalid_rule("collection must be a mapping") }
     let strategies = coll.get("merge")
     for key in strategies.keys {
-        if !field_name(key) && (!key.starts_with("/") || tail(key,1).contains("/")) {
+        if top_field(key).is_none() {
             fail invalid_rule("collection.merge requires a top-level field at $key")
         }
         match strategies.field(key) {
