@@ -1,0 +1,103 @@
+namespace mdbase
+
+// Keep the original value apart from the comparison atom. A typed date
+// sorts by instant but should still appear with its spelling in a group.
+pub struct SortKey {
+    native: Value
+    value: Value
+    rank: u64
+    desc: bool
+    seconds: i64 = 0
+    nanos: i64 = 0
+}
+pub fn key_order(x: SortKey, y: SortKey) -> std.Ordering {
+    if x.rank != y.rank { return x.rank.cmp(y.rank) }
+    match x.rank {
+        0 | 3 => std.text.cmp(x.value.text,y.value.text)
+        1 => compare_numbers(x.value,y.value)
+        2 => if x.seconds != y.seconds { x.seconds.cmp(y.seconds) } else { x.nanos.cmp(y.nanos) }
+        4 | 5 => x.value.items.len().cmp(y.value.items.len())
+        _ => .Equal
+    }
+}
+pub fn compare_keys(a: Vec<SortKey>, b: Vec<SortKey>) -> std.Ordering {
+    for i in 0..a.len() {
+        let ordering = key_order(a[i],b[i])
+        if ordering is .Equal { continue }
+        return if a[i].desc { reverse_order(ordering) } else { ordering }
+    }
+    .Equal
+}
+pub fn query_field(field: str, ctx: Activation, names: Vec<str>, aliases: Value) -> Value {
+    if aliases.has(field) { return aliases.get(field) }
+    if field == "types" { return texts(names) }
+    let path = field.split(".")
+    if path.len() == 2 && path[0] == "projection" { return ctx.bindings.get("projection").get(path[1]) }
+    if path.len() == 2 && path[0] == "file" { return ctx.file.get(path[1]) }
+    let raw = path.len() > 1 && path[0] == "raw"
+    let first = if raw { 1u64 } else { 0u64 }
+    let v = if raw { ctx.raw.get(path[first]) } else { ctx.record.get(path[first]) }
+    for j in first+1..path.len() { v = v.get(path[j]) }
+    v
+}
+pub fn Collection.field_format(c: Collection, names: Vec<str>, field: str) -> str {
+    let hint = ""
+    if field.starts_with("projection.") || field.starts_with("file.") { return "" }
+    let path = if field.starts_with("raw.") { tail(field,4) } else { field.clone() }
+    for name in names {
+        let key = std.text.ascii_lower_str(name)
+        let schema = c.schemas.get(key)
+        for part_name in path.split(".") {
+            if schema.has("$$ref") { schema = schema_fragment(c.roots.get(key),schema.field("$$ref")) }
+            schema = schema.get("properties").get(part_name)
+        }
+        let fmt = schema.field("format")
+        if fmt.is_empty() || (!hint.is_empty() && fmt != hint) { return "" }
+        hint = fmt.clone()
+    }
+    hint
+}
+priv fn temporal_sort_value(v: Value, hint: str, timezone: str) -> Value {
+    if hint == "date-time" { return parse_timestamp(v.text) }
+    if hint == "date" && is_date(v.text) {
+        let days = date_days(v.text) ?? { return missing() }
+        return time_value(.Timestamp,days*86400,0)
+    }
+    if (hint == "date-time-local" || hint == "local-date-time") && !timezone.is_empty() && schema_format(hint,v.text) {
+        let z = zone(timezone) ?? { return missing() }
+        let s = v.text
+        let t = parse_timestamp(if s.len() == 16 { "$s:00Z" } else { "${s}Z" })
+        if t.kind is .Timestamp { return time_value(.Timestamp,z.wall_to_utc(t.items[0].i()),t.items[1].i()) }
+    }
+    missing()
+}
+pub fn persisted_or_null(x: Value) -> Value {
+    let result = x.persist()
+    if result.kind is .Missing { return nil() }
+    result
+}
+pub fn Collection.sort_key(c: Collection, col: Column, ctx: Activation, names: Vec<str>, aliases: Value) -> SortKey {
+    let v = query_field(col.field,ctx,names,aliases)
+    if v.kind is .Missing { v = nil() }
+    let value = persisted_or_null(v)
+    let rank = match value.kind {
+        .Bool => 0u64
+        .Int | .Float => 1u64
+        .Text => 3u64
+        .List => 4u64
+        .Object => 5u64
+        _ => 6u64
+    }
+    let key = SortKey {native:move v,value:move value,rank,desc:col.desc}
+    if rank == 3 {
+        let instant = if key.native.kind is .Timestamp { key.native.clone() }
+            else if aliases.has(col.field) { missing() }
+            else { temporal_sort_value(key.value,c.field_format(names,col.field),c.timezone) }
+        if instant.kind is .Timestamp {
+            key.rank = 2
+            key.seconds = instant.items[0].i()
+            key.nanos = instant.items[1].i()
+        }
+    }
+    key
+}

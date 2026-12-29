@@ -1,0 +1,175 @@
+namespace mdbase
+
+pub struct QueryError { code: str = "invalid_query", message: str, location: str }
+pub fn bad_query(loc: str, msg: str) -> QueryError { QueryError {location:loc.clone(),message:msg.clone()} }
+pub fn QueryError.result(err: QueryError) -> Value {
+    let detail = expr_error(err.code,err.message)
+    detail.put("location",string(err.location))
+    invalid(detail.clone()).with("diagnostics",detail.array())
+}
+pub struct Projection { name: str, expr: Expr, deps: Vec<str> = [] }
+pub struct Column {
+    name: str
+    field: str = ""
+    expr: Option<Expr> = .None
+    desc: bool = false
+    function: str = ""
+}
+pub struct QueryPlan {
+    types: Vec<str> = []
+    projections: Vec<Projection> = []
+    predicate: Option<Expr> = .None
+    select: Vec<Column> = []
+    order: Vec<Column> = []
+    groups: Vec<Column> = []
+    summaries: Vec<Column> = []
+    limit: u64 = std.u64.MAX
+    offset: u64 = 0
+    body: bool = false
+    context: Value = missing()
+}
+pub fn query_cel(src: str, loc: str) -> Expr fails { QueryError } {
+    match try compile_cel(src) {
+        .Ok(e) => e
+        .Err(err) => fail bad_query(loc,err.describe(src))
+    }
+}
+priv fn projection_refs(expr: Expr, mut deps: Vec<str>) {
+    if (expr.kind is .Field | .Presence | .Index) && expr.args[0].kind is .Ident && expr.args[0].name == "projection" {
+        if expr.kind is .Index {
+            if expr.args[1].kind is .Literal && expr.args[1].value.kind is .Text { add_unique(mut deps,expr.args[1].value.text) }
+        } else { add_unique(mut deps,expr.name) }
+    }
+    for child in expr.args { projection_refs(child,mut deps) }
+}
+priv fn compile_projections(raw: Value) -> Vec<Projection> fails { QueryError } {
+    if raw.kind != .Missing && raw.kind != .Object { fail bad_query("projections","Expected a mapping") }
+    let pending: Vec<Projection> = []
+    for i in 0..raw.keys.len() {
+        let name = raw.keys[i]
+        let code = raw.items[i].or_text(raw.items[i].field("expr"))
+        let e = query_cel(code,"projections.$name")?
+        let deps: Vec<str> = []
+        projection_refs(e,mut deps)
+        for d in deps { if !raw.has(d) { fail bad_query("projections.$name","Unknown projection $d") } }
+        pending.push(Projection {name:name.clone(),expr:move e,deps:move deps})
+    }
+    let out: Vec<Projection> = []
+    let names: Vec<str> = []
+    while out.len() < pending.len() {
+        let changed = false
+        for p in pending {
+            if names.contains(p.name) { continue }
+            let ready = true
+            for k in p.deps { if !names.contains(k) { ready = false; break } }
+            if !ready { continue }
+            names.push(p.name.clone())
+            out.push(p.clone())
+            changed = true
+            break
+        }
+        if !changed { fail bad_query("projections","Cyclic projection dependencies") }
+    }
+    out
+}
+
+pub fn output_name(field: str) -> str {
+    let parts = field.split(".")
+    if parts.len() == 2 && (parts[0] == "file" || parts[0] == "projection") { return parts[1].clone() }
+    if field.starts_with("raw.") { return tail(field,4) }
+    field.clone()
+}
+priv fn summary_function(name: str) -> bool {
+    match name {
+        "count" | "sum" | "average" | "minimum" | "maximum" | "earliest" | "latest" | "empty" | "filled" => true
+        _ => false
+    }
+}
+priv fn query_columns(args: Value, section: str) -> Vec<Column> fails { QueryError } {
+    let columns: Vec<Column> = []
+    let keys: Vec<str> = []
+    let source = args.get(section)
+    if source.kind is .Missing { return columns }
+    if source.kind != .List { fail bad_query(section,"Expected a list") }
+    let projections = args.get("projections")
+    let functions = args.get("summary_functions")
+    for i in 0..source.items.len() {
+        let entry = source.items[i]
+        let loc = "$section[$i]"
+        let field = if section == "select" && entry.kind is .Text { entry.text.clone() } else { entry.field("field") }
+        let column = Column {name:output_name(field),field:field.clone()}
+        if section == "select" && entry.kind is .Object {
+            if entry.get("name").kind != .Text || entry.get("expr").kind != .Text { fail bad_query(loc,"Selection requires name and expr") }
+            column.name = entry.field("name")
+            column.expr = .Some(query_cel(entry.field("expr"),loc)?)
+        } else {
+            if field.is_empty() || field.starts_with(".") || field.ends_with(".") || field.contains("..") {
+                fail bad_query(loc,"Invalid field selector")
+            }
+            if field.starts_with("projection.") && !projections.has(column.name) { fail bad_query(loc,"Unknown projection") }
+            let direction = entry.get("direction").or_text("asc")
+            if direction != "asc" && direction != "desc" { fail bad_query(loc,"Direction must be asc or desc") }
+            column.desc = direction == "desc"
+            if section == "summaries" {
+                let func = entry.field("function")
+                column.name = entry.get("name").or_text(func)
+                column.function = func.clone()
+                if functions.has(func) {
+                    let custom = functions.get(func)
+                    column.expr = .Some(query_cel(custom.or_text(custom.field("expr")),"summary_functions.$func")?)
+                } else if !summary_function(func) { fail bad_query(loc,"Unknown summary function $func") }
+            }
+        }
+        if section != "order_by" && keys.contains(column.name) { fail bad_query(loc,"Duplicate output name") }
+        keys.push(column.name.clone())
+        columns.push(move column)
+    }
+    columns
+}
+pub fn compile_query(args: Value) -> QueryPlan fails { QueryError } {
+    for k in args.keys {
+        if k.starts_with("x-") { continue }
+        match k {
+            "op" | "clock" | "types" | "where" | "projections" | "select" | "order_by" | "group_by" |
+            "summaries" | "summary_functions" | "properties" | "limit" | "offset" | "include_body" |
+            "frontmatter_mode" | "timezone" | "context" => {}
+            _ => fail bad_query(k,"Unknown query member $k")
+        }
+    }
+    let plan = QueryPlan {}
+    if args.has("types") {
+        let v = args.get("types")
+        if v.kind != .List || v.items.len() != v.strings().len() { fail bad_query("types","Expected a list of names") }
+        for item in v.items { plan.types.push(std.text.ascii_lower_str(item.text)) }
+    }
+    plan.projections = compile_projections(args.get("projections"))?
+    plan.select = query_columns(args,"select")?
+    plan.order = query_columns(args,"order_by")?
+    plan.groups = query_columns(args,"group_by")?
+    plan.summaries = query_columns(args,"summaries")?
+    if plan.groups.len()+plan.summaries.len() > 64 { fail bad_query("group_by","Too many grouping and summary fields") }
+    if args.has("where") { plan.predicate = .Some(query_cel(args.field("where"),"where")?) }
+    for k in ["offset","limit"] {
+        if !args.has(k) { continue }
+        let x = args.get(k)
+        if x.kind != .Int || x.i() < 0 { fail bad_query(k,"Expected a nonnegative integer") }
+        if k == "offset" { plan.offset = x.u() } else { plan.limit = x.u() }
+    }
+    if args.has("include_body") && args.get("include_body").kind != .Bool { fail bad_query("include_body","Expected a boolean") }
+    plan.body = args.get("include_body").yes()
+    plan.context = args.get("context").get("this").get("path")
+    if plan.context.kind != .Missing && plan.context.kind != .Text { fail bad_query("context","Expected this.path to be a string") }
+    if args.has("timezone") && zone(args.field("timezone")).is_none() {
+        fail QueryError {code:"unsupported_timezone",location:"timezone",message:"Unknown time zone"}
+    }
+    plan
+}
+
+test "projection dependencies come from syntax trees, not string search" {
+    let plan = compile_query(flow("{projections:{z:'projection.a + 1',a:'1'}}")?)?
+    assert plan.projections[0].name == "a"
+    let cycle = flow("{projections:{z:'projection.a',a:'projection.z'}}")?
+    assert (try compile_query(cycle)) is .Err
+    let duplicate = flow("{select:['name','file.name']}")?
+    assert (try compile_query(duplicate)) is .Err
+}

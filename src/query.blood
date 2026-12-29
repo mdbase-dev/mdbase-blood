@@ -1,0 +1,125 @@
+namespace mdbase
+
+pub struct QueryRow {
+    path: str
+    values: Value = obj()
+    body: Value = missing()
+    order: Vec<SortKey> = []
+    groups: Vec<SortKey> = []
+    inputs: Vec<SortKey> = []
+}
+pub fn row_order(a: QueryRow, b: QueryRow) -> std.Ordering {
+    let cmp = compare_keys(a.order,b.order)
+    if cmp is .Equal { return std.text.cmp(a.path,b.path) }
+    cmp
+}
+pub fn query_warning(mut diagnostics: Value, path: str, loc: str, msg: str) {
+    let warning = diagnostic("expression_evaluation_error","warning",msg)
+    if !path.is_empty() { warning.put("path",string(path)) }
+    warning.put("details",single("expression",string(loc)))
+    diagnostics.items.push(move warning)
+}
+priv fn Collection.computed(c: Collection, e: Expr, ctx: Activation, loc: str, mut diagnostics: Value) -> Value {
+    let x = c.evaluate(e,ctx)
+    if x.kind is .Fault {
+        query_warning(mut diagnostics,ctx.file.field("path"),loc,x.text)
+        return nil()
+    }
+    x
+}
+pub fn QueryPlan.accepts(plan: QueryPlan, names: Vec<str>) -> bool {
+    if plan.types.is_empty() { return true }
+    for name in names { if plan.types.contains(std.text.ascii_lower_str(name)) { return true } }
+    false
+}
+pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: EvalClock, this: Value, mut diagnostics: Value) -> Option<QueryRow> {
+    if !plan.accepts(r.names) { return .None }
+    if plan.context.kind is .Text && this.kind is .Null {
+        query_warning(mut diagnostics,r.path,"context.this.path","Context record not found")
+        return .None
+    }
+    let ctx = r.activation(clock)
+    ctx.file.put("body",string(r.doc.body))
+    ctx.bindings.put("this",this.clone())
+    let projections = obj()
+    for p in plan.projections {
+        ctx.bindings.put("projection",projections.clone())
+        let name = p.name
+        projections.put(name,c.computed(p.expr,ctx,"projections.$name",mut diagnostics))
+    }
+    ctx.bindings.put("projection",move projections)
+    if plan.predicate is .Some(e) {
+        if !c.computed(e,ctx,"where",mut diagnostics).yes() { return .None }
+    }
+    let row = QueryRow {path:r.path.clone()}
+    if plan.body { row.body = string(r.doc.body) }
+    let aliases = obj()
+    for col in plan.select {
+        let name = col.name
+        if col.expr is .Some(e) {
+            let x = c.computed(e,ctx,"select.$name",mut diagnostics)
+            row.values.put(name,persisted_or_null(x))
+            aliases.put(name,move x)
+        } else {
+            row.values.put(name,persisted_or_null(query_field(col.field,ctx,r.names,obj())))
+        }
+    }
+    for col in plan.order { row.order.push(c.sort_key(col,ctx,r.names,aliases)) }
+    for col in plan.groups { row.groups.push(c.sort_key(col,ctx,r.names,aliases)) }
+    for col in plan.summaries { row.inputs.push(c.sort_key(col,ctx,r.names,aliases)) }
+    .Some(move row)
+}
+
+pub fn query_budget() -> Value {
+    let error = QueryError {code:"query_budget_exceeded",location:"summaries",message:"Grouping and summary metadata exceeded the permitted size"}
+    error.result()
+}
+pub fn Collection.query(c: Collection, args: Value) -> Value {
+    let plan = match try compile_query(args) {
+        .Ok(value) => value
+        .Err(e) => return e.result()
+    }
+    let clock = captured_clock(args,if c.timezone.is_empty() { "UTC" } else { c.timezone })
+    let context = nil()
+    if plan.context.kind is .Text && c.files.has(plan.context.text) {
+        context = c.record(plan.context.text,c.files.field(plan.context.text)).candidate()
+    }
+    let rows: Vec<QueryRow> = []
+    let diagnostics = list()
+    let grouped = !plan.groups.is_empty() || !plan.summaries.is_empty()
+    let budget = MetadataBudget {}
+    for i in 0..c.files.keys.len() {
+        let r = c.record(c.files.keys[i],c.files.items[i].text)
+        let row = c.query_row(plan,r,clock,context,mut diagnostics) ?? { continue }
+        if grouped && (rows.len() >= 1000 || !budget.admit(row)) { return query_budget() }
+        rows.push(move row)
+    }
+    rows.sort_by(row_order)
+    let n = rows.len()
+    let start = if plan.offset > n { n } else { plan.offset }
+    let end = if plan.limit >= n-start { n } else { start+plan.limit }
+    let meta = single("total_count",integer(n.to_i64()))
+    meta.put("has_more",boolean(end < n))
+    if grouped {
+        let groups = query_groups(plan,rows,clock,mut diagnostics)
+        if groups.kind is .Missing { return query_budget() }
+        meta.put("groups",move groups)
+    }
+    let results = list()
+    let paths = list()
+    for i in start..end {
+        let row = rows[i]
+        let result = single("path",string(row.path))
+        if !plan.select.is_empty() { result.put("values",row.values.clone()) }
+        if plan.body { result.put("body",row.body.clone()) }
+        paths.items.push(string(row.path))
+        results.items.push(move result)
+    }
+    let out = valid_result(true)
+    out.put("results",move results)
+    out.put("meta",move meta)
+    out.put("paths",move paths)
+    out.put("diagnostics",move diagnostics)
+    out.put("body_returned",boolean(plan.body && start < end))
+    out
+}

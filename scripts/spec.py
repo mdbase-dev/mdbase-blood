@@ -61,7 +61,7 @@ def request(case):
     data = dict(case.data)
     setup = dict(case.setup)
     # Fixture clocks are explicit and deterministic across both runtimes.
-    if case.op in ['evaluate_cel', 'evaluate_workflow_input']:
+    if case.op in ['evaluate_cel', 'evaluate_workflow_input', 'query']:
         data.setdefault('timezone', 'UTC')
         data.setdefault('clock', {}).setdefault('instant', '2026-01-01T00:00:00Z')
     return {'op':'collection', **setup, 'operations':[{'op':case.op, **data}]}

@@ -140,6 +140,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "merge_strategies" => c.strategies(args)
         "merge_records" => c.merge(args)
         "evaluate_cel" | "evaluate_workflow_input" => c.expression(args)
+        "query" => c.query(args)
         "resolve_link" => c.resolve_link(args)
         "get_types" => c.get_types(args)
         "read" | "validate" => c.read(args)

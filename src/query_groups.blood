@@ -1,0 +1,150 @@
+namespace mdbase
+
+// Reduction happens on all matching records, in final sort order, before a
+// window is applied. Charge both the CEL and persisted representations.
+pub struct MetadataBudget { nodes: u64 = 0, bytes: u64 = 0 }
+priv fn MetadataBudget.charge(mut b: MetadataBudget, v: Value) -> bool {
+    b.nodes += 1
+    b.bytes += 32
+    if v.kind is .Text { b.bytes += v.text.len() }
+    if v.kind is .Bytes { b.bytes += v.text.len()/2 }
+    if v.kind is .List | .Object | .Dictionary | .Optional {
+        for key in v.keys { b.nodes += 1; b.bytes += 64+key.len() }
+        for child in v.items { if !b.charge(child) { return false } }
+    }
+    b.nodes <= 4096 && b.bytes <= 1048576
+}
+pub fn MetadataBudget.admit(mut b: MetadataBudget, row: QueryRow) -> bool {
+    for k in row.groups { if !b.charge(k.native) || !b.charge(k.value) { return false } }
+    for k in row.inputs { if !b.charge(k.native) || !b.charge(k.value) { return false } }
+    true
+}
+priv struct Bucket { keys: Vec<SortKey>, members: Vec<u64> = [], position: u64 }
+priv fn bucket_order(a: Bucket, b: Bucket) -> std.Ordering {
+    let cmp = compare_keys(a.keys,b.keys)
+    if cmp is .Equal { return a.position.cmp(b.position) }
+    cmp
+}
+priv fn same_keys(a: Vec<SortKey>, b: Vec<SortKey>) -> bool {
+    for i in 0..a.len() {
+        if a[i].rank == 2 || b[i].rank == 2 {
+            if key_order(a[i],b[i]) != .Equal { return false }
+        } else if !cel_equal(a[i].native,b[i].native) { return false }
+    }
+    true
+}
+priv fn group_empty(v: Value) -> bool {
+    match v.kind {
+        .Null | .Missing => true
+        .Text => v.text.is_empty()
+        .List | .Object => v.items.is_empty()
+        _ => false
+    }
+}
+priv fn summary(col: Column, rows: Vec<QueryRow>, members: Vec<u64>, i: u64, clock: EvalClock) -> Value {
+    let func = col.function
+    if col.expr is .Some(e) {
+        let values = list()
+        for j in members { values.items.push(rows[j].inputs[i].native.clone()) }
+        let ctx = Activation {bindings:single("values",move values),clock:clock.clone(),unbound_null:false}
+        let x = evaluate_cel(e,ctx)
+        if x.kind is .Fault { return x }
+        let v = x.persist()
+        if v.kind is .Missing { return fault("Unrepresentable summary value") }
+        return v
+    }
+    if func == "count" { return integer(members.len().to_i64()) }
+    let count = 0i64
+    if func == "filled" || func == "empty" {
+        for j in members {
+            if group_empty(rows[j].inputs[i].value) == (func == "empty") { count += 1 }
+        }
+        return integer(count)
+    }
+    if func == "sum" || func == "average" {
+        let ints = func == "sum"
+        let overflow = false
+        let exact = 0i64
+        let total = 0.0
+        for j in members {
+            let v = rows[j].inputs[i].value
+            if v.kind is .Null { continue }
+            if !v.numeric() { return fault("Incompatible values") }
+            count += 1
+            if v.kind is .Float { ints = false }
+            if ints && !overflow {
+                if (try exact.checked_add(v.i())) is .Ok(n) { exact = n } else { overflow = true }
+            }
+            total += v.f()
+        }
+        if count == 0 { return nil() }
+        if ints && overflow { return fault("Integer sum overflow") }
+        if ints { return integer(exact) }
+        if !total.is_finite() { return fault("Non-finite sum") }
+        return number(if func == "average" { total/count.to_f64() } else { total })
+    }
+    let want: std.Ordering = if func == "minimum" || func == "earliest" { .Less } else { .Greater }
+    let best = 0u64
+    for j in members {
+        let key = rows[j].inputs[i]
+        if key.rank == 6 { continue }
+        if key.rank != 2 && key.rank != 3 && !(key.rank == 1 && (func == "minimum" || func == "maximum")) {
+            return fault("Incompatible values")
+        }
+        if count > 0 && rows[best].inputs[i].rank != key.rank { return fault("Incompatible values") }
+        if count == 0 || key_order(key,rows[best].inputs[i]) == want { best = j }
+        count += 1
+    }
+    if count == 0 { return nil() }
+    rows[best].inputs[i].value.clone()
+}
+pub fn query_groups(plan: QueryPlan, rows: Vec<QueryRow>, clock: EvalClock, mut diagnostics: Value) -> Value {
+    let buckets: Vec<Bucket> = []
+    for i in 0..rows.len() {
+        let idx = 0u64
+        while idx < buckets.len() && !same_keys(buckets[idx].keys,rows[i].groups) { idx += 1 }
+        if idx == buckets.len() { buckets.push(Bucket {keys:rows[i].groups.clone(),position:i}) }
+        buckets[idx].members.push(i)
+    }
+    if buckets.is_empty() && plan.groups.is_empty() { buckets.push(Bucket {keys:[],position:0}) }
+    buckets.sort_by(bucket_order)
+    let groups = list()
+    let budget = MetadataBudget {}
+    for b in buckets {
+        let keys = obj()
+        let sums = obj()
+        for i in 0..b.keys.len() { keys.put(plan.groups[i].name,b.keys[i].value.clone()) }
+        for i in 0..plan.summaries.len() {
+            let col = plan.summaries[i]
+            let v = summary(col,rows,b.members,i,clock)
+            if v.kind is .Fault {
+                let name = col.name
+                query_warning(mut diagnostics,"","summaries.$name",v.text)
+                v = nil()
+            }
+            sums.put(col.name,move v)
+        }
+        if !budget.charge(keys) || !budget.charge(sums) { return missing() }
+        let group = single("values",move keys)
+        group.put("count",integer(b.members.len().to_i64()))
+        group.put("summaries",move sums)
+        groups.items.push(move group)
+    }
+    groups
+}
+
+test "groups summarize all matching rows before offset and limit" {
+    let files = single("a.md",string("---\nstatus: open\nn: 2\n---\n"))
+    files.put("b.md",string("---\nstatus: open\nn: 7\n---\n"))
+    files.put("c.md",string("---\nstatus: done\n---\n"))
+    let c = open_collection(single("files",move files))
+    let query = flow("{group_by:[{field:status}],order_by:[{field:n,direction:desc}],summaries:[{field:n,function:sum},{field:n,function:ordered}],summary_functions:{ordered:'values'},offset:1,limit:1}")?
+    let page = c.query(query)
+    let meta = page.get("meta")
+    assert meta.get("has_more").yes() && meta.get("total_count").i() == 3
+    assert page.get("paths").items[0].text == "b.md"
+    let groups = meta.get("groups")
+    assert groups.items[0].get("summaries").get("sum").kind is .Null
+    let open = groups.items[1].get("summaries")
+    assert open.get("sum").i() == 9 && open.get("ordered").json() == "[7,2]"
+}
