@@ -142,7 +142,11 @@ priv fn continued_flow(lines: Vec<YLine>,mut row: u64,parent: u64,first: str) ->
     text
 }
 
-priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) -> Value fails { YamlError } {
+priv fn block_push(mut result: str,mut capacity: u64,mut budget: FrontmatterBudget,text: str) fails { YamlError } {
+    if budget.active { budget.grow(mut capacity,result.len()+text.len())? }
+    result.push(text)
+}
+priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str,mut budget: FrontmatterBudget) -> Value fails { YamlError } {
     let folded = at(header,0) == '>'
     let indent = 0u64
     let chomp = 0u8
@@ -165,6 +169,8 @@ priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) 
         } else { indent = if widest > parent { widest } else { parent+1 } }
     }
     let result = ""
+    let start_line = row
+    let capacity = 0u64
     let blanks = 0u64
     let had_text = false
     let content_end = row
@@ -173,20 +179,25 @@ priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) 
     while row < lines.len() {
         let l = lines[row]
         if l.text.len() == l.indent && l.indent <= indent {
+            if budget.active { budget.slot(row-start_line,64)? }
             if l.ended { blanks += 1 }
             row += 1
             continue
         }
         if l.indent < indent { break }
+        if budget.active {
+            budget.owned(l.text.len()-indent)?
+            budget.slot(row-start_line,64)?
+        }
         let indented = l.indent > indent || at(l.text,indent) == '\t'
         if had_text {
             if folded && !more && !indented {
-                if blanks == 0 { result.push(" ") }
-            } else { result.push("\n") }
+                if blanks == 0 { block_push(mut result,mut capacity,mut budget," ")? }
+            } else { block_push(mut result,mut capacity,mut budget,"\n")? }
         }
-        for _ in 0..blanks { result.push("\n") }
+        for _ in 0..blanks { block_push(mut result,mut capacity,mut budget,"\n")? }
         blanks = 0
-        result.push(l.text[indent..l.text.len()])
+        block_push(mut result,mut capacity,mut budget,l.text[indent..l.text.len()])?
         more = indented
         had_text = true
         ended = l.ended
@@ -196,8 +207,9 @@ priv fn block_scalar(lines: Vec<YLine>, mut row: u64, parent: u64, header: str) 
     // With clip or strip, trailing blank lines are between top-level
     // entries. A surgical replacement must leave those source bytes alone.
     if chomp != '+' { row = content_end }
-    if chomp != '-' && had_text && ended { result.push("\n") }
-    if chomp == '+' { for _ in 0..blanks { result.push("\n") } }
+    if chomp != '-' && had_text && ended { block_push(mut result,mut capacity,mut budget,"\n")? }
+    if chomp == '+' { for _ in 0..blanks { block_push(mut result,mut capacity,mut budget,"\n")? } }
+    if budget.active { budget.resolve_scalar(result.len()) }
     string(result)
 }
 
@@ -252,6 +264,11 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
         }
         s = tail(s,end).trim()
     }
+    if anchors.budget.active {
+        if anchor != "" { anchors.budget.owned(anchor.len())? }
+        if tag != "" { anchors.budget.owned(tag.len())? }
+    }
+    let marker = anchors.budget.compose.len()
     let v = nil()
     if s.is_empty() {
         let n = next_data(lines,row)
@@ -261,7 +278,7 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
             v = block(lines,mut row,mut anchors,depth+1,lines[n].indent,mut discard)?
         }
     } else if s.starts_with("|") || s.starts_with(">") {
-        v = block_scalar(lines,mut row,parent,s)?
+        v = block_scalar(lines,mut row,parent,s,mut anchors.budget)?
     } else if s.starts_with("[") || s.starts_with("{") || s.starts_with("\"") || s.starts_with("'") {
         s = continued_flow(lines,mut row,parent,s)?
         v = inline_value(s,mut anchors)?
@@ -269,6 +286,12 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
         if s.starts_with("%") || s.starts_with("@") || s.starts_with("\u{60}") ||
            s.starts_with(",") || s.starts_with("]") || s.starts_with("}") ||
            s.starts_with("? ") || dash(s,0) || separators(s,0).0 < s.len() { fail YamlError {} }
+        let capacity = s.len()
+        if anchors.budget.active && !s.starts_with("*") {
+            // A block plain scalar is first read as a possible implicit key.
+            anchors.budget.owned(s.len())?
+            anchors.budget.owned(s.len())?
+        }
         while row < lines.len() {
             let n = next_data(lines,row)
             if n == lines.len() || lines[n].indent <= parent { break }
@@ -282,15 +305,27 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
             // Once the plain scalar has started, a more deeply indented
             // "- " continues that scalar. It cannot start a nested list.
             if sep.0 != l.len() { fail YamlError {} }
+            let continuation = part(l,lines[n].indent,sep.1).trim()
+            if anchors.budget.active {
+                anchors.budget.owned(continuation.len())?
+                let gap = if n == row { 1u64 } else { n-row }
+                for j in 0..gap { anchors.budget.grow(mut capacity,s.len()+1+j)? }
+                anchors.budget.grow(mut capacity,s.len()+gap+continuation.len())?
+            }
             if n == row { s.push(" ") }
             else { for _ in row..n { s.push("\n") } }
-            s.push(part(l,lines[n].indent,sep.1).trim())
+            s.push(continuation)
             row = n+1
         }
+        if anchors.budget.active && !s.starts_with("*") { anchors.budget.resolve_scalar(s.len()) }
         v = inline_value(s,mut anchors)?
     }
+    if anchors.budget.active && anchors.budget.compose.len() == marker { anchors.budget.resolve_scalar(0) }
     if !tag.is_empty() { v = tagged(tag,s,v)? }
-    if !anchor.is_empty() { anchors.table.insert(anchor,v.clone()) }
+    if !anchor.is_empty() {
+        if anchors.budget.active { anchors.budget.keep_anchor(anchor,v)? }
+        anchors.table.insert(anchor,v.clone())
+    }
     v
 }
 
@@ -300,6 +335,9 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
     if depth > 100 || row >= lines.len() { fail YamlError {} }
     let sequence = dash(lines[row].text,offset)
     let out = if sequence { list() } else { obj() }
+    let seen: Set<str> = Set.new()
+    let marker = anchors.budget.compose.len()
+    if sequence && anchors.budget.active { anchors.budget.enter()? }
     let first = true
     while row < lines.len() {
         let n = next_data(lines,row)
@@ -327,14 +365,27 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
             }
             let spelling = part(line,offset,sep.0).trim_end()
             let key = decode_key(spelling)?
-            if out.has(key) { fail YamlError {} }
+            if anchors.budget.active {
+                if first { anchors.budget.enter()? }
+                if at(spelling,0) == 39 || at(spelling,0) == 34 {
+                    anchors.budget.quoted_text(key,false)?
+                    let _ = anchors.budget.compose.pop() ?? { fail YamlError {} }
+                } else { anchors.budget.owned(key.len())? }
+                anchors.budget.map_key(key)
+            }
+            if out.keys.len() < 12 {
+                if out.has(key) { fail YamlError {} }
+            } else {
+                if out.keys.len() == 12 { for prev in out.keys { let _ = seen.insert(prev.clone()) } }
+                if !seen.insert(key.clone()) { fail YamlError {} }
+            }
             let start = sep.0+1
             let begin = start
             while begin < sep.1 && white(at(line,begin)) { begin += 1 }
             let s = part(line,begin,sep.1).trim_end()
             let child = next_data(lines,row)
             let v = read_node(lines,mut row,mut anchors,depth,offset,s,true)?
-            if depth == 0 {
+            if depth == 0 && !anchors.budget.active {
                 let gap = if begin > start && !s.is_empty() { part(line,start,begin) } else { " " }
                 let comment = if sep.1 == line.len() { "" } else { tail(line,if s.is_empty() { start } else { begin+s.len() }) }
                 let nested = if child < row && lines[child].indent >= offset { lines[child].indent-offset } else { 2u64 }
@@ -358,19 +409,25 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                 layout.push(Entry { key: key.clone(), spelling: move spelling, start: lines[n].start, stop: lines[last].stop,
                     indent: offset, previous: v.kind, gap: move gap, comment: move comment, style, nested })
             }
-            out.put(key,move v)
+            out.keys.push(move key)
+            out.items.push(move v)
         }
+        if anchors.budget.active { anchors.budget.slot(out.items.len()-1,if sequence { 128u64 } else { 256u64 })? }
         first = false
     }
+    if anchors.budget.active && !first { anchors.budget.leave(marker,if sequence { out.items.len() } else { 0u64 }) }
     out
 }
 
 pub fn parse_yaml(s: str, mut layout: Vec<Entry>) -> Value fails { YamlError } {
+    let anchors = Anchors {yaml:true}
+    parse_yaml_with(s,mut layout,mut anchors)?
+}
+pub fn parse_yaml_with(s: str,mut layout: Vec<Entry>,mut anchors: Anchors) -> Value fails { YamlError } {
     let lines = yaml_lines(s)?
     let row = next_data(lines,0)
     if row < lines.len() && document_marker(lines[row].text,"---") { row = next_data(lines,row+1) }
     if row == lines.len() || (document_marker(lines[row].text,"...") && next_data(lines,row+1) == lines.len()) { return missing() }
-    let anchors = Anchors {yaml: true}
     let offset = lines[row].indent
     let v = block(lines,mut row,mut anchors,0,offset,mut layout)?
     row = next_data(lines,row)

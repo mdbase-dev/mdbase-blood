@@ -86,13 +86,6 @@ pub fn RecordHistory.text_snapshot(h: RecordHistory) -> Collection {
     }
     c
 }
-priv fn promotion_limit(v: Value,depth: u64,mut count: u64) -> bool {
-    count += 1
-    if depth > 32 || count > 65536 || v.text.len() > 65536 { return false }
-    for key in v.keys { if key.len() > 65536 { return false } }
-    for child in v.items { if !promotion_limit(child,depth+1,mut count) { return false } }
-    true
-}
 pub fn RecordHistory.promote(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
     fails { WriteError } {
     let ordinary = op.field("op") == "ordinary_file_to_record"
@@ -111,10 +104,11 @@ pub fn RecordHistory.promote(mut h: RecordHistory,old: ObservedRecord,op: Value,
     if ordinary && (source.len() != old.content.get("size").u() || revision(source) != old.content.field("revision")) {
         fail file_metadata_error("promotion_source_mismatch")
     }
+    if ordinary && (try check_record_source(old.path,source,true)) is .Err {
+        fail rejection_reason("too_large","record_frontmatter_limit_exceeded")
+    }
     let doc = parse_document(old.path,source)
     if ordinary {
-        let count = 0u64
-        if !promotion_limit(doc.fields,0,mut count) { fail rejection_reason("too_large","record_frontmatter_limit_exceeded") }
         if doc.problem != "" || (doc.yaml_file && load_yaml(source).kind != .Object) {
             fail rejection_reason("invalid_record","invalid_frontmatter")
         }

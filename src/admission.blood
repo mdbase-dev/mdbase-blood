@@ -1,0 +1,227 @@
+namespace mdbase
+
+// Host-selected checks on new sources. Reopening a collection, observing an
+// already committed event and replaying an archive never inherit this policy.
+// These are Core's fixed accounting units, independent of native pointer size.
+// Preserve the order of allocation requests from the reference's separate
+// parse and compose phases. Each entry needs just two portable counters.
+pub struct YamlCharge { nodes: u64 = 1, heap: u64 = 0 }
+
+pub struct FrontmatterBudget {
+    active: bool = false
+    depth: u64 = 0
+    level: u64 = 0
+    nodes: u64 = 0
+    syntax: u64 = 0
+    compose: Vec<YamlCharge> = []
+    alias_nodes: u64 = 0
+    copies: u64 = 0
+    problem: str = ""
+    maximum: u64 = 0
+    actual: u64 = 0
+}
+
+priv struct YamlSize {
+    nodes: u64 = 1
+    depth: u64 = 1
+    heap: u64 = 0
+}
+
+// Cost of copying an already-composed subtree. Keys count as values.
+priv fn yaml_size(v: Value) -> YamlSize {
+    let s = YamlSize {}
+    if v.kind is .Text { s.heap = v.text.len() }
+    if v.kind is .List { s.heap = 64*v.items.len() }
+    if v.kind is .Object {
+        s.nodes += v.keys.len()
+        for key in v.keys { s.heap += 768 + 2*key.len() }
+    }
+    for child in v.items {
+        let sub = yaml_size(child)
+        if sub.depth >= s.depth { s.depth = sub.depth+1 }
+        s.heap += sub.heap
+        s.nodes += sub.nodes
+    }
+    s
+}
+
+priv fn FrontmatterBudget.check(mut b: FrontmatterBudget,kind: str,n: u64,max: u64) fails { YamlError } {
+    if n > max {
+        b.problem = kind.clone()
+        b.actual = n
+        b.maximum = max
+        fail YamlError {}
+    }
+}
+priv fn FrontmatterBudget.nesting(mut b: FrontmatterBudget,level: u64) fails { YamlError } {
+    if level > b.depth {
+        b.check("Depth",level,32)?
+        b.depth = level
+    }
+}
+priv fn FrontmatterBudget.allocate(mut b: FrontmatterBudget,bytes: u64) fails { YamlError } {
+    b.syntax += bytes
+    b.check("EstimatedHeapBytes",b.syntax,16777216)?
+}
+pub fn FrontmatterBudget.enter(mut b: FrontmatterBudget) fails { YamlError } {
+    b.level += 1
+    b.nesting(b.level)?
+    b.compose.push(YamlCharge {})
+}
+pub fn FrontmatterBudget.leave(mut b: FrontmatterBudget,start: u64,count: u64) {
+    b.level -= 1
+    b.compose[start].heap = 64*count
+}
+pub fn FrontmatterBudget.resolve_scalar(mut b: FrontmatterBudget,n: u64) {
+    b.compose.push(YamlCharge {heap:4*n})
+}
+pub fn FrontmatterBudget.map_key(mut b: FrontmatterBudget,key: str) {
+    b.compose.push(YamlCharge {heap:768+2*key.len()})
+}
+pub fn FrontmatterBudget.slot(mut b: FrontmatterBudget,index: u64,width: u64) fails { YamlError } {
+    if index == 0 { b.allocate(width*4)? }
+    else if index >= 4 && (index & (index-1)) == 0 { b.allocate(width*index)? }
+    if width == 64 { return } // temporary lines in a block scalar
+    b.nesting(b.level+1)?
+}
+pub fn FrontmatterBudget.owned(mut b: FrontmatterBudget,bytes: u64) fails { YamlError } {
+    b.nesting(b.level+1)?
+    b.check("StringBytes",bytes,65536)?
+    b.allocate(bytes)?
+}
+pub fn FrontmatterBudget.grow(mut b: FrontmatterBudget,mut capacity: u64,need: u64) fails { YamlError } {
+    b.check("StringBytes",need,65536)?
+    if need <= capacity { return }
+    let target = capacity*2
+    if target < need { target = need }
+    if target < 8 { target = 8 }
+    if target > 65536 { target = 65536 }
+    b.allocate(target-capacity)?
+    capacity = target
+}
+pub fn FrontmatterBudget.quoted_text(mut b: FrontmatterBudget,text: str,block: bool) fails { YamlError } {
+    b.nesting(b.level+1)?
+    let n = text.len()
+    if n > 65536 {
+        let pos = 65537u64
+        while pos < n && (at(text,pos) & 192) == 128 { pos += 1 }
+        b.check("StringBytes",pos,65536)?
+    }
+    if n > 0 {
+        let capacity = 8u64
+        while capacity < n { capacity *= 2 }
+        // A block scalar in quotes is also tried as an implicit map key.
+        b.allocate(if block { capacity*2 } else { capacity })?
+    }
+    b.resolve_scalar(n)
+}
+pub fn FrontmatterBudget.keep_anchor(mut b: FrontmatterBudget,name: str,v: Value) fails { YamlError } {
+    let cost = yaml_size(v)
+    b.compose.push(YamlCharge {nodes:0,heap:cost.heap})
+    b.compose.push(YamlCharge {nodes:0,heap:1024+name.len()})
+    b.copies += cost.heap+1024+name.len()
+    if b.copies > 16777216 { b.composition()? }
+}
+pub fn FrontmatterBudget.expand(mut b: FrontmatterBudget,name: str,v: Value) fails { YamlError } {
+    b.owned(name.len())?
+    let cost = yaml_size(v)
+    b.nesting(b.level+cost.depth)?
+    b.compose.push(YamlCharge {nodes:cost.nodes,heap:cost.heap})
+    b.alias_nodes += cost.nodes
+    b.copies += cost.heap
+    // Do not clone a subtree past the budget just to finish parsing.
+    if b.alias_nodes > 65536 || b.copies > 16777216 { b.composition()? }
+}
+priv fn FrontmatterBudget.composition(mut b: FrontmatterBudget) fails { YamlError } {
+    for i in 0..b.compose.len() {
+        let count = b.compose[i].nodes
+        let bytes = b.compose[i].heap
+        b.nodes += count
+        b.check("Values",b.nodes,65536)?
+        b.allocate(bytes)?
+    }
+    b.compose = []
+}
+priv fn FrontmatterBudget.finish(mut b: FrontmatterBudget,v: Value) fails { YamlError } {
+    if v.kind is .Missing { return }
+    b.composition()?
+    // The document reader takes an additional owned copy of the mapping.
+    if v.kind is .Object { b.allocate(yaml_size(v).heap)? }
+}
+priv fn FrontmatterBudget.measure(mut b: FrontmatterBudget,yaml: str) fails { YamlError } {
+    if yaml.is_empty() { b.nodes = 0; return }
+    let anchors = Anchors {yaml:true,budget:FrontmatterBudget {active:true}}
+    let layout: Vec<Entry> = []
+    let fields = match try parse_yaml_with(yaml,mut layout,mut anchors) {
+        .Ok(v) => v
+        .Err => {
+            b = anchors.budget
+            b.nodes = 0
+            if b.problem != "" { fail YamlError {} }
+            // Syntax validity belongs to the caller. This gate checks limits only.
+            return
+        }
+    }
+    b = anchors.budget
+    b.finish(fields)?
+}
+priv fn admission_error(path: str,reason: str,limit: str,max: u64,n: u64) -> WriteError {
+    let details = single("reason",string(reason)).with("path",string(path)).with("limit",string(limit))
+    details.put("max",integer(max.to_i64()))
+    details.put("actual",integer(n.to_i64()))
+    WriteError {error:issue("too_large").with("details",move details)}
+}
+pub fn check_record_source(path: str,document: str,synced: bool) -> FrontmatterBudget fails { WriteError } {
+    if synced && document.len() > 1048576 {
+        fail admission_error(path,"record_too_large","source_bytes",1048576,document.len())
+    }
+    let b = FrontmatterBudget {}
+    if (try b.measure(frame(path,document).yaml)) is .Err {
+        fail admission_error(path,"record_frontmatter_limit_exceeded",b.problem,b.maximum,b.actual)
+    }
+    b
+}
+pub fn write_admission(input: Value) -> Value {
+    let policy = input.field("policy")
+    let path = input.field("path")
+    let .Some(doc) = input.peek("document") else { return reject("invalid_request") }
+    if (policy != "local" && policy != "synced") || path == "" || doc.kind != .Text { return reject("invalid_request") }
+    let b = match try check_record_source(path,doc.text,policy == "synced") {
+        .Ok(report) => report
+        .Err(e) => return invalid(e.error)
+    }
+    valid_result(true).with("bytes",integer(doc.text.len().to_i64())).with("values",integer(b.nodes.to_i64()))
+        .with("depth",integer(b.depth.to_i64())).with("estimated_heap_bytes",integer(b.syntax.to_i64()))
+}
+
+test "bounded YAML counts map keys, aliases and the copied top-level mapping" {
+    let result = check_record_source("a.base","x: &v [1, 2]\ny: *v",true)?
+    assert result.nodes == 9
+    assert result.depth == 3
+    assert result.syntax == 6295
+    let regular = check_record_source("a.md","x: &v [1, 2]\ny: *v",true)?
+    assert regular.nodes == 0
+    assert regular.syntax == 0
+}
+test "large keys, deep aliases and expanded values exceed the write budget" {
+    let source = "a: &a [1, 2, 3, 4]\n"
+    let prev = "a"
+    for name in ["b","c","d","e","f","g","h"] {
+        source.push("$name: &$name [*$prev, *$prev, *$prev, *$prev]\n")
+        prev = name.clone()
+    }
+    let .Err(e) = try check_record_source("a.base",source,false) else { assert false; return }
+    assert e.error.get("details").field("limit") == "Values"
+    let depth = "x: "
+    for _ in 0..32 { depth.push("[") }
+    for _ in 0..32 { depth.push("]") }
+    let .Err(d) = try check_record_source("a.base",depth,false) else { assert false; return }
+    assert d.error.get("details").field("limit") == "Depth"
+    let key = "1234"
+    for _ in 0..14 { key.push(key.clone()) }
+    let ok = "$key: abc"
+    assert check_record_source("a.base",ok,true)?.nodes == 3
+    key.push("x: abc")
+    let .Err(s) = try check_record_source("a.base",key,true) else { assert false; return }
+    assert s.error.get("details").field("limit") == "StringBytes"
+}

@@ -121,6 +121,7 @@ pub fn quoted(s: str, mut pos: u64) -> str fails { YamlError } {
 
 pub struct Anchors {
     yaml: bool = false
+    budget: FrontmatterBudget = FrontmatterBudget {}
     allow_unsigned: bool = false
     saw_unsigned: bool = false
     table: Map<str, Value> = Map.new()
@@ -142,6 +143,7 @@ priv fn label(s: str, mut pos: u64) -> str fails { YamlError } {
 
 priv fn alias(mut anchors: Anchors, name: str) -> Value fails { YamlError } {
     let .Some(val) = anchors.table.get_view(name) else { fail YamlError {} }
+    if anchors.budget.active { anchors.budget.expand(name,val)?; return val.to_owned() }
     let size = val.json().len()
     if anchors.uses > 4096 || size + anchors.expanded > 8388608 { fail YamlError {} }
     let copy = val.to_owned()
@@ -181,14 +183,24 @@ priv fn flow_props(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value f
         skip(s,mut i)
     }
     if at(s,i) == '*' { fail YamlError {} }
+    if anchors.budget.active {
+        if anchor != "" { anchors.budget.owned(anchor.len())? }
+        if tag != "" { anchors.budget.owned(tag.len())? }
+    }
     let begin = i
+    if anchors.budget.active && flow_end(at(s,i)) { anchors.budget.resolve_scalar(0) }
     let v = if flow_end(at(s,i)) { nil() } else { flow_value(s,mut i,mut anchors,depth+1)? }
     if !tag.is_empty() { v = tagged(tag,part(s,begin,i).trim_end(),v)? }
-    if !anchor.is_empty() { anchors.table.insert(anchor,v.clone()) }
+    if !anchor.is_empty() {
+        if anchors.budget.active { anchors.budget.keep_anchor(anchor,v)? }
+        anchors.table.insert(anchor,v.clone())
+    }
     v
 }
 
 priv fn yaml_flow(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fails { YamlError } {
+    let start = anchors.budget.compose.len()
+    if anchors.budget.active { anchors.budget.enter()? }
     let map = at(s,i) == '{'
     let close = if map { '}' } else { ']' }
     let out = if map { obj() } else { list() }
@@ -204,12 +216,23 @@ priv fn yaml_flow(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fa
         let pair = at(s,i) == ':' && (flow_sep(s,i+1) || (quoted_key && i == end))
         if map || pair {
             if item.kind is .List | .Object || at(s,begin) == '*' { fail YamlError {} }
+            if anchors.budget.active {
+                let _ = anchors.budget.compose.pop() ?? { fail YamlError {} }
+                if !map { anchors.budget.enter()? }
+            }
             let key = if item.kind is .Text { item.text.clone() } else { part(s,begin,end).trim_end() }
+            if anchors.budget.active { anchors.budget.map_key(key) }
+            let marker = anchors.budget.compose.len()
             let v = nil()
             if pair {
                 i += 1
                 skip(s,mut i)
                 if at(s,i) != ',' && at(s,i) != close { v = flow_value(s,mut i,mut anchors,depth+1)? }
+            }
+            if anchors.budget.active && anchors.budget.compose.len() == marker { anchors.budget.resolve_scalar(0) }
+            if !map && anchors.budget.active {
+                anchors.budget.slot(0,256)?
+                anchors.budget.level -= 1
             }
             if map {
                 if !seen.insert(key.clone()) { fail YamlError {} }
@@ -217,6 +240,7 @@ priv fn yaml_flow(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fa
                 out.items.push(move v)
             } else { out.items.push(single(key,move v)) }
         } else { out.items.push(move item) }
+        if anchors.budget.active { anchors.budget.slot(out.items.len()-1,if map { 256u64 } else { 128u64 })? }
         skip(s,mut i)
         if at(s,i) == close { break }
         if at(s,i) != ',' { fail YamlError {} }
@@ -224,10 +248,11 @@ priv fn yaml_flow(s: str,mut i: u64,mut anchors: Anchors,depth: u64) -> Value fa
         skip(s,mut i)
     }
     i += 1
+    if anchors.budget.active { anchors.budget.leave(start,if map { 0u64 } else { out.items.len() }) }
     out
 }
 
-priv fn flow_scalar(s: str,mut i: u64) -> Value fails { YamlError } {
+priv fn flow_scalar(s: str,mut i: u64,mut budget: FrontmatterBudget) -> Value fails { YamlError } {
     let c = at(s,i)
     if i >= s.len() || c == '%' || c == '@' || c == 96 || c == '#' || c == '|' || c == '>' ||
         ((c == '?' || c == ':' || c == '-') && flow_sep(s,i+1)) { fail YamlError {} }
@@ -238,19 +263,28 @@ priv fn flow_scalar(s: str,mut i: u64) -> Value fails { YamlError } {
         i += 1
     }
     if i == a { fail YamlError {} }
-    plain(part(s,a,i).trim_end())
+    let token = part(s,a,i).trim_end()
+    if budget.active {
+        budget.owned(token.len())?
+        budget.resolve_scalar(token.len())
+    }
+    plain(token)
 }
 
 priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Value fails { YamlError } {
     if depth > 64 { fail YamlError {} }
     skip(s, mut i)
     let c = at(s,i)
-    if c == '"' || c == '\'' { return string(quoted(s, mut i)?) }
+    if c == '"' || c == '\'' {
+        let text = quoted(s,mut i)?
+        if anchors.budget.active { anchors.budget.quoted_text(text,depth == 0)? }
+        return string(text)
+    }
     if c == '*' { return alias(mut anchors, label(s,mut i)?)? }
     if anchors.yaml {
         if c == '[' || c == '{' { return yaml_flow(s,mut i,mut anchors,depth)? }
         if c == '&' || c == '!' { return flow_props(s,mut i,mut anchors,depth)? }
-        if depth > 0 { return flow_scalar(s,mut i)? }
+        if depth > 0 { return flow_scalar(s,mut i,mut anchors.budget)? }
     }
     if c == '&' {
         let key = label(s, mut i)?

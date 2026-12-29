@@ -223,6 +223,32 @@ fn merge_details(setup: &Value, input: &Value) -> Value {
     json!({"path":m.path,"document":m.document,"conflicts":conflicts})
 }
 
+fn write_admission(input: &Value) -> Value {
+    use mdbn_core::plan::{admission::RecordWriteAdmission, frontmatter_admission};
+    let path = input["path"].as_str().unwrap();
+    let text = input["document"].as_str().unwrap();
+    let policy = if input["policy"] == "local" {
+        RecordWriteAdmission::LocalOnly
+    } else {
+        RecordWriteAdmission::Synced
+    };
+    if let Err(error) = policy.check_source(text) {
+        return json!({"valid":false,"error":{"code":"too_large","details":{
+            "reason":"record_too_large","path":path,"limit":"source_bytes",
+            "max":error.max_bytes,"actual":error.actual_bytes
+        }}});
+    }
+    match frontmatter_admission::check_source(path, text) {
+        Ok(f) => {
+            json!({"valid":true,"bytes":text.len(),"values":f.values,"depth":f.depth,"estimated_heap_bytes":f.estimated_heap_bytes})
+        }
+        Err(error) => json!({"valid":false,"error":{"code":"too_large","details":{
+          "reason":error.reason(),"path":path,"limit":format!("{:?}",error.limit.kind),
+          "max":error.limit.max,"actual":error.limit.actual
+        }}}),
+    }
+}
+
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
     if matches!(
@@ -259,6 +285,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     }
     if op == "schema_check" {
         return schema_check(operation);
+    }
+    if op == "write_admission" {
+        return write_admission(operation);
     }
     if op == "record_history" {
         return history::history(operation);
