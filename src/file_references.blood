@@ -1,0 +1,41 @@
+namespace mdbase
+
+// Reuse the record rewriter, with file holders in the explicit-path
+// namespace only. All rewrites are prepared before the first effect.
+pub fn RecordHistory.rewrite_file_references(mut h: RecordHistory,old: ObservedRecord,to: str,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let snapshot = h.text_snapshot()
+    let before = snapshot.link_index()
+    let after = snapshot.link_index()
+    for item in h.records {
+        if !item.file() { continue }
+        before.objects.insert(path_key(item.path),item.path.clone())
+        let next = if item.id == old.id { to.clone() } else { item.path.clone() }
+        after.objects.insert(path_key(next),move next)
+    }
+    let request = Draft {from_path:old.path.clone(),to_path:to.clone(),update_refs:true}
+    let changes = snapshot.references_in(snapshot,request,before,after)?
+    let reserved: Set<str> = Set.new()
+    let _ = reserved.insert(path_key(to))
+    let batch: Vec<ObservedRecord> = []
+    for change in changes.drafts {
+        let slot = h.by_path.get(path_key(change.from_path)) ?? { fail rejection("not_found") }
+        let current = h.records[slot]
+        let destination = change.to_path.clone()
+        if !h.free(destination,current.id) && mode.recover { destination = h.available(destination,slot) }
+        if !h.free(destination,current.id) || !reserved.insert(path_key(destination)) { fail file_conflict_error("path_taken") }
+        if !h.catalog.record_path(destination) { fail file_metadata_error("not_a_record_path") }
+        batch.push(ObservedRecord {id:current.id.clone(),path:move destination,document:change.source.clone(),live:true})
+    }
+    h.emit_file(old.id,to,old.file_kind,old.content,nil(),mut r)?
+    for item in move batch {
+        let previous = h.holder(item.id)
+        if path_key(previous.path) != path_key(item.path) {
+            h.aliases.put(path_key(previous.path),string(item.id))
+            r.aliases.items.push(single("id",string(item.id)).with("path",string(previous.path)))
+        }
+        let effect = single("kind",string("put_record")).with("id",string(item.id)).with("path",string(item.path))
+        r.effects.items.push(effect.with("document",string(item.document)))
+        h.install(move item)?
+    }
+}

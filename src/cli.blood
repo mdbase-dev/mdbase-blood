@@ -38,6 +38,7 @@ priv fn usage() -> str {
     out.push("  rename FROM TO [--update-refs] | strategies PATH [--select LIST]\n")
     out.push("  merge PATH EDITED --base ORIGINAL [--base-path PATH] [--to PATH]\n")
     out.push("  save PATH EDITED --base ORIGINAL [--to PATH] [--resolution JSON]\n")
+    out.push("  history FILE [--archive]   Replay edits or verify an archive, - for stdin\n")
     out.push("  run JSON_OR_DASH     One operation or a list from JSON or stdin\n")
     out.push("  watch [query | base PATH [INDEX]] [--interval MS] [--count N]\n")
     out.push("  recover              Inspect an interrupted write, --apply to recover\n")
@@ -52,6 +53,7 @@ priv fn cli_options(name: str) -> Vec<str> {
         "query" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
         "eval" | "view" => ["clock"]
+        "history" => ["archive"]
         "recover" | "run" | "create-type" => ["apply"]
         "create" => ["body","apply"]
         "update" => ["body","if-revision","apply"]
@@ -89,7 +91,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
+            let flag = key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -129,7 +131,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
-        "strategies" | "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" |
+        "history" | "strategies" | "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" |
         "assess-setup" | "assess-definitions" | "apply-setup" => n == 1
         "base" => n == 1 || n == 2
         "eval" | "view" | "create" | "update" | "rename" | "save" | "merge" | "put-resource" => n == 2
@@ -325,6 +327,14 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
     if cmd.watching {
         let operation = if cmd.name == "watch" { missing() } else { cmd.operation()? }
         watch_directory(directory_root(cmd.root)?,operation,cmd.options)?
+        return 0
+    }
+    if cmd.name == "history" {
+        if cmd.root != "." { fail cli_error("history accepts a file or stdin without a directory") }
+        let input = history_json(cli_source(cmd.positional[0])?) ?? { fail cli_error("Invalid history JSON") }
+        let result = history_log(input,cmd.options.has("archive"))
+        cli_output(result)?
+        if result.has("error") { return 1 }
         return 0
     }
     if cmd.name == "migrate" || cmd.name == "restore-migration" {

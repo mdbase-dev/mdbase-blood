@@ -106,6 +106,11 @@ class Library:
         """Run a stateless UTF-8 operation log and return its complete envelope."""
         return json.loads(self.replay_bytes(text.encode("utf-8")))
 
+    def history(self, data: Mapping[str, Any], *, archive: bool = False) -> Json:
+        """Plan ordered changes or verify receipts. The result contains no file bytes for attachments."""
+        req = {"op": "history_log", "input": dict(data), "archive": archive}
+        return json.loads(self.replay_bytes(_encode(req)))["results"][0]
+
     def migration(self, files: Mapping[str, str], *, mode: str = "analyze",
                   review: Mapping[str, Any] | None = None, task_contract: str | None = None) -> Json:
         """Plan a reviewed metadata upgrade or restoration. No filesystem access."""

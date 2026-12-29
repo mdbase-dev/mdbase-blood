@@ -26,6 +26,8 @@ with engine.session(files) as db:
 PY
 ```
 
+`library.history(data)` accepts either a parsed [history input](history.md) or an archive. Set `archive=True` to emit a normalized archive. The default response includes `verified`, `state` and `entries` on success. A rejected replay includes an error and no state. [Attachment descriptors](files.md) use ordinary Python integers up to `2**64 - 1` for byte counts and epochs.
+
 Outside this tree use `Library("/absolute/path/to/libmdbase.so")`. A fixed clock and random seed generator can be passed as the `now` and `seed` keyword arguments to `session`. Each must return a string, respectively an ISO UTC timestamp and 64 hexadecimal digits. A new plan or run gets fresh inputs by default. Place `clock` and `seed` on an operation to replay it exactly.
 
 `plan`, `run`, `sync` and `observe` return the complete response. Check `valid` before using a result. `execute` and the convenience methods raise `MdbaseError` on a rejected operation. Its `reply` includes the diagnostics. Session writes affect memory only. `snapshot()` exports the current files. `observe(changes, previous_ids=..., file_ids=...)` imports a complete [observation window](watch.md) in one call. `Library.replay_bytes` runs an operation log including its result digest.

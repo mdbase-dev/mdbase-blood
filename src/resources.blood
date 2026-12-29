@@ -3,7 +3,7 @@ namespace mdbase
 // JSON files in the host snapshot supply schema resolution. Only references
 // of registered contracts and managed schema receipts grant resource status
 // outside the two definition folders. A type's own ref is insufficient.
-priv fn Collection.resource_schemas(c: Collection) -> Set<str> {
+pub fn Collection.resource_schemas(c: Collection) -> Set<str> {
     let paths: Set<str> = Set.new()
     if (try pack_lock(c.resources.get("mdbase.lock.yaml"))) is .Ok(receipts) {
         for receipt in receipts.items {
@@ -31,7 +31,7 @@ priv fn Collection.resource_schemas(c: Collection) -> Set<str> {
     paths
 }
 
-priv fn Collection.resource_kind(c: Collection,path: str,schemas: Set<str>) -> str {
+pub fn Collection.resource_kind(c: Collection,path: str,schemas: Set<str>) -> str {
     if c.outside(path) || path.ends_with("/mdbase.yaml") { return "" }
     if path == "mdbase.yaml" { return "config" }
     if path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" { return "receipt" }
@@ -43,7 +43,7 @@ priv fn Collection.resource_kind(c: Collection,path: str,schemas: Set<str>) -> s
     ""
 }
 
-priv fn resource_path_issue(path: str) -> str {
+pub fn resource_path_issue(path: str) -> str {
     let issue = check_path(path)
     if issue == "ok" { return "" }
     if issue == "path_too_long" { return issue }

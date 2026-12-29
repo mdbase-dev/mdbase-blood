@@ -22,6 +22,7 @@ serde_json.workspace = true
 CARGO
 cp ../../scripts/oracle.rs oracle/src/main.rs
 cp ../../scripts/oracle-history.rs oracle/src/history.rs
+cp ../../scripts/oracle-files.rs oracle/src/files.rs
 cp ../../scripts/oracle-packs.rs oracle/src/packs.rs
 cp ../../scripts/oracle-contracts.rs oracle/src/contracts.rs
 cp ../../scripts/oracle-catalog.rs oracle/src/catalog.rs

@@ -2,7 +2,7 @@ namespace mdbase
 
 // The replay language accepts YAML flow mappings. Resource files declared
 // as JSON use a strict JSON decoder, including UTF-16 surrogate pairs.
-priv fn json_value(v: std.json.Value) -> Value fails { YamlError } {
+priv fn json_value(v: std.json.Value,unsigned: bool) -> Value fails { YamlError } {
     match v {
         .Null => nil()
         .Bool(x) => boolean(x)
@@ -10,13 +10,17 @@ priv fn json_value(v: std.json.Value) -> Value fails { YamlError } {
         .Number(n) => {
             let value: Option<i64> = try std.num.parse_i64(n.text)
             if value is .Some(i) { return integer(i) }
+            if unsigned {
+                let wide: Option<u64> = try std.num.parse_u64(n.text)
+                if wide is .Some(count) { return uint_value(count) }
+            }
             let f = std.num.parse_f64(n.text) ?? { fail YamlError {} }
             if !f.is_finite() { fail YamlError {} }
             number(f)
         }
         .List(items) => {
             let out = list()
-            for x in items.view_of() { out.items.push(json_value(x)?) }
+            for x in items.view_of() { out.items.push(json_value(x,unsigned)?) }
             out
         }
         .Object {keys,values} => {
@@ -25,7 +29,7 @@ priv fn json_value(v: std.json.Value) -> Value fails { YamlError } {
             for i in 0..keys.len() {
                 if !seen.insert(keys.view_of()[i].clone()) { fail YamlError {reason:"duplicate_key"} }
                 out.keys.push(keys.view_of()[i].clone())
-                out.items.push(json_value(values.view_of()[i])?)
+                out.items.push(json_value(values.view_of()[i],unsigned)?)
             }
             out
         }
@@ -33,7 +37,11 @@ priv fn json_value(v: std.json.Value) -> Value fails { YamlError } {
 }
 pub fn strict_json(text: str) -> Value fails { YamlError } {
     let v = std.json.Value.parse(text) ?? { fail YamlError {reason:"json_syntax"} }
-    json_value(v)?
+    json_value(v,false)?
+}
+pub fn history_json(text: str) -> Value fails { YamlError } {
+    let v = std.json.Value.parse(text) ?? { fail YamlError {reason:"json_syntax"} }
+    json_value(v,true)?
 }
 test "JSON resources reject YAML and duplicate fields and accept supplementary characters" {
     assert strict_json("{\"a\":\"\\ud83d\\ude80\",\"b\":[1,true,null]}")?.field("a") == "🚀"

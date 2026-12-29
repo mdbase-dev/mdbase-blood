@@ -101,10 +101,11 @@ The [operation wire format](docs/architecture.md) also works without Node. For e
 printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"op":"read","path":"hello.md"}]}' | build/mdbase
 ```
 
-Use the [external record history](docs/history.md) to replay observed edits across renames, conflicts and deletions. This example generates an archive in WASM and checks the recorded decisions with native Blood.
+Use [record history](docs/history.md) to replay observed edits across renames, conflicts and deletions. The first example generates an archive in WASM and checks the decisions with native Blood. The second moves a map, rewrites a reference and [switches a note into and out of oversized Markdown storage](docs/files.md).
 
 ```sh
-node bin/mdbase-blood.mjs history examples/history.json --archive | node bin/mdbase-blood.mjs --native history -
+node bin/mdbase-blood.mjs history examples/history.json --archive | build/mdbase history -
+build/mdbase history examples/files.json --archive | build/mdbase history -
 ```
 
 Use [`watch query` or `watch base`](docs/watch.md) to follow edits made by the CLI or another application. Both emit a result at startup and after each observed change batch.

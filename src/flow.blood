@@ -121,6 +121,8 @@ pub fn quoted(s: str, mut pos: u64) -> str fails { YamlError } {
 
 pub struct Anchors {
     yaml: bool = false
+    allow_unsigned: bool = false
+    saw_unsigned: bool = false
     table: Map<str, Value> = Map.new()
     uses: u64 = 0
     expanded: u64 = 0
@@ -304,7 +306,15 @@ priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Valu
     let a = i
     while i < s.len() && (depth == 0 || !flow_end(at(s,i))) { i += 1 }
     if i == a { fail YamlError {} }
-    plain(part(s,a,i).trim())
+    let token = part(s,a,i).trim()
+    if anchors.allow_unsigned && token.len() >= 19 && digit(at(token,0)) {
+        let wide: Option<u64> = try std.num.parse_u64(token)
+        if wide is .Some(n) && n > std.i64.MAX.to_u64() {
+            anchors.saw_unsigned = true
+            return uint_value(n)
+        }
+    }
+    plain(token)
 }
 
 pub fn inline_value(s: str, mut anchors: Anchors) -> Value fails { YamlError } {
@@ -314,6 +324,16 @@ pub fn inline_value(s: str, mut anchors: Anchors) -> Value fails { YamlError } {
     if i != s.len() { fail YamlError {} }
     v
 }
+// Only file descriptors in the history envelope admit values above
+// i64::MAX. Other operations keep the ordinary YAML scalar semantics,
+// even if their text or a nested field looks like a history request.
+pub fn replay_input(s: str) -> Value fails { YamlError } {
+    let a = Anchors {allow_unsigned:true}
+    let request = inline_value(s,mut a)?
+    if a.saw_unsigned && request.field("op") != "record_history" && request.field("op") != "history_log" { return flow(s)? }
+    request
+}
+
 pub fn flow(s: str) -> Value fails { YamlError } {
     let a = Anchors {}
     inline_value(s,mut a)?

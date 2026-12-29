@@ -1,0 +1,131 @@
+namespace mdbase
+
+pub fn RecordHistory.continue_attachment(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let path = op.field("path")
+    let incoming = op.get("content")
+    let prior = op.get("prior")
+    let excluded = mode.api && (!file_included(h.inclusion,path,incoming.get("size").u()) ||
+        for pattern in h.catalog.exclude { if glob(pattern,path) { break true } } else { false })
+    let allowed = (try h.file_path(path,true)) is .Ok && !excluded
+    // This operation preserves an ordinary holder at a path that has
+    // since become eligible for records. It cannot create or convert it.
+    if !allowed || !old.file() || old.file_kind != "ordinary" || old.path != path ||
+        !old.content.strict(prior) || !h.free(path,old.id) {
+        if mode.recover {
+            r.file_dispute("file",old,content_side("ordinary",incoming),content_side("ordinary",prior))
+            return
+        }
+        if excluded { fail file_metadata_error("excluded") }
+        if !allowed { fail file_metadata_error("not_a_record_path") }
+        fail file_conflict_error("ordinary_attachment_holder_changed")
+    }
+    h.emit_file(old.id,path,"ordinary",incoming,nil(),mut r)?
+}
+
+priv fn oversized_content(content: Value) fails { WriteError } {
+    if content.get("size").u() <= 1048576 { fail file_metadata_error("not_oversized") }
+}
+pub fn RecordHistory.put_oversized(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let kind = "unindexed_markdown"
+    let path = op.field("path")
+    let incoming = op.get("content")
+    h.file_path(path,true)?
+    oversized_content(incoming)?
+    if old.live && !old.file() {
+        if !mode.recover { fail file_metadata_error("id_is_record") }
+        r.file_dispute("file",old,content_side(kind,incoming),nil())
+        return
+    }
+    if mode.api && !file_included(h.inclusion,path,incoming.get("size").u()) { fail file_metadata_error("excluded") }
+    let expected = op.get("expected")
+    if !old.file() {
+        if expected.kind is .Object || (mode.recover && old.path != "" && old.file_kind != kind) {
+            if !mode.recover { fail file_conflict_error("revision") }
+            r.file_dispute("file",old,content_side(kind,incoming),nil())
+            return
+        }
+        let to = h.file_target(path,old.id,mode,true,mut r)?
+        if old.path != "" { r.merged = true }
+        return h.emit_file(old.id,to,kind,incoming,nil(),mut r)?
+    }
+    if old.file_kind != kind {
+        if !mode.recover { fail file_metadata_error("kind_mismatch") }
+        r.file_dispute("file",old,content_side(kind,incoming),nil())
+        return
+    }
+    if old.path != path && !mode.recover { fail file_metadata_error("invalid_request") }
+    if !old.content.strict(expected) {
+        if !mode.recover { fail file_conflict_error("revision") }
+        if !old.content.strict(incoming) { r.file_dispute("file",old,content_side(kind,incoming),nil()) }
+        return
+    }
+    if !old.content.strict(incoming) { h.emit_file(old.id,old.path,kind,incoming,nil(),mut r)? }
+}
+
+pub fn RecordHistory.unindex(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if mode.recover { r.note(old.id,"unindexed_kind_transition_requires_capture"); return }
+    let path = op.field("path")
+    let incoming = op.get("content")
+    h.file_path(path,true)?
+    oversized_content(incoming)?
+    if !old.live || old.file() { fail rejection("not_found") }
+    if path != old.path { fail file_metadata_error("invalid_request") }
+    if !revision_matches(op.field("prior_revision"),old.document) { fail file_conflict_error("revision") }
+    h.emit_file(old.id,path,"unindexed_markdown",incoming,nil(),mut r)?
+}
+
+pub fn RecordHistory.text_snapshot(h: RecordHistory) -> Collection {
+    let c = h.catalog.clone()
+    for row in h.records {
+        if !row.live || row.file() { continue }
+        c.files.keys.push(row.path.clone())
+        c.files.items.push(string(row.document))
+    }
+    c
+}
+priv fn promotion_limit(v: Value,depth: u64,mut count: u64) -> bool {
+    count += 1
+    if depth > 32 || count > 65536 || v.text.len() > 65536 { return false }
+    for key in v.keys { if key.len() > 65536 { return false } }
+    for child in v.items { if !promotion_limit(child,depth+1,mut count) { return false } }
+    true
+}
+pub fn RecordHistory.promote(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let ordinary = op.field("op") == "ordinary_file_to_record"
+    if mode.recover {
+        let code = if ordinary { "ordinary_file_promotion_requires_setup" } else { "unindexed_kind_transition_requires_capture" }
+        r.note(old.id,code)
+        return
+    }
+    if !old.file() { fail rejection("not_found") }
+    if ordinary != (old.file_kind == "ordinary") { fail file_metadata_error("kind_mismatch") }
+    if old.path != op.field("path") && !ordinary { fail file_metadata_error("invalid_request") }
+    if old.path != op.field("path") || !op.get("prior").strict(old.content) { fail file_conflict_error("revision") }
+    h.file_path(old.path,true)?
+    let source = op.field("document")
+    if source.len() > 1048576 { fail rejection_reason("too_large","record_too_large") }
+    if ordinary && (source.len() != old.content.get("size").u() || revision(source) != old.content.field("revision")) {
+        fail file_metadata_error("promotion_source_mismatch")
+    }
+    let doc = parse_document(old.path,source)
+    if ordinary {
+        let count = 0u64
+        if !promotion_limit(doc.fields,0,mut count) { fail rejection_reason("too_large","record_frontmatter_limit_exceeded") }
+        if doc.problem != "" || (doc.yaml_file && load_yaml(source).kind != .Object) {
+            fail rejection_reason("invalid_record","invalid_frontmatter")
+        }
+    } else if doc.problem != "" { fail file_metadata_error("invalid_frontmatter") }
+    if mode.api {
+        let c = h.text_snapshot()
+        let record = c.record(old.path,source)
+        if !c.unique_issues(record,"write").items.is_empty() { fail file_conflict_error("duplicate_value") }
+    }
+    let action = if ordinary { "reindex_ordinary_file" } else { "reindex_unindexed_markdown" }
+    let effect = single("kind",string(action)).with("id",string(old.id)).with("path",string(old.path)).with("document",string(source))
+    h.install(ObservedRecord {id:old.id.clone(),path:old.path.clone(),document:move source,live:true})?
+    r.effects.items.push(move effect)
+}

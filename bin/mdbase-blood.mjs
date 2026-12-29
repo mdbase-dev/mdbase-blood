@@ -55,7 +55,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   delete PATH                       Remove a record
   run JSON                          Collection operation or array, use - for stdin
   recover                           Inspect an interrupted write, --apply to recover
-  history FILE [--archive]          Replay external edits or verify an archive
+  history FILE [--archive]          Replay note and file edits or verify an archive
   replay                            Read a raw Blood operation log on stdin
 
 Writes default to preview. Use --apply to commit the displayed changes.

@@ -1,0 +1,148 @@
+namespace mdbase
+
+// File and record identifiers share a namespace. A file descriptor and a
+// record source can replace each other only through explicit transitions.
+pub fn ObservedRecord.file(r: ObservedRecord) -> bool { r.live && r.file_kind != "" }
+pub fn ObservedRecord.side(r: ObservedRecord) -> Value {
+    if !r.live { return single("deleted",boolean(true)) }
+    if r.file_kind.is_empty() { return single("text",string(r.document)) }
+    content_side(r.file_kind,r.content)
+}
+pub fn content_side(kind: str,content: Value) -> Value {
+    single(if kind == "unindexed_markdown" { "unindexed_markdown" } else { "file" },content.clone())
+}
+pub fn Receipt.file_dispute(mut r: Receipt,kind: str,old: ObservedRecord,move lost: Value,move base: Value) {
+    let item = single("kind",string(kind)).with("id",string(old.id)).with("field",nil())
+    r.conflicts.items.push(item.with("base",move base).with("kept",old.side()).with("lost",move lost))
+}
+pub fn Receipt.note(mut r: Receipt,id: str,code: str) {
+    let who = if id == "" { nil() } else { string(id) }
+    r.notes.items.push(single("code",string(code)).with("id",move who))
+    r.merged = true
+}
+
+pub fn RecordHistory.holder(h: RecordHistory,id: str) -> ObservedRecord {
+    let slot = h.by_id.get(id) ?? { return ObservedRecord {id:id.clone(),path:"",live:false} }
+    h.records[slot].clone()
+}
+pub fn RecordHistory.free(h: RecordHistory,path: str,id: str) -> bool {
+    let slot = h.by_path.get(path_key(path)) ?? { return true }
+    h.records[slot].id == id
+}
+pub fn RecordHistory.file_path(h: RecordHistory,path: str,markdown: bool) fails { WriteError } {
+    let allowed = !h.catalog.outside(path) && !path.ends_with("/mdbase.yaml") &&
+        h.catalog.resource_kind(path,h.schemas) == "" && !h.asset_keys.contains(path_key(path))
+    let excluded = for pattern in h.catalog.exclude { if glob(pattern,path) { break true } } else { false }
+    if !allowed || excluded || h.catalog.record_path(path) != markdown {
+        fail file_metadata_error(if markdown { "not_a_record_path" } else { "not_a_file_path" })
+    }
+}
+pub fn RecordHistory.file_target(h: RecordHistory,path: str,id: str,mode: HistoryMode,markdown_create: bool,mut r: Receipt)
+    -> str fails { WriteError } {
+    if h.free(path,id) { return path.clone() }
+    if (mode.api || markdown_create) && !mode.recover { fail file_conflict_error("path_taken") }
+    let slot = h.by_id.get(id) ?? h.records.len()
+    let chosen = h.available(path,slot)
+    history_path(chosen)?
+    if h.asset_keys.contains(path_key(chosen)) { fail file_conflict_error("path_taken") }
+    if mode.recover { r.note(id,"record_renamed") }
+    chosen
+}
+
+pub fn RecordHistory.install(mut h: RecordHistory,move holder: ObservedRecord) fails { WriteError } {
+    if !h.free(holder.path,holder.id) { fail file_conflict_error("path_taken") }
+    let slot = h.by_id.get(holder.id) ?? { h.adopt(move holder)?; return }
+    if h.records[slot].live { let _ = h.by_path.remove(path_key(h.records[slot].path)) }
+    h.by_path.insert(path_key(holder.path),slot)
+    h.records[slot] = move holder
+}
+pub fn RecordHistory.emit_file(mut h: RecordHistory,id: str,path: str,kind: str,content: Value,move mtime: Value,mut r: Receipt)
+    fails { WriteError } {
+    let action = if kind == "unindexed_markdown" { "put_unindexed_markdown" }
+        else if content.field("kind") == "blob" { "put_file" } else { "put_attachment_file" }
+    let out = single("kind",string(action)).with("id",string(id)).with("path",string(path)).with("content",content.clone())
+    if action == "put_attachment_file" { out.put("mtime",if mtime.kind is .Int { move mtime } else { nil() }) }
+    h.install(ObservedRecord {id:id.clone(),path:path.clone(),file_kind:kind.clone(),content:content.clone(),live:true})?
+    r.effects.items.push(move out)
+}
+priv fn stale_content(old: ObservedRecord,want: Value) -> bool {
+    want.kind is .Text && old.content.field("revision") != want.text
+}
+priv fn RecordHistory.put_file(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    let incoming = op.get("content")
+    let mtime = op.get("mtime")
+    if mtime.kind is .Int && (!mode.timed || mode.clock != mtime.i()) { fail file_metadata_error("invalid_request") }
+    let path = op.field("path")
+    h.file_path(path,false)?
+    if mode.api && !file_included(h.inclusion,path,incoming.get("size").u()) { fail file_metadata_error("excluded") }
+    if !old.file() {
+        if old.live { fail file_metadata_error("id_is_record") }
+        let to = h.file_target(path,old.id,mode,false,mut r)?
+        if old.path != "" { r.merged = true }
+        return h.emit_file(old.id,to,"ordinary",incoming,move mtime,mut r)?
+    }
+    if old.file_kind != "ordinary" { fail file_metadata_error("kind_mismatch") }
+    let same = same_file_version(old.content,incoming)
+    if stale_content(old,op.get("if_revision")) {
+        if !mode.recover { fail file_conflict_error("revision") }
+        if !same { r.file_dispute("file",old,content_side("ordinary",incoming),nil()) }
+        return
+    }
+    if old.path != path && !mode.recover { fail file_metadata_error("invalid_request") }
+    if same { return }
+    if stale_content(old,op.get("base")) {
+        r.file_dispute("file",old,content_side("ordinary",incoming),nil())
+        return
+    }
+    h.emit_file(old.id,old.path,"ordinary",incoming,move mtime,mut r)?
+}
+
+priv fn RecordHistory.delete_file(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !old.file() { return }
+    let stale = stale_content(old,op.get("if_revision"))
+    if stale && !mode.recover { fail file_conflict_error("revision") }
+    if stale || stale_content(old,op.get("base")) {
+        r.file_dispute("delete",old,single("deleted",boolean(true)),nil())
+        return
+    }
+    let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
+    let _ = h.by_path.remove(path_key(old.path))
+    h.records[slot].live = false
+    r.effects.items.push(single("kind",string("remove_file")).with("id",string(old.id)).with("path",string(old.path)))
+}
+
+priv fn RecordHistory.move_file(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !old.file() {
+        if !mode.api && !old.live && old.file_kind != "" { return }
+        fail rejection("not_found")
+    }
+    if stale_content(old,op.get("if_revision")) && !mode.recover { fail file_conflict_error("revision") }
+    if op.field("from") != old.path && mode.api && !mode.recover { fail file_conflict_error("renamed") }
+    let path = op.field("to")
+    h.file_path(path,old.file_kind == "unindexed_markdown")?
+    let to = h.file_target(path,old.id,mode,false,mut r)?
+    if op.get("update_refs").yes() { return h.rewrite_file_references(old,to,mode,mut r)? }
+    h.emit_file(old.id,to,old.file_kind,old.content,nil(),mut r)?
+}
+
+pub fn RecordHistory.file_op(mut h: RecordHistory,op: Value,mode: HistoryMode,mut r: Receipt) fails { WriteError } {
+    let old = h.holder(op.field("id"))
+    match op.field("op") {
+        "sync_settings" => {
+            h.inclusion = file_settings(op.get("settings"))?
+            r.effects.items.push(single("kind",string("put_settings")).with("settings",h.inclusion.clone()))
+        }
+        "conflict_dismiss" => {}
+        "file_put" | "file_attach" => h.put_file(old,op,mode,mut r)?
+        "file_move" => h.move_file(old,op,mode,mut r)?
+        "file_delete" => h.delete_file(old,op,mode,mut r)?
+        "ordinary_attachment_continuation" => h.continue_attachment(old,op,mode,mut r)?
+        "unindexed_markdown_put" => h.put_oversized(old,op,mode,mut r)?
+        "record_to_unindexed_markdown" => h.unindex(old,op,mode,mut r)?
+        "ordinary_file_to_record" | "unindexed_markdown_to_record" => h.promote(old,op,mode,mut r)?
+        _ => fail rejection("invalid_request")
+    }
+}

@@ -598,7 +598,40 @@ export function wasmSessions(bytes: Source): Promise<SessionFactory>;
 export function openWasmSession(bytes: Source, files?: Files, options?: Options): Promise<Session>;
 
 export interface ObservedRecord extends EditorBase { id: string }
+export type MediaClass = 'image' | 'audio' | 'video' | 'pdf' | 'other';
+export interface FileInclusion {
+  include: MediaClass[];
+  exclude: string[];
+  max_size?: number | bigint | null;
+}
+export interface BlobDescriptor {
+  kind:'blob';
+  revision:string;
+  size:number | bigint;
+  blob_id:string;
+  id_epoch:number | bigint;
+  part_size:number | bigint;
+}
+export interface AttachmentDescriptor {
+  kind:'attachment_v1';
+  revision:string;
+  size:number | bigint;
+  collection:string;
+  key_epoch:number | bigint;
+  attachment_id:string;
+  manifest_hash:string;
+}
+export type FileDescriptor = BlobDescriptor | AttachmentDescriptor;
+export interface FileHolder {
+  path:string;
+  kind:'ordinary' | 'unindexed_markdown';
+  content:FileDescriptor;
+}
+export interface ObservedFile extends FileHolder { id:string }
 export interface HistoryState {
+  objects?: Record<string,FileHolder>;
+  file_tombstones?: Record<string,FileHolder>;
+  inclusion?: FileInclusion;
   files: Files;
   ids: Record<string,string>;
   aliases: Record<string,string>;
@@ -608,21 +641,48 @@ export type HistorySeed = Pick<HistoryState,'files'> & Partial<Omit<HistoryState
 export type DocumentObservation = Conditional & {id: string} & (
   {base?: EditorBase | null; new: EditorBase} | {base: EditorBase; new: null}
 );
-export interface HistoryMutation { ops: readonly DocumentObservation[] }
+export type FileObservation =
+  | {op:'file_put'; id:string; path:string; content:BlobDescriptor; base?:string | null; if_revision?:string | null}
+  | {op:'file_attach'; id:string; path:string; content:AttachmentDescriptor; mtime?:number|bigint|null; base?:string | null; if_revision?:string | null}
+  | {op:'file_move'; id:string; from:string; to:string; if_revision?:string | null; update_refs?:boolean}
+  | {op:'file_delete'; id:string; base?:string | null; if_revision?:string | null}
+  | {op:'ordinary_attachment_continuation'; id:string; path:string; prior:FileDescriptor; content:AttachmentDescriptor}
+  | {op:'unindexed_markdown_put'; id:string; path:string; content:FileDescriptor; expected?:FileDescriptor | null}
+  | {op:'record_to_unindexed_markdown'; id:string; path:string; content:FileDescriptor; prior_revision:string}
+  | {op:'ordinary_file_to_record' | 'unindexed_markdown_to_record'; id:string; path:string; document:string; prior:FileDescriptor};
+export type HistoryOperation = DocumentObservation | FileObservation
+  | {op:'sync_settings'; settings:FileInclusion}
+  | {op:'conflict_dismiss'; id:string; mutation:string};
+export interface HistoryOptions {
+  source?:'api' | 'external';
+  stage?:'head' | 'resurrect';
+  conflict_mode?:'record' | 'reject';
+  clock_ms?:number | bigint;
+}
+export interface HistoryMutation extends HistoryOptions { ops: readonly HistoryOperation[] }
+export type FileEffect =
+  | {kind:'put_file'; id:string; path:string; content:BlobDescriptor}
+  | {kind:'put_attachment_file'; id:string; path:string; content:AttachmentDescriptor; mtime:number|bigint|null}
+  | {kind:'put_unindexed_markdown'; id:string; path:string; content:FileDescriptor}
+  | {kind:'remove_file'; id:string; path:string}
+  | {kind:'reindex_ordinary_file' | 'reindex_unindexed_markdown'; id:string; path:string; document:string}
+  | {kind:'put_settings'; settings:FileInclusion};
 export type RecordEffect = {kind:'put_record'; id:string; path:string; document:string}
   | {kind:'remove_record'; id:string; path:string};
-export type ConflictSide = {value:Value} | {text:string} | {missing:true} | {deleted:true};
+export type ConflictSide = {value:Value} | {text:string} | {missing:true} | {deleted:true}
+  | {file:FileDescriptor} | {unindexed_markdown:FileDescriptor};
 export interface RecordConflict {
   id: string;
   field: string | null;
-  kind: 'field' | 'body' | 'frontmatter' | 'path' | 'delete';
+  kind: 'field' | 'body' | 'frontmatter' | 'path' | 'delete' | 'file';
   base: ConflictSide | null;
   kept: ConflictSide;
   lost: ConflictSide;
 }
 export interface HistoryReceipt {
   status: 'applied' | 'merged' | 'conflicted';
-  effects: RecordEffect[];
+  effects: (RecordEffect | FileEffect)[];
+  notes?: {id:string|null;code:string}[];
   aliases: {path:string;id:string}[];
   conflicts: RecordConflict[];
 }
@@ -640,7 +700,10 @@ export class RecordHistory {
   current(id: string): ObservedRecord | undefined;
   deleted(id: string): ObservedRecord | undefined;
   lookup(path: string): ObservedRecord | undefined;
-  append(ops: DocumentObservation | readonly DocumentObservation[], options?: {ifVersion?: number}): HistoryReceipt;
+  file(id: string): ObservedFile | undefined;
+  fileAt(path: string): ObservedFile | undefined;
+  deletedFile(id: string): ObservedFile | undefined;
+  append(ops: HistoryOperation | readonly HistoryOperation[], options?: HistoryOptions & {ifVersion?:number}): HistoryReceipt;
   extend(mutations: readonly HistoryMutation[], options?: {ifVersion?: number}): HistoryReceipt[];
   archive(): HistoryArchive;
   serialize(): string;

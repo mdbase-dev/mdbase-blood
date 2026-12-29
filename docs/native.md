@@ -10,6 +10,8 @@ Use [`watch`, `watch query` or `watch base`](watch.md) to stream changes from a 
 
 [Review an entire app setup](setup.md) with `assess-setup APP [--records FILE]`. Keep the JSON output outside the collection. `apply-setup APP --review FILE [--records FILE]` previews the installation. Add `--apply` to commit it.
 
+Use `build/mdbase history examples/files.json --archive | build/mdbase history -` to [check an ordered edit log](history.md) without opening a directory. The input can include [attachment metadata](files.md). A verified archive reports `verified: true`. A mismatched receipt reports its zero-based index and exits with code 1.
+
 ## Read and query
 
 ```sh

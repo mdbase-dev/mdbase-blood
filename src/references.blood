@@ -50,9 +50,11 @@ priv fn rewrite_field(mut fields: Value, link: Link, replacement: str) fails { W
 // Resolve against both snapshots before writing any changes to referrers.
 // An ID link, or a short name that is still unique, may remain valid.
 pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> References fails { WriteError } {
+    c.references_in(old,draft,old.link_index(),c.link_index())?
+}
+pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previous: LinkIndex,current: LinkIndex)
+    -> References fails { WriteError } {
     let plan = References {}
-    let previous = old.link_index()
-    let current = c.link_index()
     let paths = c.files.keys.clone()
     paths.sort()
     for path in paths {

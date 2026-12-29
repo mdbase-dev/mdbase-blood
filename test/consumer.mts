@@ -91,6 +91,10 @@ if (false) {
   // @ts-expect-error deletion requires an explicit null for the new version
   resumed.append({id:path,base:original});
 }
+const stored = resumed.append({op:'file_put',id:'pic',path:'t.webp',content:{
+  kind:'blob',size:1,revision:'sha256:'+'1'.repeat(64),blob_id:'a'.repeat(64),part_size:8388608,id_epoch:1
+}}, {source:'api',ifVersion:1});
+if (stored.effects[0]?.kind!=='put_file'||resumed.fileAt('T.WEBP')?.id!=='pic') throw Error('file history');
 const runtime = new RuntimeStore(':memory:', engine, 'demo');
 try {
   const response = runtime.atomic({}, step => step({op:'bogus'}));

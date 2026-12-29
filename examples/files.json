@@ -1,0 +1,107 @@
+{
+  "state": {
+    "files": {
+      "mdbase.yaml": "spec_version: \"0.3.0\"\n",
+      "Trail.md": "![map](maps/Fern.png)\n"
+    },
+    "ids": {
+      "walk": "Trail.md"
+    }
+  },
+  "mutations": [
+    {
+      "source": "api",
+      "ops": [
+        {
+          "op": "sync_settings",
+          "settings": {
+            "include": [
+              "image"
+            ],
+            "exclude": [
+              "scratch"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "source": "api",
+      "clock_ms": 42,
+      "ops": [
+        {
+          "op": "file_attach",
+          "id": "map",
+          "path": "maps/Fern.png",
+          "content": {
+            "kind": "attachment_v1",
+            "revision": "sha256:80d8f975e768eecac59d22a788bf8e811e51ca85e309ee47f1e821e3e58280f2",
+            "size": 13,
+            "collection": "52876130-c113-47c5-84b1-784fcd575a75",
+            "key_epoch": 1,
+            "attachment_id": "abababababababababababababababababababababababababababababababab",
+            "manifest_hash": "sha256:0101010101010101010101010101010101010101010101010101010101010101"
+          },
+          "mtime": 42
+        }
+      ]
+    },
+    {
+      "source": "api",
+      "ops": [
+        {
+          "op": "file_move",
+          "id": "map",
+          "from": "maps/Fern.png",
+          "to": "maps/Ridge.png",
+          "update_refs": true
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "op": "file_delete",
+          "id": "map",
+          "base": "sha256:10f247ab9a6e5f16ff9ebe6ff3d9aab71bfecf8654e45a62d85586f308cf389d"
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "op": "record_to_unindexed_markdown",
+          "id": "walk",
+          "path": "Trail.md",
+          "prior_revision": "sha256:938d28e03e6a7867b8422c08288cd0c6bfc1cdcfdd4b320ccf57cdd55d6ce9c7",
+          "content": {
+            "kind": "blob",
+            "revision": "sha256:4a3f0c0c213adea174f9a3d4c13177315b588bdb2e9c1012d3d0bf0453ca0f6a",
+            "size": 1048577,
+            "blob_id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "part_size": 8388608,
+            "id_epoch": 2
+          }
+        }
+      ]
+    },
+    {
+      "ops": [
+        {
+          "op": "unindexed_markdown_to_record",
+          "id": "walk",
+          "path": "Trail.md",
+          "prior": {
+            "kind": "blob",
+            "revision": "sha256:4a3f0c0c213adea174f9a3d4c13177315b588bdb2e9c1012d3d0bf0453ca0f6a",
+            "size": 1048577,
+            "blob_id": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "part_size": 8388608,
+            "id_epoch": 2
+          },
+          "document": "![map](maps/Ridge.png)\nNow a shorter note.\n"
+        }
+      ]
+    }
+  ]
+}

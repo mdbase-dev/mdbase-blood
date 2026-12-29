@@ -35,6 +35,9 @@ pub fn Postings.remove_hit(mut p: Postings,key: str,index: u64) {
 }
 pub struct LinkIndex {
     paths: Map<str,u64> = Map.new()
+    // Explicit paths may also refer to ordinary or unindexed files. Bare
+    // wiki names and frontmatter IDs still resolve only against records.
+    objects: Map<str,str> = Map.new()
     folded: Map<str,u64> = Map.new()
     stems: Postings = Postings {}
     ids: Postings = Postings {}
@@ -99,6 +102,7 @@ pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkInd
             let want = path_key(probe)
             if index.active {
                 if (try index.folded.get(want)) is .Ok(i) { return Resolution {path:c.files.keys[i].clone()} }
+                if (try index.objects.get(want)) is .Ok(p) { return Resolution {path:p.clone()} }
                 continue
             }
             let best = ""

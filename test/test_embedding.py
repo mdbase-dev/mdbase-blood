@@ -21,6 +21,23 @@ class EmbeddingTests(unittest.TestCase):
             self.assertEqual(fields["reading"], 9007199254740992.0)
             self.assertIs(type(fields["reading"]), float)
 
+    def test_history_and_archive(self):
+        data = json.loads((ROOT / "examples/files.json").read_text())
+        data["mutations"][1]["ops"][0]["content"]["key_epoch"] = 2**64 - 1
+        preview = LIB.history(data)
+        self.assertFalse(preview["verified"])
+        log = LIB.history(data, archive=True)
+        self.assertEqual(log["entries"], preview["entries"])
+        result = LIB.history(log)
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["state"]["objects"]["map"]["content"]["key_epoch"], 2**64 - 1)
+        self.assertEqual(result["state"]["files"]["Trail.md"], "![map](maps/Ridge.png)\nNow a shorter note.\n")
+        log["entries"][1]["effects"][0]["mtime"] = 41
+        bad = LIB.history(log)
+        self.assertEqual(bad["error"]["code"], "receipt_mismatch")
+        self.assertEqual(bad["index"], 1)
+        self.assertNotIn("state", bad)
+
     def test_review_and_resolve(self):
         path = "essay.md"
         original = {"path": path, "document": "---\ntitle: Base\n---\nold\n"}

@@ -1,0 +1,103 @@
+namespace mdbase
+
+// The planner compares immutable metadata. It never opens, verifies or
+// allocates buffers for the bytes named by one of these descriptors.
+pub fn file_metadata_error(reason: str) -> WriteError { rejection_reason("invalid_request",reason) }
+pub fn file_conflict_error(reason: str) -> WriteError { rejection_reason("conflict",reason) }
+
+pub fn history_fields(v: Value,allowed: Vec<str>) fails { WriteError } {
+    checked_arg(v.kind is .Object)?
+    for key in v.keys { checked_arg(allowed.contains(key))? }
+}
+priv fn hex_key(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for ch in value.chars() { if !(ch >= '0' && ch <= '9') && !(ch >= 'a' && ch <= 'f') { return false } }
+    true
+}
+pub fn history_hash(v: Value) -> bool {
+    v.kind is .Text && v.text.starts_with("sha256:") && hex_key(tail(v.text,7))
+}
+pub fn file_count(v: Value) -> bool {
+    if v.kind is .UInt { return true }
+    if v.kind != .Int { return false }
+    let _ = std.num.parse_u64(v.text) ?? { return false }
+    true
+}
+pub fn file_descriptor(v: Value,required: str) fails { WriteError } {
+    let kind = v.field("kind")
+    if required != "" && required != kind { fail file_metadata_error("content_kind") }
+    if !history_hash(v.get("revision")) || !file_count(v.get("size")) { fail file_metadata_error("invalid_content") }
+    match kind {
+        "blob" => {
+            history_fields(v,["kind","revision","size","blob_id","id_epoch","part_size"])?
+            if !hex_key(v.field("blob_id")) || !file_count(v.get("id_epoch")) ||
+                !file_count(v.get("part_size")) || v.get("part_size").u() == 0 { fail file_metadata_error("invalid_content") }
+        }
+        "attachment_v1" => {
+            history_fields(v,["kind","revision","size","collection","key_epoch","attachment_id","manifest_hash"])?
+            if !uuid_text(v.field("collection")) || !file_count(v.get("key_epoch")) ||
+                !hex_key(v.field("attachment_id")) || !history_hash(v.get("manifest_hash")) { fail file_metadata_error("invalid_content") }
+        }
+        _ => fail file_metadata_error("content_kind")
+    }
+}
+
+// A legacy no-op compares only the plaintext hash. Every conversion
+// or continuation instead uses full prior descriptor equality.
+pub fn same_file_version(a: Value,b: Value) -> bool {
+    if a.field("kind") == "blob" && b.field("kind") == "blob" { return a.field("revision") == b.field("revision") }
+    a.strict(b)
+}
+
+pub fn file_settings(value: Value) -> Value fails { WriteError } {
+    history_fields(value,["include","exclude","max_size"])?
+    let classes = value.get("include")
+    let exclude = value.get("exclude")
+    let limit = value.get("max_size")
+    checked_arg(classes.kind is .List && exclude.kind is .List)?
+    for item in classes.items {
+        checked_arg(item.kind is .Text)?
+        match item.text {
+            "image" | "audio" | "video" | "pdf" | "other" => {}
+            _ => fail file_metadata_error("media_class")
+        }
+    }
+    for folder in exclude.items { checked_arg(folder.kind is .Text)? }
+    if limit.kind is .Missing { return value.clone().with("max_size",nil()) }
+    checked_arg(limit.kind is .Null || file_count(limit))?
+    value.clone()
+}
+pub fn media_class(path: str) -> str {
+    let dot = path.rfind(".") ?? { return "other" }
+    match std.text.ascii_lower_str(tail(path,dot+1)) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "avif" | "heic" | "tif" | "tiff" => "image"
+        "mp3" | "wav" | "m4a" | "ogg" | "flac" | "aac" | "opus" | "webm_audio" => "audio"
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "ogv" => "video"
+        "pdf" => "pdf"
+        _ => "other"
+    }
+}
+pub fn file_included(policy: Value,path: str,size: u64) -> bool {
+    if policy.kind is .Missing { return true }
+    if !policy.get("include").includes(string(media_class(path))) { return false }
+    let limit = policy.get("max_size")
+    if (limit.kind is .Int | .UInt) && size > limit.u() { return false }
+    let key = path_key(path)
+    for folder in policy.get("exclude").items {
+        let end = folder.text.len()
+        while end > 0 && at(folder.text,end-1) == '/' { end -= 1 }
+        let root = path_key(part(folder.text,0,end))
+        if key.starts_with("$root/") { return false }
+    }
+    true
+}
+
+test "file inclusion uses folded directory boundaries and the complete declared byte count" {
+    let include = file_settings(flow("{include:[audio,pdf],exclude:['Café///'],max_size:12}")?)?
+    assert file_included(include,"manual.PDF",12)
+    assert file_included(include,"Cafeteria/a.OpUs",4)
+    assert !file_included(include,"CAFE\u{301}/x.pdf",1)
+    assert !file_included(include,"a.mp3",13)
+    assert !file_included(include,"folder.mp3/file",1)
+    assert !file_included(include,"image.png",1)
+}

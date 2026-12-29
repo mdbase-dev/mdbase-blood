@@ -7,6 +7,7 @@ mod catalog;
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
 mod contracts;
+mod files;
 mod history;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;

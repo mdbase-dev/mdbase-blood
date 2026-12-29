@@ -3,7 +3,7 @@
 use crate::{collection::fixture_id, ops::from_core};
 use mdbn_core::{
     ids::{Hash, Uuid},
-    intent::{ConflictMode, DocVersion, DocumentOp, Mutation, Op, OpClock, Source},
+    intent::{ConflictMode, DocVersion, DocumentOp, FileContent, Mutation, Op, OpClock, Source},
     paths::path_key,
     plan::{ConflictValue, Effect, PlanOptions, Stage},
     state::{MemState, StateView, Tombstone},
@@ -17,7 +17,13 @@ fn side(value: &ConflictValue) -> Value {
         ConflictValue::Value(v) => json!({"value":from_core(v)}),
         ConflictValue::Text(v) => json!({"text":v}),
         ConflictValue::Deleted => json!({"deleted":true}),
-        _ => panic!("unexpected binary conflict"),
+        ConflictValue::Blob(b) => json!({"file":crate::files::descriptor(FileContent::Blob(*b))}),
+        ConflictValue::Attachment(a) => {
+            json!({"file":crate::files::descriptor(FileContent::AttachmentV1(*a))})
+        }
+        ConflictValue::UnindexedMarkdown(c) => {
+            json!({"unindexed_markdown":crate::files::descriptor(*c)})
+        }
     }
 }
 
@@ -37,6 +43,8 @@ pub fn history(input: &Value) -> Value {
     let mut aliases = BTreeSet::new();
     let mut entries = vec![];
     let mut files = input["state"]["files"].clone();
+    let mut inclusion = !input["state"]["inclusion"].is_null();
+    crate::files::initialize(&input["state"], &mut state, &mut names);
     for (name, path) in input["state"]["ids"].as_object().unwrap() {
         let id = fixture_id(name);
         let path = path.as_str().unwrap();
@@ -50,9 +58,18 @@ pub fn history(input: &Value) -> Value {
     for (index, change) in input["mutations"].as_array().unwrap().iter().enumerate() {
         let mut ops = vec![];
         for edit in change["ops"].as_array().unwrap() {
+            if edit["op"] == "sync_settings" {
+                ops.push(crate::files::op(edit, Uuid::NIL));
+                inclusion = true;
+                continue;
+            }
             let name = edit["id"].as_str().unwrap();
             let id = fixture_id(name);
             names.insert(id, name.into());
+            if !edit["op"].is_null() && edit["op"] != "document" {
+                ops.push(crate::files::op(edit, id));
+                continue;
+            }
             ops.push(Op::Document(DocumentOp {
                 id,
                 base: version(&edit["base"]),
@@ -67,19 +84,32 @@ pub fn history(input: &Value) -> Value {
             origin: Uuid::NIL,
             base_seq: 0,
             clock: OpClock {
-                instant_ms: 1_767_225_600_000,
+                instant_ms: change["clock_ms"].as_i64().unwrap_or(1_767_225_600_000),
                 tz: "UTC".into(),
                 local_date: "2026-01-01".into(),
             },
             seed: [0; 32],
-            source: Source::External,
+            source: if change["source"] == "api" {
+                Source::Api
+            } else {
+                Source::External
+            },
             ops,
             on_behalf: None,
-            conflict_mode: ConflictMode::Record,
+            conflict_mode: if change["conflict_mode"] == "reject" {
+                ConflictMode::Reject
+            } else {
+                ConflictMode::Record
+            },
             validated_at: None,
             room: None,
         };
-        let p = match mdbn_core::plan(&mutation, &state, &PlanOptions { stage: Stage::Head }) {
+        let stage = if change["stage"] == "resurrect" {
+            Stage::Resurrect
+        } else {
+            Stage::Head
+        };
+        let p = match mdbn_core::plan(&mutation, &state, &PlanOptions { stage }) {
             Ok(v) => v,
             Err(e) => {
                 return json!({"valid":false,"index":index,"error":{"code":e.code.as_str(),"reason":e.reason}});
@@ -95,7 +125,7 @@ pub fn history(input: &Value) -> Value {
                 Effect::RemoveRecord { id, path } => {
                     json!({"kind":"remove_record","id":names[id],"path":path})
                 }
-                _ => panic!("unexpected non-record effect"),
+                _ => crate::files::effect(effect, &names),
             })
             .collect();
         let conflicts: Vec<_> = p
@@ -116,12 +146,34 @@ pub fn history(input: &Value) -> Value {
                 json!({"id":names[&a.id],"path":a.path})
             })
             .collect();
-        entries.push(json!({"status":format!("{:?}",p.status).to_lowercase(),"effects":effects,"conflicts":conflicts,"aliases":moved}));
+        let mut entry = json!({"status":format!("{:?}",p.status).to_lowercase(),"effects":effects,"conflicts":conflicts,"aliases":moved});
+        if stage == Stage::Resurrect && !p.issues.is_empty() {
+            entry["notes"] = json!(
+                p.issues
+                    .iter()
+                    .map(|n| json!({"id":names.get(&n.id),"code":n.issue.code}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        entries.push(entry);
         state.apply(&p);
     }
     let mut ids = json!({});
     let mut deleted = json!({});
+    let mut objects = json!({});
+    let mut tombstones = json!({});
     for (id, name) in &names {
+        if let Some(f) = state.file(id) {
+            objects[name] = crate::files::object(&f.path, f.kind, f.content);
+        }
+        if let Some(Tombstone::File {
+            path,
+            kind,
+            content,
+        }) = state.tombstone(id)
+        {
+            tombstones[name] = crate::files::object(&path, kind, content);
+        }
         if let Some(r) = state.record(id) {
             ids[name] = json!(r.path);
             files[&r.path] = json!(r.source.to_string());
@@ -134,5 +186,15 @@ pub fn history(input: &Value) -> Value {
     for key in aliases {
         old[&key] = json!(names[&state.alias(&key).unwrap()]);
     }
-    json!({"valid":true,"state":{"files":files,"ids":ids,"aliases":old,"tombstones":deleted},"entries":entries})
+    let mut result = json!({"files":files,"ids":ids,"aliases":old,"tombstones":deleted});
+    if !objects.as_object().unwrap().is_empty() {
+        result["objects"] = objects;
+    }
+    if !tombstones.as_object().unwrap().is_empty() {
+        result["file_tombstones"] = tombstones;
+    }
+    if inclusion {
+        result["inclusion"] = crate::files::policy(&state.settings());
+    }
+    json!({"valid":true,"state":result,"entries":entries})
 }
