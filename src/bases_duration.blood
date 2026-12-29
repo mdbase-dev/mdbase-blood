@@ -13,7 +13,7 @@ priv fn base_unit(unit: str) -> u64 fails { BaseError } {
     }
     fail unsupported("duration_unit")
 }
-priv fn duration_component(n: f64) -> f64 fails { BaseError } {
+pub fn duration_component(n: f64) -> f64 fails { BaseError } {
     if !n.is_finite() || n.abs() > 1000000000.0 { fail unsupported("duration_range") }
     n
 }

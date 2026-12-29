@@ -1,0 +1,124 @@
+namespace mdbase
+
+// A Call node stores its callee at position 0. Evaluate arguments on demand
+// for if, list predicates and callbacks. Eager methods use arguments().
+pub fn BaseEval.argument(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value,position: u64) -> Value fails { BaseError } {
+    if position+1 < call.args.len() { return ctx.eval(p,call.args[position+1],scope)? }
+    nil()
+}
+pub fn BaseEval.arguments(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value) -> Value fails { BaseError } {
+    let args = list()
+    ctx.meter.text(call.args.len()-1,128)?
+    for i in 1..call.args.len() {
+        let value = ctx.eval(p,call.args[i],scope)?
+        if ctx.meter.has_link(value)? { fail unsupported("link_property") }
+        args.items.push(move value)
+    }
+    args
+}
+pub fn BaseMeter.has_link(mut m: BaseMeter,v: Value) -> bool fails { BaseError } {
+    m.charge(1,0)?
+    if v.kind is .BaseLink { return true }
+    if v.kind is .List | .Object { for x in v.items { if m.has_link(x)? { return true } } }
+    false
+}
+priv fn BaseEval.global(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value,name: str) -> Value fails { BaseError } {
+    if name == "if" {
+        let condition = ctx.argument(p,call,scope,0)?
+        return ctx.argument(p,call,scope,if condition.base_truth() { 1u64 } else { 2u64 })?
+    }
+    let args = ctx.arguments(p,call,scope)?
+    let first = if args.items.is_empty() { nil() } else { ctx.meter.duplicate(args.items[0])? }
+    match name {
+        "list" => {
+            if first.kind is .List | .Null { return first }
+            ctx.meter.text(1,128)?
+            Value {kind:.List,items:[move first]}
+        }
+        "date" | "now" | "today" => {
+            if !ctx.clock { fail unsupported("clock_not_captured") }
+            if name == "date" {
+                let source = ctx.render(first)?
+                return ctx.date_text(source)?
+            }
+            ctx.meter.charge(1,128)?
+            let now = base_date_ms(ctx.now,false,ctx.zone)?
+            if name == "today" { now.date()?.value() } else { now.value() }
+        }
+        "duration" => {
+            let source = ctx.render(first)?
+            let span = ctx.parse_span(source)?
+            ctx.span_value(span)?
+        }
+        "number" => ctx.as_number(first)?
+        "max" | "min" => {
+            let result = if name == "max" { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+            for arg in args.items {
+                let v = ctx.as_number(arg)?
+                if v.kind is .Fault { return v }
+                if (name == "max" && v.f() > result) || (name == "min" && v.f() < result) { result = v.f() }
+            }
+            floating(result)
+        }
+        _ => fail unsupported("global_function")
+    }
+}
+pub fn BaseEval.call(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value) -> Value fails { BaseError } {
+    let target = call.args[0]
+    let name = target.name
+    if target.kind is .Ident { return ctx.global(p,call,scope,name)? }
+    if !(target.kind is .Field) { fail unsupported("call_target") }
+    if p.profile is .Task && target.args[0].bound_to("file") { fail unavailable("file_metadata_not_captured") }
+    let v = ctx.eval(p,target.args[0],scope)?
+    if v.kind is .Fault { return v }
+    match name {
+        "isTruthy" => return boolean(v.base_truth())
+        "isEmpty" => return boolean(v.base_empty())
+        "toString" => return string(ctx.render(v)?)
+        "isType" => {
+            let expected = ctx.argument(p,call,scope,0)?
+            return boolean(std.text.ascii_lower_str(ctx.render(expected)?) == std.text.ascii_lower_str(v.base_type()))
+        }
+        _ => {}
+    }
+    if ctx.meter.has_link(v)? { fail unsupported("link_property") }
+    if v.kind is .Null { return nil() }
+    if v.kind is .List { return ctx.list_method(p,call,scope,v,name)? }
+    if v.kind is .Object && (name == "keys" || name == "values") {
+        ctx.meter.text(v.keys.len(),128)?
+        let out = list()
+        for i in 0..v.keys.len() {
+            if name == "keys" {
+                ctx.meter.text(v.keys[i].len(),1)?
+                out.items.push(string(v.keys[i]))
+            } else { out.items.push(ctx.meter.duplicate(v.items[i])?) }
+        }
+        return out
+    }
+    if v.kind is .BaseDate | .Text | .Float | .Int {
+        let args = ctx.arguments(p,call,scope)?
+        if v.kind is .Text { return ctx.text_method(v.text,name,args)? }
+        if v.kind is .BaseDate {
+            let date = v.as_base_date(ctx.zone)?
+            if name == "date" { ctx.meter.charge(1,128)?; return date.date()?.value() }
+            if name == "format" || name == "time" {
+                let pattern = if name == "time" { "HH:mm:ss" } else if args.items.is_empty() { "" } else { ctx.render(args.items[0])? }
+                ctx.meter.text(pattern.len(),16)?
+                return string(date.format(pattern,p.profile.extended())?)
+            }
+        } else {
+            match name {
+                "abs" => return floating(v.f().abs())
+                "ceil" => return floating(v.f().ceil())
+                "floor" => return floating(v.f().floor())
+                "round" => {
+                    let digits = ctx.as_number(base_at(args,0))?
+                    if digits.kind is .Fault { return digits }
+                    return ctx.round_digits(v.f(),digits.f())?
+                }
+                _ => {}
+            }
+        }
+    }
+    base_no_method(v.base_type(),name)
+}

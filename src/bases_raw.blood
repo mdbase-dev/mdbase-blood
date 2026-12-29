@@ -1,0 +1,43 @@
+namespace mdbase
+
+// Plain Bases expressions observe the source document before mdbase
+// coercions/defaults. No registry provided and an explicitly empty registry
+// represent different host capabilities.
+pub fn check_base_types(types: Value) -> u64 fails { BaseError } {
+    if types.keys.len() > 4096 { fail exhausted("property_type_count") }
+    let bytes = 0u64
+    for i in 0..types.keys.len() {
+        bytes += types.keys[i].len()+types.items[i].text.len()
+        if bytes > 65536 { fail exhausted("property_type_bytes") }
+    }
+    bytes
+}
+pub fn BaseEval.raw_source(mut ctx: BaseEval,source: str,yaml: bool) fails { BaseError } {
+    ctx.meter.charge(1,0)?
+    if source.len() > 1048576 { fail exhausted("raw_record_bytes") }
+    let d = parse_document(if yaml { "row.base" } else { "row.md" },source)
+    if d.problem != "" { fail unavailable("raw_frontmatter_unavailable") }
+    if !(ctx.hints.kind is .Object) { fail unavailable("property_types_not_captured") }
+    ctx.record = d.fields.clone()
+    ctx.captured = true
+    ctx.cache = obj()
+}
+pub fn base_raw(args: Value) -> Value fails { BaseError } {
+    let source = args.field("source")
+    if source.len() > 1048576 { fail exhausted("raw_record_bytes") }
+    let ctx = BaseEval {hints:args.get("property_types")}
+    check_base_types(ctx.hints)?
+    let p = compile_base(args.field("expression"),obj(),.Duration)?
+    ctx.meter.charge(ctx.hints.keys.len(),0)?
+    ctx.raw_source(source,args.field("format") == "yaml")?
+    if args.get("timezone").kind is .Text && args.get("now_ms").kind is .Int {
+        ctx.capture_clock(args.field("timezone"),args.get("now_ms").i())?
+    }
+    single("value",ctx.evaluate(p)?.base_plain())
+}
+
+test "Bases raw property bindings require explicit type registry coverage" {
+    let args = single("source",string("---\namount: '17'\n---\n")).with("expression",string("amount"))
+    assert (try base_raw(args)) is .Err(err) && err.detail == "property_types_not_captured"
+    assert base_raw(args.with("property_types",obj()))?.field("value") == "17"
+}

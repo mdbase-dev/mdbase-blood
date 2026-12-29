@@ -1,0 +1,108 @@
+namespace mdbase
+
+priv fn BaseEval.formula(mut ctx: BaseEval,p: BaseProgram,key: str) -> Value fails { BaseError } {
+    if ctx.cache.has(key) {
+        let cached = ctx.cache.get(key)
+        return ctx.meter.duplicate(cached)?
+    }
+    let result = ctx.eval(p,p.definitions[p.lookup(key)?],obj())?
+    let saved = ctx.meter.duplicate(result)?
+    ctx.meter.text(key.len(),6)?
+    ctx.cache.put(key,move saved)
+    result
+}
+priv fn BaseEval.eval_node(mut ctx: BaseEval,p: BaseProgram,expr: Expr,scope: Value) -> Value fails { BaseError } {
+    let name = expr.name
+    match expr.kind {
+        .Literal => ctx.convert(expr.value,false,1)?
+        .Ident => {
+            if scope.has(name) { return ctx.meter.duplicate(scope.get(name))? }
+            if name == "formula" { return obj() }
+            if name == "note" {
+                let keys = ctx.record.keys.clone()
+                keys.sort()
+                let out = obj()
+                for key in keys {
+                    ctx.meter.text(key.len(),6)?
+                    out.put(key,ctx.note(p.profile,key)?)
+                }
+                return out
+            }
+            ctx.note(p.profile,name)?
+        }
+        .List => {
+            ctx.meter.text(expr.args.len(),128)?
+            let out = list()
+            for item in expr.args { out.items.push(ctx.eval(p,item,scope)?) }
+            out
+        }
+        .Unary => {
+            let v = ctx.eval(p,expr.args[0],scope)?
+            if name == "!" { return boolean(!v.base_truth()) }
+            let x = ctx.as_number(v)?
+            if x.kind is .Fault { return x }
+            floating(-x.f())
+        }
+        .Binary => {
+            let left = ctx.eval(p,expr.args[0],scope)?
+            if name == "&&" && !left.base_truth() { return boolean(false) }
+            if name == "||" && left.base_truth() { return boolean(true) }
+            let right = ctx.eval(p,expr.args[1],scope)?
+            if name == "&&" || name == "||" { return boolean(right.base_truth()) }
+            ctx.arithmetic(p.profile,name,left,right)?
+        }
+        .Field | .Index => {
+            if expr.args[0].bound_to("formula") {
+                return ctx.formula(p,base_static_key(expr) ?? { fail unsupported("dynamic_formula_reference") })?
+            }
+            if expr.args[0].bound_to("file") { fail unavailable("file_metadata_not_captured") }
+            let note = expr.args[0].bound_to("note")
+            let receiver = if note { nil() } else { ctx.eval(p,expr.args[0],scope)? }
+            let key = if expr.kind is .Field { name.clone() } else {
+                let value = ctx.eval(p,expr.args[1],scope)?
+                ctx.render(value)?
+            }
+            if note { return ctx.note(p.profile,key)? }
+            ctx.property(receiver,key)?
+        }
+        .Call => ctx.call(p,expr,scope)?
+        _ => fail unsupported("expression")
+    }
+}
+pub fn BaseEval.eval(mut ctx: BaseEval,p: BaseProgram,expr: Expr,scope: Value) -> Value fails { BaseError } {
+    ctx.meter.check()?
+    if ctx.depth >= 32 { fail exhausted("evaluation_depth") }
+    ctx.meter.charge(1,128)?
+    ctx.depth += 1
+    let value = ctx.eval_node(p,expr,scope)?
+    ctx.depth -= 1
+    if ctx.strict && value.kind is .Fault { fail unsupported("filter_expression_error") }
+    if value.base_depth() > 32 { fail exhausted("value_depth") }
+    value
+}
+pub fn BaseEval.evaluate(mut ctx: BaseEval,program: BaseProgram) -> Value fails { BaseError } {
+    ctx.require(program)?
+    ctx.cache = obj()
+    let result = ctx.eval(program,program.root,obj())?
+    ctx.meter.cost(result,1,true)?
+    result
+}
+pub fn base_expression(args: Value, profile: BaseProfile) -> Value fails { BaseError } {
+    let program = compile_base(args.field("expression"),args.get("formulas"),profile)?
+    let ctx = BaseEval {meter:base_meter(args),record:args.get("record").or_empty()}
+    if !(profile is .Primitive) && args.get("timezone").kind is .Text && args.get("now_ms").kind is .Int {
+        ctx.capture_clock(args.field("timezone"),args.get("now_ms").i())?
+    }
+    single("value",ctx.evaluate(program)?.base_plain())
+}
+
+test "Bases formulas use the row scope and if evaluates only the chosen branch" {
+    let defs = single("price",string("value * 3"))
+    let p = compile_base("[1, 2].map(formula.price + value).reduce(acc + value,0)",defs,.Primitive)?
+    let ctx = BaseEval {record:single("value",integer(10))}
+    assert ctx.evaluate(p)?.f() == 63.0
+    let lazy = compile_base("if(false, 'x'.repeat(900000000), 42)",defs,.Primitive)?
+    assert ctx.evaluate(lazy)?.f() == 42.0
+    ctx.meter.cancelled = true
+    assert (try ctx.evaluate(p)) is .Err(err) && err.code == "query_cancelled"
+}

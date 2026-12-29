@@ -40,7 +40,8 @@ priv fn BaseEval.duration_op(mut ctx: BaseEval, op: str, a: Value, b: Value) -> 
     if a.kind is .BaseDate && (op == "+" || op == "-") {
         if b.kind is .BaseDate && op == "-" {
             let span = BaseSpan {}
-            span.parts[7] = (a.items[0].i()-b.items[0].i()).to_f64()
+            ctx.meter.charge(8,128)?
+            span.parts[7] = duration_component((a.items[0].i()-b.items[0].i()).to_f64())?
             return ctx.span_value(span)?
         }
         let delta = match b.kind {
@@ -110,5 +111,7 @@ test "Bases arithmetic uses binary64 and ECMAScript tie rounding" {
     assert ctx.arithmetic(.Primitive,"%",number(-7.5),number(2.0))?.f() == -1.5
     assert ctx.arithmetic(.Calendar,"/",number(1.0),number(0.0))?.base_string() == "Infinity"
     let year = parse_base_date("2024-02-29",ctx.zone)?.value()
-    assert ctx.arithmetic(.Duration,"+",year,string("1 year"))?.text == "2025-02-28"
+    let later = ctx.arithmetic(.Duration,"+",year,string("1 year"))?
+    assert later.text == "2025-02-28"
+    assert (try ctx.arithmetic(.Duration,"-",later,year)) is .Err(err) && err.detail == "duration_range"
 }

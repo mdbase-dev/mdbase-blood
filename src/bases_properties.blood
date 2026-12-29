@@ -119,8 +119,7 @@ pub fn base_properties(args: Value) -> Value fails { BaseError } {
         "metadata" => base_metadata(args.get("metadata"))?
         "evaluate" => {
             let property = base_property(args.field("selector"))?
-            let value = args.get("record").get(property.field("key"))
-            if value.kind is .Missing { nil() } else { move value }
+            return base_expression(args.with("expression",string(base_source(property))),.Primitive)?
         }
         _ => fail bad_base("properties_action")
     }

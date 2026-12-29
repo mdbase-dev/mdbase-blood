@@ -1,0 +1,108 @@
+namespace mdbase
+
+priv fn BaseEval.contains_item(mut ctx: BaseEval, values: Value,needle: Value) -> bool fails { BaseError } {
+    for item in values.items { if ctx.equal(item,needle)? { return true } }
+    false
+}
+priv fn BaseEval.callback(mut ctx: BaseEval, p: BaseProgram, call: Expr, scope: Value, values: Value, name: str) -> Value fails { BaseError } {
+    let out = list()
+    let acc = nil()
+    if name == "reduce" { acc = ctx.argument(p,call,scope,1)? }
+    else { ctx.meter.text(values.items.len(),128)? }
+    for i in 0..values.items.len() {
+        let nested = ctx.meter.copy_scope(scope)?
+        let item = ctx.meter.duplicate(values.items[i])?
+        ctx.meter.charge(1,if name == "reduce" { 384u64 } else { 256u64 })?
+        nested.put("value",move item)
+        nested.put("index",number(i.to_f64()))
+        if name == "reduce" { nested.put("acc",move acc); acc = nil() }
+        let value = ctx.argument(p,call,nested,0)?
+        if name == "reduce" { acc = move value }
+        else if name == "map" { out.items.push(move value) }
+        else if value.base_truth() { out.items.push(ctx.meter.duplicate(values.items[i])?) }
+    }
+    if name == "reduce" { acc } else { out }
+}
+pub fn BaseEval.list_method(mut ctx: BaseEval,p: BaseProgram,call: Expr,scope: Value,values: Value,name: str) -> Value fails { BaseError } {
+    let n = values.items.len()
+    let out = list()
+    match name {
+        "contains" | "containsAny" | "containsAll" => {
+            if name == "contains" {
+                let needle = ctx.argument(p,call,scope,0)?
+                return boolean(ctx.contains_item(values,needle)?)
+            }
+            let all = name == "containsAll"
+            for i in 1..call.args.len() {
+                let needle = ctx.eval(p,call.args[i],scope)?
+                if ctx.contains_item(values,needle)? != all { return boolean(!all) }
+            }
+            boolean(all)
+        }
+        "map" | "filter" | "reduce" => ctx.callback(p,call,scope,values,name)?
+        "flat" => {
+            let len = 0u64
+            for item in values.items { len += if item.kind is .List { item.items.len() } else { 1u64 } }
+            ctx.meter.text(len,128)?
+            for item in values.items {
+                if item.kind is .List {
+                    for x in item.items { out.items.push(ctx.meter.duplicate(x)?) }
+                } else { out.items.push(ctx.meter.duplicate(item)?) }
+            }
+            out
+        }
+        "join" => {
+            let first = ctx.argument(p,call,scope,0)?
+            let joiner = ctx.render(first)?
+            let result = ""
+            for i in 0..n {
+                let text = ctx.render(values.items[i])?
+                ctx.meter.text(text.len()+joiner.len(),2)?
+                if i > 0 { result.push(joiner) }
+                result.push(text)
+            }
+            string(result)
+        }
+        "reverse" => {
+            ctx.meter.text(n,128)?
+            for i in 0..n { out.items.push(ctx.meter.duplicate(values.items[n-1-i])?) }
+            out
+        }
+        "slice" => {
+            let a = ctx.argument(p,call,scope,0)?
+            let start = base_bound(n,base_integer(ctx.as_number(a)?.f()) ?? 0)
+            let end = n
+            if call.args.len() > 2 {
+                let b = ctx.argument(p,call,scope,1)?
+                let result = ctx.as_number(b)?
+                if result.numeric() { end = base_bound(n,base_integer(result.f()) ?? n.to_i64()) }
+            }
+            if end < start { end = start }
+            ctx.meter.text(end-start,128)?
+            for i in start..end { out.items.push(ctx.meter.duplicate(values.items[i])?) }
+            out
+        }
+        "unique" => {
+            ctx.meter.text(n,128)?
+            let seen: Set<str> = Set.new()
+            for item in values.items {
+                if item.base_nonfinite() { fail unsupported("non_finite_comparison") }
+                ctx.meter.cost(item,1,true)?
+                if seen.insert(item.base_plain().json()) { out.items.push(ctx.meter.duplicate(item)?) }
+            }
+            out
+        }
+        "sum" | "mean" => {
+            if name == "mean" && n == 0 { return nil() }
+            let sum = 0.0f64
+            for item in values.items {
+                ctx.meter.charge(1,0)?
+                let value = ctx.as_number(item)?
+                if value.kind is .Fault { return value }
+                sum += value.f()
+            }
+            floating(if name == "mean" { sum/n.to_f64() } else { sum })
+        }
+        _ => base_no_method("List",name)
+    }
+}
