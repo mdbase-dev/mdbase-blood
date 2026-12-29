@@ -42,7 +42,7 @@ pub fn Record.candidate(r: Record) -> Value {
     out.text = r.path.clone()
     out.put("raw",move raw)
     out.put("file",r.file())
-    for i in 0..record.keys.len() { out.put(record.keys[i],record.items[i].clone()) }
+    for i in 0..record.keys.len() { if !out.has(record.keys[i]) { out.put(record.keys[i],record.items[i].clone()) } }
     out
 }
 pub fn Record.activation(r: Record, clock: EvalClock) -> Activation {

@@ -1,0 +1,134 @@
+namespace mdbase
+
+priv fn view_query(record: Value, named: Value) -> Value {
+    let shared = record.get("query").or_empty()
+    let q = shared.only(["types","context","where","projections"])
+        .overlay(named.except(["id","name","description","presentation"]))
+    let a = shared.field("where")
+    let b = named.field("where")
+    if !a.is_empty() && !b.is_empty() { q.put("where",string("($a) && ($b)")) }
+    let projections = shared.get("projections").or_empty()
+    let local = named.get("projections")
+    for k in local.keys {
+        if projections.has(k) && !projections.get(k).strict(local.get(k)) { return missing() }
+        projections.put(k,local.get(k))
+    }
+    q.put("projections",move projections)
+    for k in ["properties","summary_functions"] { if record.has(k) { q.put(k,record.get(k)) } }
+    q
+}
+priv fn valid_views(record: Value) -> bool {
+    let ids: Vec<str> = []
+    if record.field("id").is_empty() || record.field("name").is_empty() { return false }
+    for named in record.get("views").items {
+        let id = named.field("id")
+        if id.is_empty() || ids.contains(id) || named.field("name").is_empty() { return false }
+        if view_query(record,named).kind is .Missing { return false }
+        ids.push(id.clone())
+    }
+    !ids.is_empty()
+}
+priv fn view_descriptor(path: str, record: Value) -> Value {
+    let source = single("path",string(path))
+    source.put("format",string("mdbase.view"))
+    source.put("writable",boolean(true))
+    let desc = record.only(["id","name","version","description"])
+    desc.put("source",move source)
+    let meta = record.get("properties")
+    let views = list()
+    for named in record.get("views").items {
+        let child = named.only(["id","name","description","presentation"])
+        let properties = list()
+        for field in named.get("select").items {
+            let key = if field.kind is .Text { output_name(field.text) } else { field.field("name") }
+            let prop = meta.get(key).or_empty()
+            if field.kind is .Text && meta.has(field.text) { prop = prop.overlay(meta.get(field.text)) }
+            if field.has("label") { prop.put("label",field.get("label")) }
+            prop.put("key",string(key))
+            properties.items.push(move prop)
+        }
+        child.put("properties",move properties)
+        views.items.push(move child)
+    }
+    desc.put("views",move views)
+    desc
+}
+priv fn Collection.view_record(c: Collection, path: str) -> Value {
+    if !c.files.has(path) { return missing() }
+    let r = c.record(path,c.files.field(path))
+    c.contract_view(r,"mdbase.view","1.0.0")
+}
+pub fn Collection.list_views(c: Collection) -> Value {
+    let paths = c.files.keys.clone()
+    paths.sort()
+    let results = list()
+    let diagnostics = list()
+    for path in paths {
+        let v = c.view_record(path)
+        if v.kind is .Missing { continue }
+        if !valid_views(v) {
+            diagnostics.items.push(diagnostic("invalid_view","warning","Invalid view record").with("path",string(path)))
+            continue
+        }
+        results.items.push(view_descriptor(path,v))
+    }
+    let out = valid_result(true)
+    out.put("meta",single("total_count",integer(results.items.len().to_i64())))
+    out.put("diagnostics",move diagnostics)
+    out.put("views",move results)
+    out
+}
+
+pub fn Collection.execute_view(c: Collection, args: Value) -> Value {
+    let path = args.field("path")
+    let id = args.field("view")
+    if path.is_empty() && args.has("id") {
+        for candidate in c.files.keys {
+            if c.view_record(candidate).field("id") == args.field("id") {
+                if !path.is_empty() { return with_diagnostic("invalid_view","Multiple definitions of the same view record") }
+                path = candidate.clone()
+            }
+        }
+    }
+    let record = c.view_record(path)
+    if record.kind is .Missing { return with_diagnostic("view_not_found","No view record at $path") }
+    if !valid_views(record) { return with_diagnostic("invalid_view","Invalid view record at $path") }
+    let named = missing()
+    for entry in record.get("views").items { if entry.field("id") == id { named = entry.clone() } }
+    if named.kind is .Missing { return with_diagnostic("view_not_found","No view named $id") }
+    if args.get("render").yes() { return with_diagnostic("unsupported_presentation","No renderer is installed") }
+    let q = view_query(record,named)
+    let rule = q.get("context").get("this")
+    let context = args.get("context")
+    if context.kind is .Missing {
+        match rule.field("on_missing") {
+            "error" => return with_diagnostic("context_required","An invocation context is required")
+            "null" => context = nil()
+            _ => context = single("path",string(path))
+        }
+    }
+    if context.kind is .Text { context = single("path",context.clone()) }
+    if context.kind != .Null {
+        let target = context.field("path")
+        if !c.files.has(target) { return with_diagnostic("context_not_found","Invalid context record") }
+        let types = rule.get("types").strings()
+        if !types.is_empty() {
+            let r = c.record(target,c.files.field(target))
+            let matches = false
+            for name in r.names {
+                for t in types { if std.text.ascii_lower_str(t) == std.text.ascii_lower_str(name) { matches = true } }
+            }
+            if !matches { return with_diagnostic("context_type_mismatch","Invalid context type") }
+        }
+    }
+    q.put("context",single("this",context.clone()))
+    let out = c.query(q.overlay(args.only(["clock","timezone","offset","limit","include_body"])))
+    if !out.get("valid").yes() { return out }
+    let meta = out.get("meta")
+    meta.put("view",single("path",string(path)).with("id",string(id)))
+    meta.put("context",context.clone())
+    out.put("context",move context)
+    out.put("meta",move meta)
+    out
+}
+

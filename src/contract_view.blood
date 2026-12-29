@@ -1,0 +1,103 @@
+namespace mdbase
+
+pub fn with_diagnostic(code: str, message: str) -> Value {
+    let detail = diagnostic(code,"error",message)
+    invalid(detail.clone()).with("diagnostics",detail.array())
+}
+pub fn Value.overlay(v: Value, other: Value) -> Value {
+    let dest = v.or_empty()
+    for i in 0..other.keys.len() { dest.put(other.keys[i],other.items[i].clone()) }
+    dest
+}
+pub fn selector_parts(field: str) -> Vec<str> {
+    if !field.starts_with("/") { return field.split(".") }
+    let out: Vec<str> = []
+    for key in tail(field,1).split("/") { out.push(pointer_key(key)) }
+    out
+}
+pub fn put_at(mut dest: Value, keys: Vec<str>, i: u64, x: Value) -> bool {
+    if i >= keys.len() || i > 100 || dest.kind != .Object { return false }
+    let key = keys[i]
+    if i+1 == keys.len() {
+        if dest.has(key) { return false }
+        dest.put(key,x.clone())
+        return true
+    }
+    let v = dest.get(key)
+    if v.kind is .Missing { v = obj() }
+    if !put_at(mut v,keys,i+1,x) { return false }
+    dest.put(key,move v)
+    true
+}
+pub fn mapped_record(fields: Value, data: Value) -> Value {
+    let out = obj()
+    for i in 0..fields.keys.len() {
+        let selector = fields.items[i]
+        if selector.kind != .Text { return missing() }
+        let x = select_one(data,selector.text)
+        if x.kind is .Missing { continue }
+        if !put_at(mut out,selector_parts(fields.keys[i]),0,x) { return missing() }
+    }
+    out
+}
+
+pub fn Collection.lookup_contract(c: Collection, id: str, version: str) -> Value {
+    let found = missing()
+    for def in c.contracts.items {
+        if def.field("kind") != "mdbase.contract" || def.field("id") != id { continue }
+        if !version.is_empty() && def.field("version") != version { continue }
+        if found.kind != .Missing && !def.equal(found) { return missing() }
+        found = def.clone()
+    }
+    found
+}
+pub fn implementations(t: Value, id: str, version: str) -> Value {
+    let result = list()
+    for binding in t.get("implements").items {
+        if !id.is_empty() && binding.field("contract") != id { continue }
+        if !version.is_empty() && binding.field("version") != version { continue }
+        result.items.push(binding.with("type",t.get("name")))
+    }
+    result
+}
+pub fn Collection.contract_schema(c: Collection, def: Value) -> Value {
+    let source = def.get("record_schema")
+    if source.has("value") { return source.get("value") }
+    let path = source.field("ref")
+    if c.resources.has(path) { return load_yaml(c.resources.field(path)) }
+    missing()
+}
+pub fn Collection.contract_view(c: Collection, r: Record, id: str, version: str) -> Value {
+    let choices = list()
+    for name in r.names { choices.extend(implementations(c.type_named(name),id,version)) }
+    if choices.items.is_empty() { return missing() }
+    if choices.items.len() > 1 { return nil() }
+    let binding = choices.items[0]
+    let contract = c.lookup_contract(id,binding.field("version"))
+    let schema = c.contract_schema(contract)
+    if schema.kind is .Missing { return nil() }
+    let view = mapped_record(binding.get("fields"),r.effective)
+    if view.kind is .Missing || has_errors(validate_schema(schema,schema,view,id)) { return nil() }
+    view
+}
+pub fn Collection.get_contract(c: Collection, args: Value) -> Value {
+    let id = args.field("contract")
+    let version = args.field("version")
+    if args.field("op") == "get_data_contracts" {
+        let items = list()
+        for t in c.types.items { items.extend(implementations(t,id,version)) }
+        let defs = list()
+        for def in c.contracts.items {
+            if !id.is_empty() && def.field("id") != id { continue }
+            if !version.is_empty() && def.field("version") != version { continue }
+            defs.items.push(def.clone())
+        }
+        return valid_result(true).with("implementations",move items).with("contracts",move defs)
+    }
+    let path = args.field("path")
+    if !c.files.has(path) { return reject("not_found") }
+    let view = c.contract_view(c.record(path,c.files.field(path)),id,version)
+    if view.kind is .Missing { return reject("contract_not_implemented") }
+    if view.kind is .Null { return reject("invalid_contract_view") }
+    valid_result(true).with("view",move view)
+}
