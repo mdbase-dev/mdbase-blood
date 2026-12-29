@@ -135,6 +135,23 @@ priv fn directory_snapshot(root: str,locked: bool,extra: Vec<str>) -> Value need
     let cut = scan_with_extensions(root,locked,false,Map.new<str,FileStamp>(),extra)?
     move cut.files
 }
+// Short-lived native helper for Node's conservative commit check. Re-read
+// every source under the published journal, without a timestamp shortcut.
+// A mismatch sends the host back through the full diagnostic scan.
+priv fn directory_fingerprint(files: Value) -> str {
+    let h = std.crypto.Sha256.new()
+    feed_stamp(mut h,"mdbase-blood:folder:1")
+    for entry in ordered_fields(files) {
+        feed_stamp(mut h,entry.name)
+        feed_stamp(mut h,files.items[entry.slot].text)
+    }
+    std.enc.hex_32(h.finish())
+}
+priv fn current_fingerprint(directory: str) -> str needs { std.sys.Fs } fails { CliError } {
+    let root = directory_root(directory)?
+    directory_fingerprint(directory_snapshot(root,true,[])?)
+}
+
 // File system modification times are a local observation only. The default
 // path never substitutes the read clock for missing writer metadata.
 priv fn observed_times(files: Value,stamps: Map<str,FileStamp>) -> Value {

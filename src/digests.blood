@@ -18,15 +18,19 @@ priv struct CanonicalField { name: str, slot: u64 }
 priv fn canonical_field_order(a: CanonicalField, b: CanonicalField) -> std.Ordering {
     jcs_order(a.name,b.name)
 }
+priv fn ordered_fields(value: Value) -> Vec<CanonicalField> {
+    let fields: Vec<CanonicalField> = []
+    for i in 0..value.keys.len() {
+        fields.push(CanonicalField {name:value.keys[i].clone(),slot:i})
+    }
+    fields.sort_by(canonical_field_order)
+    fields
+}
 priv fn write_canonical(mut out: str, value: Value) {
     match value.kind {
         .Object => {
             out.push("{")
-            let fields: Vec<CanonicalField> = []
-            for i in 0..value.keys.len() {
-                fields.push(CanonicalField {name:value.keys[i].clone(),slot:i})
-            }
-            fields.sort_by(canonical_field_order)
+            let fields = ordered_fields(value)
             for i in 0..fields.len() {
                 if i != 0 { out.push(",") }
                 out.push(std.json.encode(fields[i].name))
