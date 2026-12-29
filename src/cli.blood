@@ -286,7 +286,7 @@ priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.
 }
 
 priv fn cli_output(value: Value) needs { std.sys.Stdio } fails { CliError } {
-    let text = value.json()
+    let text = value.reply_json()
     text.push("\n")
     std.sys.Stdio.write_out(text) ?? { fail cli_error("Failed to write stdout") }
 }

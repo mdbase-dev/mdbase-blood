@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { RecordHistory, watchDirectory, openDirectory, loadTypePack, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+import { RecordHistory, watchDirectory, openDirectory, loadTypePack, recoverDirectory, parse, loadEngine } from '../lib/node.mjs';
+
+import {formatReply} from '../lib/engine.mjs';
 
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
@@ -209,7 +211,7 @@ async function watch(argv, values) {
   const refresh = live=>mode==='base' ? live.executeBase(request.path,request) : live.query(request);
   const done = Promise.withResolvers();
   const stop = ()=>done.resolve();
-  const emit = row=>process.stdout.write(stringify(row)+'\n');
+  const emit = row=>process.stdout.write(formatReply(row)+'\n');
   let emitted = 0;
   const live = await watchDirectory(values.directory,{backend:values.native?'native':'wasm',intervalMs});
   process.once('SIGINT',stop);
@@ -262,13 +264,13 @@ async function main() {
     if (!saved) log.extend(input.mutations);
     const output = values.archive ? log.archive() :
       {valid:true,verified:!!saved,version:log.version,state:log.checkpoint(),entries:log.archive().entries};
-    return process.stdout.write(stringify(output, values.compact ? undefined : 2)+'\n');
+    return process.stdout.write(formatReply(output, values.compact ? undefined : 2)+'\n');
   }
   if (positionals[0] === 'recover') {
     if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact'].includes(k)))
       throw Error('Unexpected recover options');
     const state = recoverDirectory(engine,values.directory,{apply:values.apply});
-    return process.stdout.write(stringify(state,values.compact ? undefined : 2)+'\n');
+    return process.stdout.write(formatReply(state,values.compact ? undefined : 2)+'\n');
   }
   if (positionals[0] === 'replay') {
     if (positionals.length > 1 || Object.keys(values).some(k => !['native','directory'].includes(k))) throw Error('Unexpected replay options');
@@ -279,7 +281,7 @@ async function main() {
   if (values.apply && report.valid) report.applied = apply();
   else if (Object.keys(report.changes).length) report.applied = [];
   const output = !Array.isArray(commands) && report.catalog.valid && !report.applied ? report.results[0] : report;
-  process.stdout.write(stringify(output, values.compact ? undefined : 2) + '\n');
+  process.stdout.write(formatReply(output, values.compact ? undefined : 2) + '\n');
   if (!report.valid) process.exitCode = 1;
 }
 

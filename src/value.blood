@@ -77,10 +77,18 @@ priv fn same(v: Value, other: Value, strict: bool) -> bool {
 }
 pub fn Value.json(v: Value) -> str {
     let s = ""
-    append_json(mut s, v)
+    append_json(mut s,v,false)
     s
 }
-priv fn append_json(mut out: str, v: Value) {
+// Host replies retain the distinction between 9007199254740992.0 and
+// 9007199254740992. Bare integer tokens become bigint on JS hosts. Digest
+// inputs and canonical replay operations still use the shortest spelling.
+pub fn Value.reply_json(v: Value) -> str {
+    let s = ""
+    append_json(mut s,v,true)
+    s
+}
+priv fn append_json(mut out: str, v: Value, reply: bool) {
     match v.kind {
         .Missing | .Null => out.push("null")
         .Text => out.push(std.json.encode(v.text))
@@ -90,13 +98,17 @@ priv fn append_json(mut out: str, v: Value) {
             for i in 0..v.items.len() {
                 if i != 0 { out.push(",") }
                 if map { out.push(std.json.encode(v.keys[i])); out.push(":") }
-                append_json(mut out, v.items[i])
+                append_json(mut out,v.items[i],reply)
             }
             out.push(if map { "}" } else { "]" })
         }
         .Bool | .Int | .UInt => out.push(v.text)
-        .Float => out.push(if v.f().is_finite() { v.text.clone() } else { "null" })
-        .Dictionary | .Optional => append_json(mut out,v.persist())
+        .Float => {
+            if v.text == "null" || !v.f().is_finite() { out.push("null"); return }
+            out.push(v.text)
+            if reply && !v.text.contains(".") && !v.text.contains("e") { out.push(".0") }
+        }
+        .Dictionary | .Optional => append_json(mut out,v.persist(),reply)
         _ => out.push(std.json.encode(v.text))
     }
 }
@@ -136,6 +148,13 @@ pub fn decimal(f: f64) -> str {
         out.push(val[point.to_u64()..val.len()])
     }
     out
+}
+
+test "typed host replies preserve large floats without changing digest bytes" {
+    let row = single("x",number(9007199254740992.0)).with("y",integer(9007199254740993))
+    assert row.reply_json() == "{\"x\":9007199254740992.0,\"y\":9007199254740993}"
+    assert row.json() == "{\"x\":9007199254740992,\"y\":9007199254740993}"
+    assert canonical(row) == row.json()
 }
 
 test "ordered objects, JSON equality and numbers" {

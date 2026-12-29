@@ -199,7 +199,7 @@ pub fn Session.command(mut s: Session,args: Value) -> Value {
 }
 pub fn Session.message(mut s: Session,text: str) -> str {
     let args = flow(text) ?? { return reject("invalid_request").with("version",integer(s.version)).json() }
-    s.command(args).json()
+    s.command(args).reply_json()
 }
 
 test "session snapshots change only on a valid commit, never on plans or stale writes" {

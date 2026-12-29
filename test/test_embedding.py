@@ -13,6 +13,14 @@ OBSERVED = "2026-01-01T00:00:00Z"
 
 
 class EmbeddingTests(unittest.TestCase):
+    def test_integer_and_floating_tokens(self):
+        with LIB.session({"n.md": "---\nid: 9007199254740993\nreading: 9007199254740992.0\n---\n"}) as db:
+            fields = db.read("n.md")["frontmatter"]
+            self.assertEqual(fields["id"], 9007199254740993)
+            self.assertIs(type(fields["id"]), int)
+            self.assertEqual(fields["reading"], 9007199254740992.0)
+            self.assertIs(type(fields["reading"]), float)
+
     def test_checked_in_replay(self):
         source = (ROOT / "fixtures/core.log").read_bytes()
         expected = (ROOT / "fixtures/core.expected.json").read_bytes()
