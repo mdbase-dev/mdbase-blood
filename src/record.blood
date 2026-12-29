@@ -169,7 +169,7 @@ pub fn Record.read_result(r: Record,move issues: Value,move links: Value,validat
 }
 
 test "path overlay precedes defaults, explicit null and raw values remain visible" {
-    let type_src = "---\nkind: mdbase.type\nname: Note\nmatch: {path_glob: '*.md'}\nschema:\n  value:\n    properties:\n      title: {type: string}\ncollection:\n  path:\n    pattern: '{title}.md'\n    fields: [title]\n  read_defaults: {color: blue, title: unset, count: 2}\n---\n"
+    let type_src = "---\nkind: mdbase.type\nname: Note\nmatch: {path_glob: '*.md'}\nschema:\n  dialect: json-schema-2020-12\n  value:\n    properties:\n      title: {type: string}\ncollection:\n  path:\n    pattern: '{title}.md'\n    fields: [title]\n  read_defaults: {color: blue, title: unset, count: 2}\n---\n"
     let c = open_collection(single("types",single("note.md",string(type_src))))
     let r = c.record("Day.md","---\ncolor: null\ntitle: Old\n---\nBody")
     assert r.doc.fields.field("title") == "Old"

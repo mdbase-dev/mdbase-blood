@@ -1,0 +1,70 @@
+namespace mdbase
+
+// Core uses shortest decimal text, lines up the decimal points with
+// checked signed 128-bit powers of ten, and falls back to binary division
+// only on overflow. The significant digits themselves fit in a u64.
+priv struct DecimalParts {
+    digits: str
+    exponent: i64
+}
+priv fn decimal_parts(v: Value) -> DecimalParts {
+    let text = v.text
+    let a = if text.starts_with("-") { 1u64 } else { 0u64 }
+    let e = text.find("e") ?? text.len()
+    let exponent = if e == text.len() { 0i64 } else { std.num.parse_i64(tail(text,e+1).replace("+","")) ?? 0 }
+    let fraction = if (try text.find(".")) is .Ok(point) { e-point-1 } else { 0u64 }
+    let digits = part(text,a,e).replace(".","")
+    let i = 0u64
+    while i+1 < digits.len() && at(digits,i) == '0' { i += 1 }
+    DecimalParts {digits:tail(digits,i),exponent:exponent-fraction.to_i64()}
+}
+priv fn aligned(value: DecimalParts,scale: i64) -> Option<str> {
+    let shift = (value.exponent-scale).to_u64()
+    if shift > 38 || value.digits.len()+shift > 39 { return .None }
+    let digits = value.digits.clone()
+    for _ in 0..shift { digits.push("0") }
+    if digits.len() == 39 && digits > "170141183460469231731687303715884105727" { return .None }
+    .Some(move digits)
+}
+priv fn significant(s: str) -> u64 {
+    let n = s.len()
+    while n > 1 && s.byte(n-1) == '0' { n -= 1 }
+    n
+}
+priv fn decimal_divides(x: DecimalParts,m: DecimalParts) -> Option<bool> {
+    let scale = if x.exponent < m.exponent { x.exponent } else { m.exponent }
+    let a = aligned(x,scale) ?? { return .None }
+    let b = aligned(m,scale) ?? { return .None }
+    let ai = significant(a)
+    let bi = significant(b)
+    let places = a.len()-ai
+    if places < b.len()-bi { return .Some(false) }
+    let n = std.num.parse_u64(part(a,0,ai)) ?? { return .None }
+    let d = std.num.parse_u64(part(b,0,bi)) ?? { return .None }
+    if d == 0 { return .None }
+    // Cancel the shared zeros. Each remaining numerator zero can cancel
+    // at most one factor of two and one factor of five in the denominator.
+    for _ in (b.len()-bi)..places {
+        if d%2 == 0 { d /= 2 }
+        if d%5 == 0 { d /= 5 }
+    }
+    .Some(n%d == 0)
+}
+pub fn schema_multiple(n: Value,m: Value) -> bool {
+    if n.kind is .Int && m.kind is .Int { return n.i()%m.i() == 0 }
+    if n.f() == 0.0 { return true }
+    if decimal_divides(decimal_parts(n),decimal_parts(m)) is .Some(yes) { return yes }
+    let quotient = n.f()/m.f()
+    quotient.is_finite() && quotient.fract() == 0.0
+}
+test "multipleOf distinguishes exact decimal steps from rounded quotients" {
+    assert schema_multiple(number(0.3),number(0.1))
+    assert !schema_multiple(number(0.30000000000000004),number(0.1))
+    assert !schema_multiple(number(1.0e-15),integer(10))
+    assert schema_multiple(integer(12),number(0.08))
+    assert !schema_multiple(integer(12),number(0.07))
+    assert schema_multiple(number(-1.5),number(0.25))
+    assert schema_multiple(integer(9007199254740993),number(0.3))
+    assert !schema_multiple(integer(9007199254740992),number(0.3))
+    assert !schema_multiple(number(1.0e+300),number(1.0e-300))
+}

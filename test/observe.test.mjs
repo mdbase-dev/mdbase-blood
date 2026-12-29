@@ -9,7 +9,7 @@ const now = ()=>'2026-07-19T10:30:00Z';
 const config = 'spec_version: 0.3.0\nsettings: {id_field: id, exclude: ["temp/**"]}\n';
 const schema = [
   '---','kind: mdbase.type','name: note','version: 1',
-  'schema: {value: {type: object, properties: {title: {type: string}}}}',
+  'schema: {dialect: json-schema-2020-12, value: {type: object, properties: {title: {type: string}}}}',
   'collection:', '  read_defaults: {priority: 3}',
   '  path:', '    pattern: "notes/{title}.md"', '    fields: [title]','---','',
 ].join('\n');

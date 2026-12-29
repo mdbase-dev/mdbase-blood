@@ -64,7 +64,7 @@ pub fn Collection.single_issues(c: Collection, r: Record) -> Value {
         let key = std.text.ascii_lower_str(name)
         let schema = c.schemas.get(key)
         let root = c.roots.get(key)
-        issues.extend(validate_schema(root,schema,r.persisted,name))
+        issues.extend(validate_schema_at(root,schema,r.persisted,name,c.schema_entries.field(key),false))
     }
     issues
 }

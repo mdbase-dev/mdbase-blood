@@ -7,6 +7,12 @@ pub fn directory(path: str) -> str {
 pub fn join_path(folder: str, name: str) -> str {
     if folder.is_empty() { name.clone() } else { "$folder/$name" }
 }
+// A leading slash on a schema reference selects the collection root.
+// Resolution returns a collection key and never opens a host path.
+pub fn schema_file_target(folder: str,path: str) -> Option<str> {
+    if path.starts_with("/") { return relative_target("",tail(path,1)) }
+    relative_target(folder,path)
+}
 pub fn relative_target(folder: str, relative: str) -> Option<str> {
     if relative.starts_with("/") || relative.contains("\\") || relative.contains(":") { return .None }
     let stack: Vec<str> = []
@@ -131,8 +137,7 @@ priv fn path_definition_valid(t: Value, schema: Value) -> bool {
 pub fn schema_fragment(root: Value, pointer: str) -> Value {
     if pointer.is_empty() || pointer == "#" { return root.clone() }
     let ptr = if pointer.starts_with("#") { tail(pointer,1) } else { pointer.clone() }
-    if !ptr.starts_with("/") { return missing() }
-    select_one(root,ptr)
+    schema_pointer(root,ptr)
 }
 
 priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
@@ -141,25 +146,6 @@ priv fn type_problem(code: str, path: str, name: str, message: str) -> Value {
     d.put("path",string(path))
     d
 }
-pub fn resolve_local_refs(root: Value, schema: Value) -> bool {
-    if schema.has("$$ref") && schema_fragment(root,schema.field("$$ref")).kind is .Missing { return false }
-    for item in schema.items { if !resolve_local_refs(root,item) { return false } }
-    true
-}
-
-pub fn invalid_schema_pattern(schema: Value) -> bool {
-    if schema.has("pattern") && (try compile_pattern(schema.field("pattern"))) is .Err { return true }
-    for k in ["properties","patternProperties","$$defs","dependentSchemas"] {
-        let children = schema.get(k)
-        for sub in children.items { if invalid_schema_pattern(sub) { return true } }
-    }
-    for k in ["allOf","oneOf","anyOf","items","not","if","then","else","additionalProperties","contains"] {
-        if !schema.has(k) { continue }
-        for sub in schema.get(k).array().items { if invalid_schema_pattern(sub) { return true } }
-    }
-    false
-}
-
 pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: Value) {
     let name = t.field("name")
     let key = std.text.ascii_lower_str(name)
@@ -199,36 +185,43 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         c.diagnostics.items.push(move d)
     }
     let source = t.get("schema")
+    if source.field("dialect") != "json-schema-2020-12" || source.has("ref") == source.has("value") ||
+       (source.has("ref") && source.get("ref").kind != .Text) {
+        c.diagnostics.items.push(type_problem("invalid_type",path,name,"Expected schema dialect and one of value or ref"))
+        return
+    }
     let root = source.get("value")
     let fragment = ""
     if source.has("ref") {
         let ref_path = source.field("ref")
         let hash = ref_path.find("#") ?? ref_path.len()
-        let target = relative_target(directory(path),part(ref_path,0,hash)) ?? {
+        let target = schema_file_target(directory(path),part(ref_path,0,hash)) ?? {
             c.diagnostics.items.push(type_problem("schema_ref_forbidden",path,name,"Reference must resolve within this collection"))
             return
         }
         let raw = if c.outside(target) { missing() } else if c.resources.has(target) { c.resources.get(target) } else { files.get(target) }
         if raw.kind is .Text {
             c.resources.put(target,raw.clone())
-            root = asset_value(target,raw)
+            root = load_yaml(raw.text)
         }
         fragment = tail(ref_path,hash)
     }
     let schema = schema_fragment(root,fragment)
-    if !(schema.kind is .Object | .Bool) {
-        c.diagnostics.items.push(type_problem(if source.has("ref") { "schema_ref_unresolved" } else { "invalid_type" },path,name,"Missing or invalid schema"))
-        return
+    let entry = if fragment.is_empty() { "" } else { tail(fragment,1) }
+    let errors = schema_errors(root,schema,entry)
+    if !errors.items.is_empty() && !entry.is_empty() && schema.kind != .Missing {
+        // A file may embed several self-contained schemas. Fall back to
+        // resolving references relative to the selected fragment.
+        root = schema.clone()
+        entry = ""
+        errors = schema_errors(root,schema,entry)
     }
-    if !resolve_local_refs(root,schema) {
-        if !fragment.is_empty() && resolve_local_refs(schema,schema) { root = schema.clone() }
-        else {
-            c.diagnostics.items.push(type_problem("schema_ref_unresolved",path,name,"Unresolved local schema reference"))
-            return
-        }
-    }
-    if invalid_schema_pattern(schema) {
-        c.diagnostics.items.push(type_problem("invalid_pattern",path,name,"Invalid schema regular expression"))
+    if !errors.items.is_empty() {
+        let problem = errors.items[0]
+        let location = problem.field("schema_path")
+        let message = problem.field("message")
+        let d = type_problem(problem.field("code"),path,name,"$message (at $location)")
+        c.diagnostics.items.push(move d)
         return
     }
     if !path_definition_valid(t,schema) {
@@ -237,6 +230,7 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     }
     c.types.put(key,t.clone())
     if !c.local_times && contains_local_format(root) { c.local_times = true }
+    if !entry.is_empty() { c.schema_entries.put(key,string(entry)) }
     c.schemas.put(key,move schema)
     c.roots.put(key,move root)
 }

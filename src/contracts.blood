@@ -10,13 +10,14 @@ pub fn schema_source(assets: Value, path: str, wrapper: Value) -> Option<SchemaS
     if wrapper.has("ref") {
         let reference = wrapper.field("ref")
         let hash = reference.find("#") ?? reference.len()
-        let target = relative_target(directory(path),part(reference,0,hash)) ?? { return .None }
+        let target = schema_file_target(directory(path),part(reference,0,hash)) ?? { return .None }
         if !assets.has(target) { return .None }
-        root = asset_value(target,assets.get(target))
+        root = load_yaml(assets.field(target))
         fragment = tail(reference,hash)
     }
     let entry = schema_fragment(root,fragment)
-    if !(entry.kind is .Object | .Bool) || !resolve_local_refs(root,entry) || invalid_schema_pattern(entry) { return .None }
+    let pointer = if fragment.is_empty() { "" } else { tail(fragment,1) }
+    if !schema_errors(root,entry,pointer).items.is_empty() { return .None }
     .Some(SchemaSource {root:move root,entry:move entry})
 }
 pub fn artifact_paths(assets: Value, patterns: Value) -> Vec<str> {

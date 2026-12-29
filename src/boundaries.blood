@@ -38,7 +38,7 @@ test "nested collections do not contribute records, types, setup files or schema
     let files = single("project/mdbase.yaml",string("malformed"))
     files.put("project/item.md",string("hidden"))
     files.put("project/asset.json",string("{}"))
-    files.put("_types/sub/file.md",string("---\nkind: mdbase.type\nname: Hidden\nschema: {value: {}}\n---"))
+    files.put("_types/sub/file.md",string("---\nkind: mdbase.type\nname: Hidden\nschema: {dialect: json-schema-2020-12, value: {}}\n---"))
     files.put("_types/sub/mdbase.yaml",string(""))
     files.put("project2/item.md",string("ok"))
     let c = open_collection(single("files",files.clone()))

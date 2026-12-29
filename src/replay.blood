@@ -55,6 +55,7 @@ pub fn dispatch(args: Value) -> Value {
         "collection_setup" => setup_replay(args)
         "collection_configuration" => configuration_witness(args)
         "collection" => run_collection(args)
+        "schema_check" => schema_check(args)
         "record_history" => record_history(args)
         "bridge" => run_bridge(args)
         "runtime" => run_runtime(args)

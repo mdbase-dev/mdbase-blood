@@ -12,6 +12,7 @@ pub struct Collection {
     types: Value = obj()
     schemas: Value = obj()
     roots: Value = obj()
+    schema_entries: Value = obj()
     contracts: Value = obj()
     implementors: Value = list()
     resources: Value = obj()
@@ -126,6 +127,7 @@ pub fn Collection.type_names(c: Collection) -> Vec<str> {
 pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
     let op = args.field("op")
     match op {
+        "schema_check" => schema_check(args)
         "describe" => c.describe()
         "validate_all" => c.validate_all()
         "path_equivalence" => single("groups",groups(args.get("paths").strings()))

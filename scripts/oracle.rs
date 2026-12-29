@@ -77,8 +77,53 @@ fn save(setup: &Value, input: &Value) -> Value {
     }
 }
 
+// Use Core's public schema engine directly so loading and validation failures
+// stay distinct. Compare stable codes and JSON Pointers, not prose.
+fn schema_check(input: &Value) -> Value {
+    // Use the actual frontmatter parser for the schema and instance.
+    // serde_json's default parser can round 1e-30 to a different f64 and
+    // reorders object keys before the compiler can see the declarations.
+    let read = |key: &str| {
+        mdbn_core::yaml::parse_value(input[key].as_str().unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    let document = read("schema_source");
+    let entry = input["entry"].as_str().unwrap_or("");
+    match mdbn_core::jsonschema::compile(&document, entry) {
+        Err(errors) => {
+            let problems: Vec<_> = errors
+                .into_iter()
+                .map(|e| json!({"code":e.code,"schema_path":e.location,"message":e.message}))
+                .collect();
+            json!({"valid":false,"compiled":false,"issues":problems})
+        }
+        Ok(schema) => {
+            let value = read("instance_source");
+            let issues: Vec<_> = schema.validate(&value).into_iter().map(|e|
+                json!({"code":e.code, "instance_path":e.instance_path,"schema_path":e.schema_path,"message":e.message})
+            ).collect();
+            json!({"valid":issues.is_empty(),"compiled":true,"issues":issues})
+        }
+    }
+}
+
 fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
+    if op == "catalog_issues" {
+        use mdbn_core::state::StateView;
+        let state = collection::build(setup);
+        let issues: Vec<_> = state
+            .catalog()
+            .issues()
+            .iter()
+            .map(ops_b::issue_json)
+            .collect();
+        return json!({"diagnostics":issues});
+    }
+    if op == "schema_check" {
+        return schema_check(operation);
+    }
     if op == "record_history" {
         return history::history(operation);
     }

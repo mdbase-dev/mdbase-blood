@@ -122,7 +122,7 @@ pub fn Session.notifications(s: Session,next: Collection,index: RecordIndex,watc
 
 test "a move can change stored fields even when bytes are unchanged" {
     let note = "---\ntype: task\nid: a\n---\n"
-    let schema = "---\nkind: mdbase.type\nname: task\nversion: 1\nschema: {value: {type: object, properties: {title: {type: string}}}}\ncollection:\n  read_defaults: {status: open}\n  path:\n    pattern: 'tasks/{title}.md'\n    fields: [title]\n---\n"
+    let schema = "---\nkind: mdbase.type\nname: task\nversion: 1\nschema: {dialect: json-schema-2020-12, value: {type: object, properties: {title: {type: string}}}}\ncollection:\n  read_defaults: {status: open}\n  path:\n    pattern: 'tasks/{title}.md'\n    fields: [title]\n---\n"
     let files = single("_types/task.md",string(schema)).with("tasks/a.md",string(note))
     let s = Session {}
     let opened = s.command(single("action",string("open")).with("files",move files))

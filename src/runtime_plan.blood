@@ -134,7 +134,7 @@ pub fn runtime_validate(input: Value, cmd: Value) -> Value fails { WriteError } 
     let catalog = open_collection(single("resources",input.get("resources")))
     if !kind.starts_with("runtime_") || !catalog.types.has(kind) { fail rejection("runtime_record_type_unknown") }
     if has_errors(catalog.diagnostics) { fail WriteError {error:issue("invalid_catalog"),issues:catalog.diagnostics.clone()} }
-    let issues = validate_schema(catalog.roots.get(kind),catalog.schemas.get(kind),record,kind)
+    let issues = validate_schema_at(catalog.roots.get(kind),catalog.schemas.get(kind),record,kind,catalog.schema_entries.field(kind),false)
     valid_result(!has_errors(issues)).with("diagnostics",move issues)
 }
 test "workflow inputs evaluate against the event clock and bindings" {

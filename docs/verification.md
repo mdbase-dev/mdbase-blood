@@ -22,6 +22,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 ## What each comparison establishes
 
+- [Schema checks](schema.md) compare 4,986 direct schema and instance pairs with Connect and a further 365 typed Markdown cases. They compare issue order and JSON Pointers, including root errors, empty keys, recursive references and decimal steps.
 - [Deterministic replays](../scripts/replays.mjs) compare native, WASM, the freshly compiled Rust core and 17 pinned expected files. All 2,394 operation results and the enclosing UTF-8 bytes must agree, including object order, number spelling and trace digest. The 88 operations in the standalone `core` log are included in this count.
 - [Recovery state exploration](recovery.md#process-exit-checks) replays filesystem states after writer and recovery mutations. Run `make journal-model` separately or as part of `make conformance`.
 - [Native embedding](embedding.md) exercises the generated C ABI and Python adapter. The conformance run checks the 17 recording files byte for byte through Python while an independent session remains open.

@@ -102,7 +102,7 @@ pub fn artifact_validate(args: Value) -> Value {
             continue
         }
         if schema.kind != .Missing {
-            for d in validate_schema(schema,schema,document,path).items {
+            for d in validate_schema_at(schema,schema,document,path,"",true).items {
                 problems.items.push(d.with("path",string(path)))
             }
         }

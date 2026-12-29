@@ -1,0 +1,235 @@
+namespace mdbase
+
+// JSON Schema document pointers are not mdbase field selectors. In
+// particular the empty token and a literal "[]" can both be object keys.
+pub fn schema_pointer(root: Value,pointer: str) -> Value {
+    if pointer.is_empty() { return root.clone() }
+    if !pointer.starts_with("/") { return missing() }
+    let v = root.clone()
+    for token in tail(pointer,1).split("/") {
+        let key = pointer_key(token)
+        if v.kind is .Object { v = v.get(key) }
+        else if v.kind is .List {
+            if key.len() > 1 && key.starts_with("0") { return missing() }
+            let i = std.num.parse_u64(key) ?? { return missing() }
+            if i >= v.items.len() { return missing() }
+            v = v.items[i].clone()
+        } else { return missing() }
+    }
+    v
+}
+priv fn decode_fragment(reference: str) -> Option<str> {
+    if !reference.starts_with("#") { return .None }
+    let bytes = std.bytes.Bytes.new()
+    let i = 1u64
+    while i < reference.len() {
+        let c = reference.byte(i)
+        if c != '%' { bytes.push_byte(c); i += 1; continue }
+        let hi = hex_value(at(reference,i+1))
+        let lo = hex_value(at(reference,i+2))
+        if hi >= 16 || lo >= 16 { return .None }
+        bytes.push_byte((hi*16+lo).to_u8())
+        i += 3
+    }
+    let pointer = bytes.to_str() ?? { return .None }
+    .Some(move pointer)
+}
+pub fn schema_reference(reference: str) -> Option<str> {
+    let pointer = decode_fragment(reference) ?? { return .None }
+    if !pointer.is_empty() && !pointer.starts_with("/") { return .None }
+    .Some(move pointer)
+}
+
+// Traverse schema positions, ignoring annotation data and unknown keywords.
+// Only edges evaluating the same instance participate in the cycle check.
+// A definition can recurse through an item or property of a smaller value.
+priv struct SchemaLoader {
+    errors: Value = list()
+    index: Map<str,u64> = Map.new()
+    locations: Vec<str> = []
+    edges: Vec<Vec<u64>> = []
+}
+priv fn SchemaLoader.error(mut loader: SchemaLoader,code: str,loc: str,message: str) {
+    if loader.errors.items.len() < 1024 {
+        loader.errors.items.push(issue(code).with("schema_path",string(loc)).with("message",string(message)))
+    }
+}
+priv fn SchemaLoader.mapping(mut loader: SchemaLoader,root: Value,node: Value,loc: str,k: str,depth: u64) {
+    if !node.has(k) { return }
+    let children = node.get(k)
+    if children.kind != .Object {
+        let message = if k == "$$defs" || k == "definitions" { "definitions are an object" } else { "`$k` is an object" }
+        loader.error("invalid_schema","$loc/$k",message)
+        return
+    }
+    for i in 0..children.keys.len() {
+        let key = children.keys[i]
+        let token = pointer_encode(key)
+        let child = "$loc/$k/$token"
+        let _ = loader.visit(root,children.items[i],child,depth+1)
+        if k == "patternProperties" && (try compile_pattern(key)) is .Err(e) { loader.error("invalid_pattern",child,e.message) }
+    }
+}
+priv fn SchemaLoader.sequence(mut loader: SchemaLoader,root: Value,node: Value,loc: str,k: str,depth: u64,mut edges: Vec<u64>) {
+    if !node.has(k) { return }
+    let children = node.get(k)
+    if children.kind != .List || children.items.is_empty() {
+        loader.error("invalid_schema","$loc/$k","`$k` is a non-empty list of schemas")
+        return
+    }
+    for i in 0..children.items.len() {
+        let index = loader.visit(root,children.items[i],"$loc/$k/$i",depth+1)
+        if k != "prefixItems" { edges.push(index) }
+    }
+}
+priv fn schema_type_name(v: Value) -> bool {
+    if !(v.kind is .Text | .List) { return false }
+    for t in v.array().items {
+        if t.kind != .Text { return false }
+        match t.text {
+            "string" | "number" | "integer" | "boolean" | "array" | "object" | "null" => {}
+            _ => return false
+        }
+    }
+    true
+}
+priv fn SchemaLoader.counts(mut loader: SchemaLoader,node: Value,loc: str,keys: Vec<str>) {
+    for k in keys {
+        let v = node.get(k)
+        if v.kind is .Missing { continue }
+        if !(v.kind is .Int | .Float) || v.f() < 0.0 || v.f().fract() != 0.0 ||
+           (v.kind is .Float && v.f() >= 9223372036854775808.0) {
+            loader.error("invalid_schema","$loc/$k","`$k` is a non-negative integer")
+        }
+    }
+}
+priv fn SchemaLoader.reference(mut loader: SchemaLoader,root: Value,value: Value,loc: str,depth: u64,mut edges: Vec<u64>) {
+    if value.kind != .Text { loader.error("invalid_schema",loc,"`$$ref` is a string"); return }
+    let r = value.text
+    let lower = std.text.ascii_lower_str(value.text)
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        loader.error("schema_ref_forbidden",loc,"network reference `$r` is not allowed")
+        return
+    }
+    if !r.starts_with("#") {
+        loader.error("schema_ref_unresolved",loc,"only fragment references resolve here: `$r`")
+        return
+    }
+    let pointer = decode_fragment(r) ?? { loader.error("schema_ref_unresolved",loc,"malformed reference `$r`"); return }
+    if !pointer.is_empty() && !pointer.starts_with("/") {
+        loader.error("schema_ref_unresolved",loc,"anchor references are not supported: `$r`")
+        return
+    }
+    let schema = schema_pointer(root,pointer)
+    if schema.kind is .Missing { loader.error("schema_ref_unresolved",loc,"`$r` does not resolve"); return }
+    edges.push(loader.visit(root,schema,pointer,depth+1))
+}
+priv fn SchemaLoader.visit(mut loader: SchemaLoader,root: Value,node: Value,loc: str,depth: u64) -> u64 {
+    if (try loader.index.get(loc)) is .Ok(id) { return id }
+    if depth > 128 || loader.locations.len() >= 65536 {
+        loader.error("schema_limit",loc,"schema graph exceeds the supported depth or node count")
+        return 0
+    }
+    let id = loader.locations.len()
+    loader.locations.push(loc.clone())
+    loader.index.insert(loc.clone(),id)
+    loader.edges.push([])
+    if node.kind is .Bool { return id }
+    if node.kind != .Object { loader.error("invalid_schema",loc,"a schema is an object or a boolean"); return id }
+    let edges: Vec<u64> = []
+    if node.has("$$ref") { loader.reference(root,node.get("$$ref"),"$loc/$$ref",depth,mut edges) }
+    for k in ["$$defs","definitions"] { loader.mapping(root,node,loc,k,depth) }
+    if node.has("type") && !schema_type_name(node.get("type")) {
+        let t = node.field("type")
+        let message = match node.get("type").kind {
+            .Text => "unknown type `$t`"
+            .List => "`type` lists type names"
+            _ => "`type` is a name or a list"
+        }
+        loader.error("invalid_schema","$loc/type",message)
+    }
+    if node.has("enum") && node.get("enum").kind != .List { loader.error("invalid_schema","$loc/enum","`enum` is a list") }
+    for k in ["minimum","maximum","exclusiveMinimum","exclusiveMaximum","multipleOf"] {
+        let v = node.get(k)
+        if v.kind != .Missing && !v.numeric() { loader.error("invalid_schema","$loc/$k","`$k` is a number") }
+        else if k == "multipleOf" && v.numeric() && v.f() <= 0.0 {
+            loader.error("invalid_schema","$loc/$k","`multipleOf` is greater than 0")
+        }
+    }
+    loader.counts(node,loc,["minLength","maxLength"])
+    if node.has("pattern") {
+        if node.get("pattern").kind != .Text { loader.error("invalid_schema","$loc/pattern","`pattern` is a string") }
+        else if (try compile_pattern(node.field("pattern"))) is .Err(e) { loader.error("invalid_pattern","$loc/pattern",e.message) }
+    }
+    loader.counts(node,loc,["minItems","maxItems"])
+    if node.has("uniqueItems") && node.get("uniqueItems").kind != .Bool { loader.error("invalid_schema","$loc/uniqueItems","`uniqueItems` is a boolean") }
+    loader.sequence(root,node,loc,"prefixItems",depth,mut edges)
+    if node.has("items") { let _ = loader.visit(root,node.get("items"),"$loc/items",depth+1) }
+    if node.has("required") {
+        let required = node.get("required")
+        if required.kind != .List || required.strings().len() != required.items.len() {
+            let msg = if required.kind is .List { "`required` lists strings" } else { "`required` is a list" }
+            loader.error("invalid_schema","$loc/required",msg)
+        }
+    }
+    loader.counts(node,loc,["minProperties","maxProperties"])
+    for k in ["properties","patternProperties"] { loader.mapping(root,node,loc,k,depth) }
+    if node.has("additionalProperties") {
+        let _ = loader.visit(root,node.get("additionalProperties"),"$loc/additionalProperties",depth+1)
+    }
+    for k in ["allOf","anyOf","oneOf"] { loader.sequence(root,node,loc,k,depth,mut edges) }
+    for k in ["not","if","then","else"] {
+        if (k == "then" || k == "else") && !node.has("if") { continue }
+        if node.has(k) { edges.push(loader.visit(root,node.get(k),"$loc/$k",depth+1)) }
+    }
+    loader.edges[id] = move edges
+    id
+}
+
+priv fn SchemaLoader.check_cycles(mut loader: SchemaLoader) {
+    let state: Vec<u8> = []
+    for _ in loader.locations { state.push(0) }
+    for i in 0..state.len() {
+        if state[i] != 0 { continue }
+        let stack: Vec<u64> = [i]
+        state[i] = 1
+        while !stack.is_empty() {
+            let id = stack[stack.len()-1]
+            let next = loader.edges[id].pop() ?? {
+                state[id] = 2
+                let _ = stack.pop() ?? 0
+                continue
+            }
+            if state[next] == 1 {
+                let at = loader.locations[id].clone()
+                loader.error("schema_ref_cycle",at,"this reference cycle never reaches a different value")
+                return
+            }
+            if state[next] == 0 {
+                state[next] = 1
+                stack.push(next)
+            }
+        }
+    }
+}
+pub fn schema_errors(root: Value,node: Value,entry: str) -> Value {
+    let loader = SchemaLoader {}
+    if node.kind is .Missing { loader.error("schema_ref_unresolved",entry,"the schema entry `$entry` does not exist") }
+    else {
+        let _ = loader.visit(root,node,entry,0)
+        if loader.errors.items.is_empty() { loader.check_cycles() }
+    }
+    loader.errors
+}
+test "schema compile checks only schema positions and recognizes structural recursion" {
+    let schema = flow("{properties:{child:{'$$ref':'#'}},const:{'$$ref':27}}")?
+    assert schema_errors(schema,schema,"").items.is_empty()
+    let recursive = flow("{allOf:[{'$$ref':'#'}]}")?
+    let errors = schema_errors(recursive,recursive,"")
+    assert errors.items[0].field("code") == "schema_ref_cycle"
+    assert errors.items[0].field("schema_path") == "/allOf/0"
+    let bad = flow("{'$$ref':'#/%ff'}")?
+    assert schema_errors(bad,bad,"").items[0].field("code") == "schema_ref_unresolved"
+    let encoded = flow("{'$$ref':'#/%CE%B1~1~0','α/~':false}")?
+    assert schema_errors(encoded,encoded,"").items.is_empty()
+}

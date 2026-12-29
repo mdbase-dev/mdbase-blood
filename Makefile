@@ -45,6 +45,7 @@ conformance: offline embedding journal-model
 	PYTHONPATH=bindings/python python3 scripts/embedded_replay.py
 	node scripts/differential.mjs
 	node scripts/yaml-corpus.mjs
+	node scripts/schema-differential.mjs
 	node scripts/moves.mjs
 	node scripts/collections.mjs
 	node scripts/backlink-differential.mjs
