@@ -82,12 +82,16 @@ priv fn observed_record(r: Record,ids: Value) -> Value {
 pub fn Session.notifications(s: Session,next: Collection,index: RecordIndex,watch: Value) -> Value {
     let events = list()
     watch_assets(s.current,next,mut events)
+    s.index.record_events(index,next.settings,watch,move events)
+}
+
+pub fn RecordIndex.record_events(before: RecordIndex,index: RecordIndex,settings: Value,watch: Value,move events: Value) -> Value {
     let old_ids = watch.get("previous_ids")
     let new_ids = watch.get("file_ids")
     let removed = list()
     let added = list()
     let remaining: Vec<str> = []
-    for r in s.index.records {
+    for r in before.records {
         if (try index.refs.paths.get(r.path)) is .Ok(pos) {
             if r.source != index.records[pos].source || !r.persisted().equal(index.records[pos].persisted()) {
                 remaining.push(r.path.clone())
@@ -95,16 +99,16 @@ pub fn Session.notifications(s: Session,next: Collection,index: RecordIndex,watc
         } else { removed.items.push(observed_record(r,old_ids)) }
     }
     for r in index.records {
-        if (try s.index.refs.paths.get(r.path)) is .Err { added.items.push(observed_record(r,new_ids)) }
+        if (try before.refs.paths.get(r.path)) is .Err { added.items.push(observed_record(r,new_ids)) }
     }
     let request = single("disappeared",move removed).with("appeared",move added)
-    request.put("id_field",next.settings.get("id_field"))
+    request.put("id_field",settings.get("id_field"))
     let paired = detect_moves(request)
     for item in paired.get("deleted").items { events.items.push(notification("record_deleted",item.text)) }
     for item in paired.get("moves").items {
-        let i = s.index.refs.paths.get(item.field("from")) ?? { continue }
+        let i = before.refs.paths.get(item.field("from")) ?? { continue }
         let j = index.refs.paths.get(item.field("to")) ?? { continue }
-        watch_record(s.index.records[i],index.records[j],mut events)
+        watch_record(before.records[i],index.records[j],mut events)
     }
     for item in paired.get("created").items {
         let j = index.refs.paths.get(item.text) ?? { continue }
@@ -112,9 +116,9 @@ pub fn Session.notifications(s: Session,next: Collection,index: RecordIndex,watc
     }
     remaining.sort()
     for path in remaining {
-        let i = s.index.refs.paths.get(path) ?? { continue }
+        let i = before.refs.paths.get(path) ?? { continue }
         let j = index.refs.paths.get(path) ?? { continue }
-        watch_record(s.index.records[i],index.records[j],mut events)
+        watch_record(before.records[i],index.records[j],mut events)
     }
     stamp_notifications(mut events,watch)
     events

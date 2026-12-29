@@ -142,6 +142,12 @@ After adding incremental ordering, a fresh three-run comparison on the same host
 
 `node scripts/bench-board.mjs --size 50000 --rounds 6` also times a changing board including synchronization. It reconstructs an independent expected order from JS objects after each change and checks paths, revisions, cells, projected properties, group positions and ordinals. It covers edits to display fields, sort keys, grouping keys, membership and batches of 16 changes. After the follow-up to reuse groups and unchanged keys, 37 pages per host at 50,000 notes checked 925 displayed cards in each build. The median time including sync was 2.39 ms for a title change, 18.69 ms for a sort change and 16.56 ms for a group change in native. In WASM it was 2.61, 19.34 and 19.94 ms respectively. These are six-sample medians for a 25-row page on one machine.
 
+## Evolving inventories
+
+`node scripts/inventory.mjs` replays 318 batches through native and WASM sessions, a session forced to reconstruct each new catalog and a fresh evaluator. They agreed on 2,365 notifications including 285 moves, 2,880 planned operation comparisons and the final bytes and record inventory order at every checkpoint. The cases include duplicate IDs, malformed records, shared stems, ambiguous spellings and edits queued across multiple imports.
+
+`node scripts/bench-inventory.mjs --size 10000 --rounds 6` times the observed delta and checks query results and final contents separately. The earlier three-round run rebuilding a 10,000-note catalog on every record change took 197 ms for an addition, 191 ms for a rename and 194 ms for a deletion in native. WASM took 271, 258 and 258 ms. After incremental indexing the corresponding medians were 0.46, 2.12 and 0.87 ms natively and 0.22, 2.62 and 0.91 ms in WASM. At 50,000 records over four rounds the times were 0.99, 11.22 and 3.40 ms natively and 0.54, 11.78 and 5.09 ms in WASM. No disk traversal, link graph construction or query time is included. The shared host was busy.
+
 ## Type inference on open
 
 `node scripts/bench-membership.mjs --size 10000 --runs 6` opens the same in-memory notes with four different type definitions and checks the total and the first five paths after each open. The timing excludes the query, disk I/O and WASM compilation. To compare builds, pass `--against path/to/previous/mdbase` with a sibling `mdbase.wasm`. The script alternates the order of the two builds on successive runs.

@@ -66,6 +66,8 @@ conformance: offline embedding journal-model
 	node scripts/history-differential.mjs
 	node scripts/temporal.mjs
 	node scripts/session-differential.mjs
+	node scripts/inventory.mjs
+	node scripts/bench-inventory.mjs --size 1024 --rounds 4
 	node scripts/bases-windows.mjs
 	node scripts/bases-session.mjs
 	node scripts/bench-board.mjs --size 1024 --rounds 4

@@ -83,6 +83,7 @@ priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
             } else if s.current.resources.get(path).equal(delta.items[i]) || s.current.ordinary.get(path).equal(delta.items[i]) {
                 continue
             }
+            if s.record_delta(delta) { return s.apply_inventory(delta,watch) }
             let next = s.current.snapshot(delta)
             return s.replace(next,watch)
         }

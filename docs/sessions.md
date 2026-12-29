@@ -42,6 +42,12 @@ try {
 - `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, [`mergeStrategies` and `previewMerge`](editor.md#review-and-resolve-a-conflict), `listBases` and `executeBase`.
 - State is in memory only. Use the [directory adapter](recovery.md) for disk writes. WASM calls execute on the calling thread, so use a worker for large collections. A native session owns a subprocess. Always close it.
 
+## File additions, removals and moves
+
+A [record-only patch](../src/inventory.blood) reuses the parsed records. The engine validates all paths first, replaces changed records, compacts deletions and appends new paths in patch order. It translates the path, identifier, stem and uniqueness indexes through the same position map. An observed move can acquire new fields from the new file path.
+
+A change to a normalized collision group, resource, nested collection boundary or unindexed file takes the complete snapshot path. Both paths accept invalid record text for later diagnosis. A failed catalog load leaves the old bytes, indexes and version in place.
+
 ## Link queries
 
 A query or CEL evaluation of `file.backlinks` or `file.hasLink(...)` builds two lists of record positions per note. The lists track both directions of each distinct resolved edge, including self-links and embeds. Repeated links still appear in `file.links`. Unresolved and ambiguous links contribute no incoming edge.
@@ -57,7 +63,7 @@ The first use scans every record. Later queries reuse the graph. Up to 64 change
 
 ## Repeated queries
 
-For a filter on a record's own fields and a simple sort, a [query index](../src/query_index.blood) remembers which records matched and a prefix of their ordered positions. It shares this work across page, body and selected field changes. It never stores the selected values or the note text. Reads hydrate each page from the current records. Content changes mark positions for evaluation on the next query. Path, schema and configuration changes replace the index.
+For a filter on a record's own fields and a simple sort, a [query index](../src/query_index.blood) remembers which records matched and a prefix of their ordered positions. It shares this work across page, body and selected field changes. It never stores the selected values or the note text. Reads hydrate each page from the current records. Content changes mark positions for evaluation on the next query. A record-only patch removes deleted matches, moves surviving entries into the new order and marks newly appended paths for evaluation. A new catalog or change to a normalized collision group replaces the index.
 
 The prefix is kept in blocks of up to 64 extra positions. If a changed record moves beyond the last known clean row, its rank among unseen matches is unknown. The safe prefix shrinks. A page beyond that prefix rebuilds the order from membership, without running the filter again. Edits never commit on a query.
 

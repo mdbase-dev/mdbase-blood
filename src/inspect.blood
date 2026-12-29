@@ -16,7 +16,7 @@ pub fn Collection.describe(c: Collection) -> Value {
 
 // Record positions, link targets, collisions and uniqueness are tied to
 // exactly one snapshot. An in-place replacement must update both sets of
-// postings. A change in paths or catalog requires a fresh index.
+// postings. Record-only path changes relocate the surviving positions.
 pub struct RecordIndex {
     records: Vec<Record> = []
     graph: LinkGraph = LinkGraph {}

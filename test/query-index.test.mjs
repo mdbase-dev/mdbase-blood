@@ -70,11 +70,11 @@ for(const [backend,start] of Object.entries(open)) {
     await sync(Object.fromEntries(Array.from({length:65},(_,i)=>[path(i),note(i,2,true,'mass')])));
     await read({},'build',420);
     await sync({'Tasks/new.md':note(555,1)});
-    await read({},'build',421);
+    await read({},'refresh',1);
     assert.equal((await db.sync({'mdbase.yaml':'spec_version: broken'})).valid,false);
     await read({},'reuse',0);
     await sync({'Tasks/new.md':null});
-    await read({},'build',420);
+    await read({},'reuse',0);
     for(let i=0;i<8;i++) await read({where:'priority <= '+i},'build',420);
     await read({},'build',420);
   });

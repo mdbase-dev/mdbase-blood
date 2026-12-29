@@ -15,9 +15,8 @@ pub struct QueryIndex {
     entries: Vec<SavedOrder> = []
 }
 
-// Positions are stable only on a content-only edit. Coalesce edits to the
-// same position and invalidate on a large batch. A new catalog or path set
-// drops this entire index in Session.replace.
+// Coalesce content edits in the old coordinate system. Structural
+// patches translate the retained positions once, after all edits.
 pub fn QueryIndex.changed(mut index: QueryIndex,pos: u64) {
     for entry in mut index.entries {
         if entry.key.is_empty() || entry.hits[pos] >= 2 { continue }
@@ -27,6 +26,36 @@ pub fn QueryIndex.changed(mut index: QueryIndex,pos: u64) {
         }
         entry.hits[pos] += 2
         entry.edits.push(pos)
+    }
+}
+
+// Plain-page predicates cannot depend on other records. Removing an
+// index slot therefore preserves all surviving matches. New records
+// start as dirty nonmatches and use the regular refresh on next access.
+pub fn QueryIndex.resize(mut index: QueryIndex,slots: Vec<u64>,count: u64,added: u64) {
+    if count > 65536 || added > 64 { index.entries = []; return }
+    for entry in mut index.entries {
+        if entry.key.is_empty() { continue }
+        if !slots.is_empty() {
+            let keep: Vec<u64> = []
+            for pos in entry.positions { if slots[pos] != std.u64.MAX { keep.push(slots[pos]) } }
+            entry.positions = move keep
+            let edits: Vec<u64> = []
+            for pos in entry.edits { if slots[pos] != std.u64.MAX { edits.push(slots[pos]) } }
+            entry.edits = move edits
+            for old in 0..slots.len() {
+                let pos = slots[old]
+                if pos == std.u64.MAX {
+                    if entry.hits[old]%2 != 0 { entry.total -= 1 }
+                } else { entry.hits[pos] = entry.hits[old] }
+            }
+            while entry.hits.len() > count-added { let _ = entry.hits.try_pop() }
+        }
+        if entry.edits.len()+added > 64 { entry = SavedOrder {}; continue }
+        for pos in count-added..count {
+            entry.edits.push(pos)
+            entry.hits.push(2)
+        }
     }
 }
 

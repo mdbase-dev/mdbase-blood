@@ -1,0 +1,139 @@
+namespace mdbase
+
+// A path delta within an accepted catalog can keep the parsed records.
+// A catalog, exclusion boundary, or change in a normalized collision
+// group needs the complete classification and diagnostics instead.
+pub fn Session.record_delta(s: Session,delta: Value) -> bool {
+    let added: Set<str> = Set.new()
+    let removed: Set<u64> = Set.new()
+    for i in 0..delta.keys.len() {
+        let path = delta.keys[i]
+        if (try s.index.refs.paths.get(path)) is .Ok(pos) {
+            if delta.items[i].kind is .Null {
+                if (try s.index.collisions.get(path)) is .Ok { return false }
+                let _ = removed.insert(pos)
+            }
+        } else if delta.items[i].kind is .Null {
+            if s.current.ordinary.has(path) || s.current.resources.has(path) { return false }
+        }
+    }
+    for i in 0..delta.keys.len() {
+        let path = delta.keys[i]
+        if delta.items[i].kind is .Null || (try s.index.refs.paths.get(path)) is .Ok { continue }
+        if path.ends_with("/mdbase.yaml") || path.ends_with(".json") ||
+            path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" ||
+            !s.current.record_path(path) { return false }
+        let key = path_key(path)
+        if (try s.index.refs.folded.get(key)) is .Ok(pos) && !removed.contains(pos) { return false }
+        if !added.insert(move key) { return false }
+    }
+    !removed.is_empty() || !added.is_empty()
+}
+
+// Moves only consider records which disappeared or appeared. For the
+// unchanged catalog, no record outside the patch can gain new fields.
+priv fn RecordIndex.affected(idx: RecordIndex,delta: Value) -> RecordIndex {
+    let out = RecordIndex {}
+    for path in delta.keys {
+        let pos = idx.refs.paths.get(path) ?? { continue }
+        out.refs.paths.insert(path.clone(),out.records.len())
+        out.records.push(idx.records[pos].clone())
+    }
+    out
+}
+
+priv fn RecordIndex.unpost(mut idx: RecordIndex,c: Collection,pos: u64) {
+    let r = idx.records[pos]
+    let _ = idx.refs.paths.remove(r.path)
+    let _ = idx.refs.folded.remove(path_key(r.path))
+    idx.refs.stems.remove_hit(path_key(c.stem(basename(r.path))),pos)
+    if idx.refs.id != "" { idx.refs.ids.remove_hit(r.persisted().field(idx.refs.id),pos) }
+    idx.unique.remove_record(r,pos)
+}
+priv fn Postings.relocate(mut p: Postings,slots: Vec<u64>) {
+    for entries in mut p.entries {
+        for pos in mut entries { pos = slots[pos] }
+    }
+}
+priv fn relocate_paths(mut paths: Map<str,u64>,slots: Vec<u64>) {
+    let values = paths.values_view_mut()
+    for i in 0..values.len() { values[i] = slots[values[i]] }
+}
+
+// Retain the physical inventory order, including ties with other files.
+// Updating each positional table once avoids recursively cloning records
+// or shifting the whole tail for every file in a batch.
+priv fn RecordIndex.compact(mut idx: RecordIndex,mut files: Value,deleted: Vec<u64>) -> Vec<u64> {
+    if deleted.is_empty() { return [] }
+    let n = idx.records.len()
+    let slots = Vec.with_capacity<u64>(n)
+    for _ in 0..n { slots.push(0) }
+    for pos in deleted { slots[pos] = std.u64.MAX }
+    let next = 0u64
+    for i in 0..n {
+        if slots[i] == std.u64.MAX { continue }
+        slots[i] = next
+        if next != i {
+            idx.records.swap(i,next)
+            files.keys.swap(i,next)
+            files.items.swap(i,next)
+        }
+        next += 1
+    }
+    for _ in deleted {
+        let _ = idx.records.try_pop()
+        let _ = files.keys.try_pop()
+        let _ = files.items.try_pop()
+    }
+    relocate_paths(mut idx.refs.paths,slots)
+    relocate_paths(mut idx.refs.folded,slots)
+    idx.refs.stems.relocate(slots)
+    idx.refs.ids.relocate(slots)
+    for rule in mut idx.unique.rules { rule.values.relocate(slots) }
+    slots
+}
+
+pub fn Session.apply_inventory(mut s: Session,delta: Value,watch: Value) -> Value {
+    let observe = watch.kind is .Object
+    let before = if observe { s.index.affected(delta) } else { RecordIndex {} }
+    let removed: Vec<u64> = []
+    let additions: Vec<u64> = []
+    for i in 0..delta.keys.len() {
+        let path = delta.keys[i]
+        let pos = s.index.refs.paths.get(path) ?? {
+            if delta.items[i].kind is .Text { additions.push(i) }
+            continue
+        }
+        if delta.items[i].kind is .Null { removed.push(pos); continue }
+        if s.current.files.items[pos].text == delta.items[i].text { continue }
+        let record = s.current.record(path,delta.items[i].text)
+        s.current.files.items[pos] = delta.items[i].clone()
+        s.pages.changed(pos)
+        s.index.replace_record(pos,move record)
+    }
+    for pos in removed { s.index.unpost(s.current,pos) }
+    let slots = s.index.compact(mut s.current.files,removed)
+    for i in additions {
+        let pos = s.index.records.len()
+        let path = delta.keys[i]
+        let record = s.current.record(path,delta.items[i].text)
+        s.current.files.keys.push(path.clone())
+        s.current.files.items.push(delta.items[i].clone())
+        s.index.refs.add_path(s.current,pos)
+        s.index.refs.add_identity(record.persisted(),pos)
+        s.index.unique.add(record,pos)
+        s.index.records.push(move record)
+    }
+    // A new file may redirect a previously unresolved or ambiguous link
+    // from any source. Only a plain-page predicate is record-local.
+    s.index.graph = LinkGraph {}
+    s.pages.resize(slots,s.index.records.len(),additions.len())
+    s.boards = BasePageIndex {}
+    s.version += 1
+    let result = valid_result(true).with("catalog",s.current.describe())
+    if observe {
+        let now = s.index.affected(delta)
+        result.put("events",before.record_events(now,s.current.settings,watch,list()))
+    }
+    result
+}
