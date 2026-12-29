@@ -192,6 +192,7 @@ async function typesOnly(module: WebAssembly.Module) {
   plan.counts.unknown;
   cold.explainBase('Board.base').projection;
   const board = await session.executeBase('Board.base',{
+    candidate_scan:true, 'x-blood-scan':true,
     window:{offset:0,limit:20},row_properties:['status'],inventory_order:['Board.base','task.md']
   });
   const positions: number[] | undefined = board.window?.groups[0]?.row_ordinals;

@@ -458,6 +458,10 @@ export interface BaseRowProperties { types: string[]; properties: Fields }
 export interface BaseOptions extends Conditional {
   /** Ask the session which path a paged lookup took. */
   'x-blood-index'?: boolean;
+  /** Use a conservative raw filter and a bounded projection if available. */
+  candidate_scan?: boolean;
+  /** Include per-call raw probe, exclusion and narrow binding counts. */
+  'x-blood-scan'?: boolean;
   window?: BaseWindow;
   row_properties?: readonly string[];
   max_allocation?: number;
@@ -504,6 +508,7 @@ export interface BaseExplanation extends Pick<BaseResult,'valid'|'path'|'view'|'
 export type Cell = { value: Value } | { unavailable: string };
 export interface BaseResult {
   'x-blood-index'?: 'build' | 'reuse' | 'refresh';
+  'x-blood-scan'?: { tested: number; skipped: number; projected: number };
   valid: true;
   window?: BaseWindowInfo;
   row_properties?: BaseRowProperties[];

@@ -79,3 +79,73 @@ test('explain-base reads the same inventory via both command line hosts',()=>{
     assert.deepEqual(JSON.parse(result.stdout),expected);
   }
 });
+
+for(const [name,open] of Object.entries(create)){
+  test(name+' reduces a read without changing display data, properties, pages or explicit budgets',async t=>{
+    const db=await open(files);
+    t.after(()=>db.close?.());
+    const request={...opts,window:{offset:0,limit:2},row_properties:['priority','hours','projects'],
+      'x-blood-index':true,'x-blood-scan':true};
+    const execute=extra=>db.executeBase(path,{...request,...extra});
+    const {['x-blood-index']:before,['x-blood-scan']:seen,...all}=await execute({});
+    const {['x-blood-index']:after,['x-blood-scan']:scan,...narrow}=await execute({candidate_scan:true});
+    assert.deepEqual(narrow,all);
+    assert.deepEqual(seen,{tested:0,skipped:0,projected:0});
+    assert.deepEqual(scan,{tested:9,skipped:6,projected:3});
+    assert.equal(narrow.row_properties[0].properties.hours,all.row_properties[0].properties.hours);
+    if(name!=='cold'){
+      assert.equal(before,'build');
+      assert.equal(after,'build');
+      const reused=await execute({candidate_scan:true,window:{offset:1,limit:2}});
+      assert.deepEqual(reused['x-blood-scan'],seen);
+      assert.equal(reused['x-blood-index'],'reuse');
+      const row='Tasks/speaker.md';
+      assert.ok((await db.sync({[row]:files[row].replace('status: open','status: done')})).valid);
+      const changed=await execute({candidate_scan:true});
+      assert.equal(changed.matched,2);
+      assert.equal(changed['x-blood-index'],'refresh');
+      assert.deepEqual(changed['x-blood-scan'],{tested:1,skipped:1,projected:0});
+    }
+    const forced=await execute({candidate_scan:true,max_steps:1000000});
+    assert.deepEqual(forced['x-blood-scan'],seen);
+    await assert.rejects(async()=>execute({candidate_scan:true,max_allocation:64}),/query_budget_exceeded/);
+  });
+  test(name+' protects short circuits, dynamic fields and source admission in the raw scan',async t=>{
+    const data=Object.fromEntries(Object.entries(files).filter(([p])=>p.startsWith('_')||p==='mdbase.yaml'));
+    data[path]='views:\n'+[
+      'due.isEmpty() && false','false && due.isEmpty()','note[key] == "open"',
+      'file.hasProperty("status") && status == "open"','!due.isEmpty() && date(due) < today()','status == "skip"'
+    ].map(filter=>'  - type: table\n    filters: '+JSON.stringify(filter)+'\n    order: [file.name, title, file.tags]\n').join('');
+    data['a.md']='---\ndue: 2026-12-01\nkey: status\nstatus: open\ntitle: A\nunused: 1\nextra: 2\n---\n';
+    data['b.md']='---\ndue: null\ntitle: B\n---\n';
+    data['c.md']='---\nstatus: done\n---\n'+'x'.repeat(8193);
+    const db=await open(data);
+    t.after(()=>db.close?.());
+    const execute=(index,extra)=>db.executeBase(path,{...opts,index,timezone:'UTC',candidate_scan:true,
+      'x-blood-scan':true,window:{offset:0,limit:1},...extra});
+    await assert.rejects(async()=>execute(0),/typed_empty_property_unqualified/);
+    assert.equal((await execute(1)).matched,0);
+    assert.equal((await execute(2))['x-blood-scan'].projected,0);
+    assert.equal((await execute(3)).rows[0].cells[1].value,'A');
+    await assert.rejects(async()=>execute(4),/typed_empty_property_unqualified/);
+    assert.deepEqual((await execute(5))['x-blood-scan'],{tested:3,skipped:3,projected:0});
+    if(name==='cold')return;
+    await db.sync({'b.md':null,'c.md':null});
+    const first=await execute(4);
+    assert.equal(first.matched,1);
+    const earlier=await execute(4,{clock:'2026-12-01T01:00:00Z'});
+    assert.equal(earlier.matched,0);
+    assert.equal(earlier['x-blood-scan'].skipped,2);
+  });
+}
+test('both CLI hosts support --candidates for windowed views',()=>{
+  const all=new Collection(wasm,files).executeBase(path,{...opts,window:{offset:0,limit:1}});
+  const commands=[[executable,[]]];
+  if(!process.env.MDBASE_DEV)commands.push([process.execPath,['bin/mdbase-blood.mjs']]);
+  for(const [cmd,prefix] of commands){
+    const result=spawnSync(cmd,[...prefix,'-C','examples/bases','base',path,'--clock',opts.clock,
+      '--property-types',JSON.stringify(opts.property_types),'--limit','1','--candidates'],{encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout),all);
+  }
+});

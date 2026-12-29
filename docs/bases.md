@@ -45,6 +45,26 @@ Use `db.explainBase(path, {candidate_paths: true})` in JavaScript or `db.explain
 
 In the example, the engine excludes six files and keeps three tasks. The project links need full resolution. The display also needs `scheduled` and `due`, which the filter and sort do not read.
 
+## Use the candidate scan
+
+```sh
+build/mdbase -C examples/bases base Views/Projects.base --candidates --limit 2
+```
+
+```js
+const page = await db.executeBase('Views/Projects.base', {
+  candidate_scan: true, window: { offset: 0, limit: 2 },
+  'x-blood-scan': true
+});
+console.log(page['x-blood-scan']); // { tested: 9, skipped: 6, projected: 3 }
+```
+
+The [scanner](../src/bases_scan.blood) checks raw note fields before resolving links or constructing the remaining file variables. Only a definite negative skips evaluation. It compiles its own read set from the view and keeps any field needed for a reachable formula. Windowed calls bind sort, filter, group and summary properties first. They bind display fields only on the requested page. Explicit `row_properties` always come from the original record. Dynamic reads that need every field keep getting every field.
+
+All sources still go through document and tag capture. A note over 8 KiB, more than 128 properties or a deeply nested list goes through ordinary semantic evaluation. An explicit `max_steps` or `max_allocation` disables the optimization. Both strategies honor cancellation. Costs can differ near the default work and allocation limits. Use the default full scan to reproduce the original accounting.
+
+`tested` counts raw checks, `skipped` counts known negatives and `projected` counts narrow semantic bindings. Counts refer to the current call. Reusing a cached order reports zeros, and an edit can test just one note. The flag is optional, including on Python's `db.execute_base`. The session keeps distinct order keys for the two strategies.
+
 ## Equal sort keys
 
 A stable sort preserves the inventory order of rows with equal keys. The local directory adapter uses the record paths in lexical order. A host with its own captured order can pass `inventory_order`, an array of every record path exactly once. A replica with stable record IDs can provide the paths in record ID order. Include filtered records and the `.base` records themselves. Omit configuration, schemas, types and contracts. Use `db.query({select:['file.path']}).results.map(row => row.path)` to inspect the inventory in the example.

@@ -45,6 +45,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   view PATH ID                      Execute a named view
   bases                             Discover Obsidian Bases views
   base PATH [INDEX]                 Run a saved view by zero-based index
+    --candidates                    Use safe raw-property prefiltering
     --group-order view|first_seen    Order groups by view key or first encounter
   explain-base PATH [INDEX]         Show filter candidates and property requirements
     --candidate-paths               Include paths retained for exact evaluation
@@ -94,7 +95,7 @@ function operation(argv, options, engine) {
     profile:['type','where','select','sort','limit','offset','body-in-results','clock'],
     explain:['type','where','select','sort','limit','offset','body-in-results','clock'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
-    base:['property-types','timezone','clock','if-revision','limit','offset','row-properties','group-order'],
+    base:['property-types','timezone','clock','if-revision','limit','offset','row-properties','group-order','candidates'],
     'explain-base':['property-types','timezone','clock','if-revision','candidate-paths'],
     strategies:['select'],merge:['base','to','base-path','if-revision'],
     save:['base','to','base-path','if-revision','update-refs','resolution'],
@@ -200,7 +201,7 @@ function operation(argv, options, engine) {
       } else if (options.offset!==undefined) throw Error('--offset requires --limit for a saved view');
       const row_properties=options['row-properties']===undefined?undefined:csv(options['row-properties']);
       return {op:name==='base'?'execute_base':'explain_base',path:a,index,...rev,window,row_properties,
-        candidate_paths:options['candidate-paths'],group_order:options['group-order'],clock:options.clock ?? new Date().toISOString(),
+        candidate_paths:options['candidate-paths'],candidate_scan:options.candidates,group_order:options['group-order'],clock:options.clock ?? new Date().toISOString(),
         timezone:options.timezone,property_types:json(options['property-types'] ?? '{}')};
     }
     case 'page':
@@ -305,7 +306,7 @@ async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
-    limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'file-times':boolean, 'candidate-paths':boolean, 'group-order':string, 'update-refs':boolean, 'if-revision':string,
+    limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'file-times':boolean, 'candidate-paths':boolean, candidates:boolean, 'group-order':string, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,'replace-random':string,diff:boolean,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,

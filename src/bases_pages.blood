@@ -24,7 +24,7 @@ pub fn BasePageOrder.matches(saved: BasePageOrder,key: Value,instant: i64) -> bo
 pub fn base_order_key(args: Value,zone: str) -> Value {
     // Page, requested properties and the optional diagnostics can vary.
     // Revision, cancellation, clock and view validity are rechecked first.
-    let key = args.only(["path","index","inventory_order","group_order","property_types","observations","max_steps","max_allocation"])
+    let key = args.only(["path","index","inventory_order","group_order","candidate_scan","property_types","observations","max_steps","max_allocation"])
     key.put("zone",string(zone))
     if key.get("observations").keys.len() > 256 || key.json().len() > 262144 { return missing() }
     key
@@ -45,7 +45,7 @@ pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,fi
     let item = single("path",string(path)).with("revision",string(revision(text)))
     ctx.meter.begin_item()
     if window.enabled {
-        c.bind_source(source,fields,links,mut ctx)?
+        c.bind_source(source,fields,plan.scan.display,links,mut ctx)?
         item.put("cells",ctx.display_columns(plan)?)
     } else { item.put("cells",cells.clone()) }
     if window.properties {
@@ -57,6 +57,7 @@ pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,fi
 pub fn BaseOutput.finish(move out: BaseOutput,move header: Value,window: BaseWindow,plan: BaseView,matched: u64,
                          groups: Vec<BaseGroup>,summaries: Value,mut ctx: BaseEval) -> Value fails { BaseError } {
     let (start,end,total) = window.range(matched,plan.limit)
+    if header.has("x-blood-scan") { header.put("x-blood-scan",ctx.scan.describe()) }
     header.put("columns",plan.columns.clone())
     header.put("rows",move out.rows)
     window.place(groups,start,end,total,mut header,mut ctx.meter)?

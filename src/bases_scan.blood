@@ -1,0 +1,80 @@
+namespace mdbase
+
+// Plan and evaluate inside the same snapshot. Never take a list of
+// "safe" paths or field names from the caller. A partial read is enough
+// only if it covers every semantic root, including reachable formulas.
+pub struct BaseRead {
+    narrow: bool = false
+    fields: Vec<str> = []
+}
+pub struct BaseScan {
+    active: bool = false
+    filter: BaseCandidate = BaseCandidate {}
+    semantic: BaseRead = BaseRead {}
+    display: BaseRead = BaseRead {}
+}
+pub struct ScanStats {
+    tested: u64 = 0
+    skipped: u64 = 0
+    projected: u64 = 0
+}
+pub fn ScanStats.describe(s: ScanStats) -> Value {
+    let result = single("tested",integer(s.tested.to_i64()))
+    result.put("skipped",integer(s.skipped.to_i64()))
+    result.put("projected",integer(s.projected.to_i64()))
+    result
+}
+priv fn BaseView.read_set(plan: BaseView,display: bool) -> BaseRead {
+    let fields = plan.requirements(display) ?? { return BaseRead {} }
+    BaseRead {narrow:true,fields:fields.get("fields").strings()}
+}
+pub fn BaseView.enable_scan(mut plan: BaseView,hints: Value,clock: EvalClock,windowed: bool) {
+    let full = plan.read_set(true)
+    let semantic = if windowed { plan.read_set(false) } else { full.clone() }
+    let filter = plan.raw_candidate(hints,clock)
+    plan.scan = BaseScan {active:true,filter:move filter,semantic:move semantic,display:move full}
+}
+// Link capture walks all lists before executing the filter. A deeply
+// nested list can itself fail admission, even in an unused property.
+priv fn shallow_lists(fields: Value,depth: u64) -> bool {
+    if depth > 32 { return false }
+    for item in fields.items {
+        if item.kind is .List && !shallow_lists(item,depth+1) { return false }
+    }
+    true
+}
+pub fn BaseScan.ordinary(scan: BaseScan,text: str,fields: Value) -> bool {
+    scan.active && text.len() <= 8192 && fields.keys.len() <= 128 && shallow_lists(fields,1)
+}
+pub fn BaseScan.excludes(scan: BaseScan,source: BaseSource,fields: Value,mut ctx: BaseEval) -> bool fails { BaseError } {
+    if scan.filter.kind is .Unknown { return false }
+    ctx.scan.tested += 1
+    let result = scan.filter.test(fields,source.tags,mut ctx.meter)?
+    if result != .Some(false) { return false }
+    ctx.meter.capture_path(source.path)?
+    ctx.used_link = false
+    ctx.scan.skipped += 1
+    true
+}
+pub fn BaseRead.reduces(read: BaseRead,fields: Value) -> bool {
+    read.narrow && read.fields.len() < fields.keys.len()
+}
+pub fn BaseRead.select(read: BaseRead,fields: Value) -> Value {
+    if !read.reduces(fields) { return fields.clone() }
+    let out = obj()
+    for key in read.fields {
+        if fields.peek(key) is .Some(v) { out.put(key,v.to_owned()) }
+    }
+    out
+}
+
+test "projection cannot hide over-deep link input" {
+    let scan = BaseScan {active:true}
+    let nested = string("[[x]]")
+    for i in 0..31 { nested = Value {kind:.List,items:[move nested]} }
+    assert scan.ordinary("",single("unused",nested.clone()))
+    nested = Value {kind:.List,items:[move nested]}
+    assert !scan.ordinary("",single("unused",move nested))
+    assert !BaseScan {}.ordinary("",obj())
+    assert scan.ordinary("",obj())
+}

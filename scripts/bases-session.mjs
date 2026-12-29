@@ -48,6 +48,7 @@ function board(lane) {
 }
 const property_types={due:'date'};
 const sample=process.argv.includes('--sample');
+const candidates=process.argv.includes('--candidates');
 const changingFiles=process.argv.includes('--files');
 const count=sample?8:48;
 const totals={versions:0,pages:0,changed:0,visible:0,placements:0,build:0,reuse:0,refresh:0};
@@ -144,7 +145,7 @@ for(let lane=0;lane<(sample?2:8);lane++) {
           // Queue several snapshots without an intervening read.
           for(const [key,text] of Object.entries(s.delta))assert.ok((await db.sync({[key]:text})).valid);
         } else if(i) assert.equal((await db.sync(s.delta)).valid,true);
-        const response=await db.run(s.ops.map(op=>({...op,[stat]:true})));
+        const response=await db.run(s.ops.map(op=>({...op,candidate_scan:candidates,[stat]:true})));
         assert.equal(response.valid,true,JSON.stringify(response.results[0].error));
         for(const [j,page] of response.results.entries()) {
           const mode=j?'reuse':i?'refresh':'build';
@@ -159,4 +160,4 @@ for(let lane=0;lane<(sample?2:8);lane++) {
   } finally {await native.close();await wasm.close();}
 }
 assert.equal(totals.placements,totals.visible);
-console.log('Saved views in both sessions vs fresh reads and Rust',changingFiles?'changing inventory':'fixed inventory',JSON.stringify(totals));
+console.log('Saved views in both sessions vs fresh reads and Rust',candidates?'candidate scan':'full scan',changingFiles?'changing inventory':'fixed inventory',JSON.stringify(totals));

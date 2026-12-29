@@ -38,7 +38,7 @@ priv fn usage() -> str {
     out.push("  eval PATH CEL | views | view PATH NAME | bases\n")
     out.push("  explain-base PATH [INDEX] [--property-types JSON] [--candidate-paths]\n")
     out.push("  base PATH [INDEX] [--property-types JSON] [--timezone ZONE] [--clock ISO]\n")
-    out.push("                    [--limit N [--offset N]] [--row-properties title,status]\n")
+    out.push("                    [--limit N [--offset N]] [--row-properties title,status] [--candidates]\n")
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
     out.push("  rename FROM TO [--update-refs] | strategies PATH [--select LIST]\n")
     out.push("  merge PATH EDITED --base ORIGINAL [--base-path PATH] [--to PATH]\n")
@@ -57,7 +57,7 @@ priv fn cli_options(name: str) -> Vec<str> {
     match name {
         "page" => ["type","select","sort","where","limit","body-in-results","clock","after"]
         "query" | "explain" | "profile" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
-        "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties","group-order"]
+        "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties","group-order","candidates"]
         "explain-base" => ["property-types","timezone","clock","if-revision","candidate-paths"]
         "eval" | "view" => ["clock"]
         "history" => ["archive"]
@@ -98,7 +98,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "candidate-paths" || key == "file-times" || key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
+            let flag = key == "candidates" || key == "candidate-paths" || key == "file-times" || key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -246,6 +246,7 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         "evaluate_cel" => request.put("expression",string(b))
         "execute_view" => request.put("view",string(b))
         "execute_base" | "explain_base" => {
+            if flags.has("candidates") { request.put("candidate_scan",boolean(true)) }
             if flags.has("candidate-paths") { request.put("candidate_paths",boolean(true)) }
             if flags.has("group-order") { request.put("group_order",flags.get("group-order")) }
             request.put("index",if b.is_empty() { integer(0) } else { cli_number(b)? })

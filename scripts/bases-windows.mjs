@@ -42,7 +42,7 @@ function render(record) {
   for(const r of shuffled(record.records)) files[r.path]=r.source;
   const inventory_order=record.records.map(r=>r.path);
   inventory_order.splice(random(inventory_order.length+1),0,record.path);
-  const action={op:'execute_base',path:record.path,index:record.index,property_types:record.property_types,
+  const action={op:'execute_base',candidate_scan:process.argv.includes('--candidates'),path:record.path,index:record.index,property_types:record.property_types,
     now_ms:1781075828070,timezone:'UTC',inventory_order};
   const n=record.records.length;
   const windows=[{offset:0,limit:1},{offset:1,limit:3},{offset:random(n),limit:1+random(7)},

@@ -92,6 +92,11 @@ conformance: offline embedding journal-model store-race
 	node scripts/inventory.mjs
 	node scripts/bench-inventory.mjs --size 1024 --rounds 4
 	node scripts/bases-plans.mjs
+	node scripts/bases-scan.mjs
+	node scripts/bench-scan.mjs --size 1024 --runs 1
+	node scripts/bases-windows.mjs --candidates
+	node scripts/bases-session.mjs --candidates
+	node scripts/bases-session.mjs --candidates --files
 	node scripts/bases-windows.mjs
 	node scripts/bases-session.mjs
 	node scripts/bases-session.mjs --files

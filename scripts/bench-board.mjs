@@ -11,7 +11,7 @@ import {path} from './bench-data.mjs';
 
 const {values}=parseArgs({options:{
   size:{type:'string',default:'10000'},rounds:{type:'string',default:'5'},
-  dev:{type:'boolean'},files:{type:'boolean'},binary:{type:'string'},backend:{type:'string',default:'both'}
+  dev:{type:'boolean'},candidates:{type:'boolean'},files:{type:'boolean'},binary:{type:'string'},backend:{type:'string',default:'both'}
 }});
 const n=Number(values.size),rounds=Number(values.rounds);
 assert.ok(Number.isInteger(n)&&n>=100&&n<=60000);
@@ -24,7 +24,7 @@ const base='filters: status == "open" && file.hasTag("task")\n'+
   'views:\n  - type: tasknotesKanban\n    name: Live\n    order: [file.name, title, priority, due, rank]\n'+
   '    sort: [{column: due, direction: ASC}, {column: rank, direction: DESC}]\n'+
   '    groupBy: {property: priority, direction: ASC}\n';
-const options={now_ms:1798556400123,timezone:'UTC',property_types:{due:'date'},row_properties:['status','priority'],'x-blood-index':true};
+const options={candidate_scan:values.candidates,now_ms:1798556400123,timezone:'UTC',property_types:{due:'date'},row_properties:['status','priority'],'x-blood-index':true};
 const day=i=>'2027-01-'+String(i%27+1).padStart(2,'0');
 const render=r=>'---\ntype: task\ntitle: '+r.title+'\nstatus: '+(r.active?'open':'done')+
   '\npriority: '+r.priority+'\ndue: '+r.due+'\nrank: '+r.rank+'\ntags: [task]\n---\nBody '+r.i+'\n';
@@ -35,7 +35,7 @@ async function benchmark(name,open) {
   for(const key of ['mdbase.yaml','_types/base.md','_contracts/base.md'])files[key]=readFileSync('examples/bases/'+key,'utf8');
   const tasks=Array.from({length:n},(_,i)=>({i,title:'Note '+i,active:i%4!==0,priority:i%5+1,rank:i%7,due:day(i)}));
   for(const r of tasks)files[path(r.i)]=render(r);
-  const times={open:[]},modes={};
+  const times={open:[]},modes={},scan={tested:0,skipped:0,projected:0};
   let pages=0,verified=0;
   const a=performance.now();
   const db=await open(files);
@@ -49,10 +49,15 @@ async function benchmark(name,open) {
     const started=performance.now();
     if(changed)assert.ok((await db.sync(delta)).valid);
     const call=performance.now();
-    const actual=await db.executeBase(view,{...options,window:{offset,limit:25}});
+    const actual=await db.executeBase(view,{...options,'x-blood-scan':true,window:{offset,limit:25}});
     const end=performance.now();
     (times[action]??=[]).push(end-started);
     if(changed)(times.sync??=[]).push(call-started);
+    if(values.candidates){
+      for(const k of Object.keys(scan))scan[k]+=actual['x-blood-scan'][k];
+      if(action==='first')assert.equal(scan.skipped,n+1-wanted.length);
+      if(action==='scroll')assert.equal(actual['x-blood-scan'].tested,0);
+    }
     const mode=actual['x-blood-index'];
     modes[mode]=(modes[mode]||0)+1;
     if(!values.binary)assert.equal(mode,changed?'refresh':action==='first'?'build':'reuse',action);
@@ -123,7 +128,7 @@ async function benchmark(name,open) {
     }
   }finally{await db.close();}
   const ms=Object.fromEntries(Object.entries(times).map(([k,v])=>[k,median(v)]));
-  console.log(JSON.stringify({name,n,rounds,pages,verified,modes,ms,...(name==='wasm'?{mib:runtime.e.memory.buffer.byteLength/1048576}:{})}));
+  console.log(JSON.stringify({name,n,rounds,pages,verified,modes,scan,ms,...(name==='wasm'?{mib:runtime.e.memory.buffer.byteLength/1048576}:{})}));
 }
 if(values.backend!=='wasm')await benchmark('native',files=>openNativeSession(files,{executable}));
 if(values.backend!=='native')await benchmark('wasm',sessionFactory(runtime));

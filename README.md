@@ -39,6 +39,9 @@ bin/mdbase-blood.mjs -C examples/tasks query \
 bin/mdbase-blood.mjs -C examples/tasks rename \
   'Tasks/Print maps.md' 'Tasks/Print survey maps.md' --update-refs
 
+# Inspect a saved view and list the files it needs to evaluate.
+bin/mdbase-blood.mjs -C examples/bases explain-base Views/Projects.base --candidate-paths
+
 # Execute a saved Obsidian Bases view with an explicit date property.
 bin/mdbase-blood.mjs -C examples/bases base Views/Estimates.base \
   --property-types '{"due":"date"}'

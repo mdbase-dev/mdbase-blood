@@ -13,6 +13,7 @@ pub struct BaseEval {
     file: Value = missing()
     links: Value = missing()
     used_link: bool = false
+    scan: ScanStats = ScanStats {}
     cache: Value = obj()
     depth: u64 = 0
     strict: bool = false

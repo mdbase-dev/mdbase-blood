@@ -2,6 +2,7 @@ namespace mdbase
 
 pub struct BaseView {
     program: BaseProgram
+    scan: BaseScan = BaseScan {}
     columns: Value
     directions: Vec<str>
     group: str

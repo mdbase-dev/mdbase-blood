@@ -126,7 +126,7 @@ priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Val
     if inventory.kind is .Missing { sources.sort_by(source_order) }
     sources
 }
-pub fn Collection.bind_source(c: Collection,source: BaseSource,fields: Value,index: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
+pub fn Collection.bind_source(c: Collection,source: BaseSource,fields: Value,read: BaseRead,index: LinkIndex,mut ctx: BaseEval) fails { BaseError } {
     let path = source.path
     let size = c.files.items[source.index].text.len()
     let file = source.observations.only(["created_ms","created_origin","modified_ms"])
@@ -136,16 +136,26 @@ pub fn Collection.bind_source(c: Collection,source: BaseSource,fields: Value,ind
     file.put("bounded_tags",boolean(!source.tags.exact))
     ctx.capture_file(file)?
     ctx.captured = true
-    ctx.record = fields.clone()
+    let bound = read.select(fields)
     ctx.links = obj()
     ctx.used_link = false
     ctx.cache = obj()
-    c.bind_base_links(mut ctx,path,fields,index,1)?
+    c.bind_base_links(mut ctx,path,bound,index,1)?
+    ctx.record = move bound
 }
 pub fn Collection.base_key(c: Collection,source: BaseSource,fields: Value,slot: u64,plan: BaseView,index: LinkIndex,mut ctx: BaseEval)
     -> Option<BaseRow> fails { BaseError } {
     ctx.meter.begin_projection()
-    c.bind_source(source,fields,index,mut ctx)?
+    if plan.scan.ordinary(c.files.items[source.index].text,fields) {
+        if plan.scan.excludes(source,fields,mut ctx)? {
+            ctx.meter.end_item()
+            return .None
+        }
+        if plan.scan.semantic.reduces(fields) { ctx.scan.projected += 1 }
+        c.bind_source(source,fields,plan.scan.semantic,index,mut ctx)?
+    } else {
+        c.bind_source(source,fields,BaseRead {},index,mut ctx)?
+    }
     let projected = ctx.project(plan,source.path,!ctx.meter.windowed)?
     ctx.meter.end_item()
     let .Some(row) = projected else { return .None }
@@ -215,6 +225,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     header.put("view",base.views.items[index.u()].clone())
     header.put("timezone",string(clock.timezone))
     header.put("now_ms",integer(ctx.now))
+    if args.field("op") == "execute_base" && args.get("x-blood-scan").yes() { header.put("x-blood-scan",nil()) }
     let explain = args.field("op") == "explain_base"
     let indexed = idx.refs.active && window.enabled && !explain
     let key = if indexed { base_order_key(args,clock.timezone) } else { missing() }
@@ -239,6 +250,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
             }
         }
         ctx.meter = budget
+        ctx.scan = ScanStats {}
     }
     let caps = BaseCapabilities {created:true,modified:true}
     let sources = c.base_sources(idx,observations,args.get("inventory_order"),mut caps,mut ctx.meter)?
@@ -248,6 +260,9 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     ctx.meter.end_item()
     if explain {
         return header.overlay(plan.explain(sources,idx,clock,mut ctx,args.get("candidate_paths").yes())?)
+    }
+    if args.get("candidate_scan").yes() && !args.has("max_steps") && !args.has("max_allocation") {
+        plan.enable_scan(ctx.hints,clock,ctx.meter.windowed)
     }
     if group_order.text == "first_seen" && plan.group != "" { plan.group = "first_seen" }
     let links = if indexed { LinkIndex {} } else { c.link_index() }

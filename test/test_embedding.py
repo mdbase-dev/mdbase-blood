@@ -24,6 +24,9 @@ class EmbeddingTests(unittest.TestCase):
             self.assertNotIn("due", plan["semantic"]["fields"])
             result = db.execute_base(view)
             self.assertEqual(sorted(row["path"] for row in result["rows"]), plan["candidate_paths"])
+            scanned = db.execute_base(view, candidate_scan=True, **{"x-blood-scan": True})
+            self.assertEqual(scanned.pop("x-blood-scan")["skipped"], 6)
+            self.assertEqual(scanned, result)
 
     def test_indexed_projection_survives_edits_with_proven_routing(self):
         n = 317
