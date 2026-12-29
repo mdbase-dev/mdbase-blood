@@ -12,7 +12,7 @@ import { fixture, assertOK, engineFor, claim, complete } from '../test/runtime-f
 const { op, data } = JSON.parse(readFileSync(0,'utf8'));
 const backend = process.argv[2];
 const engine = await engineFor(backend);
-const dir = mkdtempSync('build/workflows-');
+const dir = mkdtempSync((process.env.MDBASE_TEST_DIR || 'build') + '/workflows-');
 const file = dir + '/store.db';
 const scope = 'sample';
 const { workflow, context, delivery, setup } = fixture(data);

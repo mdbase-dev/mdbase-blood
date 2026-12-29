@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { loadEngine, openDirectory } from '../lib/node.mjs';
 
 function demo(t) {
-  const base = mkdtempSync('build/directory-');
+  const base = mkdtempSync(join(process.env.MDBASE_TEST_DIR || 'build','directory-'));
   t.after(() => rmSync(base,{recursive:true,force:true}));
   const root = join(base,'notes');
   cpSync('examples/tasks',root,{recursive:true});
