@@ -1,4 +1,4 @@
-import type { Engine, Files, Operations, Options, Plan, Session } from './index.mjs';
+import type { Engine, Files, Operations, Options, Plan, Session, Version, WatchEvent } from './index.mjs';
 export * from './index.mjs';
 
 export type Backend = 'wasm' | 'native';
@@ -18,6 +18,32 @@ export interface Directory {
     apply(): string[];
   };
 }
+export interface WatchBatch {
+  version: Version;
+  events: WatchEvent[];
+  pending: boolean;
+}
+export interface WatchOptions extends DirectoryOptions {
+  backend?: Backend;
+  /** Default 1000. Use 0 for explicit single observation scans. */
+  intervalMs?: number;
+  /** At least 5000 for an external rename observation window. */
+  windowMs?: number;
+  signal?: AbortSignal;
+  onChange?: (batch: WatchBatch) => void;
+  onError?: (error: unknown) => void;
+}
+export interface DirectoryWatcher extends Pick<Session,'version'|'catalog'|'read'|'query'|'plan'|'snapshot'> {
+  readonly root: string;
+  readonly lastError: Error | undefined;
+  readonly closed: boolean;
+  refresh(): Promise<WatchBatch>;
+  onChange(listener: (batch: WatchBatch) => void): () => void;
+  onError(listener: (error: unknown) => void): () => void;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+export function watchDirectory(directory: string, options?: WatchOptions): Promise<DirectoryWatcher>;
 export interface Recovery {
   status: 'clean' | 'committed' | 'interrupted';
   id?: string;

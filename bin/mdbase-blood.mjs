@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
+import { watchDirectory, openDirectory, recoverDirectory, parse, stringify, loadEngine } from '../lib/node.mjs';
 
 const help = `mdbase-blood [-C directory] [--native] [--apply] command [arguments]
 
@@ -10,6 +10,8 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   read PATH                         Record, effective fields and revisions
   validate [PATH]                   Check one record or the whole collection
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
+  watch [query]                     Stream ready and change batches as NDJSON
+    --interval MS --count N         Poll interval and optional batch count
   views                             List named collection views
   view PATH ID                      Execute a named view
   bases                             Discover Obsidian Bases views
@@ -85,14 +87,58 @@ function operation(argv, options) {
   }
 }
 
+async function watch(argv, values) {
+  const {interval, count, ...options} = values;
+  if (argv.length>2 || (argv[1] && argv[1]!=='query') || options.apply) throw Error('Expected watch or watch query without --apply');
+  const positive = (value,name)=>{
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(+value)) throw Error('Invalid '+name);
+    return +value;
+  };
+  const intervalMs = interval===undefined ? 1000 : positive(interval,'interval');
+  const until = count===undefined ? Infinity : positive(count,'count');
+  if (!argv[1] && Object.keys(options).some(key=>!['native','directory','compact'].includes(key)))
+    throw Error('Use watch query for query options');
+  const query = argv[1] && operation(['query'],options);
+  const done = Promise.withResolvers();
+  const stop = ()=>done.resolve();
+  const emit = row=>process.stdout.write(stringify(row)+'\n');
+  let emitted = 0;
+  const live = await watchDirectory(values.directory,{backend:values.native?'native':'wasm',intervalMs});
+  process.once('SIGINT',stop);
+  process.once('SIGTERM',stop);
+  try {
+    const first = {kind:'ready',version:live.version,catalog:live.catalog};
+    if (query) first.query = await live.query(query);
+    emit(first);
+    live.onError(error=>process.stderr.write('mdbase-blood watch: '+error.message+'\n'));
+    live.onChange(async batch=>{
+      if (emitted>=until) return;
+      emitted++;
+      const row = {kind:'change',version:batch.version,events:batch.events};
+      if (query) {
+        try { row.query = await live.query(query); }
+        catch (error) { row.query_error = error.message; }
+      }
+      emit(row);
+      if (emitted>=until) stop();
+    });
+    await done.promise;
+  } finally {
+    process.off('SIGINT',stop);
+    process.off('SIGTERM',stop);
+    await live.close();
+  }
+}
+
 async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, compact:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
-    'property-types':string, clock:string, timezone:string
+    'property-types':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);
+  if (positionals[0]==='watch') return watch(positionals,values);
   const engine = await loadEngine(values.native ? 'native':'wasm');
   if (positionals[0] === 'recover') {
     if (positionals.length!==1 || Object.keys(values).some(k=>!['native','directory','apply','compact'].includes(k)))

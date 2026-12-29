@@ -1,6 +1,6 @@
 // Compiled in a clean project with only the local .tgz installed.
 import { Collection, openWasmSession, type Query, type Files } from 'mdbase-blood';
-import { loadEngine, openDirectory, openSession, recoverDirectory } from 'mdbase-blood/node';
+import { loadEngine, openDirectory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 
 const engine = await loadEngine();
@@ -35,10 +35,16 @@ try {
   runtime.close();
 }
 
+const watcher = await watchDirectory('notes',{intervalMs:0});
 const directory = openDirectory(engine,'notes');
 const preview = directory.plan([{op:'create',path,frontmatter:{priority:7}},{op:'query', ...query}]);
 if (!preview.valid || preview.results[1].paths[0] !== path || preview.apply()[0] !== path) throw Error('commit');
 if (recoverDirectory(engine,'notes').status !== 'clean') throw Error('journal');
+const batch = await watcher.refresh();
+const added = batch.events[0];
+if (added?.kind !== 'record_created' || added.frontmatter.priority !== 7) throw Error('observation');
+if ((await watcher.query(query)).paths[0] !== path) throw Error('live read');
+await watcher.close();
 
 async function typesOnly(module: WebAssembly.Module) {
   await using session = await openWasmSession(module,files);

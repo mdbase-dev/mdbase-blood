@@ -46,24 +46,26 @@ pub fn Collection.snapshot(c: Collection,changes: Value) -> Value {
     out
 }
 
-priv fn Session.replace(mut s: Session,move files: Value) -> Value {
+priv fn Session.replace(mut s: Session,move files: Value,watch: Value) -> Value {
     let next = open_collection(single("files",move files))
     let catalog = next.describe()
     if !catalog.get("valid").yes() { return reject("collection_invalid").with("catalog",move catalog) }
     if s.version == std.i64.MAX { return reject("version_exhausted") }
     let index = next.record_index()
+    let result = valid_result(true).with("catalog",move catalog)
+    if watch.kind is .Object { result.put("events",s.notifications(next,index,watch)) }
     s.current = move next
     s.index = move index
     s.pages = QueryIndex {}
     s.version += 1
-    valid_result(true).with("catalog",move catalog)
+    result
 }
 
 // No change to record paths or resource bytes means type definitions,
 // link stems and normalized path groups are stable. Check the whole patch
 // before the first replacement. Invalid notes still belong in an external
 // file snapshot and carry the same diagnostics as a cold load.
-priv fn Session.patch(mut s: Session,delta: Value) -> Value {
+priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
     if s.version == std.i64.MAX { return reject("version_exhausted") }
     let edits: Vec<u64> = []
     let positions: Vec<u64> = []
@@ -74,20 +76,32 @@ priv fn Session.patch(mut s: Session,delta: Value) -> Value {
             edits.push(i)
             positions.push(pos)
         } else {
+            if delta.items[i].kind is .Null {
+                if (try s.index.refs.paths.get(path)) is .Err && !s.current.resources.has(path) && !s.current.ordinary.has(path) { continue }
+            } else if s.current.resources.get(path).equal(delta.items[i]) || s.current.ordinary.get(path).equal(delta.items[i]) {
+                continue
+            }
             let next = s.current.snapshot(delta)
-            return s.replace(move next)
+            return s.replace(move next,watch)
         }
     }
+    let events = list()
     for k in 0..edits.len() {
         let i = edits[k]
         let pos = positions[k]
         let r = s.current.record(delta.keys[i],delta.items[i].text)
+        if watch.kind is .Object { watch_record(s.index.records[pos],r,mut events) }
         s.current.files.items[pos] = delta.items[i].clone()
         s.index.replace_record(pos,move r)
         s.pages.changed(pos)
     }
     if !edits.is_empty() { s.version += 1 }
-    valid_result(true).with("catalog",s.current.describe())
+    let result = valid_result(true).with("catalog",s.current.describe())
+    if watch.kind is .Object {
+        stamp_notifications(mut events,watch)
+        result.put("events",move events)
+    }
+    result
 }
 
 priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
@@ -133,7 +147,7 @@ priv fn Session.execute(mut s: Session,operations: Value,commit: bool) -> Value 
         if !x.get("valid").or_bool(true) || x.has("error") { break false }
     } else { true }
     if valid && commit && !changes.keys.is_empty() {
-        let saved = s.patch(changes)
+        let saved = s.patch(changes,missing())
         if !saved.get("valid").yes() { return saved }
     }
     let out = valid_result(valid)
@@ -151,7 +165,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
     if action == "open" {
         let files = args.get("files")
         if !check_files(files,false) { return reject("invalid_files") }
-        return s.replace(move files)
+        return s.replace(move files,missing())
     }
     if s.version == 0 { return reject("collection_not_open") }
     match action {
@@ -159,7 +173,11 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
         "sync" => {
             let delta = args.get("changes")
             if !check_files(delta,true) { return reject("invalid_files") }
-            s.patch(delta)
+            let watch = args.get("watch")
+            if watch.kind != .Missing && (watch.field("id").is_empty() || watch.field("observed_at").is_empty()) {
+                return reject("invalid_request")
+            }
+            s.patch(delta,watch)
         }
         "run" | "plan" => s.execute(args.get("operations"),action == "run")
         _ => reject("invalid_request")

@@ -89,6 +89,12 @@ The [operation wire format](docs/architecture.md) also works without Node. For e
 printf '%s\n' '{"op":"collection","files":{"hello.md":"Hello!"},"operations":[{"op":"read","path":"hello.md"}]}' | build/mdbase
 ```
 
+Use [`watch query`](docs/watch.md) to follow edits made by the CLI or another application. It emits a query result at startup and after each observed change batch.
+
+```sh
+node bin/mdbase-blood.mjs -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority
+```
+
 ## What is implemented
 
 - YAML frontmatter and Markdown bodies, path and type matching, read defaults, schema validation, lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.

@@ -77,8 +77,7 @@ priv fn SavedOrder.refresh(mut entry: SavedOrder,c: Collection,plan: QueryPlan,
     for pos in entry.edits { if entry.hits[pos] == 3 { entry.total -= 1 } }
     let tail_exists = entry.total > entry.positions.len()
     let diagnostics = list()
-    let edits = entry.edits.clone()
-    entry.edits = []
+    let edits = std.mem.take(mut entry.edits)
     for pos in edits {
         entry.hits[pos] = 0
         let candidate = c.page_candidate(plan,records[pos],pos,clock,mut diagnostics)

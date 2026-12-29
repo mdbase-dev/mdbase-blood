@@ -184,6 +184,17 @@ export type Rejection = {
 export type SessionPlan<O extends Operations = Operations> =
   (Plan<O> & { version: Version; error?: never }) | Rejection;
 export type SyncResult = { valid: true; version: Version; catalog: Catalog } | Rejection;
+export type WatchEvent = { id: string; observed_at: string; path: string } & (
+  | { kind: 'record_created'; frontmatter: Fields }
+  | { kind: 'record_modified'; frontmatter: Fields; changed_fields: string[] }
+  | { kind: 'record_renamed'; previous_path: string; frontmatter: Fields }
+  | { kind: 'record_deleted' | 'config_changed' | 'type_changed' | 'contract_changed' | 'schema_changed' | 'lock_changed' }
+);
+export interface ObservationOptions extends CheckVersion {
+  previousIds?: Record<string, string>;
+  fileIds?: Record<string, string>;
+}
+export type Observation = { valid: true; version: Version; catalog: Catalog; events: WatchEvent[] } | Rejection;
 export interface Engine {
   (operation: Operation): Result;
   batch(operations: readonly Operation[]): Result[];
@@ -219,6 +230,7 @@ export interface Session {
   readonly catalog: Catalog;
   snapshot(): Promise<Files>;
   sync(changes: Changes, options?: CheckVersion): Promise<SyncResult>;
+  observe(changes: Changes, options?: ObservationOptions): Promise<Observation>;
   plan<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
   run<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
   execute<const O extends Operation>(operation: O, options?: CheckVersion): Promise<ResultFor<O>>;

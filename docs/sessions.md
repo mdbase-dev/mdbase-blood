@@ -36,6 +36,7 @@ try {
 
 - `db.version` starts at one. `db.catalog` is a copy of the latest accepted catalog. `await db.snapshot()` exports every current text file.
 - `plan` previews. `run` publishes changes only after the catalog and every operation succeed. Use the `valid` flag before accepting a result. Changes in a failed response describe the draft and should be discarded. A second call recomputes time and random defaults unless you pass the original inputs.
+- [`await db.observe(changes, {ifVersion})`](watch.md) imports one observation window and reports the matching move, field and catalog events with the new version.
 - `await db.sync({'a.md': text, 'deleted.md': null}, {ifVersion})` imports a group of external file changes. A broken catalog or an unsafe path rejects the whole group. Individual invalid notes can be imported and inspected with `plan` or `validate_all`.
 - A stale version returns `concurrent_modification`. Use `if_revision` on an individual mutation when only its source note must match. Neither condition locks the filesystem.
 - `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, `listBases` and `executeBase`.
