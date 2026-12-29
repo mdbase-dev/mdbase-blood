@@ -49,6 +49,7 @@
     "build/mdbase",
     "build/mdbase.wasm",
     "docs/*.md",
+    "templates/mdbase/README.md",
     "examples/packs/reading/",
     "examples/contracts/",
     "examples/setup/",

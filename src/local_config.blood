@@ -1,0 +1,28 @@
+namespace mdbase
+
+// Config generation takes an explicit host observation. Never read the
+// machine zone from a pure request, including in the browser.
+pub fn local_config(input: Value) -> Value {
+    let zone_name = input.field("timezone")
+    let explicit = input.get("timezone").kind is .Text
+    if !explicit { zone_name = input.field("detected") }
+    let known = plausible_timezone(zone_name) && zone(zone_name).is_some()
+    if explicit && !known { return reject("invalid_timezone") }
+    let out = "spec_version: \"0.3.0\"\n"
+    let name = input.get("name")
+    if name.kind is .Text {
+        let quoted = name.json()
+        out.push("name: $quoted\n")
+    }
+    out.push("settings:\n  types_folder: _mdbase/types\n  contracts_folder: _mdbase/contracts\n")
+    if known { out.push("  timezone: \"$zone_name\"\n") }
+    valid_result(true).with("source",string(out))
+}
+
+test "the default library layout quotes hostile names and checks explicit time zones" {
+    let args = single("name",string("A\"\nother: x")).with("detected",string("Australia/Melbourne"))
+    let result = local_config(args)
+    assert result.field("source") == "spec_version: \"0.3.0\"\nname: \"A\\\"\\nother: x\"\nsettings:\n  types_folder: _mdbase/types\n  contracts_folder: _mdbase/contracts\n  timezone: \"Australia/Melbourne\"\n"
+    assert !local_config(single("timezone",string("Moon/Mare"))).get("valid").yes()
+    assert local_config(single("detected",string("Moon/Mare"))).get("valid").yes()
+}

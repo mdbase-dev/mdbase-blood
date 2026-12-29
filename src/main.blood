@@ -3,6 +3,16 @@ namespace mdbase
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host,std.os.Libc } {
         let args = std.os.args()
+        // The Node folder host passes an already-checked lock file at
+        // descriptor 3. flock belongs to the shared open file description.
+        // Closing the child's copy leaves the parent holding the lock.
+        if args.len() == 1 && args[0] == "--host-lock-fd3" {
+            match try std.os.Libc.flock(3,std.os.flock_flags(.ExclusiveNonBlocking)) {
+                .Ok(_) => std.sys.Stdio.write_out("locked\n")?
+                .Err(e) => std.sys.Process.exit(if e.code == std.os.EAGAIN { 1u8 } else { 2u8 })
+            }
+            return
+        }
         if args.len() == 1 && args[0] == "--session" {
             serve(Session {})?
             return
