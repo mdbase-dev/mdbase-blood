@@ -40,6 +40,14 @@ If an interruption leaves a journal, inspect it with `bin/mdbase-blood.mjs -C DI
 
 ## Embed it
 
+Run `make package` with npm and TypeScript 6 available. This builds a private, machine-local `build/mdbase-blood-0.1.0.tgz`, installs it in a disposable project offline, compiles a [strict TypeScript client](test/consumer.mts) and runs it against each backend. Use `npm install /absolute/path/to/mdbase-blood-0.1.0.tgz` in a local application. The archive includes the native binary for the build machine and a portable WASM binary.
+
+- Import `mdbase-blood` in browsers and workers. The `mdbase-blood/mdbase.wasm` export locates the asset for your bundler.
+- Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
+- Import `mdbase-blood/runtime` for the Node SQLite runtime store.
+
+The examples below run directly in the repository.
+
 ```js
 import { Collection, loadEngine, openDirectory } from './lib/node.mjs';
 

@@ -50,3 +50,7 @@ conformance: offline
 .PHONY: playground
 playground: wasm
 	node scripts/playground.mjs
+
+.PHONY: package
+package: all
+	node scripts/check-package.mjs

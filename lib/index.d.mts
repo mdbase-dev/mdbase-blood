@@ -1,0 +1,232 @@
+/** A value that crosses the Blood boundary. Pass bigint outside the safe integer range. */
+export type Value = string | number | bigint | boolean | null | Value[] | Fields;
+export type Fields = { [field: string]: Value };
+export type Files = Record<string, string>;
+export type Changes = Record<string, string | null>;
+export type Version = number | bigint;
+export type Source = WebAssembly.Module | ArrayBuffer | ArrayBufferView;
+export type Replay = (ndjson: string | Uint8Array) => Uint8Array;
+export interface Options {
+  now?: () => string;
+  seed?: () => string;
+}
+export interface CheckVersion { ifVersion?: Version }
+export interface Diagnostic {
+  code: string;
+  message?: string;
+  path?: string;
+  detail?: string;
+  location?: string;
+  details?: Fields;
+  [field: string]: unknown;
+}
+export interface Catalog {
+  valid: boolean;
+  types: string[];
+  types_folder: string;
+  contracts_folder: string;
+  record_extensions: string[];
+  records: number;
+  resources: number;
+  diagnostics: Diagnostic[];
+  invalid_records?: number;
+}
+export interface Note {
+  valid: true;
+  path: string;
+  types: string[];
+  frontmatter: Fields;
+  effective_frontmatter: Fields;
+  body: string;
+  document: string;
+  revision: string;
+  body_revision: string;
+  diagnostics: Diagnostic[];
+}
+export interface LinkEdit {
+  path: string;
+  old_value: string;
+  new_value: string;
+  location: string;
+}
+export interface Written extends Note {
+  frontmatter_changed: string[];
+  references_updated: LinkEdit[];
+  broken_links: Fields[];
+}
+export interface Deleted {
+  valid: true;
+  deleted: true;
+  path: string;
+  diagnostics: Diagnostic[];
+  references_updated: LinkEdit[];
+  broken_links: Fields[];
+}
+export interface Conditional { if_revision?: string }
+export interface UpdateOptions extends Conditional {
+  body?: string;
+  clock?: string;
+  seed?: string;
+}
+export interface MoveOptions extends Conditional { update_refs?: boolean }
+export interface Order { field: string; direction?: 'asc' | 'desc' }
+export interface Summary extends Order { name?: string; function: string }
+export type Expressions = Record<string, string | { expr: string }>;
+export interface Query {
+  types?: readonly string[];
+  where?: string;
+  select?: readonly (string | { name: string; expr: string })[];
+  order_by?: readonly Order[];
+  group_by?: readonly Order[];
+  summaries?: readonly Summary[];
+  summary_functions?: Expressions;
+  projections?: Expressions;
+  include_body?: boolean;
+  offset?: number | bigint;
+  limit?: number | bigint;
+  clock?: string;
+  timezone?: string;
+  context?: { this: { path: string } };
+  [extension: `x-${string}`]: unknown;
+}
+export interface QueryRow {
+  path: string;
+  values?: Fields;
+  body?: string;
+}
+export interface QueryResult {
+  valid: true;
+  paths: string[];
+  results: QueryRow[];
+  meta: {
+    total_count: number;
+    has_more: boolean;
+    groups?: { values: Fields; count: number; summaries: Fields }[];
+  };
+  diagnostics: Diagnostic[];
+  body_returned: boolean;
+}
+export interface View { index: number; type: string; name?: string }
+export interface Base {
+  path: string;
+  revision: string;
+  views: View[];
+  implementations: {type: string; version: string}[];
+  projection?: Fields;
+}
+export interface BaseList { valid: true; bases: Base[]; diagnostics: Diagnostic[] }
+export interface BaseOptions extends Conditional {
+  index?: number;
+  property_types?: Record<string, string>;
+  observations?: Record<string, Fields>;
+  clock?: string;
+  timezone?: string;
+  now_ms?: number;
+}
+export type Cell = { value: Value } | { unavailable: string };
+export interface BaseResult {
+  valid: true;
+  path: string;
+  revision: string;
+  view: View;
+  columns: { namespace: string; key: string }[];
+  rows: { path: string; revision: string; cells: Cell[] }[];
+  groups: { key: Value; rows: number[] }[];
+  summaries: Fields;
+  matched: number;
+  timezone: string;
+  now_ms: number;
+}
+
+/** Open envelope for additional replay primitives and collection operations. */
+export type Operation = { op: string; [option: string]: unknown };
+export type Operations = Operation | readonly Operation[];
+export interface Result {
+  valid?: boolean;
+  error?: Diagnostic;
+  diagnostics?: Diagnostic[];
+  [key: string]: unknown;
+}
+export interface ResultsByOp {
+  read: Note;
+  validate: Note;
+  validate_all: Catalog;
+  describe: Catalog;
+  create: Written;
+  update: Written;
+  rename: Written;
+  delete: Deleted;
+  query: QueryResult;
+  list_bases: BaseList;
+  execute_base: BaseResult;
+}
+export type ResultFor<O extends Operation> = O['op'] extends keyof ResultsByOp ? ResultsByOp[O['op']] : Result;
+type Results<O extends Operations> = O extends Operation ? [ResultFor<O>] :
+  { -readonly [K in keyof O]: O[K] extends Operation ? ResultFor<O[K]> : never };
+export type Plan<O extends Operations = Operations> = {
+  catalog: Catalog;
+  changes: Changes;
+} & ({ valid: true; results: Results<O> } | { valid: false; results: Result[] });
+export type Rejection = {
+  valid: false;
+  error: Diagnostic;
+  catalog?: Catalog;
+  version: Version;
+  results?: never;
+  changes?: never;
+};
+export type SessionPlan<O extends Operations = Operations> =
+  (Plan<O> & { version: Version; error?: never }) | Rejection;
+export type SyncResult = { valid: true; version: Version; catalog: Catalog } | Rejection;
+export interface Engine {
+  (operation: Operation): Result;
+  batch(operations: readonly Operation[]): Result[];
+  replay: Replay;
+}
+
+export function loadReplay(bytes: Source): Promise<Replay>;
+export function createEngine(replay: Replay): Engine;
+export function wasmEngine(bytes: Source): Promise<Engine>;
+export function parse(text: string): Value;
+export function stringify(input: unknown, space?: string | number): string | undefined;
+export function plan<const O extends Operations>(engine: Engine, files: Files, operations: O, options?: Options): Plan<O>;
+export function nextFiles(files: Files, reply: Pick<Plan, 'valid' | 'changes'>): Files;
+
+export class Collection {
+  constructor(engine: Engine, files?: Files, options?: Options);
+  snapshot(): Files;
+  plan<const O extends Operations>(operations: O): Plan<O>;
+  run<const O extends Operations>(operations: O): Plan<O>;
+  execute<const O extends Operation>(operation: O): ResultFor<O>;
+  read(path: string): Note;
+  query(query?: Query): QueryResult;
+  listBases(options?: Fields): BaseList;
+  executeBase(path: string, options?: BaseOptions): BaseResult;
+  create(path: string, frontmatter: Fields, body?: string): Written;
+  update(path: string, patch: Fields, options?: UpdateOptions): Written;
+  rename(from: string, to: string, options?: MoveOptions): Written;
+  delete(path: string, options?: MoveOptions): Deleted;
+}
+
+export interface Session {
+  readonly version: Version;
+  readonly catalog: Catalog;
+  snapshot(): Promise<Files>;
+  sync(changes: Changes, options?: CheckVersion): Promise<SyncResult>;
+  plan<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
+  run<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
+  execute<const O extends Operation>(operation: O, options?: CheckVersion): Promise<ResultFor<O>>;
+  read(path: string): Promise<Note>;
+  query(query?: Query): Promise<QueryResult>;
+  listBases(options?: Fields): Promise<BaseList>;
+  executeBase(path: string, options?: BaseOptions): Promise<BaseResult>;
+  create(path: string, frontmatter: Fields, body?: string): Promise<Written>;
+  update(path: string, patch: Fields, options?: UpdateOptions): Promise<Written>;
+  rename(from: string, to: string, options?: MoveOptions): Promise<Written>;
+  delete(path: string, options?: MoveOptions): Promise<Deleted>;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}
+export type SessionFactory = (files?: Files, options?: Options) => Promise<Session>;
+export function wasmSessions(bytes: Source): Promise<SessionFactory>;
+export function openWasmSession(bytes: Source, files?: Files, options?: Options): Promise<Session>;

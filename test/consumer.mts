@@ -1,0 +1,62 @@
+// Compiled in a clean project with only the local .tgz installed.
+import { Collection, openWasmSession, type Query, type Files } from 'mdbase-blood';
+import { loadEngine, openDirectory, openSession, recoverDirectory } from 'mdbase-blood/node';
+import { RuntimeStore } from 'mdbase-blood/runtime';
+
+const engine = await loadEngine();
+const query: Query = {
+  where:'priority > 1',
+  select:['priority', {name:'double',expr:'priority * 2'}],
+  order_by:[{field:'priority',direction:'desc'}]
+};
+const path = 'Tasks/a.md';
+const files: Files = {[path]:'---\npriority: 3\n---\nbody'};
+const cold = new Collection(engine, files);
+if (cold.query(query).results[0]?.values?.double !== 6) throw Error('query');
+if (cold.read(path).body !== 'body') throw Error('body');
+for (const backend of ['native','wasm'] as const) {
+  const session = await openSession(files,{backend});
+  try {
+    const {version:ifVersion} = session;
+    const op = {op:'update',path,patch:{priority:12}} as const;
+    const r = await session.run([op,{op:'query',...query}],{ifVersion});
+    if (!r.valid) throw Error('batch');
+    if (r.results[0].frontmatter.priority !== 12 || r.results[1].paths[0] !== path) throw Error('read after write');
+    if ((await session.sync({[path]:null},{ifVersion})).valid) throw Error('stale');
+  } finally {
+    await session.close();
+  }
+}
+const runtime = new RuntimeStore(':memory:', engine, 'demo');
+try {
+  const response = runtime.atomic({}, step => step({op:'bogus'}));
+  if (response.valid) throw Error('unexpected runtime success');
+} finally {
+  runtime.close();
+}
+
+const directory = openDirectory(engine,'notes');
+const preview = directory.plan([{op:'create',path,frontmatter:{priority:7}},{op:'query', ...query}]);
+if (!preview.valid || preview.results[1].paths[0] !== path || preview.apply()[0] !== path) throw Error('commit');
+if (recoverDirectory(engine,'notes').status !== 'clean') throw Error('journal');
+
+async function typesOnly(module: WebAssembly.Module) {
+  await using session = await openWasmSession(module,files);
+  const p = await session.plan({op:'query',...query});
+  // @ts-expect-error check whether the version and the plan were accepted
+  p.results[0].paths;
+  if (p.valid) {
+    const paths: string[] = p.results[0].paths;
+    // @ts-expect-error query results contain a list of rows
+    p.results[0].frontmatter;
+    return paths;
+  }
+  // @ts-expect-error deletion deltas require null
+  session.sync({'a.md':true});
+  // @ts-expect-error allowed direction is asc or desc
+  cold.query({order_by:[{field:'priority',direction:'down'}]});
+  // @ts-expect-error SQLite transactions cannot suspend
+  runtime.atomic({},async apply => apply({op:'claim'}));
+  // @ts-expect-error native executables cannot be selected for WASM
+  openSession(files,{backend:'wasm',executable:'dev'});
+}

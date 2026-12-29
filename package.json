@@ -6,16 +6,41 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./lib/index.mjs",
-    "./node": "./lib/node.mjs",
-    "./runtime": "./lib/runtime.mjs",
+    ".": {
+      "types": "./lib/index.d.mts",
+      "import": "./lib/index.mjs"
+    },
+    "./node": {
+      "types": "./lib/node.d.mts",
+      "import": "./lib/node.mjs"
+    },
+    "./runtime": {
+      "types": "./lib/runtime.d.mts",
+      "import": "./lib/runtime.mjs"
+    },
     "./mdbase.wasm": "./build/mdbase.wasm"
   },
-  "bin": { "mdbase-blood": "bin/mdbase-blood.mjs" },
-  "engines": { "node": ">=22.18" },
+  "bin": {
+    "mdbase-blood": "bin/mdbase-blood.mjs"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "make all",
     "test": "make offline",
-    "demo": "node bin/mdbase-blood.mjs -C examples/tasks query --where 'status == \"open\"' --select title,priority --sort priority"
-  }
+    "demo": "node bin/mdbase-blood.mjs -C examples/tasks query --where 'status == \"open\"' --select title,priority --sort priority",
+    "playground": "make playground",
+    "pack:local": "make package"
+  },
+  "types": "./lib/index.d.mts",
+  "files": [
+    "lib/*.mjs",
+    "lib/*.d.mts",
+    "bin/mdbase-blood.mjs",
+    "build/mdbase",
+    "build/mdbase.wasm",
+    "docs/*.md",
+    "*-LICENSE.txt"
+  ]
 }

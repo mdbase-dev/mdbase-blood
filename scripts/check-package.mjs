@@ -1,0 +1,41 @@
+// Package and test exactly what a local installation sees. Do not consult a registry.
+import {copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {join,resolve} from 'node:path';
+import assert from 'node:assert/strict';
+
+const dir = mkdtempSync(resolve('build/package-'));
+function run(cmd, args, cwd=dir) {
+  return execFileSync(cmd, args, {cwd,encoding:'utf8',timeout:120000,
+    stdio:['ignore','pipe','inherit'],env:{...process.env,NODE_PATH:'',npm_config_offline:'true',npm_config_update_notifier:'false'}});
+}
+try {
+  const [pack] = JSON.parse(run('npm',['pack','--json','--ignore-scripts','--pack-destination',dir],'.'));
+  const files = pack.files.map(f=>f.path);
+  for (const name of ['build/mdbase','build/mdbase.wasm','bin/mdbase-blood.mjs','LICENSE','BLOOD-LICENSE.txt',
+                      'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts'])
+    assert.ok(files.includes(name), 'Missing '+name);
+  for (const f of files) assert.match(f,/^(?:build\/mdbase(?:\.wasm)?|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|docs\/[\w-]+\.md|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
+  writeFileSync(join(dir,'package.json'),JSON.stringify({private:true,type:'module'}));
+  mkdirSync(join(dir,'notes'));
+  copyFileSync('test/consumer.mts',join(dir,'consumer.mts'));
+  run('npm',['install','--offline','--ignore-scripts','--no-audit','--no-fund','--no-package-lock','./'+pack.filename]);
+  run('tsc',['--module','nodenext','--target','es2022','--lib','es2023,esnext.disposable,dom',
+    '--strict','--noUncheckedIndexedAccess','--exactOptionalPropertyTypes','consumer.mts']);
+  run(process.execPath,['--no-warnings','consumer.mjs']);
+  run(process.execPath,['--input-type=module','-e',`
+    import {readFileSync} from 'node:fs';
+    import {openWasmSession} from 'mdbase-blood';
+    const session = await openWasmSession(readFileSync(new URL(import.meta.resolve('mdbase-blood/mdbase.wasm'))));
+    if (session.catalog.records !== 0) throw new Error('assets');
+    await session.close();`]);
+  const report = JSON.parse(run('node_modules/.bin/mdbase-blood',['-C','notes','--native','query','--where','priority == 7']));
+  assert.deepEqual(report.paths,['Tasks/a.md']);
+  renameSync(join(dir,pack.filename),join('build',pack.filename));
+  console.log('Verified build/'+pack.filename,pack.size,'bytes,',files.length,'files,',process.platform,process.arch);
+} catch(error) {
+  if (error.stdout) console.error(error.stdout);
+  throw error;
+} finally {
+  rmSync(dir,{recursive:true,force:true});
+}
