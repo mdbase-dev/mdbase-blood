@@ -1,0 +1,238 @@
+namespace mdbase
+
+pub struct BaseOrder { nulls: str = "", strings: str = "", date_groups: str = "" }
+pub fn base_order(args: Value) -> BaseOrder {
+    BaseOrder {nulls:args.field("nulls"),strings:args.field("strings"),date_groups:args.field("date_groups")}
+}
+pub fn BaseMeter.order_cell(mut m: BaseMeter, v: Value, depth: u64) fails { BaseError } {
+    m.charge(1,0)?
+    if depth > 32 { fail exhausted("value_depth") }
+    match v.kind {
+        .Bool | .Null | .BaseDate => {}
+        .BaseLink => {
+            if v.get("resolved").kind is .Missing { fail unavailable("link_resolution") }
+        }
+        .Float | .Int => if !v.f().is_finite() { fail unsupported("typed_ordering_value") }
+        .Text => if v.text.len() > 4096 { fail exhausted("ordering_key_bytes") }
+        .List => for child in v.items { m.order_cell(child,depth+1)? }
+        _ => fail unsupported("typed_ordering_value")
+    }
+}
+priv fn order_has_link(v: Value) -> bool {
+    if v.kind is .BaseLink { return true }
+    if v.kind is .List { for child in v.items { if order_has_link(child) { return true } } }
+    false
+}
+priv fn order_link_text(v: Value) -> str fails { BaseError } {
+    match v.kind {
+        .BaseLink => v.get("display").or_text(v.text)
+        .Text | .List => v.base_string()
+        _ => fail unsupported("mixed_ordering_types")
+    }
+}
+priv fn BaseOrder.compare_text(o: BaseOrder,mut m: BaseMeter,a: str,b: str) -> std.Ordering fails { BaseError } {
+    m.charge(a.len()+b.len(),0)?
+    if a == b { return .Equal }
+    if o.strings != "utf16" { fail unavailable("sort_collation_not_captured") }
+    jcs_order(a,b)
+}
+pub fn BaseOrder.compare(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value) -> std.Ordering fails { BaseError } {
+    m.order_cell(a,1)?
+    m.order_cell(b,1)?
+    if a.kind is .Null && b.kind is .Null { return .Equal }
+    if a.kind is .Null || b.kind is .Null {
+        if o.nulls != "first" && o.nulls != "last" { fail unavailable("sort_null_order_not_captured") }
+        return if (o.nulls == "first") == (a.kind is .Null) { .Less } else { .Greater }
+    }
+    if order_has_link(a) || order_has_link(b) {
+        return o.compare_text(mut m,order_link_text(a)?,order_link_text(b)?)?
+    }
+    if a.numeric() && b.numeric() { return compare_f64(a.f(),b.f()) }
+    if a.kind != b.kind { fail unsupported("mixed_ordering_types") }
+    match a.kind {
+        .List => {
+            for i in 0..a.items.len() {
+                if i >= b.items.len() { return .Greater }
+                let order = o.compare(mut m,a.items[i],b.items[i])?
+                if !(order is .Equal) { return order }
+            }
+            a.items.len().cmp(b.items.len())
+        }
+        .Bool => a.text.cmp(b.text)
+        .BaseDate => a.items[0].i().cmp(b.items[0].i())
+        .Text => o.compare_text(mut m,a.text,b.text)?
+        _ => fail unsupported("typed_ordering_value")
+    }
+}
+priv fn BaseOrder.after(o: BaseOrder,mut m: BaseMeter,a: Value,b: Value,dirs: Vec<str>) -> bool fails { BaseError } {
+    for i in 0..dirs.len() {
+        let ord = o.compare(mut m,a.items[i],b.items[i])?
+        if !(ord is .Equal) { return (ord is .Greater) != (dirs[i] == "DESC") }
+    }
+    false
+}
+// Stable bottom-up mergesort over indices. Never embed a failing comparison
+// in an infallible sort callback or expose a partial permutation on failure.
+pub fn BaseOrder.permutation(o: BaseOrder,mut m: BaseMeter,rows: Value,dirs: Vec<str>) -> Vec<u64> fails { BaseError } {
+    let n = rows.items.len()
+    if n > 10000 || dirs.len() > 32 { fail exhausted("ordering_shape") }
+    for row in rows.items {
+        m.charge(1,0)?
+        if row.items.len() != dirs.len() { fail unavailable("sort_keys_incomplete") }
+        for v in row.items { m.order_cell(v,1)? }
+    }
+    m.charge(1,n*16)?
+    let order: Vec<u64> = []
+    let buf: Vec<u64> = []
+    for i in 0..n { order.push(i); buf.push(0) }
+    let width = 1u64
+    while width < n {
+        let start = 0u64
+        while start < n {
+            let mid = if start+width < n { start+width } else { n }
+            let end = if mid+width < n { mid+width } else { n }
+            let a = start
+            let b = mid
+            for dest in start..end {
+                if a == mid || (b < end && o.after(mut m,rows.items[order[a]],rows.items[order[b]],dirs)?) {
+                    buf[dest] = order[b]
+                    b += 1
+                } else { buf[dest] = order[a]; a += 1 }
+                m.charge(1,0)?
+            }
+            start = end
+        }
+        let old = move order
+        order = move buf
+        buf = move old
+        width *= 2
+    }
+    order
+}
+priv fn BaseOrder.group_id(o: BaseOrder,mut m: BaseMeter,v: Value) -> str fails { BaseError } {
+    m.charge(1,0)?
+    match v.kind {
+        .Null => "null"
+        .Bool | .Int | .Float => v.text.clone()
+        .Text => { m.charge(14*v.text.len(),0)?; v.json() }
+        .BaseDate => {
+            if o.date_groups != "instant" { fail unavailable("date_group_mode_not_captured") }
+            let ms = v.items[0].text
+            "date:$ms"
+        }
+        .BaseLink => {
+            let resolved = v.get("resolved")
+            let key = resolved.or_text(v.field("target"))
+            let found = resolved.kind is .Text
+            m.charge(14*key.len(),0)?
+            "link:$found:$key"
+        }
+        .List => {
+            if v.items.len() == 1 && v.items[0].kind is .BaseLink { return o.group_id(mut m,v.items[0])? }
+            m.charge(v.items.len()*14,v.items.len()*32)?
+            let key = "["
+            for child in v.items {
+                let item = o.group_id(mut m,child)?
+                let n = item.len()
+                key.push("$n:$item")
+            }
+            key.push("]")
+            key
+        }
+        _ => fail unsupported("typed_ordering_value")
+    }
+}
+pub fn BaseOrder.groups(o: BaseOrder,mut m: BaseMeter,values: Value) -> Value fails { BaseError } {
+    if values.items.len() > 10000 { fail exhausted("group_rows") }
+    let out = list()
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..values.items.len() {
+        m.order_cell(values.items[i],1)?
+        let key = o.group_id(mut m,values.items[i])?
+        let pos = slots.get(key) ?? out.items.len()
+        if pos == out.items.len() {
+            if pos >= 4096 { fail exhausted("typed_groups") }
+            m.charge(1,128)?
+            slots.insert(key.clone(),pos)
+            out.items.push(list())
+        }
+        m.charge(1,16)?
+        out.items[pos].items.push(integer(i.to_i64()))
+    }
+    out
+}
+priv fn BaseEval.decode_key(mut ctx: BaseEval,v: Value,tz: Value,depth: u64) -> Value fails { BaseError } {
+    ctx.meter.charge(1,128)?
+    if depth > 32 { fail exhausted("value_depth") }
+    match v.kind {
+        .Object => {
+            if v.keys.len() == 1 && v.get("date").kind is .Text {
+                if !(tz.kind is .Text) { fail unavailable("date_zone_not_captured") }
+                ctx.capture_clock(tz.text,0)?
+                return ctx.date_text(v.field("date"))?
+            }
+            if v.keys.len() == 1 && v.has("error") { return fault("synthetic_error") }
+            obj()
+        }
+        .List => {
+            ctx.meter.charge(v.items.len(),v.items.len()*64)?
+            let items = list()
+            for child in v.items { items.items.push(ctx.decode_key(child,tz,depth+1)?) }
+            items
+        }
+        .Text => {
+            if v.text.len() > 4096 { fail exhausted("ordering_key_bytes") }
+            ctx.meter.charge(v.text.len(),v.text.len())?
+            v.clone()
+        }
+        .Int | .Float => floating(v.f())
+        _ => v.clone()
+    }
+}
+pub fn base_ordering(args: Value) -> Value fails { BaseError } {
+    let ctx = BaseEval {}
+    let tz = args.get("timezone")
+    let order = base_order(args)
+    let result = match args.field("action") {
+        "compare" => {
+            let a = ctx.decode_key(args.get("left"),tz,1)?
+            let b = ctx.decode_key(args.get("right"),tz,1)?
+            string(match order.compare(mut ctx.meter,a,b)? { .Less => "less", .Equal => "equal", .Greater => "greater" })
+        }
+        "groups" => {
+            let values = args.get("values")
+            if values.items.len() > 10000 { fail exhausted("group_rows") }
+            let keys = list()
+            for v in values.items { keys.items.push(ctx.decode_key(v,tz,1)?) }
+            order.groups(mut ctx.meter,keys)?
+        }
+        "order" => {
+            let rows = args.get("keys")
+            let dirs = args.get("directions").strings()
+            if rows.items.len() > 10000 || dirs.len() > 32 { fail exhausted("ordering_shape") }
+            let keys = list()
+            for row in rows.items {
+                if row.items.len() > 32 { fail exhausted("ordering_shape") }
+                let items = list()
+                for v in row.items { items.items.push(ctx.decode_key(v,tz,1)?) }
+                keys.items.push(move items)
+            }
+            let out = list()
+            for i in order.permutation(mut ctx.meter,keys,dirs)? { out.items.push(integer(i.to_i64())) }
+            out
+        }
+        _ => fail bad_base("ordering_action")
+    }
+    single("value",move result)
+}
+
+test "Bases ordering preserves source order for ties and keeps typed partitions distinct" {
+    let order = BaseOrder {nulls:"last",strings:"utf16"}
+    let meter = BaseMeter {}
+    let values = Value {kind:.List,items:[number(1.0),string("1"),number(1.0),nil()]}
+    assert order.groups(mut meter,values)?.json() == "[[0,2],[1],[3]]"
+    let keys = list()
+    for n in [2i64,1i64,2i64] { keys.items.push(integer(n).array()) }
+    let indices = order.permutation(mut meter,keys,["ASC"])?
+    assert indices[0] == 1 && indices[1] == 0 && indices[2] == 2
+}

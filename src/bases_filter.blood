@@ -1,0 +1,87 @@
+namespace mdbase
+
+// Each leaf must parse as a complete expression before composition. This
+// prevents a stray parenthesis from changing the surrounding boolean tree.
+pub struct BaseFilter { source: str = "", nodes: u64 = 0 }
+pub fn BaseFilter.append(mut f: BaseFilter, mut meter: BaseMeter, text: str) fails { BaseError } {
+    if f.source.len()+text.len() > 4096 { fail exhausted("filter_expression_bytes") }
+    meter.charge(text.len(),text.len()*2)?
+    f.source.push(text)
+}
+pub fn BaseFilter.collect(mut f: BaseFilter,mut meter: BaseMeter,v: Value,depth: u64) fails { BaseError } {
+    f.nodes += 1
+    if depth > 32 || f.nodes > 256 { fail exhausted("filter_nodes") }
+    meter.charge(1,0)?
+    if v.kind is .Missing { f.append(mut meter,"true")?; return }
+    if v.kind is .Text {
+        if v.text.len() > 4096 { fail exhausted("filter_expression_bytes") }
+        meter.charge(v.text.len(),v.text.len()*8)?
+        parse_base(v.text)?
+        f.append(mut meter,"(")?
+        f.append(mut meter,v.text)?
+        f.append(mut meter,").isTruthy()")?
+        return
+    }
+    if !(v.kind is .Object) || v.keys.len() != 1 { fail unsupported("base_filter_shape") }
+    let op = v.keys[0]
+    if op != "or" && op != "not" && op != "and" { fail unsupported("base_filter_operator") }
+    let many = v.items[0].kind is .List
+    let n = if many { v.items[0].items.len() } else { 1u64 }
+    f.append(mut meter,"(")?
+    if n == 0 { f.append(mut meter,if op == "or" { "false" } else { "true" })? }
+    for i in 0..n {
+        if i > 0 { f.append(mut meter,if op == "or" { " || " } else { " && " })? }
+        if op == "not" { f.append(mut meter,"!(")? }
+        if many { f.collect(mut meter,v.items[0].items[i],depth+1)? }
+        else { f.collect(mut meter,v.items[0],depth+1)? }
+        if op == "not" { f.append(mut meter,")")? }
+    }
+    f.append(mut meter,")")?
+}
+pub fn BaseFilter.combine(mut f: BaseFilter,mut meter: BaseMeter,shared: Value,local: Value) fails { BaseError } {
+    f.append(mut meter,"(")?
+    f.collect(mut meter,shared,1)?
+    f.append(mut meter,") && (")?
+    f.collect(mut meter,local,1)?
+    f.append(mut meter,")")?
+}
+pub fn BaseMeter.check_dictionary(mut meter: BaseMeter,input: Value,limit: u64,code: str) -> u64 fails { BaseError } {
+    if input.kind is .Missing { return 0 }
+    if !(input.kind is .Object) { fail unsupported(code) }
+    if input.keys.len() > limit { fail exhausted(code) }
+    let bytes = 0u64
+    for i in 0..input.keys.len() {
+        if !(input.items[i].kind is .Text) { fail unsupported(code) }
+        bytes += input.keys[i].len()+input.items[i].text.len()
+        if bytes > 65536 { fail exhausted(code) }
+    }
+    meter.charge(bytes+input.keys.len(),bytes+input.keys.len()*128)?
+    bytes
+}
+pub fn base_filter(args: Value) -> Value fails { BaseError } {
+    let source = args.field("source")
+    if source.len() > 1048576 { fail exhausted("raw_record_bytes") }
+    let formulas = args.get("formulas")
+    let ctx = BaseEval {hints:args.get("property_types"),strict:true,meter:base_meter(args)}
+    let bytes = ctx.meter.check_dictionary(formulas,128,"filter_fixture_map")?
+    let f = BaseFilter {}
+    f.combine(mut ctx.meter,args.get("shared"),args.get("local"))?
+    ctx.meter.charge(bytes+formulas.keys.len(),8*bytes+formulas.keys.len()*128)?
+    let program = compile_base(f.source,formulas,.Slice)?
+    ctx.meter.check_dictionary(ctx.hints,4096,"filter_fixture_map")?
+    ctx.meter.charge(ctx.hints.keys.len(),0)?
+    ctx.raw_source(source,false)?
+    if args.get("timezone").kind is .Text && args.get("now_ms").kind is .Int {
+        ctx.capture_clock(args.field("timezone"),args.get("now_ms").i())?
+    }
+    let result = ctx.evaluate(program)?
+    if !(result.kind is .Bool) { fail unsupported("filter_result_shape") }
+    single("value",move result)
+}
+
+test "Bases shared filters short circuit evaluation but cannot bypass admission" {
+    let args = single("source",string("")).with("property_types",obj()).with("shared",string("false"))
+    assert !base_filter(args.with("local",string("number('x')")))?.get("value").yes()
+    assert (try base_filter(args.with("local",string("unsupported()")))) is .Err
+    assert (try base_filter(args.with("shared",string("number('x')")))) is .Err(e) && e.detail == "filter_expression_error"
+}
