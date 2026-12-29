@@ -1,0 +1,109 @@
+namespace mdbase
+
+// Projection needs are independent of candidate filtering. Missing fields
+// must mean absent in the original note, never omitted from a partial row.
+priv struct RawRequirements {
+    names: Vec<str> = []
+    formulas: Vec<str> = []
+    tags: bool = false
+    meter: BaseMeter = BaseMeter {}
+}
+priv fn unqualified_projection() -> BaseError { unavailable("raw_property_projection_unqualified") }
+priv fn RawRequirements.field(mut r: RawRequirements,key: str) fails { BaseError } {
+    if key == "" || key.len() > 256 { fail unqualified_projection() }
+    if r.names.contains(key) { return }
+    if r.names.len() >= 64 { fail exhausted("raw_property_projection_count") }
+    r.meter.charge(key.len()+1,key.len()+64)?
+    r.names.push(key.clone())
+}
+priv fn RawRequirements.member(mut r: RawRequirements,p: BaseProgram,e: Expr,depth: u64) fails { BaseError } {
+    let root = e.args[0]
+    if root.bound_to("file") {
+        if base_static_key(e) is .Some(key) {
+            if key == "tags" { r.tags = true }
+            return
+        }
+    }
+    if root.bound_to("formula") {
+        let key = base_static_key(e) ?? { fail unqualified_projection() }
+        if !r.formulas.contains(key) {
+            r.meter.charge(key.len()+1,key.len()+48)?
+            r.formulas.push(key.clone())
+            let index = p.names.index_of(key) ?? { fail unsupported("unresolved_formula") }
+            r.walk(p,p.definitions[index],depth+1)?
+        }
+        return
+    }
+    if root.bound_to("note") {
+        let key = base_static_key(e) ?? { fail unqualified_projection() }
+        r.field(key)?
+        return
+    }
+    r.walk(p,root,depth+1)?
+    if e.kind is .Index { r.walk(p,e.args[1],depth+1)? }
+}
+priv fn RawRequirements.call(mut r: RawRequirements,p: BaseProgram,e: Expr,depth: u64) fails { BaseError } {
+    let callee = e.args[0]
+    if callee.kind is .Field && callee.args[0].bound_to("file") {
+        if callee.name == "hasTag" && e.args.len() > 1 {
+            r.tags = true
+            r.field("tags")?
+        }
+        if callee.name == "hasProperty" && e.args.len() == 2 {
+            let arg = e.args[1]
+            if arg.kind != .Literal || arg.value.kind != .Text { fail unqualified_projection() }
+            r.field(arg.value.text)?
+        }
+    } else if callee.kind is .Field | .Index {
+        r.walk(p,callee.args[0],depth+1)?
+    } else if callee.kind != .Ident { r.walk(p,callee,depth+1)? }
+    for i in 1..e.args.len() { r.walk(p,e.args[i],depth+1)? }
+}
+priv fn RawRequirements.walk(mut r: RawRequirements,p: BaseProgram,e: Expr,depth: u64) fails { BaseError } {
+    if depth > 32 { fail exhausted("program_depth") }
+    r.meter.charge(1,0)?
+    match e.kind {
+        .Literal | .Regex => return
+        .Ident => {
+            if e.name == "note" { fail unqualified_projection() }
+            if e.name != "formula" { r.field(e.name)? }
+        }
+        .Field | .Index => r.member(p,e,depth)?
+        .Call => r.call(p,e,depth)?
+        _ => for child in e.args { r.walk(p,child,depth+1)? }
+    }
+}
+pub fn BaseView.requirements(plan: BaseView,display: bool) -> Value fails { BaseError } {
+    let p = plan.program
+    let count = p.root.args.len()
+    let first = count-plan.columns.items.len()
+    let r = RawRequirements {}
+    for i in 0..count {
+        if i >= first {
+            if !display { break }
+            if p.unavailable[i-first] != "" { continue }
+        }
+        r.walk(p,p.root.args[i],1)?
+    }
+    r.names.sort()
+    single("fields",texts(r.names)).with("tags",boolean(r.tags))
+}
+pub fn BaseView.raw_projection(plan: BaseView,display: bool) -> Value {
+    match try plan.requirements(display) {
+        .Ok(value) => value
+        .Err(e) => e.result()
+    }
+}
+
+test "raw projection separates semantic and display roots and follows only reachable formulas" {
+    let view = flow("{type: table, filters: 'file.hasTag(\"task\") && note.state', order: [formula.title, file.ctime], sort: [{property: formula.rank}]}")?
+    let fields = flow("{formulas: {title: 'note.display', rank: 'note.score + 2', unused: 'note[variable]'}}")?
+    let m = BaseMeter {}
+    let plan = compile_base_view(fields,view,BaseCapabilities {},mut m)?
+    assert plan.requirements(false)?.get("fields").equal(texts(["score","state","tags"]))
+    assert plan.requirements(true)?.get("fields").equal(texts(["display","score","state","tags"]))
+    assert plan.requirements(true)?.get("tags").yes()
+    let dynamic = flow("{type: table, filters: 'note[key]', order: [file.name]}")?
+    let fallback = compile_base_view(obj(),dynamic,BaseCapabilities {},mut m)?
+    assert fallback.raw_projection(false).field("detail") == "raw_property_projection_unqualified"
+}

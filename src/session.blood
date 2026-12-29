@@ -137,7 +137,7 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
         "catalog" => .Some(c.catalog_info())
         "new_type_file" => .Some(c.new_type_file(args))
         "list_bases" => .Some(c.bases(args))
-        "execute_base" => .Some(c.indexed_base(args,s.index,mut s.boards))
+        "execute_base" | "explain_base" => .Some(c.indexed_base(args,s.index,mut s.boards))
         "list_views" => .Some(c.list_views())
         "execute_view" => .Some(c.execute_view(args))
         "get_types" => .Some(c.get_types(args))

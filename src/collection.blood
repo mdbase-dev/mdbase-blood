@@ -204,7 +204,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "create_contract_record" | "update_contract_record" => c.write_contract(args)
         "get_contract" | "map_contract_write" => c.read_contract_plan(args)
         "get_contract_view" | "get_data_contracts" => c.get_contract(args)
-        "list_bases" | "execute_base" => c.bases(args)
+        "list_bases" | "execute_base" | "explain_base" => c.bases(args)
         "list_views" => c.list_views()
         "execute_view" => c.execute_view(args)
         "create" | "update" | "save" | "delete" | "rename" | "batch" => c.write(args)

@@ -1,0 +1,151 @@
+namespace mdbase
+
+// A necessary condition on original frontmatter. Unknown is sticky on the
+// left of && and || because completing that branch may raise an error.
+@derive(Copy, Eq)
+pub enum RawTest { Unknown, Constant, HasTag, Empty, TextEqual, DateDay, Not, And, Or }
+pub struct BaseCandidate {
+    kind: RawTest = .Unknown
+    name: str = ""
+    text: str = ""
+    op: str = ""
+    flag: bool = false
+    terms: Vec<BaseCandidate> = []
+}
+pub fn BaseCandidate.describe(p: BaseCandidate) -> Value {
+    let kind = match p.kind {
+        .Unknown => "unknown", .Constant => "constant", .HasTag => "has_tag", .Empty => "empty",
+        .TextEqual => "text_equal", .DateDay => "date_day", .Not => "not", .And => "and", .Or => "or"
+    }
+    let node = single("kind",string(kind))
+    match p.kind {
+        .Unknown => {}
+        .Constant => node.put("value",boolean(p.flag))
+        .HasTag => node.put("tag",string(p.text))
+        .Empty => { node.put("field",string(p.name)); node.put("date_typed",boolean(p.flag)) }
+        .TextEqual => { node.put("field",string(p.name)); node.put("text",string(p.text)) }
+        .DateDay => {
+            node.put("field",string(p.name))
+            node.put("day",string(p.text))
+            node.put("op",string(p.op))
+        }
+        .Not => node.put("term",p.terms[0].describe())
+        .And | .Or => { node.put("left",p.terms[0].describe()); node.put("right",p.terms[1].describe()) }
+    }
+    node
+}
+priv fn BaseCandidate.bounded(p: BaseCandidate,mut count: u64,depth: u64) -> bool {
+    count += 1
+    if count > 128 || depth > 16 || p.text.len() > 4096 || p.name.len() > 256 { return false }
+    for child in p.terms { if !child.bounded(mut count,depth+1) { return false } }
+    true
+}
+priv fn raw_name(e: Expr) -> str {
+    if e.kind is .Ident {
+        match e.name {
+            "note" | "formula" | "file" | "value" | "index" | "acc" => return ""
+            _ => return e.name.clone()
+        }
+    }
+    if (e.kind is .Field | .Index) && e.args[0].bound_to("note") { return base_static_key(e) ?? "" }
+    ""
+}
+priv fn candidate_typed(hints: Value,name: str,fixed: bool) -> Option<bool> {
+    if name.is_empty() || name.len() > 256 { return .None }
+    match hints.field(name) {
+        "link" => .None
+        "date" | "datetime" => if fixed { .Some(true) } else { .None }
+        _ => .Some(false)
+    }
+}
+priv fn day_format(e: Expr) -> bool {
+    e.kind is .Call && e.args.len() == 2 && e.args[0].kind is .Field && e.args[0].name == "format" &&
+        e.args[1].kind is .Literal && e.args[1].value.kind is .Text && e.args[1].value.text == "YYYY-MM-DD"
+}
+priv fn today_expr(e: Expr) -> bool {
+    e.kind is .Call && e.args.len() == 1 && e.args[0].bound_to("today")
+}
+priv fn frozen_day(e: Expr,today: str) -> Option<str> {
+    let year = read_digits(today,0,4)
+    if year < 2 || year > 9998 { return .None }
+    if today_expr(e) { return .Some(today.clone()) }
+    if e.kind != .Binary || (e.name != "+" && e.name != "-") || !today_expr(e.args[0]) { return .None }
+    let b = e.args[1]
+    if b.kind != .Literal || b.value.kind != .Text { return .None }
+    let delta: i64 = match b.value.text {
+        "1 day" | "1d" => 1
+        "7 days" | "7d" => 7
+        _ => return .None
+    }
+    let day = date_days(today) ?? { return .None }
+    .Some(date_value(if e.name == "-" { day-delta } else { day+delta }).text)
+}
+priv fn raw_day(a: Expr,b: Expr,hints: Value,today: str,op: str) -> BaseCandidate {
+    if a.kind != .Call || a.args.len() != 2 || !a.args[0].bound_to("date") { return BaseCandidate {} }
+    let name = raw_name(a.args[1])
+    if candidate_typed(hints,name,true) is .None { return BaseCandidate {} }
+    let day = frozen_day(b,today) ?? { return BaseCandidate {} }
+    BaseCandidate {kind:.DateDay,name:move name,text:move day,op:op.clone()}
+}
+priv fn invert_raw(move p: BaseCandidate,positive: bool) -> BaseCandidate {
+    if positive { return p }
+    BaseCandidate {kind:.Not,terms:[move p]}
+}
+priv fn lower_raw(e: Expr,hints: Value,clock: EvalClock,fixed: bool,depth: u64) -> BaseCandidate {
+    if depth > 32 { return BaseCandidate {} }
+    if e.kind is .Literal && e.value.kind is .Bool { return BaseCandidate {kind:.Constant,flag:e.value.yes()} }
+    if e.kind is .Unary && e.name == "!" {
+        return invert_raw(lower_raw(e.args[0],hints,clock,fixed,depth+1),false)
+    }
+    if e.kind is .Call && e.args[0].kind is .Field {
+        let method = e.args[0]
+        let operand = method.args[0]
+        if e.args.len() == 1 {
+            if method.name == "isTruthy" { return lower_raw(operand,hints,clock,fixed,depth+1) }
+            if method.name == "isEmpty" {
+                let name = raw_name(operand)
+                if candidate_typed(hints,name,fixed) is .Some(flag) {
+                    return BaseCandidate {kind:.Empty,name:move name,flag}
+                }
+            }
+        } else if e.args.len() == 2 && method.name == "hasTag" && operand.bound_to("file") {
+            let arg = e.args[1]
+            if arg.kind is .Literal && arg.value.kind is .Text && !arg.value.text.starts_with("##") && arg.value.text.len() <= 4096 {
+                return BaseCandidate {kind:.HasTag,text:strip_tag(arg.value.text)}
+            }
+        }
+    }
+    if e.kind != .Binary { return BaseCandidate {} }
+    let a = e.args[0]
+    let b = e.args[1]
+    if e.name == "&&" || e.name == "||" {
+        let kind: RawTest = if e.name == "&&" { .And } else { .Or }
+        return BaseCandidate {kind,terms:[lower_raw(a,hints,clock,fixed,depth+1),lower_raw(b,hints,clock,fixed,depth+1)]}
+    }
+    if (e.name == "==" || e.name == "!=") && b.kind is .Literal {
+        if b.value.kind is .Bool {
+            return invert_raw(lower_raw(a,hints,clock,fixed,depth+1),b.value.yes() == (e.name == "=="))
+        }
+        if b.value.kind is .Text {
+            let name = raw_name(a)
+            if candidate_typed(hints,name,fixed) == .Some(false) {
+                let node = BaseCandidate {kind:.TextEqual,name:move name,text:b.value.text.clone()}
+                return invert_raw(move node,e.name == "==")
+            }
+        }
+    }
+    if fixed && (e.name == "==" || e.name == "<" || e.name == ">" || e.name == "<=" || e.name == ">=") {
+        if day_format(a) && day_format(b) {
+            return raw_day(a.args[0].args[0],b.args[0].args[0],hints,clock.today,e.name)
+        }
+        return raw_day(a,b,hints,clock.today,e.name)
+    }
+    BaseCandidate {}
+}
+pub fn BaseView.raw_candidate(plan: BaseView,hints: Value,clock: EvalClock) -> BaseCandidate {
+    let z = clock.timezone
+    let fixed = z == "UTC" || z == "Z" || z == "utc" || z.starts_with("+") || z.starts_with("-")
+    let result = lower_raw(plan.program.root.args[0],hints,clock,fixed,1)
+    let n = 0u64
+    if result.bounded(mut n,1) { result } else { BaseCandidate {} }
+}

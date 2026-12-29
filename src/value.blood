@@ -233,6 +233,11 @@ pub fn Value.add_unique(mut v: Value, move item: Value) {
     if !v.includes(item) { v.items.push(move item) }
 }
 pub fn Value.extend(mut v: Value, other: Value) {
+    // Append only to arrays. Keep keys and values aligned when merging maps.
+    if v.kind is .Object {
+        for i in 0..other.keys.len() { v.put(other.keys[i],other.items[i].clone()) }
+        return
+    }
     for item in other.items { v.items.push(item.clone()) }
 }
 

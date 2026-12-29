@@ -38,7 +38,7 @@ export interface WatchOptions extends DirectoryOptions {
   onChange?: (batch: WatchBatch) => void;
   onError?: (error: unknown) => void;
 }
-export interface DirectoryWatcher extends Pick<Session,'version'|'catalog'|'read'|'query'|'listBases'|'executeBase'|'plan'|'snapshot'> {
+export interface DirectoryWatcher extends Pick<Session,'version'|'catalog'|'read'|'query'|'listBases'|'executeBase'|'explainBase'|'plan'|'snapshot'> {
   readonly root: string;
   readonly lastError: Error | undefined;
   readonly closed: boolean;

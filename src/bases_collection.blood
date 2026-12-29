@@ -171,7 +171,7 @@ priv fn Collection.project_sources(c: Collection,idx: RecordIndex,sources: Vec<B
     }
     rows
 }
-priv fn BaseEval.host_clock(mut ctx: BaseEval,args: Value,default_zone: str) -> EvalClock fails { BaseError } {
+pub fn BaseEval.host_clock(mut ctx: BaseEval,args: Value,default_zone: str) -> EvalClock fails { BaseError } {
     let tz = if default_zone == "" { "UTC" } else { default_zone.clone() }
     let clock = captured_clock(args,tz)
     let ms = args.get("now_ms")
@@ -215,7 +215,8 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     header.put("view",base.views.items[index.u()].clone())
     header.put("timezone",string(clock.timezone))
     header.put("now_ms",integer(ctx.now))
-    let indexed = idx.refs.active && window.enabled
+    let explain = args.field("op") == "explain_base"
+    let indexed = idx.refs.active && window.enabled && !explain
     let key = if indexed { base_order_key(args,clock.timezone) } else { missing() }
     let observations = args.get("observations")
     let group_order = args.get("group_order")
@@ -244,8 +245,11 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let views = base.fields.get("views")
     ctx.meter.begin_item()
     let plan = compile_base_view(base.fields,views.items[index.u()],caps,mut ctx.meter)?
-    if group_order.text == "first_seen" && plan.group != "" { plan.group = "first_seen" }
     ctx.meter.end_item()
+    if explain {
+        return header.overlay(plan.explain(sources,idx,clock,mut ctx,args.get("candidate_paths").yes())?)
+    }
+    if group_order.text == "first_seen" && plan.group != "" { plan.group = "first_seen" }
     let links = if indexed { LinkIndex {} } else { c.link_index() }
     let edits = BaseEdits {}
     if indexed { edits.prepare(key,caps,sources.len()) }

@@ -1,0 +1,65 @@
+namespace mdbase
+
+pub fn BaseView.describe_plan(plan: BaseView,candidate: BaseCandidate) -> Value {
+    let unavailable = list()
+    for i in 0..plan.program.unavailable.len() {
+        let reason = plan.program.unavailable[i]
+        if reason != "" { unavailable.items.push(single("index",integer(i.to_i64())).with("detail",string(reason))) }
+    }
+    let result = single("candidate",candidate.describe())
+    result.put("projection",plan.raw_projection(true))
+    result.put("semantic",plan.raw_projection(false))
+    result.put("columns",plan.columns.clone())
+    result.put("sort_directions",texts(plan.directions))
+    result.put("group_direction",if plan.group == "" { nil() } else { string(plan.group) })
+    result.put("limit",if plan.limit == std.u64.MAX { nil() } else { integer(plan.limit.to_i64()) })
+    result.put("has_summaries",boolean(!plan.summaries.is_empty()))
+    result.put("unavailable",move unavailable)
+    result
+}
+pub fn base_plan_witness(args: Value) -> Value fails { BaseError } {
+    let fields = args.get("fields")
+    let view = args.get("view")
+    let available = args.get("available")
+    let caps = BaseCapabilities {created:available.get("created").yes(),modified:available.get("modified").yes(),
+        tags:available.get("tags").or_bool(true)}
+    let ctx = BaseEval {hints:args.get("property_types"),meter:base_meter(args)}
+    ctx.meter.check()?
+    let _ = check_base_types(ctx.hints)?
+    let clock = ctx.host_clock(args,"UTC")?
+    let plan = compile_base_view(fields,view,caps,mut ctx.meter)?
+    plan.describe_plan(plan.raw_candidate(ctx.hints,clock))
+}
+pub fn BaseView.explain(plan: BaseView,sources: Vec<BaseSource>,idx: RecordIndex,clock: EvalClock,mut ctx: BaseEval,paths: bool)
+    -> Value fails { BaseError } {
+    let candidate = plan.raw_candidate(ctx.hints,clock)
+    let info = plan.describe_plan(candidate)
+    let possible = list()
+    let unknown = 0u64
+    let included = 0u64
+    let excluded = 0u64
+    for source in sources {
+        let answer = candidate.test(source.fields(idx),source.tags,mut ctx.meter)?
+        if answer == .Some(false) { excluded += 1; continue }
+        if answer is .None { unknown += 1 } else { included += 1 }
+        if paths {
+            ctx.meter.charge(source.path.len(),64+source.path.len())?
+            possible.items.push(string(source.path))
+        }
+    }
+    let counts = single("included",integer(included.to_i64()))
+    counts.put("unknown",integer(unknown.to_i64()))
+    counts.put("excluded",integer(excluded.to_i64()))
+    info.put("counts",move counts)
+    if paths { info.put("candidate_paths",move possible) }
+    info
+}
+
+test "Bases plan freezes fixed-zone days and leaves named date zones unknown" {
+    let args = flow("{view: {type: table, filters: 'date(note.due) < today()', order: [file.name]}, now_ms: 0, timezone: '-05:00', property_types: {due: date}}")?
+    let result = base_plan_witness(args)?
+    let predicate = result.get("candidate").get("right")
+    assert predicate.field("day") == "1969-12-31"
+    let named = base_plan_witness(args.with("timezone",string("Australia/Melbourne")))?
+    assert named.get("candidate").get("right").field("kind") == "unknown"
+}

@@ -1,0 +1,100 @@
+namespace mdbase
+
+// These classes apply only to raw top-level properties. In particular,
+// links, long text and rich values may fail conversion in the residual.
+@derive(Copy, Eq)
+pub enum BaseAtom { Null, Scalar, Text, DateOnly, EmptyContainer, Unknown }
+pub fn raw_atom(v: Value) -> BaseAtom {
+    match v.kind {
+        .Null => .Null
+        .Int | .Bool => .Scalar
+        .Float => if v.f().is_finite() { .Scalar } else { .Unknown }
+        .Text => {
+            let s = v.text
+            if s.len() > 4096 || (s.starts_with("[[") && s.ends_with("]]")) { return .Unknown }
+            if s.len() == 10 && date_days(s) is .Some {
+                let year = read_digits(s,0,4)
+                if year >= 2 && year <= 9998 { return .DateOnly }
+            }
+            .Text
+        }
+        .List | .Object => if v.items.is_empty() { .EmptyContainer } else { .Unknown }
+        _ => .Unknown
+    }
+}
+pub fn raw_atoms(values: Value) -> Value {
+    let out = list()
+    for v in values.items {
+        out.items.push(string(match raw_atom(v) {
+            .Null => "null", .Scalar => "scalar", .Text => "text", .DateOnly => "date_only",
+            .EmptyContainer => "empty_container", .Unknown => "unknown"
+        }))
+    }
+    single("atoms",move out)
+}
+priv fn BaseCandidate.property(p: BaseCandidate,fields: Value) -> Option<bool> {
+    let .Some(v) = fields.peek(p.name) else {
+        return match p.kind {
+            .Empty => .Some(true)
+            .TextEqual => .Some(false)
+            _ => .None
+        }
+    }
+    let atom = raw_atom(v)
+    if atom is .Unknown { return .None }
+    match p.kind {
+        .Empty => {
+            if p.flag && atom != .DateOnly { return .None }
+            .Some((atom is .Null | .EmptyContainer) || (atom is .Text && v.text.is_empty()))
+        }
+        .TextEqual => .Some((atom is .Text | .DateOnly) && v.text == p.text)
+        .DateDay => if atom is .DateOnly { .Some(ordered_test(v.text.cmp(p.text),p.op)) } else { .None }
+        _ => .None
+    }
+}
+pub fn BaseCandidate.test(p: BaseCandidate,fields: Value,tags: SourceTags,mut meter: BaseMeter) -> Option<bool> fails { BaseError } {
+    meter.charge(1,0)?
+    match p.kind {
+        .Unknown => .None
+        .Constant => .Some(p.flag)
+        .Not => {
+            let .Some(result) = p.terms[0].test(fields,tags,mut meter)? else { return .None }
+            .Some(!result)
+        }
+        .And | .Or => {
+            let .Some(left) = p.terms[0].test(fields,tags,mut meter)? else { return .None }
+            if left == (p.kind is .Or) { return .Some(left) }
+            p.terms[1].test(fields,tags,mut meter)?
+        }
+        .HasTag => {
+            if !tags.exact { return .None }
+            meter.charge(tags.bytes+tags.tags.items.len(),0)?
+            let parent = p.text
+            let prefix = "$parent/"
+            for raw in tags.tags.items {
+                let tag = strip_tag(raw.text)
+                if tag == parent || tag.starts_with(prefix) { return .Some(true) }
+            }
+            .Some(false)
+        }
+        _ => {
+            meter.charge(fields.keys.len()+p.name.len()+p.text.len(),0)?
+            p.property(fields)
+        }
+    }
+}
+
+test "raw predicates preserve unknown when a failing expression precedes a short circuit" {
+    let m = BaseMeter {}
+    let maybe = BaseCandidate {kind:.Empty,name:"due",flag:true}
+    let never = BaseCandidate {kind:.Constant,flag:false}
+    let a = BaseCandidate {kind:.And,terms:[maybe.clone(),never.clone()]}
+    let b = BaseCandidate {kind:.And,terms:[never.clone(),maybe.clone()]}
+    let doc = single("due",nil())
+    assert a.test(doc,SourceTags {},mut m)? is .None
+    assert b.test(doc,SourceTags {},mut m)? == .Some(false)
+    assert maybe.test(obj(),SourceTags {},mut m)? == .Some(true)
+    assert maybe.test(single("due",string("2024-02-29")),SourceTags {},mut m)? == .Some(false)
+    assert raw_atom(string("9999-12-31")) == .Text
+    assert raw_atom(string("[[link]]")) == .Unknown
+}

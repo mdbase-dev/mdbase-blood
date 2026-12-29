@@ -187,6 +187,10 @@ async function typesOnly(module: WebAssembly.Module) {
   cold.applyTypePack(pack);
   // @ts-expect-error Each seed path must be a string.
   await session.assessTypePack(pack,{preserve_seed_targets:[true]});
+  const plan = await session.explainBase('Board.base',{candidate_paths:true,property_types:{due:'date'}});
+  if ('fields' in plan.semantic) plan.semantic.fields.join(',');
+  plan.counts.unknown;
+  cold.explainBase('Board.base').projection;
   const board = await session.executeBase('Board.base',{
     window:{offset:0,limit:20},row_properties:['status'],inventory_order:['Board.base','task.md']
   });

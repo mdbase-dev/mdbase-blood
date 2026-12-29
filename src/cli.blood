@@ -36,6 +36,7 @@ priv fn usage() -> str {
     out.push("  query [--where CEL] [--type LIST] [--select LIST] [--sort LIST]\n")
     out.push("        [--offset N] [--limit N] [--body-in-results]\n")
     out.push("  eval PATH CEL | views | view PATH NAME | bases\n")
+    out.push("  explain-base PATH [INDEX] [--property-types JSON] [--candidate-paths]\n")
     out.push("  base PATH [INDEX] [--property-types JSON] [--timezone ZONE] [--clock ISO]\n")
     out.push("                    [--limit N [--offset N]] [--row-properties title,status]\n")
     out.push("  create PATH JSON | update PATH JSON [--body TEXT] | delete PATH\n")
@@ -56,7 +57,8 @@ priv fn cli_options(name: str) -> Vec<str> {
     match name {
         "page" => ["type","select","sort","where","limit","body-in-results","clock","after"]
         "query" | "explain" | "profile" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
-        "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
+        "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties","group-order"]
+        "explain-base" => ["property-types","timezone","clock","if-revision","candidate-paths"]
         "eval" | "view" => ["clock"]
         "history" => ["archive"]
         "recover" | "run" | "create-type" => ["apply"]
@@ -96,7 +98,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "file-times" || key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
+            let flag = key == "candidate-paths" || key == "file-times" || key == "archive" || key == "apply" || key == "diff" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -125,7 +127,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         }
     }
     let options = cli_options(cmd.name)
-    let timed: Vec<str> = ["query","page","base","view","session"]
+    let timed: Vec<str> = ["query","page","base","explain-base","view","session"]
     if timed.contains(cmd.name) { options.push("file-times") }
     if cmd.watching { options.push("interval"); options.push("count") }
     for key in cmd.options.keys {
@@ -140,7 +142,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         "get-contract" => n == 2
         "history" | "strategies" | "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" |
         "assess-setup" | "assess-definitions" | "apply-setup" => n == 1
-        "base" => n == 1 || n == 2
+        "base" | "explain-base" => n == 1 || n == 2
         "eval" | "view" | "create" | "update" | "rename" | "save" | "merge" | "put-resource" => n == 2
         _ => { fail cli_error("Unknown command '$name'. Use --help for usage.") }
     }
@@ -219,6 +221,7 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         "bases" => "list_bases"
         "view" => "execute_view"
         "base" => "execute_base"
+        "explain-base" => "explain_base"
         "eval" => "evaluate_cel"
         "validate" if args.is_empty() => "validate_all"
         _ => cmd.name.clone()
@@ -242,7 +245,9 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
         "profile" => { request = cli_query(flags)?.with("op",string("query_profile")) }
         "evaluate_cel" => request.put("expression",string(b))
         "execute_view" => request.put("view",string(b))
-        "execute_base" => {
+        "execute_base" | "explain_base" => {
+            if flags.has("candidate-paths") { request.put("candidate_paths",boolean(true)) }
+            if flags.has("group-order") { request.put("group_order",flags.get("group-order")) }
             request.put("index",if b.is_empty() { integer(0) } else { cli_number(b)? })
             request.put("property_types",cli_object(flags.get("property-types").or_text("{}"))?)
             if flags.has("limit") {
@@ -322,7 +327,7 @@ priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.
         if name == "assess_collection_setup" && !row.get("records").items.is_empty() { write = true }
         if write && !row.has("seed") { row.put("seed",string(cli_seed()?)) }
         if !row.has("clock") && !row.has("now") &&
-           (write || name == "query" || (name == "query_page" && !row.has("after")) || name == "execute_base" || name == "execute_view" ||
+           (write || name == "query" || (name == "query_page" && !row.has("after")) || name == "execute_base" || name == "explain_base" || name == "execute_view" ||
             name == "evaluate_cel" || name == "evaluate_workflow_input") {
             row.put("clock",string(instant))
         }

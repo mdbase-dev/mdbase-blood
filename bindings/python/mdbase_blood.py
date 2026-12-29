@@ -18,7 +18,7 @@ __all__ = ["Library", "Session", "IndexedSession", "HistorySession", "MdbaseErro
 
 _LIMIT = 128 << 20
 _WRITES = {"create", "update", "save", "rename", "delete", "batch", "create_contract_record", "update_contract_record"}
-_TIMED = _WRITES | {"query", "execute_base", "execute_view", "evaluate_cel", "evaluate_workflow_input"}
+_TIMED = _WRITES | {"query", "execute_base", "explain_base", "execute_view", "evaluate_cel", "evaluate_workflow_input"}
 _threads = threading.local()
 Json = dict[str, Any]
 Operation = Mapping[str, Any]
@@ -321,6 +321,9 @@ class _Resident:
 
     def execute_base(self, path: str, **options: Any) -> Json:
         return self._inspect({"property_types": {}, **options, "op": "execute_base", "path": path})
+
+    def explain_base(self, path: str, **options: Any) -> Json:
+        return self._inspect({"property_types": {}, **options, "op": "explain_base", "path": path})
 
 
 class Session(_Resident):

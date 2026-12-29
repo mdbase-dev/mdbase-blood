@@ -13,6 +13,18 @@ OBSERVED = "2026-01-01T00:00:00Z"
 
 
 class EmbeddingTests(unittest.TestCase):
+    def test_raw_saved_view_plan(self):
+        directory = ROOT / "examples" / "bases"
+        files = {p.relative_to(directory).as_posix(): p.read_text() for p in directory.rglob("*") if p.is_file()}
+        view = "Views/Projects.base"
+        with LIB.session(files, now=lambda: OBSERVED) as db:
+            plan = db.explain_base(view, candidate_paths=True)
+            self.assertEqual(plan["counts"], {"included": 0, "excluded": 6, "unknown": 3})
+            self.assertIn("due", plan["projection"]["fields"])
+            self.assertNotIn("due", plan["semantic"]["fields"])
+            result = db.execute_base(view)
+            self.assertEqual(sorted(row["path"] for row in result["rows"]), plan["candidate_paths"])
+
     def test_indexed_projection_survives_edits_with_proven_routing(self):
         n = 317
         files = {str(i) + ".md": f"---\nx: {i}\nname: A{i}\n---\nStraße ü\n" for i in range(n)}

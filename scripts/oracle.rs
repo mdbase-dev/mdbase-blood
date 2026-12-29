@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read};
 
+mod bases;
 mod catalog;
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
@@ -266,6 +267,12 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     }
     if op == "index_keys" {
         return query::index_keys(setup, operation);
+    }
+    if op == "bases_plan" {
+        return bases::plan(operation);
+    }
+    if op == "bases_atoms" {
+        return bases::atoms(operation);
     }
     if op == "bases_source_tags" {
         use mdbn_core::views::bases::{WorkBudget, capture_source_tags};

@@ -29,6 +29,22 @@ for (const group of result.groups) {
 
 The equivalent collection operation is `execute_base`. Include `property_types` explicitly in a raw request. The JS convenience method defaults the registry to `{}`. Define date properties and other captured property types as they are defined by the source host. For timestamps, `observations[path]` can supply `modified_ms` and `created_ms` with `created_origin` set to `create_log` or `import_birth`. Unsupported display cells carry `unavailable`. A missing input needed for filtering or sorting can stop the entire request.
 
+## Inspect the view before reading rows
+
+```sh
+build/mdbase -C examples/bases explain-base Views/Projects.base \
+  --property-types '{"due":"date","scheduled":"date"}' --candidate-paths
+```
+
+Use `db.explainBase(path, {candidate_paths: true})` in JavaScript or `db.explain_base(path, candidate_paths=True)` in Python. Include the same `property_types`, clock, timezone and observations as the view call. Explanations walk the source inventory and check the view and its revision. They do not run the complete filter, compute summaries or materialize the display rows.
+
+- `semantic` lists the literal raw fields and tag capture needed by the filter, sort, group and summary expressions. `projection` also includes display fields. Both follow reachable formulas. A dynamic note access, more than 64 names or a property name over 256 bytes can refuse a partial projection. Whole-note execution is still available.
+- `unavailable` identifies display columns with an unsupported expression or missing capture. Other errors can depend on individual note values. `group_direction` always describes the original view.
+- `candidate` describes a conservative filter over raw frontmatter and exact file tags. `counts.excluded` records definitely false conditions. `counts.included` and `counts.unknown` both require exact evaluation. When requested, `candidate_paths` contains both sets in inventory order. Unknown inputs on the left of a condition stay unknown even when a later term is false. This preserves earlier errors.
+- Day comparisons use the captured clock and a fixed zone for a small set of proven expressions. Named-zone midnight can be ambiguous. Other comparisons, property links and complex containers can require the complete evaluator. An explanation is a diagnostic for this snapshot. It grants no permission and cannot be submitted as a trusted execution plan.
+
+In the example, the engine excludes six files and keeps three tasks. The project links need full resolution. The display also needs `scheduled` and `due`, which the filter and sort do not read.
+
 ## Equal sort keys
 
 A stable sort preserves the inventory order of rows with equal keys. The local directory adapter uses the record paths in lexical order. A host with its own captured order can pass `inventory_order`, an array of every record path exactly once. A replica with stable record IDs can provide the paths in record ID order. Include filtered records and the `.base` records themselves. Omit configuration, schemas, types and contracts. Use `db.query({select:['file.path']}).results.map(row => row.path)` to inspect the inventory in the example.

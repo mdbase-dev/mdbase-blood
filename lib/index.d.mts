@@ -475,6 +475,32 @@ export interface BaseOptions extends Conditional {
   timezone?: string;
   now_ms?: number;
 }
+export type BaseCandidate =
+  | { kind:'unknown' }
+  | { kind:'constant'; value:boolean }
+  | { kind:'has_tag'; tag:string }
+  | { kind:'empty'; field:string; date_typed:boolean }
+  | { kind:'text_equal'; field:string; text:string }
+  | { kind:'date_day'; field:string; op:'=='|'<'|'<='|'>'|'>='; day:string }
+  | { kind:'not'; term:BaseCandidate }
+  | { kind:'and'|'or'; left:BaseCandidate; right:BaseCandidate };
+export type BaseProjection = { fields:string[]; tags:boolean } | { refusal:string; detail:string };
+export interface BasePlanOptions extends BaseOptions {
+  /** Include every row that could match or fail. Requires full residual evaluation. */
+  candidate_paths?: boolean;
+}
+export interface BaseExplanation extends Pick<BaseResult,'valid'|'path'|'view'|'columns'|'timezone'|'now_ms'|'revision'> {
+  candidate: BaseCandidate;
+  projection: BaseProjection;
+  semantic: BaseProjection;
+  sort_directions: ('ASC'|'DESC')[];
+  group_direction: 'ASC'|'DESC'|null;
+  limit: number|bigint|null;
+  has_summaries: boolean;
+  unavailable: { index:number; detail:string }[];
+  counts: {included:number; unknown:number; excluded:number};
+  candidate_paths?: string[];
+}
 export type Cell = { value: Value } | { unavailable: string };
 export interface BaseResult {
   'x-blood-index'?: 'build' | 'reuse' | 'refresh';
@@ -665,6 +691,7 @@ export class Collection {
   editResources(operations: readonly ResourceEdit[], options?: ResourceOptions): ResourceResult;
   listBases(options?: Fields): BaseList;
   executeBase(path: string, options?: BaseOptions): BaseResult;
+  explainBase(path: string, options?: BasePlanOptions): BaseExplanation;
   create(path: string, frontmatter: Fields, body?: string): Written;
   update(path: string, patch: Fields, options?: UpdateOptions): Written;
   mergeStrategies(path: string, fields?: readonly string[]): MergeStrategies;
@@ -712,6 +739,7 @@ export interface Session {
   editResources(operations: readonly ResourceEdit[], options?: ResourceOptions): Promise<ResourceResult>;
   listBases(options?: Fields): Promise<BaseList>;
   executeBase(path: string, options?: BaseOptions): Promise<BaseResult>;
+  explainBase(path: string, options?: BasePlanOptions): Promise<BaseExplanation>;
   create(path: string, frontmatter: Fields, body?: string): Promise<Written>;
   update(path: string, patch: Fields, options?: UpdateOptions): Promise<Written>;
   mergeStrategies(path: string, fields?: readonly string[]): Promise<MergeStrategies>;
@@ -880,7 +908,7 @@ export type SourceFootprint =
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
-export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'page'|'pages'|'explain'|'profile'|'indexKeys'|'indexRows'|'indexManifest'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'page'|'pages'|'explain'|'profile'|'indexKeys'|'indexRows'|'indexManifest'|'executeBase'|'explainBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
   checkpoint(options?: CheckVersion): Promise<HistoryState>;
   holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
   deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;

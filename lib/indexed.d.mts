@@ -26,7 +26,7 @@ export interface IndexStats {
 }
 export interface IndexedSession extends Pick<Session,'version'|'catalog'|'snapshot'|'snapshotWithTimes'|
   'sync'|'observe'|'plan'|'run'|'execute'|'read'|'explain'|'profile'|'indexKeys'|'indexRows'|'indexManifest'|
-  'query'|'page'|'pages'|'executeBase'|'create'|'update'|'save'|'rename'|'delete'|'close'|typeof Symbol.asyncDispose> {
+  'query'|'page'|'pages'|'executeBase'|'explainBase'|'create'|'update'|'save'|'rename'|'delete'|'close'|typeof Symbol.asyncDispose> {
   stats(): IndexStats;
   rebuild(): Promise<IndexStats>;
   explainIndex(query?:Query): Promise<IndexExplanation>;
