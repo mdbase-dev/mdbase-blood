@@ -16,6 +16,7 @@ pub struct Collection {
     schema_entries: Value = obj()
     contracts: Value = obj()
     contract_sources: Value = obj()
+    contract_documents: Value = obj()
     implementors: Value = list()
     resources: Value = obj()
     diagnostics: Value = list()
@@ -179,6 +180,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "inspect_yaml" | "json_document_valid" | "json_schema_meta_validate" |
         "json_document_schema_validate" | "yaml_document_schema_validate" |
         "markdown_frontmatter_schema_validate" | "embedded_json_schema_validate" => artifact_validate(args)
+        "create_contract_record" | "update_contract_record" => c.write_contract(args)
+        "get_contract" | "map_contract_write" => c.read_contract_plan(args)
         "get_contract_view" | "get_data_contracts" => c.get_contract(args)
         "list_bases" | "execute_base" => c.bases(args)
         "list_views" => c.list_views()

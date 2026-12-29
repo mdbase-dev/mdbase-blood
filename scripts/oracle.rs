@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Read};
 
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
+mod contracts;
 mod history;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;
@@ -191,6 +192,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     let op = operation["op"].as_str().unwrap();
     if matches!(op, "assess_type_pack" | "apply_type_pack") {
         return packs::execute(setup, operation);
+    }
+    if matches!(op, "get_contract" | "map_contract_write") {
+        return contracts::execute(setup, operation);
     }
     if op == "resource_batch" {
         return resources(setup, operation);

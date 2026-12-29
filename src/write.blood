@@ -74,7 +74,7 @@ pub fn Collection.review_update(c: Collection,index: RecordIndex,args: Value,mut
     .Some(move result)
 }
 
-priv fn Collection.commit_draft(mut c: Collection, old: Collection, draft: Draft) -> Value fails { WriteError } {
+pub fn Collection.commit_draft(mut c: Collection, old: Collection, draft: Draft) -> Value fails { WriteError } {
     let before = draft.from_path
     let after = draft.to_path
     let diagnostics = draft.diagnostics.clone()

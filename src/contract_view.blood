@@ -59,11 +59,9 @@ pub fn Collection.contract_view(c: Collection, r: Record, id: str, version: str)
     if choices.items.len() > 1 { return nil() }
     let binding = choices.items[0]
     let contract = c.lookup_contract(id,binding.field("version"))
-    let schema = contract.get("record_schema")
-    if schema.kind is .Missing { return nil() }
-    let view = mapped_record(binding.get("fields"),r.effective())
-    if view.kind is .Missing || has_errors(validate_schema(schema,schema,view,id)) { return nil() }
-    view
+    let selected = binding.field("version")
+    let choice = ContractChoice {definition:move contract,binding:binding.clone(),sources:c.contract_documents.get("$id@$selected")}
+    choice.view_fields(r.effective()) ?? nil()
 }
 pub fn Collection.get_contract(c: Collection, args: Value) -> Value {
     let id = args.field("contract")

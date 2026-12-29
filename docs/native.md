@@ -4,7 +4,9 @@
 
 Use [`watch`, `watch query` or `watch base`](watch.md) to stream changes from a directory. All three commands run inside the standalone Blood process.
 
-[Review a type pack](packs.md) with `assess-pack DIRECTORY`. Preview its exact contents with `apply-pack DIRECTORY --assessment-digest HASH`. Add `--apply` to write it.
+[Inspect a contract](contracts.md) with `get-contract PATH ID@VERSION`. Preview a mapping with `map-contract`. Use `create-contract` and `update-contract` to write through the selected mapping.
+
+[Review a type pack](packs.md) with `assess-pack PACK`, where `PACK` is a directory or a single JSON provision. Preview its exact contents with `apply-pack PACK --assessment-digest HASH`. Add `--apply` to write it.
 
 ## Read and query
 

@@ -121,6 +121,7 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
         "list_views" => .Some(c.list_views())
         "execute_view" => .Some(c.execute_view(args))
         "get_types" => .Some(c.get_types(args))
+        "get_contract" | "map_contract_write" => .Some(c.read_contract_plan(args))
         _ => .None
     }
 }

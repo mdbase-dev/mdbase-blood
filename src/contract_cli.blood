@@ -1,0 +1,37 @@
+namespace mdbase
+
+priv fn cli_contract(name: str,args: Vec<str>,flags: Value) -> Value needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    if name == "contracts" {
+        let request = single("op",string("get_data_contracts"))
+        if !args.is_empty() { request.put("contract",string(args[0])) }
+        return request
+    }
+    let op = match name {
+        "get-contract" => "get_contract"
+        "map-contract" => "map_contract_write"
+        "create-contract" => "create_contract_record"
+        "update-contract" => "update_contract_record"
+        _ => fail cli_error("Unknown contract command")
+    }
+    let ref = args[1]
+    let sep = ref.rfind("@") ?? { fail cli_error("Use ID@VERSION with an exact version") }
+    let version = tail(ref,sep+1)
+    if sep == 0 || parse_version(version) is .None { fail cli_error("Use ID@VERSION with an exact version") }
+    let request = single("op",string(op)).with("contract",string(part(ref,0,sep))).with("version",string(version))
+    if args[0] != "-" || (name != "map-contract" && name != "create-contract") {
+        request.put("path",string(args[0]))
+    }
+    if name != "get-contract" {
+        let input = if args[2] == "-" { cli_source("-")? } else { args[2].clone() }
+        request.put("fields",cli_object(input)?)
+    }
+    if flags.has("unset") {
+        let fields = cli_json(flags.field("unset"))?
+        if fields.kind != .List { fail cli_error("--unset expects a JSON array of field names") }
+        request.put("unset",move fields)
+    }
+    for key in ["promote","body","type","if-revision","if-contract-digest","if-implementation-digest"] {
+        if flags.has(key) { request.put(key.replace("-","_"),flags.get(key)) }
+    }
+    request
+}

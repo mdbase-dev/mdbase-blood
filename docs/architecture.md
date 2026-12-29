@@ -42,6 +42,7 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 
 ### Other entry points
 
+- [Contract records](contracts.md) resolve an exact contract version and one implementing type. Reads expose the schema-checked projection. Mapped writes preserve unmentioned local siblings and use the record planner, with a second projection after lifecycle processing.
 - [Catalog edits](resources.md) stage complete resource documents. The engine checks revisions, loads the final registry and classifies paths against the old and new catalogs. Registered contract references and managed schemas have separate status from ordinary JSON files.
 - `collection` handles validation, reads and writes, query and view execution, type packs, setup assessment and apply, contract projections, dry-run type migration, and document validation. The dispatch list lives in [collection.blood](../src/collection.blood).
 - [`record_history`](history.md) applies an ordered stream of external document observations to a checkpoint. It tracks record IDs, tombstones, old path keys and conflict sides. The separate [editor API](editor.md) validates local saves and rejects unresolved conflicts.

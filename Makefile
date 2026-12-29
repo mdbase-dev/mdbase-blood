@@ -53,6 +53,7 @@ conformance: offline embedding journal-model
 	node scripts/resources.mjs
 	node scripts/packs.mjs
 	node scripts/tasknotes.mjs
+	node scripts/contract-records.mjs
 	node scripts/moves.mjs
 	node scripts/collections.mjs
 	node scripts/backlink-differential.mjs

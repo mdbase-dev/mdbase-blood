@@ -3,7 +3,8 @@ namespace mdbase
 // Registry keys use normalized semver. Conflicting definitions make that
 // exact version unusable, even if a third copy agrees with one side.
 pub fn Collection.register_contract(mut c: Collection, path: str, source: Value) {
-    let def = match try contract_definition(c.resources,path,source) {
+    let sources = obj()
+    let def = match try contract_with_sources(c.resources,path,source,mut sources) {
         .Ok(d) => d
         .Err(e) => {
             c.diagnostics.items.push(e.error.with("severity",string("error")).with("path",string(path)))
@@ -20,6 +21,7 @@ pub fn Collection.register_contract(mut c: Collection, path: str, source: Value)
         }
         return
     }
+    if !sources.keys.is_empty() { c.contract_documents.put(key,move sources) }
     c.contract_sources.put(key,string(path))
     c.contracts.put(key,move def)
 }
@@ -47,7 +49,10 @@ pub fn Collection.resolve_implementations(mut c: Collection) {
                 c.diagnostics.items.push(diagnostic("data_contract_unresolved","error","Could not resolve record contract $id").with("type",string(name)))
                 continue
             }
-            let entry = match try check_implementation(def,t,c.schemas.get(key)) {
+            let version = def.field("version")
+            let sources = c.contract_documents.get("$id@$version")
+            let local = SchemaSource {root:c.roots.get(key),entry:c.schemas.get(key),pointer:c.schema_entries.field(key)}
+            let entry = match try check_implementation(def,sources,t,local) {
                 .Ok(binding) => binding
                 .Err(e) => {
                     c.diagnostics.items.push(e.error.with("severity",string("error")).with("type",string(name)))

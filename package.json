@@ -42,6 +42,7 @@
     "build/mdbase.wasm",
     "docs/*.md",
     "examples/packs/reading/",
+    "examples/contracts/",
     "*-LICENSE.txt"
   ]
 }

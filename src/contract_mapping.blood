@@ -1,0 +1,109 @@
+namespace mdbase
+
+// Match both field-path syntax and JSON Pointer spelling. Compare escaped
+// pointers one component at a time, so that "a.b" and "/a.b" stay distinct.
+priv fn contract_pointer(keys: Vec<str>) -> str {
+    let out = ""
+    for k in keys { out.push("/"); out.push(pointer_encode(k)) }
+    out
+}
+priv fn unmapped_field(pointer: str) -> WriteError {
+    contract_detail("invalid_request","data_contract_field_unmapped",string(pointer))
+}
+priv fn covered_fields(value: Value, path: str, mapped: Value,depth: u64) fails { WriteError } {
+    if mapped.has(path) { return }
+    if depth > 100 { fail rejection("too_large") }
+    if value.kind is .Object && (!value.keys.is_empty() || path.is_empty()) {
+        for i in 0..value.keys.len() {
+            let key = pointer_encode(value.keys[i])
+            covered_fields(value.items[i],"$path/$key",mapped,depth+1)?
+        }
+        return
+    }
+    if value.kind is .List && !value.items.is_empty() {
+        for i in 0..value.items.len() { covered_fields(value.items[i],"$path/$i",mapped,depth+1)? }
+        return
+    }
+    fail unmapped_field(path)
+}
+
+priv fn contract_set(mut values: Value,rf: str,v: Value,mut nested: Vec<str>) fails { WriteError } {
+    let keys = reference_keys(rf,true) ?? { fail contract_reason("invalid_request","data_contract_field_conflict") }
+    if (try assign_path(mut values,keys,0,v)) is .Err {
+        fail contract_reason("invalid_request","data_contract_field_conflict")
+    }
+    if keys.len() > 1 { add_unique(mut nested,keys[0]) }
+}
+
+// Only return changed top-level fields. For every merged local object
+// include the exact observed value. Absence is different from explicit null.
+priv fn contract_delta(target: ContractTarget,after: Value,nested: Vec<str>,move out: Value) -> Value {
+    let delta = document_delta(target.values,after)
+    let patch = obj()
+    let unset = list()
+    for i in 0..delta.keys.len() {
+        if delta.items[i].kind is .Missing { unset.items.push(string(delta.keys[i])) }
+        else { patch.put(delta.keys[i],delta.items[i].clone()) }
+    }
+    let base = list()
+    if target.exists {
+        for key in nested {
+            if !delta.has(key) { continue }
+            let entry = single("key",string(key))
+            if target.values.has(key) { entry.put("observed",target.values.get(key)) }
+            base.items.push(move entry)
+        }
+    }
+    out.put("patch",move patch)
+    out.put("unset",move unset)
+    out.put("base",move base)
+    out
+}
+
+pub fn Collection.map_contract_fields(c: Collection,args: Value,choice: ContractChoice,target: ContractTarget,
+    promoting: bool,move out: Value) -> Value fails { WriteError } {
+    let binding = choice.binding
+    let name = binding.field("type")
+    if promoting && c.explicit.is_empty() { fail contract_reason("invalid_request","data_contract_promote_unsupported") }
+    let unset = args.get("unset")
+    if !target.exists && !unset.items.is_empty() { fail rejection("invalid_request") }
+    let mapping = binding.get("fields")
+    let pointers = obj()
+    for k in mapping.keys {
+        let pointer = contract_pointer(selector_parts(k))
+        if !pointers.has(pointer) { pointers.put(pointer,string(k)) }
+    }
+    let fields = args.get("fields")
+    covered_fields(fields,"",pointers,0)?
+    let removals: Vec<str> = []
+    for s in unset.items {
+        let keys = reference_keys(s.text,true) ?? { fail unmapped_field(s.text) }
+        let cf = pointers.get(contract_pointer(keys))
+        if cf.kind != .Text { fail unmapped_field(s.text) }
+        if select_one(fields,cf.text).kind != .Missing { fail rejection("invalid_request") }
+        removals.push(mapping.field(cf.text))
+    }
+    let after = target.values.clone()
+    let merged: Vec<str> = []
+    if promoting { after.put(c.explicit[0],string(name)) }
+    for i in 0..mapping.keys.len() {
+        let v = select_one(fields,mapping.keys[i])
+        if v.kind != .Missing { contract_set(mut after,mapping.items[i].text,v,mut merged)? }
+    }
+    let stored = c.stored_fields([name.clone()])
+    for rf in removals {
+        let keys = selector_parts(rf)
+        if keys.len() == 1 && stored.contains(keys[0]) {
+            fail contract_detail("invalid_request","path_value_missing",single("field",string(keys[0])))
+        }
+        contract_set(mut after,rf,missing(),mut merged)?
+    }
+    let names = if target.exists {
+        let types = c.names_for(target.path,after.except(c.stored_fields(target.names)))
+        if !types.contains(name) { fail contract_reason("invalid_request","data_contract_not_implemented") }
+        types
+    } else { let selected: Vec<str> = [name.clone()]; selected }
+    let _ = choice.view_fields(c.defaults(names,after))?
+    if promoting { merged.push(c.explicit[0].clone()) }
+    contract_delta(target,after,merged,move out)
+}

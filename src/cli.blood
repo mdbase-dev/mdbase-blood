@@ -14,6 +14,11 @@ priv fn usage() -> str {
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | types | read PATH | validate [PATH]\n")
     out.push("  resources | resource PATH | delete-resource PATH [--if-revision HASH]\n")
+    out.push("  contracts [ID] | get-contract PATH ID@VERSION [--type NAME]\n")
+    out.push("  map-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--unset JSON]\n")
+    out.push("  create-contract PATH_OR_DASH ID@VERSION FIELDS [--body TEXT] [--type NAME]\n")
+    out.push("  update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]\n")
+    out.push("       [--if-contract-digest HASH] [--if-implementation-digest HASH]\n")
     out.push("  assess-pack PACK | apply-pack PACK --assessment-digest HASH\n")
     out.push("       [--installed-by ID] [--adopt JSON] [--target-overrides JSON]\n")
     out.push("       [--preserve-seed-targets JSON] [--allow-downgrade]\n")
@@ -43,6 +48,10 @@ priv fn cli_options(name: str) -> Vec<str> {
         "create" => ["body","apply"]
         "update" => ["body","if-revision","apply"]
         "delete" | "delete-resource" => ["if-revision","apply"]
+        "get-contract" => ["type"]
+        "map-contract" => ["type","unset","promote"]
+        "create-contract" => ["type","body","if-contract-digest","if-implementation-digest","apply"]
+        "update-contract" => ["type","body","unset","promote","if-revision","if-contract-digest","if-implementation-digest","apply"]
         "assess-pack" => ["installed-by","adopt","target-overrides","preserve-seed-targets","allow-downgrade"]
         "apply-pack" => ["installed-by","adopt","target-overrides","preserve-seed-targets","allow-downgrade","assessment-digest","apply"]
         "put-resource" => ["create-only","if-revision","apply"]
@@ -65,7 +74,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         if !literal && (arg.starts_with("--") || arg == "-C") {
             let stop = arg.find("=") ?? arg.len()
             let key = if arg == "-C" { "directory" } else { part(arg,2,stop) }
-            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade"
+            let flag = key == "apply" || key == "body-in-results" || key == "update-refs" || key == "compact" || key == "create-only" || key == "allow-downgrade" || key == "promote"
             let value = ""
             if flag {
                 if stop != arg.len() { fail cli_error("Unexpected value after --$key") }
@@ -102,7 +111,9 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let name = cmd.name
     let ok = match name {
         "help" | "describe" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "watch" => n == 0
-        "validate" => n <= 1
+        "validate" | "contracts" => n <= 1
+        "map-contract" | "create-contract" | "update-contract" => n == 3
+        "get-contract" => n == 2
         "read" | "delete" | "run" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" => n == 1
         "base" => n == 1 || n == 2
         "eval" | "view" | "create" | "update" | "rename" | "save" | "put-resource" => n == 2
@@ -163,6 +174,7 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     let flags = cmd.options
     let a = if args.is_empty() { "" } else { args[0].clone() }
     let b = if args.len() < 2 { "" } else { args[1].clone() }
+    if cmd.name == "contracts" || cmd.name.ends_with("-contract") { return cli_contract(cmd.name,args,flags)? }
     if cmd.name == "assess-pack" || cmd.name == "apply-pack" { return cli_pack(a,flags,cmd.name == "apply-pack")? }
     let op = match cmd.name {
         "types" => "load_types"
@@ -254,7 +266,7 @@ priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.
         let name = row.field("op")
         if name.is_empty() { fail cli_error("Each operation requires a name in 'op'") }
         let write = match name {
-            "create" | "update" | "rename" | "delete" | "save" | "batch" => true
+            "create" | "update" | "rename" | "delete" | "save" | "batch" | "create_contract_record" | "update_contract_record" => true
             _ => false
         }
         if write && !row.has("seed") { row.put("seed",string(cli_seed()?)) }

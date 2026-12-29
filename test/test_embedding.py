@@ -23,6 +23,27 @@ class EmbeddingTests(unittest.TestCase):
             LIB.replay_bytes(b"\xff")
         self.assertEqual(LIB.replay("")["entries"], 0)
 
+    def test_mapped_contract_record(self):
+        root = ROOT / "examples/contracts"
+        files = {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
+        select = {"contract": "demo.reading", "version": "1.0.0"}
+        path = "Cards/The Waves.md"
+        with LIB.session(files) as db:
+            view = db.get_contract(path, select)
+            self.assertEqual(view["fields"]["title"], "The Waves")
+            fields = {"pages": 228, "finished": True}
+            mapping = db.map_contract_write(select, fields, path=path, unset=["tags"])
+            self.assertEqual(mapping["patch"]["book"], {"name": "The Waves", "edition": 1931, "length": 228})
+            self.assertEqual(mapping["unset"], ["topics"])
+            written = db.update_contract_record(path, select, fields, unset=["tags"], if_revision=view["revision"])
+            self.assertEqual(written["mapping"], mapping)
+            self.assertEqual(written["contract_record"], db.get_contract(path, select))
+            with self.assertRaises(MdbaseError):
+                db.update_contract_record(path, select, {"title": "Old"}, if_revision=view["revision"])
+            created = db.create_contract_record("More.md", select, {"title": "To the Lighthouse"})
+            self.assertFalse(created["contract_record"]["fields"]["finished"])
+            self.assertNotIn("read", created["frontmatter"])
+
     def test_pack_approval(self):
         def bundle(version):
             root = ROOT / "examples/packs/reading" / version

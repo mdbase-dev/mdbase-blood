@@ -205,6 +205,29 @@ function exerciseDirectory(first,second) {
     assert.deepEqual(recheck.resources.filter(r=>r.action==='preserve').map(r=>r.target),[task,'_types/tasknotes-settings.md']);
     const again=cli(second,'apply-pack',pack,...opts,'--assessment-digest',recheck.assessment_digest,'--apply');
     assert.deepEqual(again.applied,[]);
+
+    // A single application can keep its public vocabulary through this
+    // upgrade. A local date-time, the pre-existing body and the original
+    // aliases should all survive the opposite host reopening the file.
+    const path='Tasks/Rehearsal 0.md',ref='tasknotes.task@0.3.0-rc.7';
+    const v=cli(first,'get-contract',path,ref);
+    const due='2027-04-02T08:15',fields=JSON.stringify({due});
+    const mapping=cli(first,'map-contract',path,ref,fields);
+    assert.deepEqual(mapping.patch,{date_due:due});
+    const edit=cli(second,'update-contract',path,ref,fields,'--if-revision',v.revision,
+      '--if-contract-digest',v.contract_digest,'--if-implementation-digest',v.implementation_digest,'--apply');
+    assert.deepEqual(edit.applied,[path]);
+    assert.equal(edit.results[0].contract_record.fields.due,due);
+    assert.equal(edit.results[0].frontmatter.date_due,due);
+    assert.ok(!Object.hasOwn(edit.results[0].frontmatter,'due'));
+    assert.equal(edit.results[0].frontmatter.date_created,'2025-10-04T08:00:00Z');
+    assert.equal(edit.results[0].body,'My notes.\n');
+    const reopened=cli(first,'get-contract',path,ref);
+    assert.equal(reopened.fields.due,due);
+    assert.equal(reopened.fields.dateModified,edit.results[0].frontmatter.dateModified);
+    assert.notEqual(reopened.revision,v.revision);
+    for(const key of Object.keys(notes))if(key!==path)assert.equal(text(key),files[key]);
+    assert.equal(cli(second,'assess-pack',pack,...opts).status,'current');
     assert.equal(existsSync(join(root,'.mdbase-blood-txn')),false);
   } finally {
     rmSync(root,{recursive:true,force:true});
@@ -213,5 +236,5 @@ function exerciseDirectory(first,second) {
 if (!process.argv.includes('--dev') && !differences.length) {
   exerciseDirectory('standalone','wasm');
   exerciseDirectory('wasm','standalone');
-  console.log('TaskNotes directory upgrade in both directions, 36 original notes and 3 backups verified each');
+  console.log('TaskNotes directory upgrade both ways, 36 untouched notes and 3 backups each, then one mapped due-date edit each');
 }

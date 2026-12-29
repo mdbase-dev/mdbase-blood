@@ -42,6 +42,25 @@ for (const backend of ['native','wasm'] as const) {
     await session.close();
   }
 }
+const selection={contract:'demo.reading',version:'1.0.0'};
+const books=openDirectory(engine,'node_modules/mdbase-blood/examples/contracts');
+const page='Cards/The Waves.md';
+const view=new Collection(engine,books.files).getContract(page,selection);
+for (const backend of ['native','wasm'] as const) {
+  const library=await openSession(books.files,{backend});
+  try {
+    const fields={title:'A new edition',finished:true};
+    const patch=await library.mapContractWrite(selection,fields,{path:page});
+    if(patch.base[0]?.key!=='book') throw Error('missing observed object');
+    const result=await library.updateContractRecord(page,selection,fields,{
+      if_revision:view.revision,if_implementation_digest:view.implementation_digest,
+      if_contract_digest:view.contract_digest
+    });
+    if(result.contract_record.fields.title!==fields.title || result.frontmatter.shelf!=='Window') throw Error('contract update');
+    const created=await library.createContractRecord('Cards/Orlando.md',selection,{title:'Orlando'});
+    if(created.mapping.type!=='book'||created.contract_record.fields.finished!==false) throw Error('contract create');
+  } finally { await library.close(); }
+}
 const history = new RecordHistory(engine,{files});
 const original = history.current(path);
 if (!original) throw Error('missing history');

@@ -39,10 +39,12 @@ pub fn assign_path(mut root: Value, keys: Vec<str>, i: u64, value: Value) fails 
     let k = keys[i]
     if root.kind is .List {
         let index = digits_base(k,10) ?? { fail rejected_field("invalid_request",k) }
-        checked_arg(index < root.items.len())?
+        checked_arg(index < root.items.len() && k == std.text.show(index))?
         if i+1 == keys.len() {
-            if value.kind is .Missing { let _ = root.items.remove(index) ?? { fail rejection("invalid_request") } }
-            else { root.items[index] = value.clone() }
+            // An assignment may replace a slot. A field reference cannot
+            // delete it and silently change the meaning of later indexes.
+            checked_arg(value.kind != .Missing)?
+            root.items[index] = value.clone()
         } else { assign_path(mut root.items[index],keys,i+1,value)? }
         return
     }

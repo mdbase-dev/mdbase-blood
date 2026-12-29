@@ -13,6 +13,11 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   put-resource PATH FILE            Replace UTF-8 source from FILE or stdin (-)
     --create-only | --if-revision HASH
   delete-resource PATH              Remove a resource, optional --if-revision HASH
+  contracts [ID] | get-contract PATH ID@VERSION [--type NAME]
+  map-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--unset JSON]
+  create-contract PATH_OR_DASH ID@VERSION FIELDS [--type NAME] [--body TEXT]
+  update-contract PATH ID@VERSION FIELDS [--type NAME] [--unset JSON] [--promote]
+       [--if-contract-digest HASH] [--if-implementation-digest HASH]
   assess-pack PACK                  Review a local directory or JSON provision
   apply-pack PACK --assessment-digest HASH
     --installed-by ID --adopt JSON --target-overrides JSON
@@ -57,6 +62,9 @@ function operation(argv, options, engine) {
   const body = options.body === undefined ? {} : {body:options.body};
   const packFlags=['installed-by','target-overrides','adopt','preserve-seed-targets','allow-downgrade'];
   const accepts = {
+    'get-contract':['type'],'map-contract':['type','unset','promote'],
+    'create-contract':['type','body','if-contract-digest','if-implementation-digest'],
+    'update-contract':['type','body','unset','promote','if-revision','if-contract-digest','if-implementation-digest'],
     'assess-pack':packFlags,'apply-pack':[...packFlags,'assessment-digest'],
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
@@ -69,6 +77,33 @@ function operation(argv, options, engine) {
     throw Error('Option --' + key + ' is not used by ' + name);
   }
   switch(name) {
+    case 'contracts':
+      check(0,1);
+      if (options.apply) throw Error('contracts cannot apply changes');
+      return {op:'get_data_contracts',contract:a};
+    case 'get-contract':
+    case 'map-contract':
+    case 'create-contract':
+    case 'update-contract': {
+      const read=name==='get-contract',map=name==='map-contract';
+      check(read?2:3);
+      if ((read||map) && options.apply) throw Error(name+' cannot apply changes');
+      const at=b.lastIndexOf('@'),version=b.slice(at+1);
+      if (at<1 || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9a-zA-Z.-]+)?(?:\+[0-9a-zA-Z.-]+)?$/.test(version))
+        throw Error('Use ID@VERSION with an exact version');
+      const op=read?'get_contract':map?'map_contract_write':name==='create-contract'?'create_contract_record':'update_contract_record';
+      const request={op,contract:b.slice(0,at),version,type:options.type};
+      if (a!=='-' || (!map && name!=='create-contract')) request.path=a;
+      if (read) return request;
+      request.fields=json(argv[3]);
+      if (!request.fields || Array.isArray(request.fields) || typeof request.fields!=='object') throw Error('Expected a JSON object');
+      if (options.unset!==undefined) {
+        request.unset=parse(options.unset);
+        if (!Array.isArray(request.unset)) throw Error('--unset expects a JSON array of field names');
+      }
+      return {...request,...body,...rev,promote:options.promote,if_contract_digest:options['if-contract-digest'],
+        if_implementation_digest:options['if-implementation-digest']};
+    }
     case 'assess-pack':
     case 'apply-pack': {
       check(1);
@@ -198,6 +233,7 @@ async function main() {
     limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,
+    'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,
     base:string, 'base-path':string, to:string, 'property-types':string, 'row-properties':string, clock:string, timezone:string, interval:string, count:string
   }});
   if (values.help || !positionals.length) return process.stdout.write(help);

@@ -1,0 +1,116 @@
+namespace mdbase
+
+// Translate a fresh contract plan into the existing record writer. Keep
+// nested patches, promotion, lifecycle effects, path changes and links in
+// one transaction. Never accept a caller's precomputed local patch.
+priv fn Collection.contract_mutation(mut c: Collection,args: Value) -> Value fails { WriteError } {
+    let create = args.field("op") == "create_contract_record"
+    for k in ["patch","add","remove","frontmatter","document","operations","to","from","body_edits","body_base","body_base_text"] {
+        if args.has(k) { fail rejected_field("invalid_request",k) }
+    }
+    if create {
+        checked_arg(!args.has("if_revision") && !args.has("promote"))?
+    } else {
+        checked_arg(args.has("path"))?
+        if c.files.peek(args.field("path")) is .Some(raw) { check_revision(raw.text,args)? }
+    }
+    checked_arg(args.get("dry_run").kind is .Missing | .Bool)?
+    let selection = args.only(["contract","version","type","fields","unset","promote"])
+    if !create { selection.put("path",args.get("path")) }
+    let plan = c.contract_plan(selection)?
+    for k in ["contract_digest","implementation_digest"] {
+        let guard = "if_$k"
+        if args.has(guard) && !args.get(guard).strict(plan.get(k)) {
+            fail rejection_reason("concurrent_modification",k)
+        }
+    }
+    let edit = args.only(["path","body","clock","now","timezone","seed","if_revision","update_refs"])
+    if create {
+        edit.put("op",string("create"))
+        edit.put("type",plan.get("type"))
+        edit.put("frontmatter",plan.get("patch"))
+    } else {
+        edit.put("op",string("update"))
+        edit.put("patch",plan.get("patch"))
+        // Local unset keys denote literal top-level names. Escape them
+        // before handing them back to an API that accepts field references.
+        let unset = list()
+        for key in plan.get("unset").items { unset.items.push(string("/${pointer_encode(key.text)}")) }
+        edit.put("unset",move unset)
+    }
+    let ids = id_stream(edit)
+    let draft = c.write_draft(edit,mut ids)?
+    let next = c.clone()
+    let result = next.commit_draft(c,draft)?
+    // Lifecycle hooks can change a required property. Check the final
+    // projection independently before exposing any staged bytes.
+    let verify = args.only(["contract","version"]).with("op",string("get_contract"))
+    verify.put("type",plan.get("type"))
+    verify.put("path",result.get("path"))
+    let view = next.contract_plan(verify)?
+    result.put("contract_record",move view)
+    result.put("mapping",move plan)
+    if args.get("dry_run").yes() { result.put("dry_run",boolean(true)) }
+    else { c = move next }
+    result
+}
+pub fn Collection.write_contract(mut c: Collection,args: Value) -> Value {
+    match try c.contract_mutation(args) {
+        .Ok(result) => result
+        .Err(e) => e.result()
+    }
+}
+
+priv fn example_contract_sources() -> Value {
+    let spec = "---\nkind: mdbase.contract\ncontract_type: record\nid: acme.note\nversion: 2.1.0\nrecord_schema:\n  dialect: json-schema-2020-12\n  value: {type: object, properties: {title: {type: string}, done: {type: boolean}}, required: [title]}\n---\n"
+    let t = "---\nkind: mdbase.type\nname: card\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object, properties: {meta: {type: object}, checked: {type: boolean}}}\nimplements:\n  - {contract: acme.note, version: ^2.0.0, fields: {'/title': '/meta/label', done: checked}}\n---\n"
+    let files = single("_contracts/note.md",string(spec)).with("_types/card.md",string(t))
+    files.put("n.md",string("---\ntype: card\nmeta: {label: Before, shelf: oak}\nchecked: true\n---\nText\n"))
+    files.put("plain.md",string("Text\n"))
+    files
+}
+
+test "exact contract plan retains observations and unknown local siblings" {
+    let c = open_collection(single("files",example_contract_sources()))
+    let read = flow("{op:get_contract,path:n.md,contract:acme.note,version:2.1.0}")?
+    let result = c.execute(read)
+    assert result.get("fields").equal(flow("{title:Before,done:true}")?)
+    assert !c.execute(read.with("version",string("^2.0.0"))).get("valid").yes()
+    let update = read.with("op",string("map_contract_write")).with("fields",flow("{title:After}")?).with("unset",string("/done").array())
+    let plan = c.execute(update)
+    assert plan.get("patch").equal(flow("{meta:{label:After,shelf:oak}}")?)
+    assert plan.get("base").equal(flow("[{key:meta,observed:{label:Before,shelf:oak}}]")?)
+    assert plan.get("unset").equal(string("checked").array())
+    assert c.changes.keys.is_empty()
+    let stale = update.with("op",string("update_contract_record")).with("if_revision",string("old"))
+    assert c.execute(stale).get("error").field("code") == "concurrent_modification"
+    let edit = c.execute(stale.with("if_revision",result.get("revision")))
+    assert edit.get("contract_record").get("fields").equal(flow("{title:After}")?)
+    assert c.files.field("n.md").contains("shelf: oak") && c.files.field("n.md").ends_with("Text\n")
+}
+
+test "contract promotion is opt-in and unmapped fields never become local keys" {
+    let c = open_collection(single("files",example_contract_sources()))
+    let update = flow("{op:update_contract_record,path:plain.md,contract:acme.note,version:2.1.0,fields:{title:First}}")?
+    assert c.execute(update).get("error").field("reason") == "data_contract_not_implemented"
+    let convert = update.with("promote",boolean(true))
+    let bad = convert.with("fields",flow("{title:First,'a/b':{'~':0}}")?)
+    assert c.execute(bad).get("error").field("details") == "/a~1b/~0"
+    let invalid = convert.with("fields",flow("{title:4}")?)
+    assert c.execute(invalid).get("error").field("reason") == "data_contract_record_invalid"
+    assert c.changes.keys.is_empty()
+    let out = c.execute(convert)
+    assert out.get("mapping").get("base").equal(flow("[{key:meta},{key:type}]")?)
+    assert out.get("frontmatter").field("type") == "card" && out.field("body") == "Text\n"
+}
+
+test "contract mappings replace existing array slots but never remove or allocate them" {
+    let fields = flow("{authors:[{name:First},{name:Second}]}")?
+    let base: Vec<str> = []
+    contract_set(mut fields,"/authors/1/name",string("Updated"),mut base)?
+    assert select_one(fields,"/authors/1/name").text == "Updated"
+    assert (try contract_set(mut fields,"/authors/1",missing(),mut base)) is .Err
+    assert (try contract_set(mut fields,"/authors/2/name",string("No"),mut base)) is .Err
+    assert (try contract_set(mut fields,"/authors/01/name",string("No"),mut base)) is .Err
+    assert fields.get("authors").items.len() == 2
+}

@@ -17,7 +17,8 @@ export interface Diagnostic {
   path?: string;
   detail?: string;
   location?: string;
-  details?: Fields;
+  details?: Value;
+  reason?: string;
   [field: string]: unknown;
 }
 export interface Catalog {
@@ -62,6 +63,50 @@ export interface Deleted {
   references_updated: LinkEdit[];
   broken_links: Fields[];
 }
+export interface ContractSelection {
+  contract: string;
+  /** Exact registered contract version. */
+  version: string;
+  type?: string;
+}
+export interface ContractMetadata {
+  valid: true;
+  type: string;
+  contract_digest: string;
+  implementation_digest: string;
+}
+export interface ContractRecord extends ContractMetadata {
+  path: string;
+  revision: string;
+  fields: Fields;
+}
+export interface ContractWritePlan extends ContractMetadata {
+  path?: string;
+  revision?: string;
+  patch: Fields;
+  unset: string[];
+  /** An omitted observed member denotes a previously absent local key. */
+  base: {key: string; observed?: Value}[];
+}
+export interface WrittenContract extends Written {
+  contract_record: ContractRecord;
+  mapping: ContractWritePlan;
+  dry_run?: true;
+}
+export interface ContractRemovalOptions {
+  unset?: readonly string[];
+  promote?: boolean;
+}
+export interface ContractMappingOptions extends ContractRemovalOptions { path?: string }
+export interface ContractCreateOptions {
+  if_contract_digest?: string;
+  if_implementation_digest?: string;
+  body?: string;
+  dry_run?: boolean;
+  clock?: string;
+  seed?: string;
+}
+export interface ContractUpdateOptions extends ContractCreateOptions, ContractRemovalOptions, MoveOptions {}
 export type TypePackProvision =
   | { manifest: Fields; resources: readonly { source: string; document: string }[]; provides?: readonly Fields[] }
   | { manifest: string; sources: Readonly<Files> };
@@ -266,6 +311,10 @@ export interface ResultsByOp {
   resource_put: ResourceResult;
   resource_delete: ResourceResult;
   resource_batch: ResourceResult;
+  get_contract: ContractRecord;
+  map_contract_write: ContractWritePlan;
+  create_contract_record: WrittenContract;
+  update_contract_record: WrittenContract;
   assess_type_pack: PackAssessment;
   apply_type_pack: PackApplication;
   type_pack_bundle: TypePack & { valid: true };
@@ -323,6 +372,10 @@ export class Collection {
   run<const O extends Operations>(operations: O): Plan<O>;
   execute<const O extends Operation>(operation: O): ResultFor<O>;
   read(path: string): Note;
+  getContract(path: string, selection: ContractSelection): ContractRecord;
+  mapContractWrite(selection: ContractSelection, fields: Fields, options?: ContractMappingOptions): ContractWritePlan;
+  createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): WrittenContract;
+  updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): WrittenContract;
   query(query?: Query): QueryResult;
   assessTypePack(bundle: TypePack, options?: PackOptions): PackAssessment;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): PackApplication;
@@ -350,6 +403,10 @@ export interface Session {
   run<const O extends Operations>(operations: O, options?: CheckVersion): Promise<SessionPlan<O>>;
   execute<const O extends Operation>(operation: O, options?: CheckVersion): Promise<ResultFor<O>>;
   read(path: string): Promise<Note>;
+  getContract(path: string, selection: ContractSelection): Promise<ContractRecord>;
+  mapContractWrite(selection: ContractSelection, fields: Fields, options?: ContractMappingOptions): Promise<ContractWritePlan>;
+  createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): Promise<WrittenContract>;
+  updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): Promise<WrittenContract>;
   query(query?: Query): Promise<QueryResult>;
   assessTypePack(bundle: TypePack, options?: PackOptions): Promise<PackAssessment>;
   applyTypePack(bundle: TypePack, assessmentDigest: string, options?: PackOptions & ResourceOptions): Promise<PackApplication>;

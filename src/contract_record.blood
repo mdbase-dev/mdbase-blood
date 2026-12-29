@@ -1,0 +1,128 @@
+namespace mdbase
+
+// A selector is pinned to one resolved version and one implementation.
+// On reads and updates the target record narrows the set of choices.
+pub struct ContractTarget {
+    exists: bool = false
+    path: str = ""
+    revision: str = ""
+    names: Vec<str> = []
+    values: Value = obj()
+    effective: Value = obj()
+}
+pub struct ContractChoice { definition: Value, binding: Value, sources: Value }
+
+priv fn contract_reason(code: str, reason: str) -> WriteError {
+    WriteError {error:issue(code).with("reason",string(reason))}
+}
+priv fn contract_detail(code: str, reason: str, move details: Value) -> WriteError {
+    let e = contract_reason(code,reason)
+    e.error.put("details",move details)
+    e
+}
+
+priv fn Collection.contract_target(c: Collection,args: Value) -> ContractTarget fails { WriteError } {
+    if !args.has("path") { return ContractTarget {} }
+    let path = args.field("path")
+    checked_arg(!path.is_empty())?
+    let .Some(raw) = c.files.peek(path) else { fail rejection("not_found") }
+    let r = c.record(path,raw.text)
+    ContractTarget {exists:true,path:path.clone(),revision:revision(raw.text),names:r.names.clone(),
+        values:r.persisted().to_owned(),effective:r.effective().to_owned()}
+}
+
+priv fn Collection.contract_choice(c: Collection,args: Value,target: ContractTarget,promoting: bool) -> ContractChoice fails { WriteError } {
+    if !c.config_valid { fail rejection("collection_invalid") }
+    let id = args.field("contract")
+    let ver = parse_version(args.field("version")) ?? { fail rejection("invalid_request") }
+    let version = ver.normalized()
+    let key = "$id@$version"
+    let definition = c.contracts.get(key)
+    if definition.field("contract_type") != "record" { fail contract_reason("not_found","data_contract_not_found") }
+    let name = std.text.ascii_lower_str(args.field("type"))
+    let choices = list()
+    let selected = missing()
+    for b in c.implementors.items {
+        if b.field("contract") != id || b.field("version") != version { continue }
+        let current = b.field("type")
+        if !name.is_empty() && std.text.ascii_lower_str(current) != name { continue }
+        if target.exists && !promoting && !target.names.contains(current) { continue }
+        choices.items.push(string(current))
+        selected = b.clone()
+    }
+    if choices.items.is_empty() { fail contract_reason("not_found","data_contract_not_implemented") }
+    if choices.items.len() > 1 { fail contract_detail("invalid_request","data_contract_ambiguous",move choices) }
+    ContractChoice {definition:move definition,binding:move selected,sources:c.contract_documents.get(key)}
+}
+
+priv fn ContractChoice.metadata(choice: ContractChoice,target: ContractTarget) -> Value {
+    let out = valid_result(true).with("type",choice.binding.get("type"))
+    out.put("contract_digest",string(digest(choice.definition)))
+    out.put("implementation_digest",choice.binding.get("digest"))
+    if target.exists {
+        out.put("path",string(target.path))
+        out.put("revision",string(target.revision))
+    }
+    out
+}
+
+// The view projected after a write must satisfy the contract even when the
+// underlying collection's general validator is configured to warn only.
+pub fn ContractChoice.view_fields(choice: ContractChoice,effective: Value) -> Value fails { WriteError } {
+    let schema = contract_schema(choice.definition,choice.sources,"record_schema")
+    let name = choice.binding.field("type")
+    let fields = choice.binding.get("fields")
+    let view = obj()
+    let failed = contract_reason("invalid_record","data_contract_record_invalid")
+    for i in 0..fields.keys.len() {
+        let v = select_one(effective,fields.items[i].text)
+        if v.kind is .Missing { continue }
+        let steps = selector_parts(fields.keys[i])
+        if (!fields.keys[i].starts_with("/") && fields.keys[i].contains("[]")) || (try assign_path(mut view,steps,0,v)) is .Err {
+            failed.issues.items.push(diagnostic("data_contract_field_invalid","error","Conflicting contract field mapping"))
+            fail failed
+        }
+    }
+    for e in schema.validate(view,name).items {
+        let detail = e.with("code",string("data_contract_record_invalid")).without("details")
+        failed.issues.items.push(move detail)
+    }
+    if !failed.issues.items.is_empty() { fail failed }
+    view
+}
+
+pub fn Collection.contract_plan(c: Collection,args: Value) -> Value fails { WriteError } {
+    let id = args.field("contract")
+    let name = args.field("type")
+    let read = args.field("op") == "get_contract"
+    checked_arg(!id.is_empty() && id.len() <= 1024 && args.field("version").len() <= 128)?
+    if args.has("type") { checked_arg(!name.is_empty() && name.len() <= 1024)? }
+    if read { checked_arg(args.has("path"))? }
+    else {
+        checked_arg(args.get("fields").kind is .Object)?
+        checked_arg(args.get("promote").kind is .Missing | .Bool)?
+        let unset = args.get("unset")
+        checked_arg(unset.kind is .Missing | .List)?
+        if unset.items.len() > 256 { fail rejection("too_large") }
+        for k in unset.items { checked_arg(k.kind is .Text)? }
+    }
+    let target = c.contract_target(args)?
+    let promote = !read && target.exists && args.get("promote").yes()
+    let adding = promote && target.names.is_empty()
+    let choice = match try c.contract_choice(args,target,adding) {
+        .Ok(x) => x
+        .Err(e) => {
+            if promote && !adding { fail contract_reason("invalid_request","data_contract_promote_typed") }
+            fail e
+        }
+    }
+    let out = choice.metadata(target)
+    if read { return out.with("fields",choice.view_fields(target.effective)?) }
+    c.map_contract_fields(args,choice,target,adding,move out)?
+}
+pub fn Collection.read_contract_plan(c: Collection,args: Value) -> Value {
+    match try c.contract_plan(args) {
+        .Ok(result) => result
+        .Err(e) => e.result()
+    }
+}

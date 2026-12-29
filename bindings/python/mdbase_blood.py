@@ -15,7 +15,7 @@ import uuid
 __all__ = ["Library", "Session", "MdbaseError"]
 
 _LIMIT = 128 << 20
-_WRITES = {"create", "update", "save", "rename", "delete", "batch"}
+_WRITES = {"create", "update", "save", "rename", "delete", "batch", "create_contract_record", "update_contract_record"}
 _TIMED = _WRITES | {"query", "execute_base", "execute_view", "evaluate_cel", "evaluate_workflow_input"}
 _threads = threading.local()
 Json = dict[str, Any]
@@ -257,6 +257,23 @@ class Session:
 
     def read(self, path: str) -> Json:
         return self.execute({"op": "read", "path": path})
+
+    def get_contract(self, path: str, selection: Mapping[str, str]) -> Json:
+        return self.execute({**selection, "op": "get_contract", "path": path})
+
+    def map_contract_write(self, selection: Mapping[str, str], fields: Mapping[str, Any], **options: Any) -> Json:
+        return self.execute({**options, **selection, "op": "map_contract_write", "fields": fields})
+
+    def create_contract_record(self, path: str | None, selection: Mapping[str, str],
+                               fields: Mapping[str, Any], **options: Any) -> Json:
+        request = {**options, **selection, "op": "create_contract_record", "fields": fields}
+        if path is not None:
+            request["path"] = path
+        return self.execute(request)
+
+    def update_contract_record(self, path: str, selection: Mapping[str, str],
+                               fields: Mapping[str, Any], **options: Any) -> Json:
+        return self.execute({**options, **selection, "op": "update_contract_record", "path": path, "fields": fields})
 
     def decode_type_pack(self, provision: Mapping[str, Any] | str) -> dict[str, str]:
         """Resolve an inline provision to a verified manifest and source documents."""
