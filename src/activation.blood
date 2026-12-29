@@ -54,17 +54,24 @@ pub fn Collection.candidate(c: Collection, r: Record) -> Value {
 pub fn Collection.activation(c: Collection, r: Record, clock: EvalClock) -> Activation {
     Activation {record:c.cel_record(r.names,r.path,r.effective),raw:c.cel_record(r.names,r.path,r.persisted),file:r.file(),clock:clock.clone(),links:true}
 }
-pub fn Collection.file_member(c: Collection, path: str, name: str) -> Value {
+pub fn Collection.file_member(c: Collection, path: str, name: str,idx: RecordIndex) -> Value {
+    if idx.refs.active {
+        let i = idx.refs.paths.get(path) ?? { return missing() }
+        if name == "backlinks" { return idx.backlinks(c,i) }
+        return c.direct_links(idx.records[i],name)
+    }
     if !c.files.has(path) { return missing() }
     if name == "backlinks" { return c.backlinks(path) }
-    let r = c.record(path,c.files.field(path))
+    c.direct_links(c.record(path,c.files.field(path)),name)
+}
+priv fn Collection.direct_links(c: Collection,r: Record,name: str) -> Value {
     let result = list()
     for l in c.record_links(r) {
         if l.embed == (name == "embeds") { result.items.push(string(l.value())) }
     }
     result
 }
-pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Value>, origin: str) -> Value {
+pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Value>, origin: str,idx: RecordIndex) -> Value {
     if args.len() == 1 && ((name == "link" && !method) || (name == "asFile" && method)) {
         let value = args[0]
         if value.kind is .Null { return nil() }
@@ -74,8 +81,9 @@ pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Va
         }
         let l = parse_link(value.text,true) ?? { return nil() }
         if name == "link" { return string(l.value()) }
-        let found = c.resolve(l,origin)
+        let found = c.resolve_in(l,origin,idx.refs)
         if found.path.is_empty() { return nil() }
+        if (try idx.refs.paths.get(found.path)) is .Ok(i) { return c.candidate(idx.records[i]) }
         return c.candidate(c.record(found.path,c.files.field(found.path)))
     }
     if method && !args.is_empty() && (name == "asLink" || name == "hasLink") {
@@ -85,8 +93,8 @@ pub fn Collection.link_call(c: Collection, name: str, method: bool, args: Vec<Va
         if name == "asLink" && args.len() == 1 { return string(c.as_link(path)) }
         if name == "hasLink" && args.len() == 2 {
             let l = parse_link(args[1].text,true) ?? { return boolean(false) }
-            let found = c.resolve(l,path)
-            return boolean(!found.path.is_empty() && c.links_to(path,found.path))
+            let found = c.resolve_in(l,path,idx.refs)
+            return boolean(!found.path.is_empty() && idx.links_to(c,path,found.path))
         }
     }
     overload(name,args)
@@ -120,6 +128,10 @@ pub fn template_eval(c: Collection, ctx: Activation, v: Value, depth: u64, mut e
     out
 }
 pub fn Collection.expression(c: Collection, args: Value) -> Value {
+    let idx = RecordIndex {}
+    c.indexed_expression(args,mut idx)
+}
+pub fn Collection.indexed_expression(c: Collection, args: Value,mut idx: RecordIndex) -> Value {
     let template = args.field("op") == "evaluate_workflow_input"
     let workflow = template || args.field("context") == "workflow"
     let clock = captured_clock(args,c.timezone)
@@ -127,7 +139,8 @@ pub fn Collection.expression(c: Collection, args: Value) -> Value {
         Activation {bindings:c.bindings.clone(),clock:clock.clone(),unbound_null:false,links:!template}
     } else {
         let path = args.field("path")
-        c.activation(c.record(path,c.files.field(path)),clock)
+        if (try idx.refs.paths.get(path)) is .Ok(pos) { c.activation(idx.records[pos],clock) }
+        else { c.activation(c.record(path,c.files.field(path)),clock) }
     }
     let errors = list()
     let value = nil()
@@ -140,7 +153,10 @@ pub fn Collection.expression(c: Collection, args: Value) -> Value {
         match try compile_cel(source) {
             .Err(e) => { valid = false; errors.items.push(expr_error("expression_compile_error",e.describe(source))) }
             .Ok(ast) => {
-                let x = c.evaluate(ast,ctx)
+                let needs = LinkNeeds {}
+                needs.inspect(ast)
+                idx.prepare_links(c,needs)
+                let x = c.evaluate_indexed(ast,ctx,idx)
                 if x.kind is .Fault {
                     valid = !workflow
                     errors.items.push(expr_error("expression_evaluation_error",x.text))

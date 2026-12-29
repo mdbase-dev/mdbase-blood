@@ -107,8 +107,9 @@ priv fn Session.patch(mut s: Session,delta: Value,watch: Value) -> Value {
 priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
     let c = s.current
     match args.field("op") {
-        "query" => .Some(c.query_records(args,s.index.records,mut s.pages))
+        "query" => .Some(c.query_records(args,mut s.index,mut s.pages))
         "read" | "validate" => .Some(s.index.read(c,args))
+        "evaluate_cel" => .Some(c.indexed_expression(args,mut s.index))
         "validate_all" => .Some(s.index.validate_all(c))
         "describe" => .Some(c.describe())
         "list_bases" | "execute_base" => .Some(c.bases(args))

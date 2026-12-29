@@ -27,6 +27,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 - [Native embedding](embedding.md) exercises the generated C ABI and Python adapter. The conformance run checks the 17 recording files byte for byte through Python while an independent session remains open.
 - [Differential cases](../scripts/differential.mjs) generate 15,956 additional primitive operations with a fixed seed. They exercise path equivalence, body merges, edits, document parsing and writing, move detection, typed record merges, regex and CEL. The timezone portion includes 597 names at four instants spanning 1880 to 2400. Rust supplies the expected output for each run.
 - [YAML and Markdown corpus](../scripts/yaml-corpus.mjs) compares 9,173 parse and write requests against Rust. Four layouts exercise BOMs, newline styles, bare Bases documents, surrounding fields and final delimiters. These cases include aliases, explicit types, inline lists and mappings, quoted strings, multiline block scalars, malformed input and body replacements. The comparison checks field values, error codes and exact document bytes.
+- [Backlink queries](../scripts/backlink-differential.mjs) compare 1,536 queries (13,744 returned rows) and 512 individual expression evaluations against Rust. A fresh snapshot and both native and WASM sessions see the same sequence of 256 collection versions. The cases include duplicate IDs, relative paths, embeds, repeated edges, Unicode, a configuration change, creation and deletion.
 - [External record histories](../scripts/history-differential.mjs) compare 64 traces with the Rust head planner. Across 3,072 ordered mutations containing 4,262 document operations they compare statuses, effects, aliases, conflict sides, final files and tombstones. Every trace also resumes natively from a WASM checkpoint taken after 17 mutations.
 - [Editor saves](../scripts/saves.mjs) submit 1,536 whole-document edits to the Rust API planner and both Blood builds. The adapter supplies an independent base, current document and proposed edit. It compares accepted paths and bytes exactly and checks mapped rejection codes and empty change sets on failures. The seed includes concurrent renames, filename assignments, overlapping lines, repeated YAML keys, CRLF, lifecycle writes and a stale revision.
 - [Temporal comparisons](../scripts/temporal.mjs) cover 2,632 independent reads, CEL evaluations, sort/filter requests and writes. They exercise direct formats, date-time unions, local references, arrays, nested properties, mixed formats, multiple matching types and seven timezone settings including the absence of a setting. The [session checks](../test/temporal.test.mjs) also change the collection timezone in place and verify that the order changes without updating the note bytes or revisions.
@@ -62,6 +63,7 @@ node scripts/bench-session.mjs --sizes 10000 --runs 12 --workloads read,query,sy
 A session opens the same 10,000-note fixture once. At commit `f18c81b` opening took 104 ms natively and 210 ms in WASM, excluding WASM compilation. After a warm-up the median read took 0.18 ms natively and 0.10 ms in WASM. The filtered query took 20 ms and 41 ms. The benchmark takes 12 read and query samples and up to 5 samples for mutations. A priority update took 0.27 ms and 0.26 ms. These are wall-clock timings for this machine, including host serialization, command transport and response decoding. They exclude reading and writing files. A content-only edit preserves path and ID. A rename or schema update has a higher cost. This benchmark has no resident Rust comparator.
 
 The [page tests](../test/query-window.test.mjs) compare 90 windows per engine with an unsliced sort. The cases include missing values, multiple types, ties, expression errors, computed columns, grouping, a zero limit and a maximum signed integer limit.
+
 ## Query index measurements
 
 ```sh
@@ -73,3 +75,22 @@ The benchmark requests a page of 25 from an open session. It uses an equivalent 
 On the shared machine, native medians were 18.2 ms to build, 0.68 ms to reuse and 0.50 ms to refresh. WASM took 27.5 ms, 0.60 ms and 0.55 ms respectively. The earlier interactive measurement predates the index. Machine load varies. Compare like workloads within a run.
 
 [Query index tests](../test/query-index.test.mjs) check 222 additional predicates over mixed data against full CEL, repeated edits crossing a page boundary, a newly failing predicate, and index eviction. A query with a computed selection or filter diagnostics still needs to report those diagnostics outside the page.
+
+## Backlink timings
+
+```sh
+node scripts/bench-backlinks.mjs --sizes 96,1000,10000 --runs 5
+```
+
+Each document links to itself and its successor. The query keeps rows with exactly two incoming sources, selects their backlinks and returns a two-row window. Retargeting one edge removes two rows from the match count. Five sessions per backend give the medians in milliseconds, including command transport and decoding. Opening each session, compiling WASM and applying the edit are outside the timed calls.
+
+| Notes | Backend | First query | Repeat | Query after one edit |
+| ---: | --- | ---: | ---: | ---: |
+| 96 | Native | 1.13 | 0.70 | 0.66 |
+| 96 | WASM | 3.49 | 2.33 | 1.40 |
+| 1,000 | Native | 7.09 | 4.84 | 4.95 |
+| 1,000 | WASM | 14.73 | 9.57 | 9.84 |
+| 10,000 | Native | 66.23 | 36.77 | 38.54 |
+| 10,000 | WASM | 134.18 | 82.07 | 81.12 |
+
+Before the reverse index, the same 96-note first query at `5706d3e` took 251 ms native and 405 ms in WASM. The measurements are indicative. Load varied on this shared Linux x86-64 host. Dense graphs, especially many notes with the same target name, have different costs.

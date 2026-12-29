@@ -1,0 +1,102 @@
+namespace mdbase
+
+// CEL link queries share the same positional index as reads and validation.
+// Only queries that inspect resolved edges need the adjacency lists. Keep
+// both directions so a changed source can remove exactly its old edges.
+pub struct LinkGraph {
+    incoming: Vec<Vec<u64>> = []
+    outgoing: Vec<Vec<u64>> = []
+    edits: Vec<u64> = []
+}
+
+pub fn LinkGraph.changed(mut graph: LinkGraph,source: u64) {
+    if graph.incoming.is_empty() || graph.edits.contains(source) { return }
+    if graph.edits.len() >= 64 { graph = LinkGraph {} }
+    else { graph.edits.push(source) }
+}
+
+priv fn LinkGraph.refresh(mut graph: LinkGraph,c: Collection,index: LinkIndex,r: Record,source: u64) {
+    for target in graph.outgoing[source] {
+        for j in 0..graph.incoming[target].len() {
+            if graph.incoming[target][j] == source {
+                let _ = graph.incoming[target].try_remove(j)
+                break
+            }
+        }
+    }
+    graph.outgoing[source] = []
+    let seen: Set<u64> = Set.new()
+    for link in c.record_links(r) {
+        let path = c.resolve_in(link,r.path,index).path
+        if path.is_empty() { continue }
+        let target = index.paths.get(path) ?? { continue }
+        if !seen.insert(target) { continue }
+        graph.incoming[target].push(source)
+        graph.outgoing[source].push(target)
+    }
+}
+
+pub fn RecordIndex.prepare_links(mut index: RecordIndex,c: Collection,needs: LinkNeeds) {
+    if !needs.edges && !needs.records { return }
+    if !index.refs.active { index = c.record_index() }
+    if !needs.edges { return }
+    if index.graph.incoming.is_empty() {
+        for _ in 0..index.records.len() {
+            index.graph.incoming.push([])
+            index.graph.outgoing.push([])
+        }
+        for i in 0..index.records.len() {
+            index.graph.refresh(c,index.refs,index.records[i],i)
+        }
+    } else if !index.graph.edits.is_empty() {
+        let changes = index.graph.edits.clone()
+        index.graph.edits = []
+        for i in changes { index.graph.refresh(c,index.refs,index.records[i],i) }
+    }
+}
+
+priv fn LinkGraph.ready(graph: LinkGraph) -> bool {
+    !graph.incoming.is_empty() && graph.edits.is_empty()
+}
+pub fn RecordIndex.backlinks(index: RecordIndex,c: Collection,pos: u64) -> Value {
+    if !index.graph.ready() { return c.backlinks(c.files.keys[pos]) }
+    let paths: Vec<str> = []
+    for i in index.graph.incoming[pos] { paths.push(c.files.keys[i].clone()) }
+    paths.sort()
+    let out = list()
+    for p in paths { out.items.push(string(c.as_link(p))) }
+    out
+}
+pub fn RecordIndex.links_to(index: RecordIndex,c: Collection,source: str,target: str) -> bool {
+    if !index.graph.ready() { return c.links_to(source,target) }
+    let a = index.refs.paths.get(source) ?? { return false }
+    let b = index.refs.paths.get(target) ?? { return false }
+    index.graph.outgoing[a].contains(b)
+}
+
+@derive(Copy)
+pub struct LinkNeeds {
+    records: bool = false
+    edges: bool = false
+}
+
+pub fn LinkNeeds.inspect(mut facts: LinkNeeds,e: Expr) {
+    if facts.edges { return }
+    if e.kind is .Call && e.name == "asFile" { facts.records = true }
+    if e.kind is .Call && e.name == "hasLink" {
+        facts.edges = true
+        return
+    }
+    if (e.kind is .Field | .Presence) && e.args[0].kind is .Ident && e.args[0].name == "file" {
+        if e.name == "backlinks" { facts.edges = true }
+        if e.name == "links" || e.name == "embeds" { facts.records = true }
+    }
+    for child in e.args { facts.inspect(child) }
+}
+pub fn QueryPlan.link_needs(plan: QueryPlan) -> LinkNeeds {
+    let needs = LinkNeeds {}
+    if plan.predicate is .Some(e) { needs.inspect(e) }
+    for p in plan.projections { needs.inspect(p.expr) }
+    for col in plan.select { if col.expr is .Some(e) { needs.inspect(e) } }
+    needs
+}

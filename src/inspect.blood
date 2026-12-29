@@ -19,6 +19,7 @@ pub fn Collection.describe(c: Collection) -> Value {
 // postings. A change in paths or catalog requires a fresh index.
 pub struct RecordIndex {
     records: Vec<Record> = []
+    graph: LinkGraph = LinkGraph {}
     refs: LinkIndex = LinkIndex {}
     unique: UniqueIndex = UniqueIndex {}
     collisions: Map<str,u64> = Map.new()
@@ -47,7 +48,9 @@ pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) 
     if !id.is_empty() && before.persisted.field(id) != r.persisted.field(id) {
         idx.refs.ids.remove_hit(before.persisted.field(id),pos)
         idx.refs.add_identity(r.persisted,pos)
-    }
+        // Changing an ID may redirect edges from any other source.
+        idx.graph = LinkGraph {}
+    } else { idx.graph.changed(pos) }
     idx.unique.remove_record(before,pos)
     idx.unique.add(r,pos)
     idx.records[pos] = move r

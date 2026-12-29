@@ -42,6 +42,19 @@ try {
 - `execute` throws on a failed operation and includes the full response in `cause`. Convenience methods include `read`, `query`, `create`, `update`, `rename`, `delete`, `listBases` and `executeBase`.
 - State is in memory only. Use the [directory adapter](recovery.md) for disk writes. WASM calls execute on the calling thread, so use a worker for large collections. A native session owns a subprocess. Always close it.
 
+## Link queries
+
+A query or CEL evaluation of `file.backlinks` or `file.hasLink(...)` builds two lists of record positions per note. The lists track both directions of each distinct resolved edge, including self-links and embeds. Repeated links still appear in `file.links`. Unresolved and ambiguous links contribute no incoming edge.
+
+```js
+const referenced = await db.query({
+  where: 'file.backlinks.size() > 0',
+  select: ['file.path', {name: 'sources', expr: 'file.backlinks'}]
+});
+```
+
+The first use scans every record. Later queries reuse the graph. Up to 64 changed sources refresh lazily. A changed ID, a larger batch or a new set of paths or catalog definitions discards the graph. It is reconstructed on demand. Each query still evaluates CEL for its candidate rows. The [backlink tests](../test/backlinks.test.mjs) check planned writes, rejected batches and sessions that stay open across these changes.
+
 ## Repeated queries
 
 For a filter on a record's own fields and a simple sort, a [query index](../src/query_index.blood) remembers which records matched and a prefix of their ordered positions. It shares this work across page, body and selected field changes. It never stores the selected values or the note text. Reads hydrate each page from the current records. Content changes mark positions for evaluation on the next query. Path, schema and configuration changes replace the index.
