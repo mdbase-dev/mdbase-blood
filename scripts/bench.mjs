@@ -2,12 +2,14 @@
 // UTF-8 wire format, catalog load, query/validation, and response, without
 // directory scanning. Native starts a process. WASM reuses the module.
 import {readFileSync} from 'node:fs';
+import {rustBytes, requestForRust, withRevisions, instant} from './rust-collection.mjs';
 import {performance} from 'node:perf_hooks';
 import {parseArgs} from 'node:util';
 import assert from 'node:assert/strict';
 import {nativeEngine,wasmEngine} from '../lib/node.mjs';
 
 const {values} = parseArgs({options:{
+  rust:{type:'boolean',default:false},
   sizes:{type:'string',default:'1000,10000'},
   runs:{type:'string',default:'3'},
   workloads:{type:'string',default:'describe,query'},
@@ -37,7 +39,7 @@ function snapshot(n, links) {
   }
   return files;
 }
-const clock = '2026-12-29T00:00:00Z';
+const clock = instant;
 const query = {op:'query',types:['task'],where:'status == "open" && priority <= 3',select:['title','due'],
   order_by:[{field:'priority'},{field:'due'}],limit:25,clock};
 const op = {
@@ -66,7 +68,9 @@ function check(name,n,report) {
 for (const n of sizes) {
   for (const name of values.workloads.split(',')) {
     assert.ok(Object.hasOwn(op,name));
-    const input = JSON.stringify({op:'collection',files:snapshot(n,name==='links'),operations:op[name]})+'\n';
+    const request = {op:'collection',files:snapshot(n,name==='links'),operations:op[name]};
+    const input = JSON.stringify(request)+'\n';
+    let golden;
     let expected;
     for (const [backend,engine] of backends) {
       const times = [];
@@ -77,11 +81,26 @@ for (const n of sizes) {
         const reply = JSON.parse(Buffer.from(bytes));
         assert.equal(reply.rejected,0);
         check(name,n,reply.results[0]);
+        golden ??= reply.results[0].results;
+        assert.deepEqual(reply.results[0].results, golden);
         expected ??= reply.digest;
         assert.equal(reply.digest,expected);
       }
       times.sort((a,b)=>a-b);
       console.log(JSON.stringify({backend,name,n,bytes:Buffer.byteLength(input),runs,digest:expected,
+        median_ms:+times[Math.floor(times.length/2)].toFixed(2),min_ms:+times[0].toFixed(2),max_ms:+times.at(-1).toFixed(2)}));
+    }
+    if (values.rust && ['read','query','repeat'].includes(name)) {
+      const times = [];
+      const rustInput = requestForRust(request)+'\n';
+      for (let run=0;run<runs;run++) {
+        const t0 = performance.now();
+        const bytes = rustBytes(rustInput);
+        times.push(performance.now()-t0);
+        assert.deepEqual(JSON.parse(bytes).results.map(withRevisions), golden);
+      }
+      times.sort((a,b)=>a-b);
+      console.log(JSON.stringify({backend:'rust-fixture',name,n,bytes:Buffer.byteLength(rustInput),runs,validated:true,
         median_ms:+times[Math.floor(times.length/2)].toFixed(2),min_ms:+times[0].toFixed(2),max_ms:+times.at(-1).toFixed(2)}));
     }
   }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
 connect="${CONNECT:-$PWD/../mdbase-connect}"
 mkdir -p .reference
-git -C "$connect" archive "$ref" runtime/crates/core runtime/conformance runtime/Cargo.toml runtime/Cargo.lock | tar -xf - -C .reference
+git -C "$connect" archive "$ref" runtime/crates/core runtime/crates/conformance/src runtime/conformance runtime/Cargo.toml runtime/Cargo.lock | tar -xf - -C .reference
 cd .reference/runtime
 # Standalone workspace to keep the Rust build small.
 git init -q
@@ -18,16 +18,9 @@ version = "0.1.0"
 edition.workspace = true
 [dependencies]
 mdbn-core.workspace = true
+serde_json.workspace = true
 CARGO
-cat > oracle/src/main.rs <<'RUST'
-use std::io::{self, Read};
-
-fn main() {
-    let mut log = String::new();
-    io::stdin().read_to_string(&mut log).unwrap();
-    println!("{}", mdbn_core::replay::replay(&log).to_json());
-}
-RUST
+cp ../../scripts/oracle.rs oracle/src/main.rs
 if command -v rcargo >/dev/null; then
     rcargo --pull release/mdbase-oracle build --release -p mdbase-oracle
 else
