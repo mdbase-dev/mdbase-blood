@@ -125,3 +125,18 @@ These release samples on a shared Linux x86-64 host with Node 22.22.0 show wall 
 | 50,000 | WASM | 1287.12 | 1357.51 | 2.26 | 1775.12 | 297.00 |
 
 Before compacting indexed records and reserving pages, one 50,000-note run took 58.1 s to open and 15.4 s for the first page in V8. In a separate 32,000-note profile the garbage collector took 13,142 of 15,034 sampled ticks. With compact records alone the 32,000-note WASM session reached 166.44 MiB of linear memory and took 13.7 s to open. The [reservation](architecture.md#webassembly) trades a little extra space for fewer growth events. The 100-note sample used 2.25 MiB. Use a worker for expensive operations and measure on the actual target device.
+
+## Type inference on open
+
+`node scripts/bench-membership.mjs --size 10000 --runs 6` opens the same in-memory notes with four different type definitions and checks the total and the first five paths after each open. The timing excludes the query, disk I/O and WASM compilation. To compare builds, pass `--against path/to/previous/mdbase` with a sibling `mdbase.wasm`. The script alternates the order of the two builds on successive runs.
+
+These are six-run medians in milliseconds on the shared Linux machine before and after compiling type predicates once per catalog.
+
+| Declaration or predicate | Native before | Native after | WASM before | WASM after |
+| --- | ---: | ---: | ---: | ---: |
+| Explicit declaration | 159.78 | 162.44 | 163.14 | 154.49 |
+| Path glob | 110.92 | 110.81 | 129.77 | 130.37 |
+| CEL | 175.97 | 148.58 | 286.16 | 183.08 |
+| Glob, field presence, regex, comparison and CEL | 245.74 | 167.55 | 366.68 | 171.23 |
+
+Simple cases varied with load. Compiling the combined rule once reduced median open time by 32% natively and 53% in WASM. An accepted type change builds a new set of predicates. The catalog tests also check that rejected changes preserve the working rules.

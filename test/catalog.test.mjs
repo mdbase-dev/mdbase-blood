@@ -90,3 +90,26 @@ for(const [host,exe,flags] of [
   assert.equal(cli('','type','édition').type.name,'Édition');
   assert.equal(cli(source,'create-type','-','--apply').valid,false);
 });
+
+for(const [backend,open] of Object.entries(sessions)){
+  test(backend+' refreshes inferred membership only when a replacement catalog is accepted',async t=>{
+    const p='Books/The Trial.md',key='_types/edition.md';
+    const rule=source.replace('version: 1','version: 1\nmatch:\n  fields_present: [title]\n  where: {title: {matches: "^The "}}\n  expr: file.path.startsWith("Books/") && raw.edition == 1');
+    const db=await open({[key]:rule,[p]:'---\ntitle: The Trial\nedition: 1\n---\n'});
+    t.after(()=>db.close());
+    const read=async()=>[(await db.query({types:['édition']})).paths,(await db.read(p)).effective_frontmatter.language];
+    assert.deepEqual(await read(),[[p],'fr']);
+    const bad=await db.sync({[key]:rule.replace('edition == 1','edition == size(file)')});
+    assert.equal(bad.valid,false);
+    assert.equal(bad.catalog.diagnostics[0].code,'nondeterministic_match');
+    assert.deepEqual(await read(),[[p],'fr']);
+    const revision=(await db.readResource(key)).revision;
+    const v2=rule.replace('edition == 1','edition == 2');
+    await db.putResource(key,v2,{base_revision:revision});
+    assert.deepEqual(await read(),[[],undefined]);
+    await db.update(p,{edition:2});
+    assert.deepEqual(await read(),[[p],'fr']);
+    assert.equal((await db.sync({[key]:v2.replace('^The ','^A ')})).valid,true);
+    assert.deepEqual(await read(),[[],undefined]);
+  });
+}

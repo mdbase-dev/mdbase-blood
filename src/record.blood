@@ -56,19 +56,6 @@ pub fn record_issue(code: str, level: str, name: str, field: str, message: str) 
     d
 }
 
-priv fn infer(c: Collection, t: Value, path: str, raw: Value, mut issues: Value) -> bool {
-    let spec = t.get("match")
-    if spec.kind != .Object { return false }
-    if !spec.has("expr") { return matches_type(spec,path,raw) }
-    if !matches_type(spec.without("expr"),path,raw) { return false }
-    let code = expression_text(spec.get("expr"))
-    let ast = compile_cel(code) ?? { return false }
-    let act = Activation {record:raw.clone(),raw:raw.clone(),file:single("path",string(path)),clock:EvalClock {timezone:c.timezone.clone()}}
-    let value = evaluate_cel(ast,act)
-    if value.kind is .Fault { issues.items.push(record_issue("expression_evaluation_error","warning",t.field("name"),"",value.text)) }
-    value.yes()
-}
-
 pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issues: Value) -> (Vec<str>,bool) {
     let explicit = false
     let names: Vec<str> = []
@@ -90,7 +77,7 @@ pub fn Collection.match_types(c: Collection, path: str, fields: Value, mut issue
         }
     }
     if !explicit {
-        for t in c.types.items { if infer(c,t,path,fields,mut issues) { names.push(t.field("name")) } }
+        for rule in c.inference { if rule.accepts(path,fields,c.timezone,mut issues) { names.push(rule.name.clone()) } }
     }
     (move names,explicit)
 }

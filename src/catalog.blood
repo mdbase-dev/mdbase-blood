@@ -87,7 +87,11 @@ pub fn Collection.resolve_type_conflicts(mut c: Collection,names: Vec<str>) {
         removed.push(name.clone())
     }
     c.types = c.types.only(kept)
+    c.inference.sort_by(rule_order)
     if removed.is_empty() { return }
+    let active: Vec<Inference> = []
+    for rule in c.inference { if c.types.has(rule.key) { active.push(rule.clone()) } }
+    c.inference = move active
     c.schemas = c.schemas.except(removed)
     c.roots = c.roots.except(removed)
     c.schema_entries = c.schema_entries.except(removed)
@@ -164,9 +168,12 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
         c.diagnostics.items.push(move d)
         return
     }
-    if (try validate_type_rules(t)) is .Err(e) {
-        c.diagnostics.items.push(type_problem(e.error.field("code"),path,name,e.error.field("message")))
-        return
+    let rule = match try validate_type_rules(t) {
+        .Ok(plan) => plan
+        .Err(e) => {
+            c.diagnostics.items.push(type_problem(e.error.field("code"),path,name,e.error.field("message")))
+            return
+        }
     }
     if !path_definition_valid(t,root,schema) {
         c.diagnostics.items.push(type_problem("invalid_type",path,name,"Invalid path pattern or stored field declaration"))
@@ -176,6 +183,7 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
     paths.items.push(string(path))
     c.type_sources.put(key,move paths)
     c.types.put(key,t.clone())
+    if rule is .Some(r) { c.inference.push(move r) }
     if !c.local_times && contains_local_format(root) { c.local_times = true }
     if !entry.is_empty() { c.schema_entries.put(key,string(entry)) }
     c.schemas.put(key,move schema)

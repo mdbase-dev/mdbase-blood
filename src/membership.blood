@@ -84,44 +84,68 @@ priv fn test_op(v: Value, op: str, x: Value) -> bool {
     }
 }
 
-pub fn where_matches(v: Value, pred: Value) -> bool {
-    if pred.keys.is_empty() { return v.equal(pred) }
+// A rule belongs to a specific catalog. Its program and regex machines
+// can be borrowed for every record in that snapshot.
+pub struct WhereClause {
+    field: str
+    simple: bool
+    predicate: Value
+    operators: bool
+    regex: Option<Pattern> = .None
+}
+pub struct Inference {
+    name: str
+    key: str
+    paths: Vec<str> = []
+    fields: Vec<str> = []
+    filters: Vec<WhereClause> = []
+    program: Option<Expr> = .None
+}
+pub fn rule_order(a: Inference,b: Inference) -> std.Ordering { std.text.cmp(a.key,b.key) }
+pub fn where_operators(pred: Value) -> bool {
+    if pred.keys.is_empty() { return false }
     for op in pred.keys {
         match op {
             "exists" | "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "containsAny" |
             "containsAll" | "startsWith" | "endsWith" | "matches" => {}
-            _ => return v.equal(pred)
+            _ => return false
         }
-    }
-    for i in 0..pred.keys.len() {
-        if !test_op(v,pred.keys[i],pred.items[i]) { return false }
     }
     true
 }
-
-pub fn matches_type(spec: Value, path: str, fields: Value) -> bool {
-    if spec.kind != .Object { return false }
-    let pattern = spec.get("path_glob")
-    if pattern.kind is .Text && !glob(pattern.text,path) { return false }
-    if pattern.kind is .List && !pattern.items.is_empty() {
-        let found = for s in pattern.items { if s.kind is .Text && glob(s.text,path) { break true } } else { false }
-        if !found { return false }
-    }
-    for k in spec.get("fields_present").strings() {
-        if select_one(fields,k).kind is .Missing | .Null { return false }
-    }
-    let clause = spec.get("where")
-    for i in 0..clause.keys.len() {
-        if !where_matches(select_one(fields,clause.keys[i]),clause.items[i]) { return false }
-    }
-    if spec.has("expr") {
-        let src = spec.get("expr")
-        let code = if src.kind is .Text { src.text.clone() } else { src.field("$$expr") }
-        let ast = compile_cel(code) ?? { return false }
-        let file = single("path",string(path))
-        return evaluate_cel(ast,Activation {record:fields.clone(),raw:fields.clone(),file:move file}).yes()
+priv fn WhereClause.test(clause: WhereClause,v: Value) -> bool {
+    let pred = clause.predicate
+    if !clause.operators { return v.equal(pred) }
+    for i in 0..pred.keys.len() {
+        let op = pred.keys[i]
+        if op == "matches" && clause.regex is .Some(re) {
+            if v.kind != .Text || !re.matches(v.text) { return false }
+        } else if !test_op(v,op,pred.items[i]) { return false }
     }
     true
+}
+pub fn Inference.accepts(rule: Inference,path: str,fields: Value,zone_name: str,mut issues: Value) -> bool {
+    if !rule.paths.is_empty() {
+        let found = for p in rule.paths { if glob(p,path) { break true } } else { false }
+        if !found { return false }
+    }
+    for k in rule.fields {
+        if field_name(k) {
+            let .Some(v) = fields.peek(k) else { return false }
+            if v.kind is .Null { return false }
+        } else if select_one(fields,k).kind is .Missing | .Null { return false }
+    }
+    for clause in rule.filters {
+        if clause.simple {
+            if fields.peek(clause.field) is .Some(v) { if !clause.test(v) { return false } }
+            else if !clause.test(missing()) { return false }
+        } else if !clause.test(select_one(fields,clause.field)) { return false }
+    }
+    let .Some(ast) = rule.program else { return true }
+    let act = Activation {record:fields.clone(),raw:fields.clone(),file:single("path",string(path)),clock:EvalClock {timezone:zone_name.clone()}}
+    let value = evaluate_cel(ast,act)
+    if value.kind is .Fault { issues.items.push(record_issue("expression_evaluation_error","warning",rule.name,"",value.text)) }
+    value.yes()
 }
 
 pub fn type_applies(t: Value, path: str, fields: Value, keys: Vec<str>) -> bool {
@@ -130,10 +154,13 @@ pub fn type_applies(t: Value, path: str, fields: Value, keys: Vec<str>) -> bool 
         if !fields.has(k) { continue }
         explicit = true
         let names = fields.get(k)
-        let name = t.get("name")
-        if names.equal(name) || (names.kind is .List && names.includes(name)) { return true }
+        let name = type_key(t.field("name"))
+        for id in names.array().strings() { if type_key(id) == name { return true } }
     }
-    !explicit && matches_type(t.get("match"),path,fields)
+    if explicit || !t.has("match") { return false }
+    let plan = compile_membership(t.field("name"),t.get("match")) ?? { return false }
+    let issues = list()
+    plan.accepts(path,fields,"",mut issues)
 }
 
 test "field paths, pointer indices, inferred and explicit membership" {
@@ -145,4 +172,21 @@ test "field paths, pointer indices, inferred and explicit membership" {
     assert type_applies(t,"t.md",v,["type","types"])
     v.put("types",texts(["other"]))
     assert !type_applies(t,"t.md",v,["type","types"])
+}
+
+test "only unambiguous rules survive and inference stays in name order" {
+    let source = "---\nkind: mdbase.type\nname: NAME\nmatch: {path_glob: 'Books/**', where: {title: {matches: '^T'}}, expr: 'raw.edition == 1'}\nschema: {dialect: json-schema-2020-12, value: true}\n---\n"
+    let defs = obj()
+    defs.put("01.md",string(source.replace("NAME","Story")))
+    defs.put("02.md",string(source.replace("NAME","Volume")))
+    defs.put("03.md",string(source.replace("NAME","volume")))
+    defs.put("04.md",string(source.replace("NAME","Book")))
+    let c = open_collection(single("types",move defs))
+    let issues = list()
+    let data = flow("{title:Trial,edition:1}")?
+    let (matched,_) = c.match_types("Books/Trial.md",data,mut issues)
+    assert c.inference.len() == 2 && matched.len() == 2
+    assert matched[0] == "Book" && matched[1] == "Story"
+    let (other,_) = c.match_types("Books/Trial.md",data.with("edition",integer(2)),mut issues)
+    assert other.is_empty() && issues.items.is_empty()
 }

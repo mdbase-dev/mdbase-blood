@@ -10,6 +10,7 @@ pub struct Collection {
     config: Value = obj()
     config_valid: bool = true
     types: Value = obj()
+    inference: Vec<Inference> = []
     type_sources: Value = obj()
     schemas: Value = obj()
     roots: Value = obj()

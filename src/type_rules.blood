@@ -18,8 +18,8 @@ priv fn cel_source(v: Value) -> bool {
 }
 priv fn invalid_rule(message: str) -> WriteError { contract_failure("invalid_type",message) }
 
-priv fn validate_match(m: Value) fails { WriteError } {
-    if m.kind is .Missing { return }
+pub fn compile_membership(name: str,m: Value) -> Inference fails { WriteError } {
+    let plan = Inference {name:name.clone(),key:type_key(name)}
     if m.kind != .Object { fail invalid_rule("match must be a mapping") }
     for i in 0..m.keys.len() {
         let key = m.keys[i]
@@ -29,6 +29,7 @@ priv fn validate_match(m: Value) fails { WriteError } {
                 if !(v.kind is .Text | .List) { fail invalid_rule("Expected a path glob or a list of globs") }
                 for pat in v.array().items {
                     if pat.kind != .Text || !valid_glob(pat.text) { fail invalid_rule("Invalid match.path_glob pattern") }
+                    plan.paths.push(pat.text.clone())
                 }
             }
             "fields_present" => {
@@ -37,25 +38,35 @@ priv fn validate_match(m: Value) fails { WriteError } {
                     if selector.kind != .Text || (try mapped_steps(selector.text)).is_err() {
                         fail invalid_rule("Invalid field reference in match.fields_present")
                     }
+                    plan.fields.push(selector.text.clone())
                 }
             }
             "where" => {
                 if v.kind != .Object { fail invalid_rule("match.where must be a mapping") }
-                for pred in v.items {
+                for j in 0..v.keys.len() {
+                    let field = v.keys[j]
+                    let pred = v.items[j]
+                    let clause = WhereClause {field:field.clone(),simple:field_name(field),operators:where_operators(pred),predicate:pred.clone()}
                     let pattern = pred.get("matches")
-                    if pattern.kind is .Text && (try compile_pattern(pattern.text)).is_err() {
-                        fail contract_failure("invalid_pattern","Invalid regular expression in match.where")
+                    if pattern.kind is .Text {
+                        let re = compile_pattern(pattern.text) ?? { fail contract_failure("invalid_pattern","Invalid regular expression in match.where") }
+                        clause.regex = .Some(move re)
                     }
+                    plan.filters.push(move clause)
                 }
             }
             "expr" => {
                 if !cel_source(v) { fail invalid_rule("match.expr must be a CEL expression") }
                 let src = expression_text(v)
-                if (try compile_cel(src)) is .Err(e) { fail contract_failure("expression_compile_error",e.describe(src)) }
+                plan.program = match try compile_cel(src) {
+                    .Ok(program) => .Some(move program)
+                    .Err(e) => fail contract_failure("expression_compile_error",e.describe(src))
+                }
             }
             _ => { if !key.starts_with("x-") { fail invalid_rule("Unknown match member $key") } }
         }
     }
+    plan
 }
 priv fn unique_rule(v: Value) -> bool {
     if (try mapped_steps(v.field("field"))).is_err() { return false }
@@ -91,8 +102,12 @@ priv fn valid_actions(v: Value) -> bool {
     }
     true
 }
-pub fn validate_type_rules(t: Value) fails { WriteError } {
-    validate_match(t.get("match"))?
+pub fn validate_type_rules(t: Value) -> Option<Inference> fails { WriteError } {
+    let rule: Option<Inference> = .None
+    if t.has("match") {
+        let plan = compile_membership(t.field("name"),t.get("match"))?
+        rule = .Some(move plan)
+    }
     let coll = t.get("collection")
     if !(coll.kind is .Missing | .Object) { fail invalid_rule("collection must be a mapping") }
     let strategies = coll.get("merge")
@@ -115,6 +130,7 @@ pub fn validate_type_rules(t: Value) fails { WriteError } {
     for event in ["on_create","on_update"] {
         if hooks.has(event) && !valid_actions(hooks.get(event)) { fail invalid_rule("Invalid lifecycle.$event action") }
     }
+    rule
 }
 
 // Path-backed fields must have an unambiguous declared type, including
