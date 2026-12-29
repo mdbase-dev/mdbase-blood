@@ -10,7 +10,7 @@ import {Collection} from 'mdbase-blood/local';
 import {nativeEngine,openDirectory,migrationPlan,nextFiles} from 'mdbase-blood/node';
 
 const {values}=parseArgs({options:{
-  vault:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
+  vault:{type:'boolean'},targets:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
   size:{type:'string',default:'1000'},runs:{type:'string',default:'5'},
 }});
 const privateFolder=process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build';
@@ -56,7 +56,7 @@ const median=xs=>xs.toSorted((a,b)=>a-b)[Math.floor(xs.length/2)];
 console.log('Fixture',values.vault?'migrated':'synthetic',Object.keys(files).length,'files,',tasks,'tasks,',runs,'samples');
 for(const backend of targets) {
   assert.ok(['native','wasm','rust'].includes(backend));
-  let api=Collection,options={backend};
+  let api=Collection,options={backend,writeCheck:values.targets?'targets':'folder'};
   if(backend==='rust') {
     process.env.MDBASE_NATIVE=resolve('.reference/node/rust.node');
     api=(await import('../.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js')).Collection;
@@ -144,7 +144,7 @@ for(const backend of targets) {
     const count=await db.query({...query,limit:2,offset:tasks-1});
     assert.equal(count.records.length,1,backend+' task count differs');
     compare('last',shape(count));
-    console.log(JSON.stringify({backend,...output}));
+    console.log(JSON.stringify({backend,writeCheck:options.writeCheck,...output}));
   } finally {
     try { await db?.close(); }
     finally { rmSync(root,{recursive:true,force:true}); }

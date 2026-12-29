@@ -87,6 +87,9 @@ export interface OpenOptions {
   timezone?:string;
   /** Use lower limits on the snapshot size. */
   constrained?:boolean;
+  /** 'targets' checks edited records and known resources against disk, using
+   * the last scan for other records. Structural writes always recheck the folder. */
+  writeCheck?:'folder'|'targets';
   /** Override a leftover host descriptor. Cannot override an OS lock. */
   takeOver?:boolean;
   client?:[name:string,version:string];

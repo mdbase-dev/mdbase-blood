@@ -436,3 +436,62 @@ for(const backend of ['native','wasm']) {
     } finally { await c.close(); }
   });
 }
+
+test('reject unknown write checks before opening a folder',async t=>{
+  await assert.rejects(Collection.init(folder(t),{timezone:'UTC'},{writeCheck:'quick'}),problem('invalid_input'));
+});
+
+for(const backend of ['native','wasm']) {
+  test(backend+' editor saves use the observed view for untouched records and rescan all structural changes',async t=>{
+    const root=folder(t),db=await Collection.init(root,{timezone:'UTC'},{backend,writeCheck:'targets'});
+    t.after(()=>db.close());
+    const a=await db.create({path:'Notes/A.md',body:'first'});
+    const b=await db.create({path:'Notes/B.md',body:'second'});
+    fs.writeFileSync(join(root,'Notes/B.md'),'outside B');
+    await db.update(a,{body:'A1'});
+    assert.equal((await db.get(b)).body,'second');
+    assert.equal(file(root,'Notes/B.md'),'outside B');
+    await db.rescan();
+    assert.equal((await db.get(b)).body,'outside B');
+    const rel='Notes/C.md';
+    fs.writeFileSync(join(root,rel),'added');
+    await db.replace(a,'A2');
+    await assert.rejects(db.create({path:'D.md'}),problem('conflict'));
+    assert.equal((await db.get(rel)).body,'added');
+    assert.equal(await db.get('D.md'),null);
+    fs.writeFileSync(join(root,rel),'edited');
+    await assert.rejects(db.rename(a,'D.md'),problem('conflict'));
+    fs.writeFileSync(join(root,rel),'other');
+    await assert.rejects(db.delete(a),problem('conflict'));
+    fs.writeFileSync(join(root,'Notes/B.md'),'same path');
+    await assert.rejects(db.batch([{op:'update',target:a,body:'oops'},
+      {op:'replace',target:b,document:'oops'}]),problem('conflict'));
+    assert.equal(file(root,'Notes/B.md'),'same path');
+    assert.equal(file(root,'Notes/A.md'),'A2');
+    assert.deepEqual(await db.holds(),[]);
+    fs.writeFileSync(join(root,'Notes/A.md'),'outside A');
+    await db.update(a,{body:'edited A'});
+    assert.equal((await db.get(a)).body,'edited A');
+    assert.equal(file(root,'Notes/A.md'),'outside A');
+    assert.equal((await db.holds()).length,1);
+  });
+  test(backend+' editor mode checks config, type definitions and nested collection boundaries',async t=>{
+    const root=folder(t),db=await Collection.init(root,{timezone:'UTC'},{backend,writeCheck:'targets'});
+    t.after(()=>db.close());
+    const a=await db.create({path:'Notes/A.md',body:'one'});
+    fs.mkdirSync(join(root,'_mdbase/types'),{recursive:true});
+    fs.copyFileSync('examples/tasks/_types/task.md',join(root,'_mdbase/types/task.md'));
+    await db.rescan();
+    assert.equal((await db.scanReport()).accepted,true);
+    assert.deepEqual(await db.types(),['task']);
+    for(const path of ['mdbase.yaml','_mdbase/types/task.md']){
+      fs.appendFileSync(join(root,path),'\n');
+      await assert.rejects(db.update(a,{body:'not saved'}),problem('conflict'));
+      assert.equal(file(root,'Notes/A.md'),'one');
+    }
+    fs.writeFileSync(join(root,'Notes/mdbase.yaml'),'spec_version: "0.3.0"\n');
+    await assert.rejects(db.update(a,{body:'not saved'}),problem('conflict'));
+    assert.equal(file(root,'Notes/A.md'),'one');
+    assert.deepEqual(await db.holds(),[]);
+  });
+}
