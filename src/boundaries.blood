@@ -1,0 +1,51 @@
+namespace mdbase
+
+// A nested mdbase.yaml is a boundary even when it cannot be parsed. Keep
+// excluded bytes for snapshot + sync without interpreting them as our data.
+pub fn Collection.observe_roots(mut c: Collection, files: Value) {
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        if path.ends_with("/mdbase.yaml") && files.items[i].kind is .Text {
+            let _ = c.nested.insert(directory(path))
+        }
+    }
+}
+
+pub fn Collection.outside(c: Collection, path: str) -> bool {
+    if c.nested.len() == 0 { return false }
+    for i in 0..path.len() {
+        if at(path,i) == '/' && c.nested.contains(part(path,0,i)) { return true }
+    }
+    false
+}
+
+pub fn Collection.partition_assets(mut c: Collection) {
+    if c.nested.len() == 0 { return }
+    let owned = obj()
+    for i in 0..c.resources.keys.len() {
+        let path = c.resources.keys[i]
+        if c.outside(path) {
+            c.ordinary.put(path,c.resources.items[i].clone())
+        } else {
+            owned.keys.push(path.clone())
+            owned.items.push(c.resources.items[i].clone())
+        }
+    }
+    c.resources = move owned
+}
+
+test "nested collections do not contribute records, types, setup files or schemas" {
+    let files = single("project/mdbase.yaml",string("malformed"))
+    files.put("project/item.md",string("hidden"))
+    files.put("project/asset.json",string("{}"))
+    files.put("_types/sub/file.md",string("---\nkind: mdbase.type\nname: Hidden\nschema: {value: {}}\n---"))
+    files.put("_types/sub/mdbase.yaml",string(""))
+    files.put("project2/item.md",string("ok"))
+    let c = open_collection(single("files",files.clone()))
+    assert c.files.keys.len() == 1 && c.files.has("project2/item.md")
+    assert c.types.keys.is_empty() && c.resources.keys.is_empty()
+    assert !c.record_path("project/new.md")
+    assert c.observations().items.is_empty() && c.snapshot(obj()).equal(files)
+    let next = open_collection(single("files",c.snapshot(single("project/mdbase.yaml",nil()))))
+    assert next.files.keys.len() == 2 && next.resources.has("project/asset.json")
+}

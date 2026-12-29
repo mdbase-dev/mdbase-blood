@@ -90,6 +90,7 @@ pub fn Collection.migrate_type(c: Collection, args: Value) -> Value fails { Writ
     if !parse_document(source,output).fields.strict(t) { fail rejection("invalid_frontmatter") }
     let proposal = single("mdbase.yaml",string(emit_mapping(target,"\n",false))).with(source,string(output))
     if m.generator == "tasknotes" {
+        if c.outside(contract_path) { fail rejection("data_contract_conflict") }
         if c.resources.has(contract_path) && c.resources.field(contract_path) != args.field("task_contract") { fail rejection("data_contract_conflict") }
         proposal.put(contract_path,args.get("task_contract"))
     }

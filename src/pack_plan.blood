@@ -33,6 +33,7 @@ pub fn Collection.with_resources(c: Collection, resources: Value) -> Collection 
     let snapshot = single("resources",resources.clone()).with("config",move config)
     let next = open_collection(snapshot)
     next.files = c.files.clone()
+    next.nested = c.nested.clone()
     next.ordinary = c.ordinary.clone()
     next.bindings = c.bindings.clone()
     next.changes = c.changes.clone()

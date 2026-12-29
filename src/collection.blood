@@ -5,6 +5,7 @@ namespace mdbase
 pub struct Collection {
     files: Value = obj()
     ordinary: Value = obj()
+    nested: Set<str> = Set.new()
     settings: Value = obj()
     config: Value = obj()
     config_valid: bool = true
@@ -45,7 +46,7 @@ pub fn diagnostic(code: str, severity: str, message: str) -> Value {
 }
 
 pub fn Collection.record_path(c: Collection, path: str) -> bool {
-    if c.resources.has(path) { return false }
+    if c.outside(path) || c.resources.has(path) { return false }
     let types = c.types_folder
     let contracts = c.contracts_folder
     if path.starts_with("$types/") || path.starts_with("$contracts/") || path == "mdbase.yaml" { return false }
@@ -76,9 +77,13 @@ pub fn open_collection(input: Value) -> Collection {
     c.bindings = input.only(["event","steps"])
     setup_resources(mut c,tf,input.get("types"))
     setup_resources(mut c,cf,input.get("contracts"))
+    c.observe_roots(files)
+    let resources = c.resources
+    c.observe_roots(resources)
+    c.partition_assets()
     for i in 0..files.keys.len() {
         let path = files.keys[i]
-        if files.items[i].kind != .Text { continue }
+        if files.items[i].kind != .Text || c.outside(path) { continue }
         if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") || path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" {
             c.resources.put(path,files.items[i].clone())
         }

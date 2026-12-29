@@ -688,10 +688,17 @@ $('folder').onchange = ()=>guard(async()=>{
   if(!items.length||!canOpen()) return;
   const files=Object.create(null);
   let bytes=0, count=0;
+  const nested = new Set(items.filter(file=>file.name==='mdbase.yaml' && file.webkitRelativePath.split('/').length>2)
+    .map(file=>file.webkitRelativePath.split('/').slice(1,-1).join('/')));
   for(const file of items) {
     const parts = file.webkitRelativePath.split('/').slice(1);
     if(!parts.length || parts.some(p=>p.startsWith('.') || p==='node_modules')) continue;
     if(!/\.(md|markdown|json|yaml|yml|base)$/i.test(file.name)) continue;
+    const boundary = parts.findIndex((p,i)=>i>0 && nested.has(parts.slice(0,i).join('/')));
+    if(boundary>0) {
+      files[parts.slice(0,boundary).join('/')+'/mdbase.yaml']='';
+      continue;
+    }
     bytes += file.size;
     if(++count>15000 || bytes>24*1024*1024) throw Error('Choose a smaller folder with up to 15,000 files and 24 MiB of text.');
     files[parts.join('/')]=await readText(file);

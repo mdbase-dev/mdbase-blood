@@ -191,3 +191,23 @@ for (const [name,create] of Object.entries(open)) {
     assert.equal((await db.read('B.md')).frontmatter.title,'B');
   });
 }
+
+for (const [name, create] of Object.entries(open)) {
+  test(name + ' sync observes nested boundaries without losing opaque snapshot bytes',async t => {
+    const extra = {'sub/q.md':'---\ntitle: Private\n---','sub/doc.json':'{}'};
+    const db = await create({...files,...extra});
+    t.after(()=>db.close());
+    assert.equal(db.catalog.records,3);
+    const marker = {'sub/mdbase.yaml':'corrupted'};
+    assert.ok((await db.sync(marker)).valid);
+    assert.equal(db.catalog.records,2);
+    assert.deepEqual(await db.snapshot(),{...files,...extra,...marker});
+    assert.equal((await db.plan({op:'create',path:'sub/y.md',body:'blocked'})).valid,false);
+    await db.sync({'sub/q.md':'External edit'});
+    assert.equal(db.catalog.records,2);
+    await db.sync({'sub/mdbase.yaml':null});
+    assert.equal(db.catalog.records,3);
+    assert.equal((await db.snapshot())['sub/q.md'],'External edit');
+    assert.ok((await db.plan({op:'read',path:'sub/q.md'})).valid);
+  });
+}

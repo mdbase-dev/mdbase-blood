@@ -208,7 +208,7 @@ pub fn Collection.register_type(mut c: Collection, path: str, t: Value, files: V
             c.diagnostics.items.push(type_problem("schema_ref_forbidden",path,name,"Reference must resolve within this collection"))
             return
         }
-        let raw = if c.resources.has(target) { c.resources.get(target) } else { files.get(target) }
+        let raw = if c.outside(target) { missing() } else if c.resources.has(target) { c.resources.get(target) } else { files.get(target) }
         if raw.kind is .Text {
             c.resources.put(target,raw.clone())
             root = asset_value(target,raw)

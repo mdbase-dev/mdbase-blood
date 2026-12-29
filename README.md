@@ -65,6 +65,7 @@ In a browser, import `Collection` and `wasmEngine` from [lib/index.mjs](lib/inde
 - `collection.plan(operations)` returns diagnostics, the resulting records and a map of changed paths to complete replacement text or `null` for deletion.
 - `collection.run(operations)` advances its in-memory snapshot if all results and the catalog are valid. `collection.execute(operation)` throws on failure. The convenience methods use `execute`.
 - `folder.plan(operations)` binds an edit to a snapshot of the directory. Call the returned `apply()` method to commit that plan once. Reopen the directory for subsequent edits. The host checks the original file bytes again before writing.
+- A nested `mdbase.yaml` excludes its entire subtree, even with an invalid config. Directory snapshots and playground folder imports include only an empty string at the nested marker path to preserve the boundary. Never treat a snapshot as a backup of the nested collection. In-memory sessions preserve any supplied child bytes on snapshot export and ignore them while the marker exists.
 - The adapters preserve signed 64-bit integers via `bigint` on hosts with lossless JSON support. Unsafe JS integers are rejected. Use the exported `parse` and `stringify` at JSON boundaries.
 
 For repeated reads or queries, keep a [session](docs/sessions.md) open. The async API keeps the parsed records and indexes in Blood between commands. Writes and file notifications can include a snapshot version.

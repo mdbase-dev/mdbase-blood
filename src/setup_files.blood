@@ -6,6 +6,7 @@ pub fn Collection.observations(c: Collection) -> Value {
     let entries = list()
     for i in 0..c.ordinary.keys.len() {
         let path = c.ordinary.keys[i]
+        if c.outside(path) { continue }
         let doc = c.ordinary.items[i].text
         let file = single("path",string(path)).with("source",string(doc))
         file.put("size",integer(doc.len().to_i64()))

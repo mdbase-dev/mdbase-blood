@@ -155,3 +155,27 @@ test('assess and apply configuration to a real directory and reopen without chan
   assert.deepEqual(reopened.plan(request).results[0].operations,[]);
   assert.equal(readFileSync(join(root,name),'utf8'),content);
 });
+
+test('nested collection markers exclude subtrees and protect planned destinations',async t => {
+  const root = demo(t);
+  const engine = await loadEngine();
+  const before = openDirectory(engine,root);
+  const child = join(root,'other');
+  const create = {op:'create',path:'other/new.md',body:'From parent?'};
+  const pending = before.plan(create);
+  assert.ok(pending.valid);
+  mkdirSync(child);
+  // Neither the marker nor any contents are read or interpreted.
+  writeFileSync(join(child,'mdbase.yaml'),Buffer.from([255]));
+  writeFileSync(join(child,'skip.md'),Buffer.from([255]));
+  assert.throws(pending.apply,{code:'concurrent_modification'});
+  assert.equal(existsSync(join(child,'new.md')),false);
+  const next = openDirectory(engine,root);
+  assert.deepEqual({...next.files},{...before.files,'other/mdbase.yaml':''});
+  for (const op of [create, {op:'rename',from:target,to:'other/moved.md'}, {op:'read',path:'other/skip.md'}]) {
+    assert.equal(next.plan(op).valid,false);
+  }
+  assert.deepEqual(next.plan(update).apply(),[target]);
+  assert.equal(existsSync(join(root,'.mdbase-blood-txn')),false);
+  assert.equal(readFileSync(join(child,'skip.md'))[0],255);
+});
