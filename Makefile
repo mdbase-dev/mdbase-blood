@@ -61,6 +61,8 @@ conformance: offline embedding journal-model store-race
 	node scripts/query-profile.mjs
 	node scripts/query-candidates.mjs
 	node scripts/query-lookups.mjs
+	node scripts/query-pages.mjs
+	node scripts/bench-pages.mjs --size 1024 --limit 51
 	node scripts/resources.mjs
 	node scripts/packs.mjs
 	node scripts/tasknotes.mjs

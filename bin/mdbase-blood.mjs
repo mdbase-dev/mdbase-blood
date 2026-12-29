@@ -34,6 +34,7 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
     --installed-by ID --adopt JSON --target-overrides JSON
     --preserve-seed-targets JSON --allow-downgrade
   validate [PATH]                   Check one record or the whole collection
+  page [QUERY OPTIONS] [--after FILE]  Resume a sorted page
   profile [QUERY OPTIONS]            Check index eligibility for filtering and sorting
   explain [QUERY OPTIONS]            Show the candidate filter and data requirements
   query [--type T] [--where CEL]    Also --select a,b --sort a,-b --limit N
@@ -85,6 +86,7 @@ function operation(argv, options, engine) {
     'apply-setup':['review','records','adopt','collection-revision','assessment-digest'],
     'assess-pack':packFlags,'apply-pack':[...packFlags,'assessment-digest'],
     'put-resource':['if-revision','create-only'],'delete-resource':['if-revision'],
+    page:['type','where','select','sort','limit','body-in-results','clock','after'],
     profile:['type','where','select','sort','limit','offset','body-in-results','clock'],
     explain:['type','where','select','sort','limit','offset','body-in-results','clock'],
     query:['type','where','select','sort','limit','offset','body-in-results','clock'],
@@ -193,12 +195,19 @@ function operation(argv, options, engine) {
       return {op:'execute_base',path:a,index,...rev,window,row_properties,clock:options.clock ?? new Date().toISOString(),
         timezone:options.timezone,property_types:json(options['property-types'] ?? '{}')};
     }
+    case 'page':
     case 'profile':
     case 'explain':
     case 'query': {
       check(0);
-      const q = {op:name==='explain'?'explain_query':name==='profile'?'query_profile':'query', where:options.where, include_body:options['body-in-results']};
+      const q = {op:name==='explain'?'explain_query':name==='profile'?'query_profile':name==='page'?'query_page':'query', where:options.where, include_body:options['body-in-results']};
       if (options.clock !== undefined) q.clock = options.clock;
+      if (name==='page' && options.after!==undefined){
+        const prior=parse(text(options.after));
+        const token=prior?.meta?prior.meta.next_cursor:prior;
+        if (!token || typeof token!=='object'|| Array.isArray(token))throw Error('Expected a nonterminal page or cursor');
+        q.after=token;
+      }
       if (options.type) q.types = csv(options.type);
       if (options.select) q.select = csv(options.select);
       if (options.sort) q.order_by = csv(options.sort).map(field => field.startsWith('-') ?
@@ -288,7 +297,7 @@ async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
     native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
-    limit:string, offset:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
+    limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,'replace-random':string,diff:boolean,
     'if-contract-digest':string,'if-implementation-digest':string,unset:string,promote:boolean,

@@ -29,6 +29,7 @@ priv fn usage() -> str {
     out.push("       [--installed-by ID] [--adopt JSON] [--target-overrides JSON]\n")
     out.push("       [--preserve-seed-targets JSON] [--allow-downgrade]\n")
     out.push("  put-resource PATH FILE [--create-only | --if-revision HASH]\n")
+    out.push("  page [QUERY OPTIONS] [--after FILE]  Resume a sorted page\n")
     out.push("  profile [QUERY OPTIONS]  Check index eligibility for filtering and sorting\n")
     out.push("  explain [QUERY OPTIONS]  Inspect candidate selection and data requirements\n")
     out.push("  query [--where CEL] [--type LIST] [--select LIST] [--sort LIST]\n")
@@ -52,6 +53,7 @@ priv fn usage() -> str {
 
 priv fn cli_options(name: str) -> Vec<str> {
     match name {
+        "page" => ["type","select","sort","where","limit","body-in-results","clock","after"]
         "query" | "explain" | "profile" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
         "eval" | "view" => ["clock"]
@@ -129,7 +131,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "explain" | "profile" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
+        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "explain" | "profile" | "page" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
@@ -223,6 +225,15 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     else if op == "new_type_file" || op == "create_type" { request.put("doc",string(cli_source(a)?)) }
     else if !args.is_empty() && op != "rename" { request.put("path",string(a)) }
     match op {
+        "page" => {
+            request = cli_query(flags)?.with("op",string("query_page"))
+            if flags.has("after") {
+                let prior = installer_json(cli_source(flags.field("after"))?,"previous page or cursor")?
+                let token = if prior.has("meta") { prior.get("meta").get("next_cursor") } else { prior.clone() }
+                if token.kind != .Object { fail cli_error("Expected a nonterminal page or cursor") }
+                request.put("after",move token)
+            }
+        }
         "query" => { request = cli_query(flags)? }
         "explain" => { request = cli_query(flags)?.with("op",string("explain_query")) }
         "profile" => { request = cli_query(flags)?.with("op",string("query_profile")) }
@@ -308,7 +319,7 @@ priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.
         if name == "assess_collection_setup" && !row.get("records").items.is_empty() { write = true }
         if write && !row.has("seed") { row.put("seed",string(cli_seed()?)) }
         if !row.has("clock") && !row.has("now") &&
-           (write || name == "query" || name == "execute_base" || name == "execute_view" ||
+           (write || name == "query" || (name == "query_page" && !row.has("after")) || name == "execute_base" || name == "execute_view" ||
             name == "evaluate_cel" || name == "evaluate_workflow_input") {
             row.put("clock",string(instant))
         }

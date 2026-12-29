@@ -1,0 +1,136 @@
+namespace mdbase
+
+// Keyset continuations are local bookmarks. A digest detects accidental
+// edits and stale state. It does not authorize reads on someone else's host.
+pub struct OrderedAtom { key: IndexAtom, desc: bool }
+pub struct PageRank {
+    position: u64 = 0
+    path: str
+    terms: Vec<OrderedAtom> = []
+}
+pub fn rank_order(a: PageRank,b: PageRank) -> std.Ordering {
+    for i in 0..a.terms.len() {
+        let x = a.terms[i].key
+        let y = b.terms[i].key
+        let cmp = if x.code != y.code { x.code.cmp(y.code) } else { std.bytes.cmp(x.bytes,y.bytes) }
+        if cmp is .Equal { continue }
+        return if a.terms[i].desc { reverse_order(cmp) } else { cmp }
+    }
+    std.text.cmp(a.path,b.path)
+}
+pub fn page_rank(row: QueryRow,pos: u64,mut used: u64) -> PageRank fails { KeyError } {
+    let r = PageRank {path:row.path.clone(),position:pos}
+    used += 64+row.path.len()
+    let width = 0u64
+    for term in row.order {
+        let key = if term.rank == 2 { timestamp_atom(term.seconds,term.nanos) }
+            else { scalar_atom(term.value,KEY_LIMIT)? }
+        width += key.bytes.len()
+        if width > KEY_LIMIT { fail KeyError {code:"too_wide"} }
+        r.terms.push(OrderedAtom {key:move key,desc:term.desc})
+    }
+    used += row.order.len()*48+width
+    if used > 33554432 { fail KeyError {code:"budget"} }
+    r
+}
+pub fn PageRank.cursor(row: PageRank,stamp: Value) -> Value {
+    let keys = list()
+    for term in row.terms { keys.items.push(term.key.describe()) }
+    let token = single("stamp",stamp.clone()).with("keys",move keys).with("path",string(row.path))
+    let seal = digest(token)
+    token.with("digest",string(seal))
+}
+priv fn page_anchor(input: Value,plan: QueryPlan,stamp: Value) -> PageRank fails { KeyError } {
+    let keys = input.get("keys")
+    if input.kind != .Object || keys.kind != .List || keys.items.len() != plan.order.len() ||
+        !input.get("stamp").strict(stamp) || input.get("path").kind != .Text { fail KeyError {} }
+    let r = PageRank {path:input.field("path")}
+    let width = 0u64
+    for i in 0..keys.items.len() {
+        let key = decode_atom(keys.items[i],KEY_LIMIT-width)?
+        width += key.bytes.len()
+        r.terms.push(OrderedAtom {key:move key,desc:plan.order[i].desc})
+    }
+    // Canonical re-encoding also rejects trailing fields and other spellings.
+    if !input.strict(r.cursor(stamp)) { fail KeyError {} }
+    r
+}
+pub fn page_start(rows: Vec<PageRank>,after: Value,plan: QueryPlan,stamp: Value) -> u64 fails { KeyError } {
+    if after.kind is .Missing { return 0 }
+    let anchor = page_anchor(after,plan,stamp)?
+    let low = 0u64
+    let high = rows.len()
+    while low < high {
+        let mid = low+(high-low)/2
+        match rank_order(rows[mid],anchor) {
+            .Less => low = mid+1
+            .Greater => high = mid
+            .Equal => return mid+1
+        }
+    }
+    fail KeyError {}
+}
+
+// Length-delimited hashing avoids a second copy of the complete collection.
+// Bind the inventory order too, since it determines diagnostic order.
+priv fn feed_stamp(mut h: std.crypto.Sha256,s: str) {
+    let length: Vec<u8> = []
+    key_word(mut length,s.len(),8)
+    h.update(length)
+    h.update(std.bytes.of_str(s))
+}
+priv fn feed_source(mut h: std.crypto.Sha256,data: Value) {
+    feed_stamp(mut h,std.text.show(data.keys.len()))
+    for i in 0..data.keys.len() {
+        feed_stamp(mut h,data.keys[i])
+        feed_stamp(mut h,data.items[i].text)
+    }
+}
+pub fn Collection.page_identity(c: Collection,idx: RecordIndex,head: i64) -> Value {
+    let h = std.crypto.Sha256.new()
+    feed_stamp(mut h,"mdbase-blood:cursor:1")
+    feed_stamp(mut h,c.config.json())
+    feed_source(mut h,c.resources)
+    let catalog = h.clone()
+    let catalog_hash = std.enc.hex_32(catalog.finish())
+    feed_source(mut h,c.files)
+    feed_source(mut h,c.ordinary)
+    // The history host can also resolve links to files with no text.
+    let paths = idx.refs.objects.keys()
+    paths.sort()
+    for key in paths {
+        feed_stamp(mut h,key)
+        feed_stamp(mut h,idx.refs.objects.get(key) ?? "")
+    }
+    let generation = std.enc.hex_32(h.finish())
+    let stamp = single("version",integer(INDEX_VERSION)).with("head_seq",integer(head))
+    stamp.with("catalog_hash",string(catalog_hash)).with("generation",string(generation))
+}
+
+pub fn Collection.continuation_clock(c: Collection,args: Value) -> EvalClock fails { KeyError } {
+    let default = if c.timezone.is_empty() { "UTC" } else { c.timezone.clone() }
+    let resume = args.has("after") && !args.has("clock")
+    let input = if resume { args.get("after").get("stamp").get("clock") } else { args.get("clock") }
+    let at = if input.kind is .Text { input.clone() } else { input.get("instant") }
+    let clock = captured_clock(args.only(["timezone"]).with("clock",input.clone()),default)
+    if at.kind is .Text && clock.instant.kind != .Timestamp { fail KeyError {} }
+    if (clock.instant.kind != .Timestamp && args.has("clock")) || (!clock.today.is_empty() && !is_date(clock.today)) {
+        fail KeyError {}
+    }
+    clock
+}
+pub fn cursor_stamp(base: Value,args: Value,clock: EvalClock) -> Value {
+    let instant = if clock.instant.kind is .Timestamp { string(clock.instant.text) } else { nil() }
+    let capture = single("instant",move instant).with("local_date",string(clock.today)).with("timezone",string(clock.timezone))
+    // Page size can change across calls. Filters, ordering, caller context and
+    // projection cannot, even when the selected paths would be identical.
+    let signature = digest(args.except(["op","limit","after","clock","x-blood-page"]))
+    let stamp = base.with("query_hash",string(signature)).with("clock",move capture)
+    // SQLite checkpoints reset the resident session's relative version.
+    // The host supplies the absolute log head and hash as part of the query.
+    let store = args.get("x-blood-store")
+    if store.get("version").kind is .Int && hex_key(store.field("digest")) {
+        stamp.put("head_seq",store.get("version"))
+    }
+    stamp
+}

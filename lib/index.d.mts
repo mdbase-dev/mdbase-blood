@@ -365,6 +365,18 @@ export interface QueryRow {
   values?: Fields;
   body?: string;
 }
+/** A local checkpoint. Treat as opaque and keep it with the original query. */
+export interface QueryCursor {
+  stamp:{version:2;head_seq:Version;generation:string;catalog_hash:string;query_hash:string;
+    clock:{instant:string|null;local_date:string;timezone:string}};
+  path:string;
+  keys:Extract<IndexKey,{kind:number}>[];
+  digest:string;
+}
+export type QueryPage = QueryResult & {meta:{
+  next_cursor:QueryCursor|null;
+  'x-blood-page'?:{mode:'build'|'reuse';evaluated:number};
+}};
 export interface QueryResult {
   valid: true;
   paths: string[];
@@ -464,6 +476,7 @@ export interface ResultsByOp {
   rename: Written;
   delete: Deleted;
   query: QueryResult;
+  query_page: QueryPage;
   explain_query: QueryExplanation;
   query_profile: QueryProfile;
   index_keys: IndexKeys;
@@ -584,6 +597,8 @@ export class Collection {
   profile(query?: Query): QueryProfile;
   indexKeys(entries:readonly IndexEntry[],maxBytes?:number): IndexKeys;
   query(query?: Query): QueryResult;
+  page(query?:Query, after?:QueryCursor): QueryPage;
+  pages(query?:Query): AsyncGenerator<QueryPage>;
   assessSetup(declaration: SetupSource, options?: SetupOptions): SetupAssessment;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): DefinitionAssessment;
   applySetup(declaration: SetupSource, review: SetupAssessment, options?: ApplySetupOptions): SetupAssessment;
@@ -626,6 +641,8 @@ export interface Session {
   profile(query?: Query): Promise<QueryProfile>;
   indexKeys(entries:readonly IndexEntry[],maxBytes?:number): Promise<IndexKeys>;
   query(query?: Query): Promise<QueryResult>;
+  page(query?:Query, after?:QueryCursor): Promise<QueryPage>;
+  pages(query?:Query): AsyncGenerator<QueryPage>;
   assessSetup(declaration: SetupSource, options?: SetupOptions): Promise<SetupAssessment>;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): Promise<DefinitionAssessment>;
   applySetup(declaration: SetupSource, review: SetupAssessment, options?: ApplySetupOptions): Promise<SetupAssessment>;
@@ -807,7 +824,7 @@ export type SourceFootprint =
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
-export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'explain'|'profile'|'indexKeys'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'page'|'pages'|'explain'|'profile'|'indexKeys'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
   checkpoint(options?: CheckVersion): Promise<HistoryState>;
   holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
   deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;

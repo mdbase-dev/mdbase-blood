@@ -81,3 +81,27 @@ The portable operations are `query_profile` and `index_keys`. Version 2 stores a
 An entry can encode a value, an epoch timestamp in `mtime` milliseconds, or a structural field path in `segments`. A supplied kind and key instead request wire validation. Invalid UTF-8, impossible times and noncanonical numeric encodings are rejected. A batch accepts at most 65,536 entries and 16 MiB of binary key material. The optional second argument to `indexKeys` limits individual keys to at most 1 MiB. Per-entry errors distinguish `invalid` from `too_wide`.
 
 [Codec checks](../scripts/index-keys.mjs) compare both builds with Connect on 23,332 entries, including arbitrary IEEE doubles passed to the Rust API by their exact bit patterns. [Profile checks](../scripts/query-profile.mjs) compare 4,848 decisions across four catalogs.
+
+## Continue an ordered query
+
+Use `page(query, after?)` on a collection, resident session, history or SQLite history. In a resident session or store, `pages(query)` asks for the next batch only when you continue the loop.
+
+```js
+const q = { types: ['task'], select: ['title'], order_by: [{ field: 'due' }], limit: 50 };
+for await (const page of db.pages(q)) {
+  for (const row of page.results) console.log(row.path, row.values.title);
+}
+```
+
+To resume later, save `meta.next_cursor` from an individual page. Stop on `null`. Pass the saved object back as the second argument to `db.page(q, cursor)`. On the wire use `op: "query_page"` and place the cursor under `after`. Both command-line tools accept a cursor or the previous result on stdin with `--after -`.
+
+```sh
+build/mdbase -C examples/tasks page --sort=-priority --limit 1 --select title --clock 2026-11-03T15:30:00Z |
+  node bin/mdbase-blood.mjs -C examples/tasks page --sort=-priority --limit 1 --select title --after -
+```
+
+This is a Blood extension. The order uses the same scalar comparisons, directions and ascending path tie-break as `query`. Total count, group summaries and diagnostics cover the whole query. The page size can change between requests. Keep the rest of the query and the inventory order unchanged. The cursor binds the sorted values, path, captured time, session version, catalog and inventory. A SQLite history binds the absolute log version and digest so a checkpoint can survive a restart. With a stale or malformed bookmark the engine returns `stale_cursor`. Restart from the beginning if the collection changed. A cursor can contain sensitive field values. Its checksum detects damage and carries no authentication. Use it only with a trusted host.
+
+The first page hashes the inventory, evaluates candidates and sorts all matches. One order is cached per resident collection. Later pages binary-search the preceding position and project just the requested rows. Eviction makes a subsequent request rebuild the order. Separate CLI invocations always reopen. Set `'x-blood-page': true` to report `mode` (`build` or `reuse`) and `evaluated` (candidate count for ordering, excluding projection). Default page size is 100. Requests allow 1–1,024 rows, zero offset, at most 64 sort terms and at most 65,536 source records. Key bytes are capped at 1 MiB per row, with a 32 MiB estimated order budget. Grouped queries also have the regular 1,000-row metadata bound.
+
+`node scripts/query-pages.mjs` interleaves both targets over 306 queries and checks all 9,827 rows on 1,342 pages against the independent unpaged Rust results. It edits records between runs and checks both engines refuse 32 stale resumes. `node scripts/bench-pages.mjs --size 50000 --limit 100` verifies every projected value and path in a separate deterministic order. On one shared Linux x86-64 run after session open, the first page took 321 ms native and 589 ms in WebAssembly. Median subsequent pages took 0.72 ms and 0.79 ms. All 500 calls together took 719 ms and 997 ms. These are end-to-end times including transport, excluding the verification loop. Opening the sessions took an additional 405 ms and 538 ms respectively.

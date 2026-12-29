@@ -79,7 +79,7 @@ pub fn Collection.query(c: Collection, args: Value) -> Value {
 }
 // Resolve exactly once, including when a type filter empties the result.
 // Match Core's normalized path lookup for the invocation context.
-priv fn Collection.query_context(c: Collection,path: str,idx: RecordIndex) -> Value {
+pub fn Collection.query_context(c: Collection,path: str,idx: RecordIndex) -> Value {
     let key = path_key(path)
     if idx.refs.active {
         let i = idx.refs.folded.get(key) ?? { return missing() }

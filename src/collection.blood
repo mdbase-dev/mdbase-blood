@@ -210,6 +210,7 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "explain_query" => c.explain_query(args)
         "index_keys" => c.index_keys(args)
         "query_profile" => c.query_profile(args)
+        "query_page" => c.query_page(args)
         "query_candidates" => c.candidate_paths(args,RecordIndex {})
         "resolve_link" => c.resolve_link(args)
         "get_types" => c.get_types(args)

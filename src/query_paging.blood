@@ -1,0 +1,156 @@
+namespace mdbase
+
+// Keep one ordered result per session. Source text and projected values
+// stay in the record inventory. Rebuild after eviction, with exactly the
+// same stamp, and find the previous key/path by binary search.
+pub struct Continuations {
+    version: i64 = -1
+    identity: Value = missing()
+    order: RankedPage = RankedPage {}
+}
+pub struct RankedPage {
+    stamp: Value = missing()
+    sorted: Vec<PageRank> = []
+    diagnostics: Value = list()
+    groups: Value = missing()
+}
+
+priv fn Collection.order_page(c: Collection,plan: QueryPlan,idx: RecordIndex,selection: RowLookup,clock: EvalClock,
+                             context: Value,stamp: Value) -> RankedPage fails { KeyError } {
+    let order = RankedPage {stamp:stamp.clone()}
+    let grouped = !plan.groups.is_empty() || !plan.summaries.is_empty()
+    let fast = plan.plain_page()
+    let budget = MetadataBudget {}
+    let used = 0u64
+    let grouped_rows: Vec<QueryRow> = []
+    for j in 0..selection.size(idx.records.len()) {
+        let pos = selection.position(j)
+        let record = idx.records[pos]
+        let candidate = if fast {
+            c.page_candidate(plan,record,pos,clock,mut order.diagnostics)
+        } else {
+            c.query_row(plan,record,clock,context,mut order.diagnostics,idx)
+        }
+        let row = candidate ?? { continue }
+        order.sorted.push(page_rank(row,pos,mut used)?)
+        if grouped {
+            if grouped_rows.len() >= 1000 || !budget.admit(row) { fail KeyError {code:"group"} }
+            row.values = obj()
+            row.body = missing()
+            grouped_rows.push(move row)
+        }
+    }
+    order.sorted.sort_by(rank_order)
+    if grouped {
+        grouped_rows.sort_by(row_order)
+        order.groups = query_groups(plan,grouped_rows,clock,mut order.diagnostics)
+        if order.groups.kind is .Missing { fail KeyError {code:"group"} }
+    }
+    order
+}
+
+priv fn RankedPage.render(order: RankedPage,c: Collection,plan: QueryPlan,idx: RecordIndex,
+                         clock: EvalClock,context: Value,args: Value,mode: str,evaluated: u64) -> Value {
+    let start = page_start(order.sorted,args.get("after"),plan,order.stamp) ?? { return reject("stale_cursor") }
+    let n = order.sorted.len()
+    let end = if start+plan.limit > n { n } else { start+plan.limit }
+    let next = if end < n { order.sorted[end-1].cursor(order.stamp) } else { nil() }
+    let meta = single("total_count",integer(n.to_i64())).with("has_more",boolean(end < n))
+    meta.put("next_cursor",move next)
+    if order.groups.kind != .Missing { meta.put("groups",order.groups.clone()) }
+    if args.get("x-blood-page").yes() {
+        meta.put("x-blood-page",single("mode",string(mode)).with("evaluated",integer(evaluated.to_i64())))
+    }
+    let results = list()
+    let paths = list()
+    let fast = plan.plain_page()
+    for i in start..end {
+        let item = order.sorted[i]
+        let record = idx.records[item.position]
+        let row = single("path",string(item.path))
+        if !plan.select.is_empty() {
+            let values = if fast { page_values(plan,record) } else {
+                // Diagnostics were captured once over every matching row.
+                let ignored = list()
+                let full = c.query_row(plan,record,clock,context,mut ignored,idx) ?? { return reject("stale_cursor") }
+                move full.values
+            }
+            row.put("values",move values)
+        }
+        if plan.body { row.put("body",string(record.doc.body)) }
+        paths.items.push(string(item.path))
+        results.items.push(move row)
+    }
+    let out = valid_result(true)
+    out.put("results",move results)
+    out.put("meta",move meta)
+    out.put("paths",move paths)
+    out.put("diagnostics",order.diagnostics.clone())
+    out.put("body_returned",boolean(plan.body && end > start))
+    out
+}
+
+pub fn QueryIndex.next_page(mut index: QueryIndex,c: Collection,args: Value,mut idx: RecordIndex,head: i64) -> Value {
+    let plan = match try compile_query(args.without("after")) {
+        .Ok(p) => p
+        .Err(e) => return e.result()
+    }
+    if !args.has("limit") { plan.limit = 100 }
+    if plan.offset != 0 || plan.limit < 1 || plan.limit > 1024 { return reject("invalid_page") }
+    if plan.order.len() > 64 || idx.records.len() > 65536 { return reject("query_budget_exceeded") }
+    let clock = c.continuation_clock(args) ?? { return reject(if args.has("after") { "stale_cursor" } else { "invalid_clock" }) }
+    if index.paging.version != head {
+        index.paging = Continuations {version:head,identity:c.page_identity(idx,head)}
+    }
+    let stamp = cursor_stamp(index.paging.identity,args,clock)
+    if args.has("after") && !args.get("after").get("stamp").strict(stamp) { return reject("stale_cursor") }
+    idx.prepare_links(c,plan.link_needs())
+    let context = nil()
+    if plan.context.kind is .Text {
+        let path = plan.context.text
+        context = c.query_context(path,idx)
+        if context.kind is .Missing {
+            let err = QueryError {code:"context_not_found",message:"context record `$path` not found",location:"context.this.path"}
+            return err.result()
+        }
+    }
+    let mode = "reuse"
+    let evaluated = 0u64
+    if !index.paging.order.stamp.strict(stamp) {
+        index.paging.order = RankedPage {}
+        let selection = index.lookup.find(c,plan,idx)
+        evaluated = selection.size(idx.records.len())
+        mode = "build"
+        index.paging.order = match try c.order_page(plan,idx,selection,clock,context,stamp) {
+            .Ok(batch) => batch
+            .Err(e) => {
+                if e.code == "group" { return query_budget() }
+                return reject(if e.code == "too_wide" { "index_key_too_wide" } else { "query_budget_exceeded" })
+            }
+        }
+    }
+    index.paging.order.render(c,plan,idx,clock,context,args,mode,evaluated)
+}
+
+pub fn Collection.query_page(c: Collection,args: Value) -> Value {
+    let index = QueryIndex {}
+    let records = c.record_index()
+    index.next_page(c,args,mut records,1)
+}
+
+test "page after exact position across a fresh inventory and never across edits" {
+    let files = single("a.md",string("---\nrank: 2\n---\n"))
+    files.put("b.md",string("---\nrank: 2\n---\n"))
+    files.put("c.md",string("---\nrank: 1\n---\n"))
+    let args = flow("{op:query_page,limit:1,order_by:[{field: rank,direction:desc}]}")?
+    let c = open_collection(single("files",files.clone()))
+    let a = c.query_page(args)
+    assert a.get("paths").strings() == ["a.md"]
+    let next = args.with("after",a.get("meta").get("next_cursor")).with("limit",integer(3))
+    let b = c.query_page(next)
+    assert b.get("paths").strings() == ["b.md","c.md"]
+    assert b.get("meta").get("next_cursor").kind is .Null
+    files.put("d.md",string("changed"))
+    let d = open_collection(single("files",move files))
+    assert d.query_page(next).get("error").field("code") == "stale_cursor"
+}

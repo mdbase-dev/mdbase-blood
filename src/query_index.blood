@@ -12,6 +12,7 @@ priv struct SavedOrder {
     edits: Vec<u64> = []
 }
 pub struct QueryIndex {
+    paging: Continuations = Continuations {}
     lookup: LookupCache = LookupCache {}
     entries: Vec<SavedOrder> = []
 }
