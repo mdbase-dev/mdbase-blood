@@ -22,8 +22,11 @@ With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo 
 ```sh
 make all
 npm run demo
+make local-demo
 make playground
 ```
+
+On Linux, `make local-demo` runs a complete [folder example](examples/local.mjs). It writes two notes together, follows a rename, handles an outside edit, and recovers both versions on the other backend. The demo cleans up its private copy.
 
 Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Edits affect only the tab. Export the changed files as a JSON map before leaving.
 
@@ -59,6 +62,8 @@ Run `make package` with npm and TypeScript 6 available. This builds a private, m
 
 - Import `mdbase-blood` in browsers and workers. The `mdbase-blood/mdbase.wasm` export locates the asset for your bundler.
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
+- Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
+- Import `mdbase-blood/indexed` for [indexed queries](docs/indexed.md) and `mdbase-blood/store` for [durable ordered history](docs/store.md).
 - Import `mdbase-blood/runtime` for the Node SQLite runtime store.
 
 The examples below run directly in the repository.

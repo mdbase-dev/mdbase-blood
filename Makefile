@@ -146,6 +146,18 @@ legacy: all
 playground: wasm
 	node scripts/playground.mjs
 
+.PHONY: local-demo node-oracle local-parity
+local-demo: all
+	node --no-warnings examples/local.mjs native
+	node --no-warnings examples/local.mjs wasm
+node-oracle:
+	scripts/build-node-oracle
+local-parity: all
+	@test -f .reference/node/rust.node || { echo 'Build the Connect reference with make node-oracle first.' >&2; exit 1; }
+	scripts/package-tests --compare --steps 1536 $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
+	scripts/package-tests --blood
+	scripts/package-tests --native
+
 .PHONY: package
 package: all
 	node scripts/check-package.mjs

@@ -44,6 +44,7 @@
     "test": "make offline",
     "demo": "node bin/mdbase-blood.mjs -C examples/tasks query --where 'status == \"open\"' --select title,priority --sort priority",
     "playground": "make playground",
+    "demo:local": "node --no-warnings examples/local.mjs",
     "pack:local": "make package"
   },
   "types": "./lib/index.d.mts",
@@ -55,6 +56,8 @@
     "build/mdbase.wasm",
     "docs/*.md",
     "templates/mdbase/README.md",
+    "examples/local.mjs",
+    "examples/tasks/_types/task.md",
     "examples/packs/reading/",
     "examples/contracts/",
     "examples/setup/",
