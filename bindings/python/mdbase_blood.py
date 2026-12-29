@@ -1,0 +1,271 @@
+"""In-process access to the native mdbase Blood engine. Python 3.10+, stdlib only."""
+
+from __future__ import annotations
+
+import ctypes as ffi
+import datetime as dt
+import json
+from pathlib import Path
+import secrets
+import sys
+import threading
+from typing import Any, Callable, Mapping, Sequence
+import uuid
+
+__all__ = ["Library", "Session", "MdbaseError"]
+
+_LIMIT = 128 << 20
+_WRITES = {"create", "update", "rename", "delete", "batch"}
+_TIMED = _WRITES | {"query", "execute_base", "execute_view", "evaluate_cel", "evaluate_workflow_input"}
+_threads = threading.local()
+Json = dict[str, Any]
+Operation = Mapping[str, Any]
+Operations = Operation | Sequence[Operation]
+
+
+def _utc() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _encode(data: object) -> bytes:
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > _LIMIT:
+        raise ValueError("Request exceeds 128 MiB")
+    return raw
+
+
+def _bind(lib: ffi.CDLL) -> None:
+    u64 = ffi.c_uint64
+    length = ffi.c_size_t
+    read = ffi.c_char_p
+    write = ffi.POINTER(ffi.c_char)
+    for name, result, parameters in (
+        ("blood_thread_enter", ffi.c_int32, []),
+        ("blood_thread_leave", None, []),
+        ("blood_last_trap_code", ffi.c_int32, []),
+        ("blood_last_trap_msg", ffi.c_char_p, []),
+        ("mdbase_replay", u64, [read, length, write, length]),
+        ("mdbase_session_new", u64, []),
+        ("mdbase_session_command", u64, [u64, read, length]),
+        ("mdbase_session_output", u64, [u64, write, length]),
+        ("mdbase_session_close", ffi.c_bool, [u64]),
+    ):
+        fn = getattr(lib, name)
+        fn.argtypes = parameters
+        fn.restype = result
+
+
+class MdbaseError(RuntimeError):
+    """A rejected operation. Inspect reply for the original Blood diagnostics."""
+
+    def __init__(self, reply: Json):
+        self.reply = reply
+        first = (reply.get("results") or [{}])[0]
+        detail = (first.get("error") or first.get("diagnostics") or
+                  reply.get("catalog", {}).get("diagnostics") or reply.get("error"))
+        super().__init__("mdbase command rejected: " + str(detail or reply))
+
+
+class Library:
+    """Load a local shared library. Create one Session per collection and thread."""
+
+    def __init__(self, path: str | Path | None = None):
+        if path is None:
+            filename = "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"
+            path = Path(__file__).resolve().parents[2] / "build" / filename
+        self._lib = ffi.CDLL(str(Path(path).resolve()))
+        _bind(self._lib)
+
+    # Count nested calls to the same loaded library across Library instances.
+    # Calling thread_leave while any session still owns an arena is unsafe.
+    def _enter(self) -> None:
+        counts = vars(_threads).setdefault("entries", {})
+        key = self._lib._handle
+        if not counts.get(key) and self._lib.blood_thread_enter() != 0:
+            raise RuntimeError("Cannot register this thread with Blood")
+        counts[key] = counts.get(key, 0) + 1
+
+    def _leave(self) -> None:
+        counts = _threads.entries
+        key = self._lib._handle
+        counts[key] -= 1
+        if not counts[key]:
+            del counts[key]
+            self._lib.blood_thread_leave()
+
+    def _check(self, value: int, what: str) -> int:
+        code = self._lib.blood_last_trap_code()
+        if code:
+            text = (self._lib.blood_last_trap_msg() or b"").decode("utf-8", errors="replace")
+            raise RuntimeError(f"Blood trap {code} in {what}: {text}")
+        if not value:
+            raise RuntimeError("Blood refused " + what)
+        return value
+
+    def replay(self, text: str) -> Json:
+        """Run a stateless UTF-8 operation log and return its complete envelope."""
+        return json.loads(self.replay_bytes(text.encode("utf-8")))
+
+    def replay_bytes(self, raw: bytes) -> bytes:
+        """Return exactly the UTF-8 bytes emitted by Blood, including its digest."""
+        if not isinstance(raw, bytes):
+            raise TypeError("Expected UTF-8 bytes")
+        if len(raw) > _LIMIT:
+            raise ValueError("Log exceeds 128 MiB")
+        self._enter()
+        try:
+            out = ffi.create_string_buffer(min(max(len(raw), 4096), 2 << 20))
+            n = self._check(self._lib.mdbase_replay(raw, len(raw), out, len(out)), "replay")
+            if n > len(out):
+                # Only the stateless replay function can be evaluated twice.
+                out = ffi.create_string_buffer(n)
+                if self._check(self._lib.mdbase_replay(raw, len(raw), out, n), "replay") != n:
+                    raise RuntimeError("Inconsistent replay length")
+            return out[:n]
+        finally:
+            self._leave()
+
+    def session(self, files: Mapping[str, str], *, now: Callable[[], str] = _utc,
+                seed: Callable[[], str] = lambda: secrets.token_hex(32)) -> Session:
+        return Session(self, files, now=now, seed=seed)
+
+
+class Session:
+    """Resident in-memory Blood session. Use as a context manager on the creating thread."""
+
+    def __init__(self, library: Library, files: Mapping[str, str], *,
+                 now: Callable[[], str], seed: Callable[[], str]):
+        self._library = library
+        self._owner = threading.current_thread()
+        self._now = now
+        self._seed = seed
+        self._handle = 0
+        self._version = 0
+        self.catalog: Json = {}
+        library._enter()
+        try:
+            self._handle = library._check(library._lib.mdbase_session_new(), "session allocation")
+        except BaseException:
+            library._leave()
+            raise
+        try:
+            self._accepted(self._send({"action": "open", "files": dict(files)}))
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def _require_owner(self) -> None:
+        if threading.current_thread() is not self._owner:
+            raise RuntimeError("Use the session on its creating thread")
+        if not self._handle:
+            raise RuntimeError("Session is closed")
+
+    def close(self) -> None:
+        if not self._handle:
+            return
+        self._require_owner()
+        handle, self._handle = self._handle, 0
+        try:
+            self._library._check(self._library._lib.mdbase_session_close(handle), "session close")
+        finally:
+            self._library._leave()
+
+    def __enter__(self) -> Session:
+        self._require_owner()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    @staticmethod
+    def _accepted(reply: Json) -> Json:
+        if not reply.get("valid"):
+            raise MdbaseError(reply)
+        return reply
+
+    def _send(self, request: Json, if_version: int | None = None) -> Json:
+        self._require_owner()
+        if if_version is not None:
+            request["if_version"] = if_version
+        raw = _encode(request)
+        lib = self._library._lib
+        check = self._library._check
+        try:
+            n = check(lib.mdbase_session_command(self._handle, raw, len(raw)), "session command")
+            out = ffi.create_string_buffer(n)
+            copied = check(lib.mdbase_session_output(self._handle, out, n), "session output")
+            if copied != n:
+                raise RuntimeError("Inconsistent session reply length")
+            result = json.loads(out.raw)
+            self._version = result["version"]
+            if result["valid"] and "catalog" in result:
+                self.catalog = result["catalog"]
+            return result
+        except BaseException:
+            # Never resubmit a mutation if delivery of its response failed.
+            self.close()
+            raise
+
+    def _prepare(self, operations: Operations) -> list[Json]:
+        self._require_owner()
+        rows = [operations] if isinstance(operations, Mapping) else operations
+        if not rows:
+            raise ValueError("Expected at least one operation")
+        instant = None
+        prepared = []
+        for op in rows:
+            if not isinstance(op, Mapping) or not isinstance(op.get("op"), str):
+                raise TypeError("Expected a collection operation")
+            item = dict(op)
+            if item["op"] in _TIMED and "clock" not in item and "now" not in item:
+                if instant is None:
+                    instant = self._now()
+                item["clock"] = instant
+            if item["op"] in _WRITES and "seed" not in item:
+                item["seed"] = self._seed()
+            prepared.append(item)
+        return prepared
+
+    def plan(self, operations: Operations, *, if_version: int | None = None) -> Json:
+        return self._send({"action": "plan", "operations": self._prepare(operations)}, if_version)
+
+    def run(self, operations: Operations, *, if_version: int | None = None) -> Json:
+        return self._send({"action": "run", "operations": self._prepare(operations)}, if_version)
+
+    def execute(self, operation: Operation, *, if_version: int | None = None) -> Json:
+        return self._accepted(self.run(operation, if_version=if_version))["results"][0]
+
+    def snapshot(self) -> dict[str, str]:
+        return self._accepted(self._send({"action": "snapshot"}))["files"]
+
+    def sync(self, changes: Mapping[str, str | None], *, if_version: int | None = None) -> Json:
+        return self._send({"action": "sync", "changes": dict(changes)}, if_version)
+
+    def observe(self, changes: Mapping[str, str | None], *, if_version: int | None = None,
+                previous_ids: Mapping[str, str] | None = None,
+                file_ids: Mapping[str, str] | None = None) -> Json:
+        watch = {"id": "watch_" + str(uuid.uuid4()), "observed_at": self._now(),
+                 "previous_ids": dict(previous_ids or {}), "file_ids": dict(file_ids or {})}
+        return self._send({"action": "sync", "changes": dict(changes), "watch": watch}, if_version)
+
+    def query(self, **query: Any) -> Json:
+        return self.execute({**query, "op": "query"})
+
+    def read(self, path: str) -> Json:
+        return self.execute({"op": "read", "path": path})
+
+    def create(self, path: str, frontmatter: Mapping[str, Any], body: str = "") -> Json:
+        return self.execute({"op": "create", "path": path, "frontmatter": dict(frontmatter), "body": body})
+
+    def update(self, path: str, patch: Mapping[str, Any], **options: Any) -> Json:
+        return self.execute({**options, "op": "update", "path": path, "patch": dict(patch)})
+
+    def rename(self, source: str, target: str, **options: Any) -> Json:
+        return self.execute({**options, "op": "rename", "from": source, "to": target})
+
+    def delete(self, path: str, **options: Any) -> Json:
+        return self.execute({**options, "op": "delete", "path": path})

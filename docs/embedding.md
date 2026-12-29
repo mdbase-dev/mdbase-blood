@@ -1,0 +1,45 @@
+# Embedding the native library
+
+Run `make shared` to compile a C-compatible library and its matching `build/mdbase.h` header. `make embedding` also compiles the C consumer and runs the Python tests. The Linux build produces `build/libmdbase.so`. On macOS the target names the library `build/libmdbase.dylib`. The verified host is Linux x86-64.
+
+This uses the same Blood entry points as the import-free WebAssembly build. All content crosses the boundary as UTF-8. The library has no knowledge of your file tree or application credentials. An in-process runtime failure can affect your application. For additional isolation use the [native subprocess](sessions.md) or a dedicated worker.
+
+## Python
+
+The [Python adapter](../bindings/python/mdbase_blood.py) needs Python 3.10+ and its standard library. From the project root run the following after `make shared`.
+
+```sh
+PYTHONPATH=bindings/python python3 - <<'PY'
+from mdbase_blood import Library
+
+files = {"tasks/one.md": "---\nstatus: open\n---\nWalk the trail."}
+engine = Library()
+with engine.session(files) as db:
+    print(db.query(where='status == "open"')["paths"])
+    before = db.version
+    change = {"op": "update", "path": "tasks/one.md", "patch": {"status": "done"}}
+    draft = db.plan(change, if_version=before)
+    if draft["valid"]:
+        result = db.run(change, if_version=before)
+        if result["valid"]:
+            print(db.snapshot()["tasks/one.md"])
+PY
+```
+
+Outside this tree use `Library("/absolute/path/to/libmdbase.so")`. A fixed clock and random seed generator can be passed as the `now` and `seed` keyword arguments to `session`. Each must return a string, respectively an ISO UTC timestamp and 64 hexadecimal digits. A new plan or run gets fresh inputs by default. Place `clock` and `seed` on an operation to replay it exactly.
+
+`plan`, `run`, `sync` and `observe` return the complete response. Check `valid` before using a result. `execute` and the convenience methods raise `MdbaseError` on a rejected operation. Its `reply` includes the diagnostics. Session writes affect memory only. `snapshot()` exports the current files. `observe(changes, previous_ids=..., file_ids=...)` imports a complete [observation window](watch.md) in one call. `Library.replay_bytes` runs an operation log including its result digest.
+
+Use a `with` block or explicitly `close()` every session on the thread that created it. The adapter counts active clients of the same library per thread, including nested sessions. A thread can open its own session. Avoid sharing a session between threads or carrying open handles across a process fork.
+
+## C and other native callers
+
+Include the header produced alongside the exact library you link. [The C test](../test/embedding.c) is a complete caller. These are the ownership rules for this build.
+
+1. Register the host thread with `blood_thread_enter()`. Zero indicates success. Create the opaque session with `mdbase_session_new()`. Keep the returned nonzero 64-bit value on this thread.
+2. Send an `open` command, then the [session commands](sessions.md), using `mdbase_session_command`. Pass a readable byte slice and its length. The result gives the response size in bytes. The library retains the reply until the host collects it or closes the handle.
+3. Allocate a separate output buffer and call `mdbase_session_output`. A short buffer receives no data. The function returns the required size and retains the reply for another copy attempt. No NUL terminator is added. **Only retry the output call** when copying a session reply.
+4. Check `blood_last_trap_code()` immediately after an exported call on the same thread. A nonzero value signals a runtime failure. A zero result from a command with no trap indicates a refused call, for example an invalid handle or an outstanding reply. Application-level errors have normal JSON replies with `valid:false`.
+5. Release each live session once with `mdbase_session_close` and then call `blood_thread_leave()` after the last client on this thread.
+
+`mdbase_replay` accepts an operation log and a caller-owned destination. It is stateless and may be called again if the first buffer was too small. Input and output spans must be disjoint and remain valid throughout each call. The C ABI is experimental. Regenerate the header when upgrading Blood.

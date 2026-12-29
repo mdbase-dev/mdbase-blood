@@ -95,6 +95,8 @@ Use [`watch query`](docs/watch.md) to follow edits made by the CLI or another ap
 node bin/mdbase-blood.mjs -C examples/tasks watch query --where 'status == "open"' --select title,priority --sort priority
 ```
 
+Use `make shared` for the [native library, C header and Python adapter](docs/embedding.md). The Python module uses `ctypes` from the standard library. `make embedding` checks the C and Python callers.
+
 ## What is implemented
 
 - YAML frontmatter and Markdown bodies, path and type matching, read defaults, schema validation, lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.

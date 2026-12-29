@@ -37,9 +37,10 @@ clean:
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
 offline: check test compare host
-conformance: offline
+conformance: offline embedding
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	node scripts/replays.mjs
+	PYTHONPATH=bindings/python python3 scripts/embedded_replay.py
 	node scripts/differential.mjs
 	node scripts/moves.mjs
 	node scripts/collections.mjs
@@ -48,6 +49,15 @@ conformance: offline
 	node scripts/obsidian.mjs
 	python3 scripts/migration_smoke.py
 	python3 scripts/spec.py
+
+SHLIB := build/libmdbase.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
+.PHONY: shared embedding
+shared: | build
+	$(BLOOD) build mdbase --emit cdylib --emit-header build/mdbase.h -o $(SHLIB)
+embedding: shared
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Ibuild test/embedding.c $(SHLIB) -o build/embedding
+	./build/embedding
+	PYTHONPATH=bindings/python python3 -m unittest discover -s test -p 'test_embedding.py' -v
 
 .PHONY: standalone
 standalone: all

@@ -1,0 +1,112 @@
+import json
+from pathlib import Path
+import queue
+import threading
+import unittest
+
+from mdbase_blood import Library, MdbaseError
+
+ROOT = Path(__file__).resolve().parents[1]
+LIB = Library()
+FIXTURE = {"a.md": "---\nlevel: 1\nid: 9007199254740993\n---\n😀\n", "b.md": "[[a]]\n"}
+OBSERVED = "2026-01-01T00:00:00Z"
+
+
+class EmbeddingTests(unittest.TestCase):
+    def test_checked_in_replay(self):
+        source = (ROOT / "fixtures/core.log").read_bytes()
+        expected = (ROOT / "fixtures/core.expected.json").read_bytes()
+        self.assertEqual(LIB.replay_bytes(source), expected)
+        self.assertEqual(LIB.replay(source.decode()), json.loads(expected))
+        self.assertEqual(LIB.replay("[]\n")["rejected"], 1)
+        with self.assertRaises(RuntimeError):
+            LIB.replay_bytes(b"\xff")
+        self.assertEqual(LIB.replay("")["entries"], 0)
+
+    def test_roundtrip_and_guards(self):
+        with LIB.session(FIXTURE, now=lambda: OBSERVED) as db:
+            self.assertEqual(db.catalog["records"], 2)
+            self.assertEqual(db.read("a.md")["body"], "😀\n")
+            self.assertEqual(db.read("a.md")["frontmatter"]["id"], 9007199254740993)
+            self.assertEqual(db.query(where="level == 1", limit=3)["paths"], ["a.md"])
+            version = db.version
+            operations = [{"op": "update", "path": "a.md", "patch": {"level": 2}}]
+            self.assertTrue(db.plan(operations)["valid"])
+            self.assertEqual(db.version, version)
+            self.assertFalse(db.run(operations + [{"op": "read", "path": "absent.md"}])["valid"])
+            self.assertEqual(db.snapshot(), FIXTURE)
+            self.assertTrue(db.run(operations, if_version=version)["valid"])
+            stale = db.run(operations, if_version=version)
+            self.assertEqual(stale["error"]["code"], "concurrent_modification")
+            self.assertEqual(db.query(where="level == 2", limit=3)["paths"], ["a.md"])
+            db.rename("a.md", "new.md", update_refs=True)
+            self.assertIn("[[new]]", db.read("b.md")["body"])
+            db.update("b.md", {"level": 4})
+            db.create("c.md", {"title": "界"}, "🌤" * 10000)
+            self.assertEqual(db.read("c.md")["body"], "🌤" * 10000)
+            db.delete("c.md")
+            with self.assertRaises(MdbaseError) as error:
+                db.read("c.md")
+            self.assertFalse(error.exception.reply["valid"])
+            saved = db.snapshot()
+            self.assertFalse(db.sync({"mdbase.yaml": "spec_version: invalid"})["valid"])
+            self.assertEqual(saved, db.snapshot())
+            delta = {"new.md": None, "end.md": saved["new.md"]}
+            moved = db.observe(delta, if_version=db.version)["events"]
+            self.assertEqual([(x["kind"], x["observed_at"]) for x in moved],
+                             [("record_renamed", OBSERVED)])
+            self.assertEqual(moved[0]["path"], "end.md")
+            self.assertEqual(moved[0]["previous_path"], "new.md")
+            self.assertEqual(db.observe(delta)["events"], [])
+            with self.assertRaises(ValueError):
+                db.update("end.md", {"missing": float("nan")})
+            self.assertEqual(db.read("end.md")["frontmatter"]["level"], 2)
+        db.close()
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            db.snapshot()
+
+    def test_nested_owners_and_rejected_opens(self):
+        db = LIB.session(FIXTURE)
+        try:
+            with self.assertRaises(MdbaseError):
+                LIB.session({"../bad.md": ""})
+            with self.assertRaises(MdbaseError):
+                Library().session({"mdbase.yaml": "invalid"})
+            with Library().session({"independent.md": ""}) as other:
+                self.assertEqual(LIB.replay('{"op":"check_path","path":"a.md"}')["results"], ["ok"])
+                self.assertEqual(db.snapshot(), FIXTURE)
+                self.assertEqual(other.query()["paths"], ["independent.md"])
+            self.assertEqual(db.snapshot(), FIXTURE)
+        finally:
+            db.close()
+
+    def test_foreign_thread_owns_its_own_session(self):
+        with LIB.session(FIXTURE) as db:
+            done = queue.Queue()
+
+            def worker():
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "creating thread"):
+                        db.close()
+                    with self.assertRaisesRegex(RuntimeError, "creating thread"):
+                        db.read("a.md")
+                    with LIB.session({"b.md": "mine"}) as own:
+                        done.put(own.read("b.md")["body"])
+                except BaseException as exc:
+                    done.put(exc)
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            self.assertEqual(done.get_nowait(), "mine")
+            self.assertEqual(db.snapshot(), FIXTURE)
+
+    def test_steady_open_and_close(self):
+        for i in range(100):
+            with LIB.session({f"{i}.md": str(i)}) as db:
+                self.assertEqual(db.version, 1)
+                self.assertEqual(db.query()["paths"], [f"{i}.md"])
+
+
+if __name__ == "__main__":
+    unittest.main()
