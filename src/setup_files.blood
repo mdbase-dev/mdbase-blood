@@ -1,0 +1,92 @@
+namespace mdbase
+
+pub fn no_observation() -> WriteError { rejection("collection_setup_metadata_unavailable") }
+pub fn setup_namespace() -> WriteError { rejection("collection_setup_namespace_conflict") }
+pub fn Collection.observations(c: Collection) -> Value {
+    let entries = list()
+    for i in 0..c.ordinary.keys.len() {
+        let path = c.ordinary.keys[i]
+        let doc = c.ordinary.items[i].text
+        let file = single("path",string(path)).with("source",string(doc))
+        file.put("size",integer(doc.len().to_i64()))
+        file.put("hash",string(revision(doc)))
+        entries.items.push(move file)
+    }
+    entries
+}
+
+// Admission observes the prospective catalog, including extensions installed
+// by this plan. Keep refused sources intact. Never synthesize replacement text.
+pub fn Collection.promotions(mut c: Collection, inventory: Value, mut operations: Value) -> Value fails { WriteError } {
+    if inventory.kind != .List { fail no_observation() }
+    if inventory.items.len() > 65536 { fail setup_limit() }
+    let reports = list()
+    let observed = 0u64
+    let seen: Set<str> = Set.new()
+    for item in inventory.items {
+        let path = item.field("path")
+        if item.get("kind").or_text("ordinary") != "ordinary" || !c.record_path(path) { continue }
+        if reports.items.len() >= 256 { fail setup_limit() }
+        if !seen.insert(path_key(path)) || c.files.has(path) || check_path(path) != "ok" { fail rejection("collection_setup_conflict") }
+        let row = single("path",string(path)).with("action",string("retain")).with("diagnostic",nil()).with("source",nil())
+        let size = item.get("size").i()
+        if size > 1048576 { row.put("diagnostic",string("record_too_large")) }
+        else if item.get("invalid_utf8").yes() { row.put("diagnostic",string("invalid_utf8")) }
+        else {
+            let source = item.get("source")
+            if source.kind != .Text || source.text.len().to_i64() != size || revision(source.text) != item.field("hash") {
+                fail no_observation()
+            }
+            observed += source.text.len()
+            if observed > 8388608 { fail setup_limit() }
+            row.put("source",item.get("hash"))
+            let doc = parse_document(path,source.text)
+            if !doc.problem.is_empty() || (doc.yaml_file && load_yaml(doc.yaml).kind != .Object) {
+                row.put("diagnostic",string("invalid_frontmatter"))
+            } else if !bounded_tree(doc.fields) {
+                row.put("diagnostic",string("source_admission_failed"))
+            } else {
+                row.put("action",string("promote"))
+                let op = single("op",string("ordinary_file_to_record")).with("path",string(path)).with("if_revision",item.get("hash"))
+                operations.items.push(move op)
+                c.files.put(path,move source)
+                c.ordinary = c.ordinary.without(path)
+            }
+        }
+        reports.items.push(move row)
+    }
+    reports
+}
+
+pub fn setup_resource(path: str, before: Value, after: Value) -> Value {
+    let op = if after.kind is .Text { "resource_put" } else { "resource_delete" }
+    let row = single("op",string(op)).with("path",string(path))
+    row.put("before",if before.kind is .Text { string(revision(before.text)) } else { nil() })
+    row.put("after",if after.kind is .Text { string(revision(after.text)) } else { nil() })
+    row
+}
+
+pub fn setup_pack_evidence(pack: TypePack, opts: PackOptions) -> Value {
+    let entry = pack.identity()
+    let resources = list()
+    for r in pack.resources.items {
+        let row = r.only(["kind","mode","source","target"])
+        row.put("declared",r.get("digest"))
+        row.put("actual",string(revision(r.field("document"))))
+        let baselines = list()
+        for base in r.get("baselines").items {
+            let b = single("declared",base.get("digest")).with("actual",string(revision(base.field("document"))))
+            b.put("version",if base.has("version") { base.get("version") } else { nil() })
+            baselines.items.push(move b)
+        }
+        row.put("baselines",move baselines)
+        resources.items.push(move row)
+    }
+    entry.put("resources",move resources)
+    entry.put("installed_by",string(opts.installer))
+    entry.put("downgrade",boolean(opts.downgrade))
+    entry.put("overrides",opts.overrides.clone())
+    entry.put("adopt",opts.adopt.clone())
+    entry.put("preserve",texts(opts.preserve))
+    entry
+}

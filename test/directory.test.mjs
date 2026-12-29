@@ -120,3 +120,38 @@ test('CLI uses explicit commit, accepts standard input and differentiates errors
   run(['remove','bad'],undefined,2);
   assert.equal(existsSync(join(root,target)),true);
 });
+
+test('assess and apply configuration to a real directory and reopen without changing the original .base file', async t => {
+  const root = demo(t);
+  const name = 'index.base';
+  const content = '# Existing Obsidian view\r\nviews: []\r\n';
+  writeFileSync(join(root,name),content);
+  const engine = await loadEngine();
+  const db = () => openDirectory(engine,root);
+  const clause = {path:'/settings/record_extensions',value:'base'};
+  const request = {
+    op:'assess_collection_setup', application_id:'example.app',
+    declaration_digest:'sha256:'+'8c'.repeat(32),
+    configuration:{
+      requirements:[{id:'bases',predicate:'contains',...clause}],
+      provisions:[{requirement:'bases',operation:'set_add',...clause}]
+    }
+  };
+  assert.equal(db().plan({op:'read',path:name}).valid,false);
+  const assessment = db().plan(request);
+  assert.deepEqual(assessment.changes,{});
+  const [review] = assessment.results;
+  assert.equal(review.files[0].action,'promote');
+  const apply = {
+    ...request, op:'apply_collection_setup',
+    collection_revision:review.collection_revision, assessment_digest:review.assessment_digest
+  };
+  const installed = db().plan(apply);
+  assert.deepEqual(installed.apply(),['mdbase.provisions.yaml','mdbase.yaml']);
+  const reopened = db();
+  assert.equal(reopened.plan({op:'read',path:name}).results[0].document,content);
+  assert.equal(reopened.plan({op:'query'}).results[0].paths.includes(name),true);
+  assert.equal(reopened.plan(apply).results[0].error.code,'concurrent_modification');
+  assert.deepEqual(reopened.plan(request).results[0].operations,[]);
+  assert.equal(readFileSync(join(root,name),'utf8'),content);
+});

@@ -3,7 +3,7 @@ namespace mdbase
 priv fn Collection.check_target(c: Collection, target: str, kind: str) fails { WriteError } {
     let tf = c.types_folder
     let cf = c.contracts_folder
-    if check_path(target) != "ok" || c.files.has(target) || target == "mdbase.yaml" || target == "mdbase.lock.yaml" ||
+    if check_path(target) != "ok" || c.files.has(target) || c.ordinary.has(target) || target == "mdbase.yaml" || target == "mdbase.lock.yaml" ||
         target == "mdbase.provisions.yaml" { fail invalid_pack("Invalid resource target $target") }
     match kind {
         "type" => if !target.starts_with("$tf/") || !target.ends_with(".md") { fail invalid_pack("Invalid type path $target") }

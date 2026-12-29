@@ -1,0 +1,181 @@
+namespace mdbase
+
+// Materialize only additive, paired provisions. Never infer consent to
+// coerce an existing value into an array or change another spec version.
+pub fn setup_invalid() -> WriteError { rejection("invalid_collection_setup") }
+pub fn setup_limit() -> WriteError { rejection("collection_setup_limit_exceeded") }
+pub fn setup_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+pub fn setup_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 || !setup_lower(at(id,0)) { return false }
+    for word in id.split("-") {
+        if word.is_empty() { return false }
+        for i in 0..word.len() {
+            let c = word.byte(i)
+            if !digit(c) && !setup_lower(c) { return false }
+        }
+    }
+    true
+}
+pub fn setup_atom(id: str, extension: bool) -> bool {
+    if id.is_empty() { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if digit(c) || setup_lower(c) { continue }
+        if i == 0 || (c != '-' && (!extension || c != '_')) { return false }
+    }
+    true
+}
+pub fn setup_pointer(path: str) -> Vec<str> fails { WriteError } {
+    if path.len() > 1024 || !path.starts_with("/") { fail setup_invalid() }
+    for i in 0..path.len() {
+        if path.byte(i) == '~' && at(path,i+1) != '0' && at(path,i+1) != '1' { fail setup_invalid() }
+    }
+    let keys = selector_parts(path)
+    if keys.len() < 2 || keys.len() > 16 { fail setup_invalid() }
+    for key in keys {
+        let numeric = true
+        if key == "-" { fail setup_invalid() }
+        for c in key.chars() {
+            if c < 32 || (c >= 127 && c <= 159) { fail setup_invalid() }
+            if c < '0' || c > '9' { numeric = false }
+        }
+        if numeric { fail setup_invalid() }
+    }
+    if path != "/settings/record_extensions" &&
+        (!keys[0].starts_with("x-") || !setup_atom(tail(keys[0],2),false)) { fail setup_invalid() }
+    keys
+}
+
+pub fn validate_setup_declaration(decl: Value) fails { WriteError } {
+    let req = decl.get("requirements")
+    let prov = decl.get("provisions")
+    if decl.keys.len() != 2 || req.kind != .List || prov.kind != .List { fail setup_invalid() }
+    if req.items.len() > 128 || prov.items.len() > 128 { fail setup_limit() }
+    let n = 0u64
+    for rows in [req.clone(),prov.clone()] {
+        for row in rows.items {
+            if row.kind != .Object { fail setup_invalid() }
+            for i in 0..row.keys.len() {
+                let x = row.items[i]
+                if x.kind is .Object | .List | .Missing { fail setup_invalid() }
+                n += row.keys[i].len()
+                if x.kind is .Text { n += x.text.len() }
+                if n > 65536 { fail setup_limit() }
+            }
+        }
+    }
+    let by_id = obj()
+    for r in req.items {
+        let id = r.field("id")
+        let path = r.field("path")
+        if r.keys.len() != 4 || r.field("predicate") != "contains" || !r.has("value") ||
+            !setup_id(id) || by_id.has(id) { fail setup_invalid() }
+        let _ = setup_pointer(path)?
+        if path == "/settings/record_extensions" && !setup_atom(r.field("value"),true) { fail setup_invalid() }
+        by_id.put(id,r.clone())
+    }
+    for p in prov.items {
+        let id = p.field("requirement")
+        let r = by_id.get(id)
+        if p.keys.len() != 4 || p.field("operation") != "set_add" || !p.has("value") || r.kind is .Missing ||
+            p.field("path") != r.field("path") || !p.get("value").equal(r.get("value")) { fail setup_invalid() }
+        by_id = by_id.without(id)
+    }
+    if !by_id.keys.is_empty() { fail setup_invalid() }
+}
+
+pub fn json_kind_name(x: Value) -> str {
+    match x.kind {
+        .Object => "object"
+        .List => "array"
+        .Int | .Float => "number"
+        .Bool => "boolean"
+        .Text => "string"
+        _ => "null"
+    }
+}
+
+priv fn setup_assess(mut root: Value,p: Value) -> Value fails { WriteError } {
+    let path = p.field("path")
+    let keys = setup_pointer(path)?
+    let row = p.only(["requirement","path","value"])
+    let seq = root.get(keys[0])
+    for i in 0..keys.len() {
+        if i > 0 { seq = seq.get(keys[i]) }
+        if seq.kind is .Missing { break }
+        let container = i+1 < keys.len()
+        if container && seq.kind is .Object { continue }
+        if !container && seq.kind is .List { break }
+        let detail = issue(if container { "configuration_path_conflict" } else { "configuration_type_conflict" })
+        detail.put("path",string(path))
+        detail.put("expected",string(if container { "object" } else { "array" }))
+        detail.put("observed",string(json_kind_name(seq)))
+        row.put("action",string("conflict"))
+        row.put("conflict",move detail)
+        return row
+    }
+    if seq.kind is .Missing {
+        seq = list()
+        if path == "/settings/record_extensions" { seq.items.push(string("md")) }
+    }
+    if seq.includes(p.get("value")) { row.put("action",string("current")) }
+    else {
+        row.put("action",string("add"))
+        seq.items.push(p.get("value"))
+        assign_path(mut root,keys,0,seq)?
+    }
+    row.put("conflict",nil())
+    row
+}
+pub fn plan_configuration(source: Value, declaration: Value) -> Value fails { WriteError } {
+    validate_setup_declaration(declaration)?
+    if source.kind != .Text && source.kind != .Null && source.kind != .Missing { fail setup_invalid() }
+    if source.text.len() > 1048576 { fail setup_limit() }
+    let parsed = parse_document("mdbase.base",source.text)
+    if !parsed.problem.is_empty() { fail rejection("configuration_type_conflict") }
+    if !bounded_tree(parsed.fields) { fail setup_limit() }
+    let root = parsed.fields.clone()
+    let actions = list()
+    let applicable = true
+    for p in declaration.get("provisions").items {
+        let row = setup_assess(mut root,p)?
+        if row.field("action") == "conflict" { applicable = false }
+        actions.items.push(move row)
+    }
+    let document = nil()
+    let src_digest = if source.kind is .Text { string(revision(source.text)) } else { nil() }
+    let result_digest = nil()
+    if applicable && !parsed.fields.equal(root) {
+        if source.kind != .Text { root.put("spec_version",string("0.3.0")) }
+        let output = reassemble(parsed,root,"") ?? { fail setup_invalid() }
+        if output.len() > 1048576 { fail setup_limit() }
+        result_digest = string(revision(output))
+        document = string(output)
+    }
+    let evidence = single("profile",string("collection-setup-configuration-v1"))
+    evidence.put("declaration",declaration.clone())
+    evidence.put("source",src_digest.clone())
+    evidence.put("result",move result_digest)
+    let result = single("applicable",boolean(applicable))
+    result.put("document",move document)
+    result.put("source_digest",move src_digest)
+    result.put("assessment_digest",string(digest(evidence)))
+    result.put("configuration",move actions)
+    result
+}
+pub fn configuration_witness(args: Value) -> Value {
+    match try plan_configuration(args.get("source"),args.get("declaration")) {
+        .Ok(result) => result
+        .Err(e) => failure(e.error.field("code"))
+    }
+}
+
+test "conflicts suppress an otherwise valid additive configuration" {
+    let decl = flow("{requirements:[{id:one,predicate:contains,path:'/x-demo/nested',value:moon}],provisions:[{requirement:one,operation:set_add,path:'/x-demo/nested',value:moon}]}")?
+    let existing = plan_configuration(string("x-demo: {nested: false}"),decl)?
+    assert !existing.get("applicable").yes() && existing.get("document").kind is .Null
+    let proposal = plan_configuration(nil(),decl)?
+    let repeated = plan_configuration(proposal.get("document"),decl)?
+    assert repeated.get("document").kind is .Null && repeated.get("applicable").yes()
+    assert (try setup_pointer("/x-demo/key~x")) is .Err
+}

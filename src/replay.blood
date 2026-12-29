@@ -51,6 +51,8 @@ pub fn replay(input: str) -> str {
 
 pub fn dispatch(args: Value) -> Value {
     match args.field("op") {
+        "collection_setup" => setup_replay(args)
+        "collection_configuration" => configuration_witness(args)
         "collection" => run_collection(args)
         "bridge" => run_bridge(args)
         "runtime" => run_runtime(args)

@@ -4,6 +4,7 @@ namespace mdbase
 // then each operation observes all successfully staged writes before it.
 pub struct Collection {
     files: Value = obj()
+    ordinary: Value = obj()
     settings: Value = obj()
     config: Value = obj()
     types: Value = obj()
@@ -92,7 +93,7 @@ pub fn open_collection(input: Value) -> Collection {
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind != .Text { continue }
-        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") || path == "mdbase.lock.yaml" {
+        if path.starts_with("$tf/") || path.starts_with("$cf/") || path == "mdbase.yaml" || path.ends_with(".json") || path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" {
             c.resources.put(path,files.items[i].clone())
         }
     }
@@ -114,6 +115,9 @@ pub fn open_collection(input: Value) -> Collection {
         if files.items[i].kind is .Text && c.record_path(path) {
             c.files.keys.push(path.clone())
             c.files.items.push(files.items[i].clone())
+        } else if !c.resources.has(path) && files.items[i].kind is .Text {
+            c.ordinary.keys.push(path.clone())
+            c.ordinary.items.push(files.items[i].clone())
         }
     }
     c
@@ -150,6 +154,13 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "data_contract_digest" | "data_contract_registry_validate" => match try data_contract(args) {
             .Ok(result) => result
             .Err(e) => e.result()
+        }
+        "assess_collection_setup" | "apply_collection_setup" => {
+            let inventory = c.observations()
+            match try c.setup(args,inventory) {
+                .Ok(result) => result
+                .Err(e) => e.result()
+            }
         }
         "assess_type_pack" | "apply_type_pack" => match try c.type_pack(args) {
             .Ok(result) => result

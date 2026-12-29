@@ -1,0 +1,110 @@
+namespace mdbase
+
+pub fn setup_identity(s: str) -> bool {
+    if s.len() < 3 || s.len() > 150 || !setup_lower(s.byte(0)) || s.contains("..") { return false }
+    let split = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if digit(c) || setup_lower(c) { continue }
+        if (c != '.' && c != '-' && c != '_') || i+1 == s.len() { return false }
+        split = true
+    }
+    split
+}
+priv fn contributor_order(a: Value, b: Value) -> std.Ordering {
+    for k in ["application_id","requirement","declaration_digest","provision_digest"] {
+        let order = std.text.cmp(a.field(k),b.field(k))
+        if order != .Equal { return order }
+    }
+    .Equal
+}
+priv fn provision_order(a: Value, b: Value) -> std.Ordering {
+    let order = std.text.cmp(a.field("path"),b.field("path"))
+    if order != .Equal { return order }
+    std.text.cmp(canonical(a.get("value")),canonical(b.get("value")))
+}
+priv fn provision_count(entries: Value) -> i64 fails { WriteError } {
+    if entries.kind != .List { fail setup_invalid() }
+    if entries.items.len() > 1024 { fail setup_limit() }
+    let count = 0i64
+    let seen: Set<str> = Set.new()
+    for entry in entries.items {
+        let path = entry.field("path")
+        let x = entry.get("value")
+        let cs = entry.get("contributors")
+        if entry.keys.len() != 3 || x.kind is .Object | .List | .Missing ||
+            cs.kind != .List || cs.items.is_empty() { fail setup_invalid() }
+        let _ = setup_pointer(path)?
+        if path == "/settings/record_extensions" && !setup_atom(entry.field("value"),true) { fail setup_invalid() }
+        if !seen.insert(canonical(entry.only(["path","value"]))) { fail setup_invalid() }
+        count += cs.items.len().to_i64()
+        if count > 4096 { fail setup_limit() }
+        let distinct: Set<str> = Set.new()
+        for c in cs.items {
+            if c.keys.len() != 4 || !setup_identity(c.field("application_id")) ||
+                !setup_id(c.field("requirement")) || !hash_string(c.field("declaration_digest")) ||
+                !hash_string(c.field("provision_digest")) || !distinct.insert(canonical(c)) { fail setup_invalid() }
+        }
+    }
+    count
+}
+pub fn contribution_ledger(source: Value, actions: Value, contributor: Value) -> Value fails { WriteError } {
+    if source.text.len() > 1048576 { fail setup_limit() }
+    let entries = list()
+    if source.kind != .Missing {
+        let lock = load_yaml(source.text)
+        if !bounded_tree(lock) || lock.keys.len() != 3 || lock.field("kind") != "mdbase.provision-lock" ||
+            !lock.get("lock_version").equal(integer(1)) { fail setup_invalid() }
+        entries = lock.get("contributions")
+        let _ = provision_count(entries)?
+    }
+    let changed = false
+    for action in actions.items {
+        let item = contributor.with("requirement",action.get("requirement"))
+        let existing = entries.items.len()
+        for i in 0..entries.items.len() {
+            if provision_order(entries.items[i],action) is .Equal { existing = i; break }
+        }
+        if existing == entries.items.len() {
+            entries.items.push(action.only(["path","value"]).with("contributors",item.array()))
+        } else {
+            let cs = entries.items[existing].get("contributors")
+            if cs.includes(item) { continue }
+            cs.items.push(move item)
+            entries.items[existing].put("contributors",move cs)
+        }
+        changed = true
+    }
+    let count = provision_count(entries)?
+    let result = single("contributors",integer(count))
+    if !changed { return result }
+    entries.items.sort_by(provision_order)
+    let rows = list()
+    for entry in entries.items {
+        let members = entry.get("contributors")
+        members.items.sort_by(contributor_order)
+        let normalized = list()
+        for c in members.items {
+            normalized.items.push(c.only(["application_id","declaration_digest","provision_digest","requirement"]))
+        }
+        rows.items.push(entry.only(["path","value"]).with("contributors",move normalized))
+    }
+    let root = single("kind",string("mdbase.provision-lock")).with("lock_version",integer(1))
+    root.put("contributions",move rows)
+    let document = root.json()
+    document.push("\n")
+    if document.len() > 1048576 { fail setup_limit() }
+    result.put("document",string(document))
+    result
+}
+
+test "a contribution ledger keeps distinct applications and exact previous versions" {
+    let c = single("application_id",string("app.viewer")).with("declaration_digest",string(revision("decl"))).with("provision_digest",string(revision("input")))
+    let actions = flow("[{requirement:extra,path:'/settings/record_extensions',value:base}]")?
+    let initial = contribution_ledger(missing(),actions,c)?.get("document")
+    assert !contribution_ledger(initial,actions,c)?.has("document")
+    let next = contribution_ledger(initial,actions,c.with("application_id",string("app.editor")))?
+    assert next.get("contributors").i() == 2
+    let more = contribution_ledger(next.get("document"),actions,c.with("declaration_digest",string(revision("new"))))?
+    assert more.get("contributors").i() == 3
+}

@@ -1,0 +1,66 @@
+namespace mdbase
+
+// Translate the reference replay's in-memory host into real setup commands.
+// The compact output exposes action names, not host-internal identifiers.
+priv fn fixture_note_pack() -> Value {
+    let doc = "---\nkind: mdbase.type\nname: note\nversion: 1\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"
+    let hash = revision(doc)
+    let manifest = "kind: mdbase.type-pack\nid: example.notes\nversion: 1.0.0\nresources:\n  - kind: type\n    mode: managed\n    source: note.md\n    target: _types/note.md\n    digest: $hash\n"
+    let assets = single("note.md",string(doc)).with("pack.yaml",string(manifest))
+    single("assets",move assets).with("pack",string("pack.yaml"))
+}
+priv fn setup_fixture(args: Value) -> Value fails { WriteError } {
+    let resources = obj()
+    if !args.get("config_absent").yes() { resources.put("mdbase.yaml",string(args.get("config").or_text("spec_version: '0.3.0'\n"))) }
+    if args.has("receipt") { resources.put("mdbase.provisions.yaml",args.get("receipt")) }
+    let c = open_collection(single("files",move resources))
+    let inventory = list()
+    if args.get("files").items.len() > 256 { fail rejection("fixture_unavailable") }
+    for entry in args.get("files").items {
+        if entry.kind != .Object { fail rejection("fixture_unavailable") }
+        let doc = entry.get("doc").or_text("views: []\n")
+        let prior = entry.get("declared_doc").or_text(doc)
+        let file = single("path",string(entry.get("path").or_text("views/default.base")))
+        let bytes = entry.get("size")
+        if entry.field("source_status") == "invalid_utf8" { file.put("invalid_utf8",boolean(true)) }
+        else if entry.field("source_status") != "unavailable" { file.put("source",string(doc)) }
+        if entry.get("unindexed").yes() { file.put("kind",string("unindexed")) }
+        file.put("hash",string(revision(prior)))
+        file.put("size",if bytes.kind is .Int && bytes.i() >= 0 { bytes.clone() } else { integer(prior.len().to_i64()) })
+        inventory.items.push(move file)
+    }
+    if args.field("occupied_receipt") == "file" || args.field("occupied_receipt") == "record" {
+        inventory.items.push(single("path",string("mdbase.provisions.yaml")))
+    }
+    if args.get("inventory_unavailable").yes() { inventory = nil() }
+    let decl = args.get("configuration")
+    if decl.kind is .Missing {
+        let clause = single("path",string("/settings/record_extensions")).with("value",string("base"))
+        let req = clause.with("id",string("base-extension")).with("predicate",string("contains"))
+        let prov = clause.with("requirement",string("base-extension")).with("operation",string("set_add"))
+        decl = single("requirements",req.array()).with("provisions",prov.array())
+    }
+    let op = single("application_id",string(args.get("application_id").or_text("app.reader")))
+    op.put("declaration_digest",string(revision("declaration")))
+    op.put("configuration",move decl)
+    if args.get("note_pack").yes() { op.put("type_packs",fixture_note_pack().array()) }
+    let assessment = c.setup(op,inventory)?
+    if !assessment.get("applicable").yes() {
+        return single("applicable",boolean(false)).with("operations",list())
+    }
+    op.put("op",string("apply_collection_setup"))
+    op.put("collection_revision",if args.get("stale_revision").yes() { string(revision("wrong head")) } else { assessment.get("collection_revision") })
+    op.put("assessment_digest",assessment.get("assessment_digest"))
+    let result = c.setup(op,inventory)?
+    let actions = list()
+    for row in result.get("operations").items { actions.items.push(row.get("op")) }
+    let output = result.only(["applicable","files","operations","extensions","contributors","pack_receipt"])
+    output.put("operations",move actions)
+    output
+}
+pub fn setup_replay(args: Value) -> Value {
+    match try setup_fixture(args) {
+        .Ok(result) => result
+        .Err(e) => failure(e.error.field("code"))
+    }
+}
