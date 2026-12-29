@@ -207,6 +207,8 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "execute_view" => c.execute_view(args)
         "create" | "update" | "save" | "delete" | "rename" | "batch" => c.write(args)
         "query" => c.query(args)
+        "explain_query" => c.explain_query(args)
+        "query_candidates" => c.candidate_paths(args,RecordIndex {})
         "resolve_link" => c.resolve_link(args)
         "get_types" => c.get_types(args)
         "read" | "validate" => c.read(args)

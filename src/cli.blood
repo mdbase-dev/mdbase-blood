@@ -29,6 +29,7 @@ priv fn usage() -> str {
     out.push("       [--installed-by ID] [--adopt JSON] [--target-overrides JSON]\n")
     out.push("       [--preserve-seed-targets JSON] [--allow-downgrade]\n")
     out.push("  put-resource PATH FILE [--create-only | --if-revision HASH]\n")
+    out.push("  explain [QUERY OPTIONS]  Inspect candidate selection and data requirements\n")
     out.push("  query [--where CEL] [--type LIST] [--select LIST] [--sort LIST]\n")
     out.push("        [--offset N] [--limit N] [--body-in-results]\n")
     out.push("  eval PATH CEL | views | view PATH NAME | bases\n")
@@ -50,7 +51,7 @@ priv fn usage() -> str {
 
 priv fn cli_options(name: str) -> Vec<str> {
     match name {
-        "query" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
+        "query" | "explain" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties"]
         "eval" | "view" => ["clock"]
         "history" => ["archive"]
@@ -127,7 +128,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let n = cmd.positional.len()
     let name = cmd.name
     let ok = match name {
-        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
+        "help" | "describe" | "catalog" | "types" | "resources" | "query" | "explain" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "get-contract" => n == 2
@@ -222,6 +223,7 @@ priv fn Invocation.operation(cmd: Invocation) -> Value needs { std.sys.Fs,std.sy
     else if !args.is_empty() && op != "rename" { request.put("path",string(a)) }
     match op {
         "query" => { request = cli_query(flags)? }
+        "explain" => { request = cli_query(flags)?.with("op",string("explain_query")) }
         "evaluate_cel" => request.put("expression",string(b))
         "execute_view" => request.put("view",string(b))
         "execute_base" => {

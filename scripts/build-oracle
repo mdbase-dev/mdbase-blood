@@ -28,6 +28,7 @@ cp ../../scripts/oracle-packs.rs oracle/src/packs.rs
 cp ../../scripts/oracle-contracts.rs oracle/src/contracts.rs
 cp ../../scripts/oracle-catalog.rs oracle/src/catalog.rs
 cp ../../scripts/oracle-setup.rs oracle/src/setup.rs
+cp ../../scripts/oracle-query.rs oracle/src/query.rs
 if command -v rcargo >/dev/null; then
     rcargo --pull release/mdbase-oracle build --release -p mdbase-oracle
 else

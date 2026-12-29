@@ -18,6 +18,8 @@ priv struct OriginAnalysis {
     arena: Vec<OriginNode> = []
     locals: Vec<LocalOrigin> = []
     bad: Vec<str> = []
+    members: Vec<str> = []
+    calls: Vec<str> = []
     has_zone: bool
 }
 priv fn Origin.merge(mut into: Origin,other: Origin) {
@@ -72,10 +74,12 @@ priv fn index_constant(e: Expr) -> Value {
 priv fn OriginAnalysis.member(mut a: OriginAnalysis,key: Value) {
     if key.kind != .Text || key.text == "*" { add_unique(mut a.bad,"dynamic file access"); return }
     let name = key.text
+    add_unique(mut a.members,name)
     if name == "mtime" || name == "ctime" || name == "backlinks" { add_unique(mut a.bad,"file.$name") }
 }
 priv fn OriginAnalysis.call(mut a: OriginAnalysis,e: Expr,values: Vec<Origin>) -> Origin {
     let name = e.name
+    add_unique(mut a.calls,name)
     let merged = Origin {}
     for value in values { merged.merge(value) }
     match name {
@@ -177,4 +181,37 @@ test "stable inputs through list macros, map lookups and constant selectors" {
     let time = compile_cel("date([1].map(x,timestamp('2024-01-01T00:00:00Z'))[0])")?
     assert unstable_match_inputs(time,false).contains("date")
     assert unstable_match_inputs(time,true).is_empty()
+}
+
+// The same reference walk used by membership also describes what a
+// provider must hydrate for Core. Inspect macros and aliases, even when
+// a branch does not execute for any record in the current snapshot.
+pub fn QueryPlan.requirements(plan: QueryPlan) -> Value {
+    let refs = OriginAnalysis {has_zone:true}
+    if plan.predicate is .Some(e) { let _ = refs.visit(e) }
+    for projection in plan.projections { let _ = refs.visit(projection.expr) }
+    let mtime = false
+    for col in plan.select {
+        if col.expr is .Some(e) { let _ = refs.visit(e) }
+        if col.field == "file.mtime" { mtime = true }
+    }
+    for col in plan.order { if col.field == "file.mtime" { mtime = true } }
+    for col in plan.groups {
+        if col.field.starts_with("file.") { add_unique(mut refs.members,tail(col.field,5)) }
+    }
+    for col in plan.summaries {
+        if col.expr is .Some(e) { let _ = refs.visit(e) }
+        if col.field.starts_with("file.") { add_unique(mut refs.members,tail(col.field,5)) }
+    }
+    let fields = refs.members
+    let calls = refs.calls
+    let links = fields.contains("links") || fields.contains("embeds") || fields.contains("backlinks") ||
+        calls.contains("link") || calls.contains("asFile") || calls.contains("hasLink") || calls.contains("asLink")
+    let result = single("effective",boolean(true))
+    result.put("body",boolean(plan.body || fields.contains("body") || fields.contains("tags")))
+    result.put("links",boolean(links))
+    result.put("context",boolean(plan.context.kind is .Text))
+    result.put("time_dependent",boolean(calls.contains("today") || calls.contains("now")))
+    result.put("mtime",boolean(mtime || fields.contains("mtime") || refs.bad.contains("dynamic file access")))
+    result
 }

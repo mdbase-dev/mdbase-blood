@@ -1,0 +1,86 @@
+namespace mdbase
+
+// Reference implementation of a provider over a single immutable cut.
+// Return every possible match. Only a complete filter may exclude a row
+// under negation. An index may always decide to retain extra rows.
+priv fn QueryFilter.compare_value(f: QueryFilter,v: Value) -> bool {
+    if f.kind == "folded_contains" {
+        // A non-string may have container membership or a CEL diagnostic.
+        return v.kind != .Text || query_fold(v.text).contains(f.text)
+    }
+    match f.text {
+        "eq" => return v.equal(f.value)
+        "ne" => return !v.equal(f.value)
+        _ => {}
+    }
+    if v.kind != .Text || !indexed_date_literal(v.text) { return true }
+    match f.text {
+        "lt" => v.text < f.value.text
+        "gt" => v.text > f.value.text
+        "le" => v.text <= f.value.text
+        "ge" => v.text >= f.value.text
+        _ => true
+    }
+}
+priv fn QueryFilter.field_test(f: QueryFilter,r: Record) -> bool {
+    if f.keys.is_empty() { return f.compare_value(string(r.path)) }
+    if f.keys.len() == 1 {
+        let .Some(value) = r.persisted().peek(f.keys[0]) else { return f.compare_value(missing()) }
+        return f.compare_value(value)
+    }
+    let value = r.persisted().get(f.keys[0])
+    for i in 1..f.keys.len() { value = value.get(f.keys[i]) }
+    f.compare_value(value)
+}
+pub fn QueryFilter.retains(f: QueryFilter,c: Collection,r: Record) -> bool {
+    match f.kind {
+        "none" => false
+        "type" => {
+            for name in r.names { if f.text == type_key(name) { return true } }
+            false
+        }
+        "folder" => {
+            let folder = f.text.trim_matches("/")
+            folder.is_empty() || r.path.starts_with("$folder/")
+        }
+        "and" => {
+            for term in f.terms { if !term.retains(c,r) { return false } }
+            true
+        }
+        "or" => {
+            for term in f.terms { if term.retains(c,r) { return true } }
+            false
+        }
+        "not" => !f.terms[0].retains(c,r)
+        "compare" | "folded_contains" => f.field_test(r)
+        "body_contains" => {
+            if f.insensitive { lowercase(r.doc.body).contains(f.text) } else { r.doc.body.contains(f.text) }
+        }
+        "links_to" => {
+            for link in c.record_links(r) {
+                if f.keys.contains(c.link_name_key(link.target)) { return true }
+                if query_link_path(link,r.path) is .Some(path) && f.keys.contains(c.link_name_key(path)) { return true }
+            }
+            false
+        }
+        _ => true
+    }
+}
+
+pub fn Collection.candidate_paths(c: Collection,args: Value,idx: RecordIndex) -> Value {
+    let plan = match try compile_query(args) {
+        .Ok(p) => p
+        .Err(e) => return e.result()
+    }
+    let filter = c.query_filter(plan)
+    let paths: Vec<str> = []
+    for i in 0..c.files.keys.len() {
+        let path = c.files.keys[i]
+        let keep = if idx.records.is_empty() {
+            filter.retains(c,c.record(path,c.files.items[i].text))
+        } else { filter.retains(c,idx.records[i]) }
+        if keep { paths.push(path.clone()) }
+    }
+    paths.sort()
+    valid_result(true).with("paths",texts(paths)).with("exact",boolean(filter.exact))
+}

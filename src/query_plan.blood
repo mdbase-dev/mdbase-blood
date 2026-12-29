@@ -103,6 +103,13 @@ pub fn query_columns(args: Value, section: str) -> Vec<Column> fails { QueryErro
             if field.is_empty() || field.starts_with(".") || field.ends_with(".") || field.contains("..") {
                 fail bad_query(loc,"Invalid field selector")
             }
+            if (section == "group_by" || section == "summaries") && field.starts_with("file.") {
+                let names: Vec<str> = ["name","basename","folder","ext","body","tags"]
+                if !names.contains(tail(field,5)) {
+                    fail QueryError {code:"query_profile_unavailable",location:"group_by/summaries",
+                        message:"group/summary field $field requires a qualified metadata profile"}
+                }
+            }
             if field.starts_with("projection.") && !projections.has(column.name) { fail bad_query(loc,"Unknown projection") }
             let direction = entry.get("direction").or_text("asc")
             if direction != "asc" && direction != "desc" { fail bad_query(loc,"Direction must be asc or desc") }

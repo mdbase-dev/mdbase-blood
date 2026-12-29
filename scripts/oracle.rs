@@ -10,6 +10,7 @@ mod contracts;
 mod files;
 mod history;
 mod planner;
+mod query;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;
 #[path = "../../crates/conformance/src/ops_artifacts.rs"]
@@ -262,6 +263,9 @@ fn independent(setup: &Value, operation: &Value) -> Value {
     }
     if matches!(op, "get_contract" | "map_contract_write") {
         return contracts::execute(setup, operation);
+    }
+    if op == "explain_query" {
+        return query::execute(setup, operation);
     }
     if op == "resource_batch" {
         return resources(setup, operation);

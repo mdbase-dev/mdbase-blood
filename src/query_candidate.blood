@@ -1,0 +1,230 @@
+namespace mdbase
+
+// A provider can retain more records and run the full evaluator on them.
+// A partial filter is only a necessary condition, never safe to negate.
+pub struct QueryFilter {
+    kind: str = "all"
+    exact: bool = false
+    terms: Vec<QueryFilter> = []
+    keys: Vec<str> = []
+    text: str = ""
+    value: Value = missing()
+    insensitive: bool = false
+}
+pub fn QueryFilter.describe(f: QueryFilter) -> Value {
+    let out = single("kind",string(f.kind))
+    match f.kind {
+        "and" | "or" => {
+            let terms = list()
+            for child in f.terms { terms.items.push(child.describe()) }
+            out.put("terms",move terms)
+        }
+        "not" => out.put("term",f.terms[0].describe())
+        "type" => out.put("name",string(f.text))
+        "folder" => out.put("folder",string(f.text))
+        "compare" | "folded_contains" => {
+            let field = if f.keys.is_empty() { single("source",string("path")) }
+                else { single("source",string("persisted")).with("keys",texts(f.keys)) }
+            out.put("field",move field)
+            if f.kind == "compare" {
+                out.put("operator",string(f.text))
+                out.put("value",f.value.clone())
+                out.put("pruning",string(if f.text == "eq" || f.text == "ne" { "exact" } else { "iso_date" }))
+            } else { out.put("needle",string(f.text)) }
+        }
+        "links_to" => out.put("keys",texts(f.keys))
+        "body_contains" => {
+            out.put("text",string(f.text))
+            out.put("case_insensitive",boolean(f.insensitive))
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn intersect_filters(move a: QueryFilter,move b: QueryFilter) -> QueryFilter {
+    let exact = a.exact && b.exact
+    if a.kind == "all" { b.exact = exact; return b }
+    if b.kind == "all" { a.exact = exact; return a }
+    let result = QueryFilter {kind:"and",exact}
+    if a.kind == "and" { result.terms = move a.terms } else { result.terms.push(move a) }
+    if b.kind == "and" { for child in move b.terms { result.terms.push(move child) } }
+    else { result.terms.push(move b) }
+    result
+}
+
+pub fn indexed_date_literal(text: str) -> bool {
+    if text.len() != 10 { return false }
+    for i in 0..10u64 {
+        let ch = text.byte(i)
+        if i == 4 || i == 7 { if ch != '-' { return false } }
+        else if ch < '0' || ch > '9' { return false }
+    }
+    true
+}
+
+priv fn file_member(e: Expr) -> str {
+    if e.kind is .Field && e.args[0].kind is .Ident && e.args[0].name == "file" { e.name.clone() } else { "" }
+}
+
+// The empty path denotes file.path. A nested access that fails on a
+// missing key cannot be exact even when its stored comparison is exact.
+priv fn Collection.prunable(c: Collection,e: Expr) -> Option<Vec<str>> {
+    if !e.optional && file_member(e) == "path" { return .Some([]) }
+    let names: Vec<str> = []
+    let root = filter_keys(e,mut names) ?? { return .None }
+    if names.is_empty() { return .None }
+    for t in c.types.items {
+        if root != "raw" && t.get("collection").get("read_defaults").has(names[0]) { return .None }
+        let hint = c.date_formats([t.field("name")],names)
+        if hint.local || hint.offset { return .None }
+    }
+    .Some(move names)
+}
+priv fn filter_keys(e: Expr,mut path: Vec<str>) -> Option<str> {
+    if e.kind is .Ident {
+        match e.name {
+            "raw" | "record" => return .Some(e.name.clone())
+            "file" | "this" | "projection" | "types" | "now" | "today" => return .None
+            _ => { path.push(e.name.clone()); return .Some("") }
+        }
+    }
+    if e.kind != .Field || e.optional { return .None }
+    let name = filter_keys(e.args[0],mut path) ?? { return .None }
+    path.push(e.name.clone())
+    .Some(move name)
+}
+priv fn Collection.comparison(c: Collection,op: str,field: Expr,lit: Expr,flip: bool) -> QueryFilter {
+    if lit.kind != .Literal { return QueryFilter {} }
+    let operator = match op {
+        "==" => "eq"
+        "!=" => "ne"
+        "<" => if flip { "gt" } else { "lt" }
+        "<=" => if flip { "ge" } else { "le" }
+        ">" => if flip { "lt" } else { "gt" }
+        ">=" => if flip { "le" } else { "ge" }
+        _ => return QueryFilter {}
+    }
+    let same = operator == "eq" || operator == "ne"
+    if same {
+        if lit.value.kind != .Text && lit.value.kind != .Bool { return QueryFilter {} }
+    } else if lit.value.kind != .Text || !indexed_date_literal(lit.value.text) { return QueryFilter {} }
+    let keys = c.prunable(field) ?? { return QueryFilter {} }
+    QueryFilter {kind:"compare",keys:move keys,text:move operator,value:lit.value.clone(),exact:same && field.kind is .Ident}
+}
+
+pub fn query_fold(text: str) -> str { lowercase(text).replace("ς","σ") }
+priv fn Collection.contains_filter(c: Collection,receiver: Expr,needle: str,lower: bool) -> QueryFilter {
+    let part_name = file_member(receiver)
+    if part_name == "body" { return QueryFilter {kind:"body_contains",text:needle.clone(),insensitive:lower} }
+    let keys: Vec<str> = []
+    let parts: Vec<str> = ["path","name","basename","folder","ext"]
+    if !parts.contains(part_name) {
+        keys = c.prunable(receiver) ?? { return QueryFilter {} }
+        if keys.len() != 1 { return QueryFilter {} }
+    }
+    QueryFilter {kind:"folded_contains",keys:move keys,text:query_fold(needle)}
+}
+
+pub fn Collection.link_name_key(c: Collection,target: str) -> str {
+    let stem = path_key(c.stem(basename(target)))
+    "n:$stem"
+}
+pub fn query_link_path(link: Link,origin: str) -> Option<str> {
+    let t = link.target
+    if link.kind is .Wiki && !link.relative() && !t.contains("/") { return .Some(t.clone()) }
+    let dir = if link.relative() { directory(origin) } else { "" }
+    let raw = if t.starts_with("/") { tail(t,1) } else { t.clone() }
+    let canonical = relative_target(dir,raw) ?? { return .None }
+    if canonical.is_empty() { .None } else { .Some(move canonical) }
+}
+priv fn Collection.link_filter(c: Collection,lit: Expr) -> QueryFilter {
+    if !c.settings.field("id_field").is_empty() { return QueryFilter {} }
+    let raw = if lit.kind is .Literal && lit.value.kind is .Text { lit.value.text.clone() }
+        else if lit.kind is .Call && !lit.method && lit.name == "link" && lit.args.len() == 1
+            && lit.args[0].kind is .Literal && lit.args[0].value.kind is .Text { lit.args[0].value.text.clone() }
+        else { return QueryFilter {} }
+    let link = parse_link(raw,true) ?? { return QueryFilter {} }
+    let name = query_link_path(link,"") ?? { return QueryFilter {} }
+    // Include historical raw final segments for dot paths and trailing slashes.
+    let keys: Vec<str> = [c.link_name_key(name)]
+    for t in [".","..",""] { add_unique(mut keys,c.link_name_key(t)) }
+    keys.sort()
+    QueryFilter {kind:"links_to",keys:move keys}
+}
+
+priv fn Collection.predicate_filter(c: Collection,e: Expr) -> QueryFilter {
+    if e.kind is .Literal && e.value.kind is .Bool {
+        return QueryFilter {kind:if e.value.yes() { "all" } else { "none" },exact:true}
+    }
+    if e.kind is .Binary {
+        let x = e.args[0]
+        let y = e.args[1]
+        if e.name == "&&" || e.name == "||" {
+            let left = c.predicate_filter(x)
+            let right = c.predicate_filter(y)
+            if e.name == "&&" { return intersect_filters(move left,move right) }
+            let exact = left.exact && right.exact
+            if left.kind == "all" || right.kind == "all" { return QueryFilter {exact} }
+            return QueryFilter {kind:"or",exact,terms:[move left,move right]}
+        }
+        if e.name == "in" && file_member(y) == "links" { return c.link_filter(x) }
+        if x.kind is .Literal { return c.comparison(e.name,y,x,true) }
+        return c.comparison(e.name,x,y,false)
+    }
+    if e.kind is .Unary && e.name == "!" {
+        let inner = c.predicate_filter(e.args[0])
+        if inner.exact { return QueryFilter {kind:"not",exact:true,terms:[move inner]} }
+    }
+    if e.kind != .Call || !e.method || e.args.len() != 2 { return QueryFilter {} }
+    let receiver = e.args[0]
+    let arg = e.args[1]
+    let file = receiver.kind is .Ident && receiver.name == "file"
+    if (file && e.name == "hasLink") || (file_member(receiver) == "links" && e.name == "contains") { return c.link_filter(arg) }
+    if arg.kind != .Literal || arg.value.kind != .Text { return QueryFilter {} }
+    if file && e.name == "inFolder" {
+        let end = arg.value.text.len()
+        while end > 0 && at(arg.value.text,end-1) == '/' { end -= 1 }
+        return QueryFilter {kind:"folder",text:part(arg.value.text,0,end),exact:true}
+    }
+    if e.name != "contains" { return QueryFilter {} }
+    if receiver.kind is .Call && receiver.name == "lower" && receiver.method && receiver.args.len() == 1 {
+        return c.contains_filter(receiver.args[0],arg.value.text,true)
+    }
+    c.contains_filter(receiver,arg.value.text,false)
+}
+pub fn Collection.query_filter(c: Collection,plan: QueryPlan) -> QueryFilter {
+    let types = QueryFilter {exact:true}
+    if plan.types.len() == 1 { types = QueryFilter {kind:"type",text:plan.types[0].clone(),exact:true} }
+    else if !plan.types.is_empty() {
+        types.kind = "or"
+        for name in plan.types { types.terms.push(QueryFilter {kind:"type",text:name.clone(),exact:true}) }
+    }
+    if plan.predicate is .Some(e) { return intersect_filters(move types,c.predicate_filter(e)) }
+    types
+}
+
+pub fn Collection.explain_query(c: Collection,args: Value) -> Value {
+    let plan = match try compile_query(args) {
+        .Ok(p) => p
+        .Err(e) => return e.result()
+    }
+    let filter = c.query_filter(plan)
+    let result = valid_result(true)
+    result.put("candidate",filter.describe())
+    result.put("exact",boolean(filter.exact))
+    result.put("requirements",plan.requirements())
+    result
+}
+test "candidate lowering only negates sufficient filters" {
+    let c = open_collection(single("files",obj()))
+    for text in ["!(raw.status == 'done')","!title.contains('xx')","!(a < '2020-12-01')","name == 'x' || n == 2"] {
+        let plan = c.explain_query(single("where",string(text)))
+        assert plan.get("valid").yes()
+        assert plan.get("candidate").field("kind") == "all" && !plan.get("exact").yes()
+    }
+    let plan = c.explain_query(single("where",string("!(status == 'done') && active != false")))
+    assert plan.get("candidate").field("kind") == "and" && plan.get("exact").yes()
+    let req = c.explain_query(single("where",string("[file].all(a,a.body == 'x' && a.mtime == now())"))).get("requirements")
+    assert req.get("body").yes() && req.get("time_dependent").yes() && req.get("mtime").yes()
+}

@@ -113,6 +113,8 @@ build/mdbase history examples/files.json --archive | build/mdbase history -
 build/mdbase history examples/planner.json
 ```
 
+[Inspect a CEL query plan](docs/query.md) with `build/mdbase -C examples/tasks explain --where 'status == "open"'` or `db.explain(query)`. The plan shows what a store can safely filter and which data the query needs.
+
 Use [`watch query` or `watch base`](docs/watch.md) to follow edits made by the CLI or another application. Both emit a result at startup and after each observed change batch.
 
 ```sh

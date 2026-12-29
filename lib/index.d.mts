@@ -318,6 +318,25 @@ export interface Query {
   'x-blood-index'?: boolean;
   [extension: `x-${string}`]: unknown;
 }
+export type CandidateField = {source:'path'} | {source:'persisted'; keys:string[]};
+export type Candidate =
+  | {kind:'all' | 'none'}
+  | {kind:'and' | 'or'; terms:Candidate[]}
+  | {kind:'not'; term:Candidate}
+  | {kind:'type'; name:string}
+  | {kind:'folder'; folder:string}
+  | {kind:'compare'; field:CandidateField; operator:'eq'|'ne'|'lt'|'le'|'gt'|'ge';
+     value:string | boolean; pruning:'exact'|'iso_date'}
+  | {kind:'folded_contains'; field:CandidateField; needle:string}
+  | {kind:'body_contains'; text:string; case_insensitive:boolean}
+  | {kind:'links_to'; keys:string[]};
+export interface QueryExplanation {
+  valid:true;
+  candidate:Candidate;
+  exact:boolean;
+  requirements:{body:boolean; links:boolean; effective:boolean;
+    context:boolean; time_dependent:boolean; mtime:boolean};
+}
 export interface QueryRow {
   path: string;
   values?: Fields;
@@ -416,6 +435,8 @@ export interface ResultsByOp {
   rename: Written;
   delete: Deleted;
   query: QueryResult;
+  explain_query: QueryExplanation;
+  query_candidates: {valid:true; paths:string[]; exact:boolean};
   list_resources: ResourceList;
   read_resource: Resource;
   resource_put: ResourceResult;
@@ -528,6 +549,7 @@ export class Collection {
   mapContractWrite(selection: ContractSelection, fields: Fields, options?: ContractMappingOptions): ContractWritePlan;
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): WrittenContract;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): WrittenContract;
+  explain(query?: Query): QueryExplanation;
   query(query?: Query): QueryResult;
   assessSetup(declaration: SetupSource, options?: SetupOptions): SetupAssessment;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): DefinitionAssessment;
@@ -567,6 +589,7 @@ export interface Session {
   mapContractWrite(selection: ContractSelection, fields: Fields, options?: ContractMappingOptions): Promise<ContractWritePlan>;
   createContractRecord(path: string | undefined, selection: ContractSelection, fields: Fields, options?: ContractCreateOptions): Promise<WrittenContract>;
   updateContractRecord(path: string, selection: ContractSelection, fields: Fields, options?: ContractUpdateOptions): Promise<WrittenContract>;
+  explain(query?: Query): Promise<QueryExplanation>;
   query(query?: Query): Promise<QueryResult>;
   assessSetup(declaration: SetupSource, options?: SetupOptions): Promise<SetupAssessment>;
   assessDefinitions(declaration: SetupSource, options?: Pick<SetupOptions,'adopt'>): Promise<DefinitionAssessment>;
@@ -749,7 +772,7 @@ export type SourceFootprint =
   }}};
 export type SubmitOptions = Omit<HistoryOptions,'source'|'stage'> & {ifVersion?:number};
 export type HistoryEdits = HistoryOperation | readonly HistoryOperation[];
-export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
+export interface HistorySession extends Pick<Session,'version'|'read'|'query'|'explain'|'executeBase'|'plan'|'close'|typeof Symbol.asyncDispose> {
   checkpoint(options?: CheckVersion): Promise<HistoryState>;
   holder(id: string): Promise<ObservedRecord|ObservedFile|undefined>;
   deleted(id: string): Promise<ObservedRecord|ObservedFile|undefined>;

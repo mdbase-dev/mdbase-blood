@@ -47,7 +47,7 @@ store-race: all
 store-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/store-interrupt.mjs
 offline: check test compare host journal-interrupt store-interrupt
-conformance: offline embedding journal-model
+conformance: offline embedding journal-model store-race
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	node scripts/replays.mjs
 	PYTHONPATH=bindings/python python3 scripts/embedded_replay.py
@@ -57,6 +57,7 @@ conformance: offline embedding journal-model
 	node scripts/schema-differential.mjs
 	node scripts/catalog.mjs
 	node scripts/membership.mjs
+	node scripts/query-candidates.mjs
 	node scripts/resources.mjs
 	node scripts/packs.mjs
 	node scripts/tasknotes.mjs
