@@ -1,5 +1,5 @@
-//! Test-only adapter from ordered external editor observations to the pinned
-//! Head planner. No expected effects or conflicts are supplied by the caller.
+//! Test-only adapter from ordered edits to the pinned mutation
+//! planner. No expected effects or conflicts are supplied by the caller.
 use crate::{collection::fixture_id, ops::from_core};
 use mdbn_core::{
     ids::{Hash, Uuid},
@@ -44,6 +44,7 @@ pub fn history(input: &Value) -> Value {
     let mut entries = vec![];
     let mut files = input["state"]["files"].clone();
     let mut inclusion = !input["state"]["inclusion"].is_null();
+    crate::planner::initialize(&input["state"], &mut state, &mut names, &mut aliases);
     crate::files::initialize(&input["state"], &mut state, &mut names);
     for (name, path) in input["state"]["ids"].as_object().unwrap() {
         let id = fixture_id(name);
@@ -58,6 +59,10 @@ pub fn history(input: &Value) -> Value {
     for (index, change) in input["mutations"].as_array().unwrap().iter().enumerate() {
         let mut ops = vec![];
         for edit in change["ops"].as_array().unwrap() {
+            if edit["op"] == "resource_put" || edit["op"] == "resource_delete" {
+                ops.push(crate::planner::op(edit, Uuid::NIL));
+                continue;
+            }
             if edit["op"] == "sync_settings" {
                 ops.push(crate::files::op(edit, Uuid::NIL));
                 inclusion = true;
@@ -67,7 +72,7 @@ pub fn history(input: &Value) -> Value {
             let id = fixture_id(name);
             names.insert(id, name.into());
             if !edit["op"].is_null() && edit["op"] != "document" {
-                ops.push(crate::files::op(edit, id));
+                ops.push(crate::planner::op(edit, id));
                 continue;
             }
             ops.push(Op::Document(DocumentOp {
@@ -85,10 +90,13 @@ pub fn history(input: &Value) -> Value {
             base_seq: 0,
             clock: OpClock {
                 instant_ms: change["clock_ms"].as_i64().unwrap_or(1_767_225_600_000),
-                tz: "UTC".into(),
-                local_date: "2026-01-01".into(),
+                tz: change["timezone"].as_str().unwrap_or("UTC").into(),
+                local_date: change["local_date"].as_str().unwrap_or("2026-01-01").into(),
             },
-            seed: [0; 32],
+            seed: change["seed"]
+                .as_str()
+                .map(|s| Hash::parse(s).unwrap().0)
+                .unwrap_or([0; 32]),
             source: if change["source"] == "api" {
                 Source::Api
             } else {
@@ -106,6 +114,13 @@ pub fn history(input: &Value) -> Value {
         };
         let stage = if change["stage"] == "resurrect" {
             Stage::Resurrect
+        } else if change["stage"] == "submit" {
+            Stage::Submit {
+                level: mdbn_core::intent::Level::parse(
+                    change["validation"].as_str().unwrap_or("error"),
+                )
+                .unwrap(),
+            }
         } else {
             Stage::Head
         };
@@ -125,6 +140,10 @@ pub fn history(input: &Value) -> Value {
                 Effect::RemoveRecord { id, path } => {
                     json!({"kind":"remove_record","id":names[id],"path":path})
                 }
+                Effect::PutResource { path, doc } => {
+                    json!({"kind":"put_resource","path":path,"document":doc})
+                }
+                Effect::RemoveResource { path } => json!({"kind":"remove_resource","path":path}),
                 _ => crate::files::effect(effect, &names),
             })
             .collect();
@@ -155,9 +174,13 @@ pub fn history(input: &Value) -> Value {
                     .collect::<Vec<_>>()
             );
         }
+        if change["details"] == true {
+            entry["details"] = crate::planner::details(&p, &names);
+        }
         entries.push(entry);
         state.apply(&p);
     }
+    crate::planner::resources(&mut files, &state);
     let mut ids = json!({});
     let mut deleted = json!({});
     let mut objects = json!({});

@@ -16,8 +16,7 @@ pub fn Receipt.file_dispute(mut r: Receipt,kind: str,old: ObservedRecord,move lo
     r.conflicts.items.push(item.with("base",move base).with("kept",old.side()).with("lost",move lost))
 }
 pub fn Receipt.note(mut r: Receipt,id: str,code: str) {
-    let who = if id == "" { nil() } else { string(id) }
-    r.notes.items.push(single("code",string(code)).with("id",move who))
+    r.warn(id,code)
     r.merged = true
 }
 
@@ -73,6 +72,7 @@ priv fn RecordHistory.put_file(mut h: RecordHistory,old: ObservedRecord,op: Valu
     let incoming = op.get("content")
     let mtime = op.get("mtime")
     if mtime.kind is .Int && (!mode.timed || mode.clock != mtime.i()) { fail file_metadata_error("invalid_request") }
+    if op.field("op") == "file_attach" { r.touch_id(old.id) }
     let path = op.field("path")
     h.file_path(path,false)?
     if mode.api && !file_included(h.inclusion,path,incoming.get("size").u()) { fail file_metadata_error("excluded") }
@@ -124,6 +124,7 @@ priv fn RecordHistory.move_file(mut h: RecordHistory,old: ObservedRecord,op: Val
     let path = op.field("to")
     h.file_path(path,old.file_kind == "unindexed_markdown")?
     let to = h.file_target(path,old.id,mode,false,mut r)?
+    r.touch_path(old.path)
     if op.get("update_refs").yes() { return h.rewrite_file_references(old,to,mode,mut r)? }
     h.emit_file(old.id,to,old.file_kind,old.content,nil(),mut r)?
 }

@@ -63,7 +63,7 @@ pub fn file_settings(value: Value) -> Value fails { WriteError } {
         }
     }
     for folder in exclude.items { checked_arg(folder.kind is .Text)? }
-    if limit.kind is .Missing { return value.clone().with("max_size",nil()) }
+    if limit.kind is .Missing { return value.with("max_size",nil()) }
     checked_arg(limit.kind is .Null || file_count(limit))?
     value.clone()
 }

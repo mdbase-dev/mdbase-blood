@@ -51,6 +51,10 @@ console.log(receipt.effects, log.fileAt('MAPS/RIDGE.PNG'), log.current('walk'));
 | `sync_settings` | Supply `settings` to replace the inclusion policy. Only API mutations can set it. |
 | `conflict_dismiss` | An API acknowledgement of a conflict by `id` and `mutation`. It emits no content effect. Existing archive receipts remain intact. |
 
+## Preview metadata
+
+Use `{source: 'api', stage: 'submit', details: true}` to include `receipt.details`. The dependency list (`touches`) uses `i:` for an identity, `p:` for a normalized path and `s:settings` for the policy. `link_rewrites` names the referrer, prior text and replacement. `broken_links` lists links whose former target would no longer resolve after submission. At head and during recovery the broken-link list is empty. The ordinary compact receipt remains the default.
+
 ## Guards and recovery
 
 An append defaults to `source: 'external'`, `stage: 'head'` and `conflict_mode: 'record'`. Use `source: 'api'` for application file writes. The inclusion policy applies to API uploads. An occupied destination can trigger allocation of a numbered path for external ordinary files. An API move instead fails at the current head. Supplying `if_revision` guards an existing file for a put, move or delete. On a competing replacement or deletion, a stale `base` plaintext revision records both sides. Use `conflict_mode: 'reject'` with API head writes to reject a conflicted mutation.

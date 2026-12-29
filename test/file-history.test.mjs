@@ -181,3 +181,21 @@ test('standalone archive and receipt validation interoperate with WASM without N
     assert.equal(command(['-'],text).status,2);
   }
 });
+
+test('submit preflight reports the identity of a lost link and the planned rewrite',()=>{
+  for(const engine of [native,wasm]) {
+    const plan=op=>{
+      const log=new RecordHistory(engine,example.state);
+      log.extend(example.mutations.slice(0,2));
+      return log.append(op,{source:'api',stage:'submit',details:true}).details;
+    };
+    const broken=plan({...move,update_refs:false});
+    assert.deepEqual(broken.broken_links,[{op_index:0,id:'walk',target:'map',path:'Trail.md',field:null,value:'![map](maps/Fern.png)'}]);
+    assert.deepEqual(broken.touches,['i:map','p:maps/fern.png','p:maps/ridge.png']);
+    const fixed=plan(move);
+    assert.deepEqual(fixed.link_rewrites,[{op_index:0,id:'walk',path:'Trail.md',field:null,
+      old_value:'![map](maps/Fern.png)',new_value:'![map](maps/Ridge.png)'}]);
+    assert.deepEqual(fixed.broken_links,[]);
+    assert.ok(fixed.touches.includes('i:walk'));
+  }
+});

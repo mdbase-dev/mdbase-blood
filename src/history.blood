@@ -1,6 +1,6 @@
 namespace mdbase
 
-// A replay of observed documents (Source::External). No device transport,
+// Ordered edits, including external document observations. No transport,
 // trust decisions, database handles, clock reads or entropy in this layer.
 pub struct ObservedRecord {
     id: str
@@ -29,12 +29,21 @@ pub struct Receipt {
     aliases: Value = list()
     conflicts: Value = list()
     notes: Value = list()
+    details: bool = false
+    recovering: bool = false
+    position: u64 = 0
+    touched: Vec<str> = []
+    rewrites: Value = list()
+    broken: Value = list()
+    fills: Value = list()
+    ends: bool = false
 }
 
 priv fn Receipt.result(r: Receipt) -> Value {
     let status = if !r.conflicts.items.is_empty() { "conflicted" } else if r.merged { "merged" } else { "applied" }
     let out = single("status",string(status)).with("effects",r.effects.clone())
-    if !r.notes.items.is_empty() { out.put("notes",r.notes.clone()) }
+    if r.recovering && !r.notes.items.is_empty() { out.put("notes",r.notes.clone()) }
+    if r.details { out.put("details",r.plan_details()) }
     out.put("aliases",r.aliases.clone())
     out.put("conflicts",r.conflicts.clone())
     out
@@ -252,8 +261,12 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?
-    let receipt = Receipt {}
-    for edit in ops.items {
+    let receipt = Receipt {details:mode.details,recovering:mode.recover}
+    for i in 0..ops.items.len() {
+        receipt.position = i
+        let edit = ops.items[i]
+        let incoming = h.before_links(edit,mode)
+        if receipt.details && edit.has("id") && edit.field("op") != "file_attach" { receipt.touch_id(edit.field("id")) }
         if !edit.has("op") || edit.field("op") == "document" { h.observe_document(edit,mut receipt)? }
         else {
             if mode.api && !mode.recover && has_errors(h.catalog.diagnostics) && edit.field("op") != "conflict_dismiss" {
@@ -267,6 +280,7 @@ priv fn RecordHistory.apply(mut h: RecordHistory,mutation: Value) -> Value fails
                 }
             }
         }
+        h.after_links(edit,move incoming,mut receipt)
     }
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
     receipt.result()

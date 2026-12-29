@@ -7,6 +7,10 @@ pub struct HistoryMode {
     reject: bool = false
     clock: i64 = 0
     timed: bool = false
+    submit: bool = false
+    details: bool = false
+    off: bool = false
+    warn: bool = false
 }
 priv fn signed_millis(v: Value) -> bool {
     if v.kind != .Int { return false }
@@ -19,10 +23,14 @@ pub fn history_mode(mutation: Value) -> HistoryMode fails { WriteError } {
     let conflicts = mutation.get("conflict_mode")
     let clock = mutation.get("clock_ms")
     checked_arg(origin.kind is .Missing || origin.or_text("") == "external" || origin.or_text("") == "api")?
-    checked_arg(stage.kind is .Missing || stage.or_text("") == "head" || stage.or_text("") == "resurrect")?
+    checked_arg(stage.kind is .Missing || stage.or_text("") == "head" || stage.or_text("") == "resurrect" || stage.or_text("") == "submit")?
     checked_arg(conflicts.kind is .Missing || conflicts.or_text("") == "record" || conflicts.or_text("") == "reject")?
     checked_arg(clock.kind is .Missing || signed_millis(clock))?
-    HistoryMode {api:origin.text == "api",recover:stage.text == "resurrect",reject:conflicts.text == "reject",
+    let level = mutation.get("validation").or_text("error")
+    checked_arg(mutation.get("details").kind is .Missing | .Bool)?
+    checked_arg(mutation.get("validation").kind is .Missing | .Text && (level == "error" || level == "off" || level == "warn"))?
+    if mutation.has("seed") { checked_arg(id_stream(mutation).seed.len() == 32)? }
+    HistoryMode {submit:stage.text == "submit",off:level == "off",warn:level == "warn",details:mutation.get("details").yes(),api:origin.text == "api",recover:stage.text == "resurrect",reject:conflicts.text == "reject",
         timed:clock.kind is .Int,clock:clock.i()}
 }
 

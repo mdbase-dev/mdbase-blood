@@ -1,0 +1,153 @@
+namespace mdbase
+
+// Diagnostic output is opt-in. The normal receipt remains compact and old
+// record histories can still be replayed unchanged.
+pub fn Receipt.warn(mut r: Receipt,id: str,code: str) {
+    if r.details || r.recovering {
+        let who = if id == "" { nil() } else { string(id) }
+        r.notes.items.push(single("code",string(code)).with("id",move who))
+    }
+}
+pub fn Receipt.touch_id(mut r: Receipt,id: str) {
+    if r.details { r.touched.push("i:$id") }
+}
+pub fn Receipt.touch_path(mut r: Receipt,path: str) {
+    if r.details { r.touched.push("p:${path_key(path)}") }
+}
+pub fn Receipt.plan_details(r: Receipt) -> Value {
+    let keys = r.touched.clone()
+    for effect in r.effects.items {
+        let path = effect.field("path")
+        match effect.field("kind") {
+            "put_settings" => keys.push("s:settings")
+            "put_resource" | "remove_resource" => keys.push("r:$path")
+            _ => {
+                let id = effect.field("id")
+                keys.push("i:$id")
+                keys.push("p:${path_key(path)}")
+            }
+        }
+    }
+    keys.sort()
+    let unique = list()
+    let last = ""
+    for k in move keys {
+        if k != last { unique.items.push(string(k)); last = move k }
+    }
+    let out = single("touches",move unique)
+    out.put("issues",r.notes.clone())
+    out.put("ends_batch",boolean(r.ends))
+    out.put("link_rewrites",r.rewrites.clone())
+    out.put("broken_links",r.broken.clone())
+    out.put("base_text_fills",r.fills.clone())
+    out
+}
+pub fn Receipt.rewritten(mut r: Receipt,h: RecordHistory,changes: References,from: str,to: str) {
+    if !r.details { return }
+    for edit in changes.updated.items {
+        let before = edit.field("path")
+        let path = if before == to { from.clone() } else { before.clone() }
+        let slot = h.by_path.get(path_key(path)) ?? { continue }
+        let row = edit.only(["path","field","old_value","new_value"])
+        if !row.has("field") { row.put("field",nil()) }
+        row.put("op_index",integer(r.position.to_i64()))
+        row.put("id",string(h.records[slot].id))
+        r.rewrites.items.push(move row)
+    }
+}
+
+// Only submit preflight needs the set of links that will break. Save the
+// old resolved links, then check each surviving record against the new map.
+pub struct PendingLink { id: str, link: Link }
+
+pub fn RecordHistory.history_index(h: RecordHistory,c: Collection) -> LinkIndex {
+    let links = c.link_index()
+    for row in h.records {
+        if row.file() { links.objects.insert(path_key(row.path),row.path.clone()) }
+    }
+    links
+}
+pub fn RecordHistory.before_links(h: RecordHistory,op: Value,mode: HistoryMode) -> Vec<PendingLink> {
+    let incoming: Vec<PendingLink> = []
+    if !mode.submit || !mode.details { return incoming }
+    let name = op.field("op")
+    if name == "create" || name == "file_attach" || name == "file_put" { return incoming }
+    if (name == "" || name == "document") && op.get("new").kind != .Null { return incoming }
+    let slot = h.by_id.get(op.field("id")) ?? { return incoming }
+    let target = h.records[slot]
+    if !target.live { return incoming }
+    let c = h.text_snapshot()
+    let index = h.history_index(c)
+    let paths = c.files.keys.clone()
+    paths.sort()
+    for path in paths {
+        let pos = index.paths.get(path) ?? { continue }
+        let rid = h.by_path.get(path_key(path)) ?? { continue }
+        let record = c.record(path,c.files.items[pos].text)
+        let links = c.record_links(record)
+        for link in move links {
+            if c.resolve_in(link,path,index).path == target.path {
+                incoming.push(PendingLink {id:h.records[rid].id.clone(),link:move link})
+            }
+        }
+    }
+    incoming
+}
+pub fn RecordHistory.after_links(h: RecordHistory,op: Value,move incoming: Vec<PendingLink>,mut receipt: Receipt) {
+    if incoming.is_empty() { return }
+    let action = op.field("op")
+    let target = h.holder(op.field("id"))
+    if target.live && action != "record_to_unindexed_markdown" && action != "update"
+        && action != "rename" && action != "file_move" { return }
+    let c = h.text_snapshot()
+    let index = h.history_index(c)
+    let rewritten: Set<str> = Set.new()
+    for item in receipt.rewrites.items {
+        if item.get("op_index").u() == receipt.position { let _ = rewritten.insert(item.field("id")) }
+    }
+    for inc in move incoming {
+        let i = h.by_id.get(inc.id) ?? { continue }
+        let current = h.records[i]
+        if !current.live || current.file() || rewritten.contains(current.id) { continue }
+        if target.live && c.resolve_in(inc.link,current.path,index).path == target.path { continue }
+        let broken = single("op_index",integer(receipt.position.to_i64())).with("target",string(target.id))
+        broken.put("id",string(current.id))
+        broken.put("path",string(current.path))
+        broken.put("field",if inc.link.field.is_empty() { nil() } else { string(inc.link.field) })
+        broken.put("value",string(inc.link.raw))
+        receipt.broken.items.push(move broken)
+    }
+}
+
+// Validation is stage dependent. Submit can block on single-record errors.
+// A head replay reports them. Write-enforced uniqueness is checked at both
+// stages and becomes an issue on recovery of an acknowledged edit.
+pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str,previous: Value,mode: HistoryMode,mut r: Receipt)
+    fails { WriteError } {
+    if !mode.api { return }
+    let c = h.text_snapshot()
+    let prior = h.holder(id)
+    if prior.live && !prior.file() && prior.path != path { c.files = c.files.without(prior.path) }
+    c.files.put(path,string(source))
+    let record = c.record(path,source)
+    let level = if !mode.submit { c.level.clone() }
+        else if mode.off { "off" } else if mode.warn { "warn" } else { "error" }
+    if level != "off" && (mode.submit || r.details || mode.recover) {
+        let issues = level_issues(c.single_issues(record),level,false)
+        if mode.submit && level == "error" && has_errors(issues) {
+            fail WriteError {error:issue("invalid_record"),issues:move issues}
+        }
+        for item in issues.items { r.warn(id,item.field("code")) }
+    }
+    for duplicate in c.unique_issues(record,"write").items {
+        let field = duplicate.field("field")
+        if previous.kind is .Object && select_fields(previous,"/$field").equal(select_fields(record.persisted(),"/$field")) { continue }
+        if mode.recover { r.warn(id,"duplicate_value") } else { fail file_conflict_error("duplicate_value") }
+    }
+    if r.details && mode.submit && !mode.off {
+        let resolved = obj()
+        let index = h.history_index(c)
+        for item in c.link_issues_in(record,mut resolved,index).items { r.warn(id,item.field("code")) }
+        for item in c.unique_issues(record,"report").items { r.warn(id,item.field("code")) }
+    }
+}

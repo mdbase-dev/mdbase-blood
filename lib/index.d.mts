@@ -655,7 +655,9 @@ export type HistoryOperation = DocumentObservation | FileObservation
   | {op:'conflict_dismiss'; id:string; mutation:string};
 export interface HistoryOptions {
   source?:'api' | 'external';
-  stage?:'head' | 'resurrect';
+  stage?:'submit' | 'head' | 'resurrect';
+  validation?:'off' | 'warn' | 'error';
+  details?:boolean;
   conflict_mode?:'record' | 'reject';
   clock_ms?:number | bigint;
 }
@@ -679,7 +681,16 @@ export interface RecordConflict {
   kept: ConflictSide;
   lost: ConflictSide;
 }
+export interface PlanDetails {
+  touches: string[];
+  ends_batch: boolean;
+  issues: {id:string|null;code:string}[];
+  base_text_fills: {op_index:number;text:string}[];
+  link_rewrites: {op_index:number;id:string;path:string;field:string|null;old_value:string;new_value:string}[];
+  broken_links: {op_index:number;target:string;id:string;path:string;field:string|null;value:string}[];
+}
 export interface HistoryReceipt {
+  details?: PlanDetails;
   status: 'applied' | 'merged' | 'conflicted';
   effects: (RecordEffect | FileEffect)[];
   notes?: {id:string|null;code:string}[];

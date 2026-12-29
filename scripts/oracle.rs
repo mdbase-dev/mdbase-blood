@@ -9,6 +9,7 @@ mod collection;
 mod contracts;
 mod files;
 mod history;
+mod planner;
 #[path = "../../crates/conformance/src/ops.rs"]
 mod ops;
 #[path = "../../crates/conformance/src/ops_artifacts.rs"]

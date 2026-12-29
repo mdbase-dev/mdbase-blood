@@ -29,7 +29,8 @@ const settings = (include,exclude=[],max_size=null)=>({op:'sync_settings',settin
 const mutate = (one,flags={})=>({ops:Array.isArray(one)?one:[one],...flags});
 const api={source:'api'}, recover={stage:'resurrect'}, restore={...api,...recover};
 const requests=[];
-const add = (label,state,...mutations)=>requests.push([label,{op:'record_history',state,mutations}]);
+const add = (label,state,...mutations)=>requests.push([label,{op:'record_history',state,
+  mutations:mutations.map(m=>({details:true,...m}))}]);
 const a=blob('first'), b=attachment('first'), c=attachment('second'), large=blob('first',1048577);
 const other=attachment('second',1099511627776), fresh=attachment('large',1048578);
 const path='Photos/Trip.jpg';
@@ -210,7 +211,8 @@ for(const [target,held] of [[path,object(path,c)],[note,oversized.objects.f]]) {
     [from+'/hello.md']:'![]('+basename+')\n[['+basename+']] ![['+target+']]\n',
     'Else/comment.md':'\x60[['+target+']]\x60\n![](../'+target+')\n[['+target+'|Taken]]\n'};
   const state={files,ids:{a:'A.md',last:'Z.md',local:from+'/hello.md',elsewhere:'Else/comment.md'},objects:{f:held}};
-  for(const flags of sources.slice(0,4)) {
+  for(const flags of [...sources.slice(0,4),{...api,stage:'submit'}]) {
+    add('delete-links',state,mutate(remove('f'),flags));
     for (const to of [target.toLowerCase(),'Other/new','my new folder/Èlan','Folder/😀/A','Root']) {
       const destination=to.includes('.')?to:to+basename.slice(basename.lastIndexOf('.'));
       for(const refs of [false,true]) {
