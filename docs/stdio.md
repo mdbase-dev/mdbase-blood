@@ -80,6 +80,8 @@ The first enabled submit upgrades the side database to format 4 before staging f
 
 ## Checks
 
-`make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 12 interruptions cover creating a definition and the first typed note together. No crash controls are compiled into the release command.
+`make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. It also exercises the pinned Editor's production `NextEditorRecords` and `NativeNoteObservation` modules. They read and change a real temporary folder, including a three-page inventory, a rename with a backlink, an outside edit, an atomic batch, deletion and restoration, and a lost create reply followed by changes to the form. Only the lost reply is simulated after the file is already published.
+
+`make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 12 interruptions cover creating a definition and the first typed note together. No crash controls are compiled into the release command.
 
 The local server rejects unsupported operations, partial batches and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).
