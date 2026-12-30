@@ -42,6 +42,10 @@ On subsequent runs use `ReplicaFolder.open(engine,directory)` for each folder an
 
 `capture()` commits outside changes to the offline queue. `submit(key,edits,options)` captures first, then plans an API edit and updates disk through the journal. `sync(log)` captures, exchanges and writes the resulting view. To query it, use `asCollection()`. A separate host cannot open the folder while the peer holds its lock. Close all handles when finished. Monitor disk changes yourself or explicitly call these methods. No watcher or server starts.
 
+Use `folder.serialize()` for a portable archive. It includes only observed edits. Call `capture()` before exporting outside changes. For every received page the folder verifies both its confirmed and tentative state before advancing SQLite. This keeps an attachment descriptor, or a note path that is also a parent directory, from making the folder impossible to reopen. A previous valid page can still commit.
+
+`StoredReplicaLog.open(engine,path)` opens an existing log and discovers its collection. `log.extend(text)` replays a full portable archive, checks the live log as a prefix and publishes all new entries in one SQLite transaction. A competing writer forces another prefix check. Only a verified continuation can succeed.
+
 ### Review and recovery
 
 - If a file changes during readback, `dirty_checkout` preserves the outside edit. Call `sync` again after the editor has finished. The next capture uses the document actually seen before the outside edit as its base.

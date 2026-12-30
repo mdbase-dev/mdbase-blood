@@ -122,3 +122,51 @@ for(const [label,one,two] of [['native',native,wasm],['WASM',wasm,native]]) {
     }finally{db.close();}
   });
 }
+
+test('extend over two pages in one generation and reject an invalid or divergent replacement',async t=>{
+  const [a,b]=files(t);
+  assert.throws(()=>StoredReplicaLog.open(wasm,b),{code:'missing_store'});
+  const source=new ReplicaLog(wasm,options),writer=new Replica(wasm,client);
+  const peer=new StoredReplica(native,a,client);
+  const target=new StoredReplicaLog(native,b,options);
+  t.after(()=>{peer.close();target.close();});
+  assert.throws(()=>StoredReplicaLog.open(wasm,a),{code:'wrong_endpoint'});
+  const original=target.serialize();
+  for(let i=0;i<67;i++)writer.submit('move'+i,add('note'+i));
+  await writer.sync(source);
+  assert.throws(()=>target.extend(source.serialize().replace('note65','broken')),{code:'invalid_archive'});
+  assert.throws(()=>target.extend(writer.serialize()),{code:'wrong_endpoint'});
+  assert.equal(target.serialize(),original);
+  assert.equal(target.generation,0);
+  assert.deepEqual(target.extend(source.serialize()),{added:67,head:source.head});
+  assert.equal(target.generation,1);
+  assert.equal(target.extend(source.serialize()).added,0);
+  assert.throws(()=>target.extend(original),{code:'diverged'});
+  const fork=new ReplicaLog(wasm,options);
+  await peer.submit('first',add('fork'));
+  await peer.sync(fork);
+  assert.throws(()=>target.extend(fork.serialize()),{code:'diverged'});
+  assert.equal(target.generation,1);
+  target.close();
+  const reloaded=StoredReplicaLog.open(wasm,b);
+  try{
+    assert.equal(reloaded.collection,options.collection);
+    assert.equal(reloaded.serialize(),source.serialize());
+    assert.equal(reloaded.generation,1);
+  }finally{reloaded.close();}
+});
+
+test('competing commit between extension check and publication cannot be overwritten',async t=>{
+  const [,file]=files(t);
+  const first=new StoredReplicaLog(wasm,file,options),next=new ReplicaLog(wasm,options);
+  const fork=new Replica(wasm,client),winner=new Replica(wasm,{...options,device:'south'});
+  winner.submit('a',add('winner'));
+  fork.submit('b',add('fork'));await fork.sync(next);
+  const target=StoredReplicaLog.open(racing(native,'read',()=>first.append(winner.offer().packet)),file);
+  try{
+    assert.throws(()=>target.extend(next.serialize()),{code:'diverged'});
+    assert.equal(target.serialize(),first.serialize());
+    assert.equal(target.generation,1);
+    assert.equal(target.view().visible.files['winner.md'],'winner\n');
+  }finally{target.close();first.close();}
+});

@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync,readFileSync,existsSync,rmSync,mkdtempSync,renam
 import {join} from 'node:path';
 import {loadEngine} from '../lib/node.mjs';
 import {ReplicaFolder} from 'mdbase-blood/replica-folder';
+import {Replica,ReplicaLog} from 'mdbase-blood/replica';
 import {StoredReplicaLog} from 'mdbase-blood/replica-store';
 
 const wasm=await loadEngine('wasm'),native=await loadEngine('native');
@@ -209,3 +210,42 @@ test('do not apply a stale database or a damaged checkout marker',t=>{
   assert.throws(()=>ReplicaFolder.open(wasm,left),{code:'invalid_checkout'});
   assert.equal(read(left,'Claim.md'),'new');
 });
+
+for(const [label,one,two] of [['native',native,wasm],['WASM',wasm,native]]){
+  for(const what of ['attachment','file and descendant']){
+    test(label+' refuses a '+what+' page before committing an unrepresentable folder head',async t=>{
+      const {left,keep}=workspace(t);
+      save(left,path,file);
+      const folder=keep(ReplicaFolder.create(one,left,{collection,device}));
+      const options={collection,initial:folder.initial};
+      const writer=new Replica(two,{...options,device:'other'}),log=new ReplicaLog(two,options);
+      const valid={op:'create',id:'first',path:'Visit.md',document:'Visit\n'};
+      assert.equal(writer.submit('initial',valid).state,'pending');
+      const op=what==='attachment'?JSON.parse(readFileSync('examples/files.json','utf8')).mutations[1].ops[0]:
+        {op:'create',id:'second',path:'Visit.md/nested.md',document:'Other\n'};
+      assert.equal(writer.submit('second',op,{clock_ms:42}).state,'pending');
+      await writer.sync(log);
+      assert.equal(log.head.seq,2);
+      const problem={code:what==='attachment'?'unsupported_folder_seed':'path_obstructed'};
+      const before=folder.serialize();
+      await assert.rejects(folder.sync(log),problem);
+      assert.equal(folder.serialize(),before);
+      assert.equal(exists(left,'Visit.md'),false);
+      assert.equal(read(left),file);
+      folder.close();
+      const db=keep(ReplicaFolder.open(two,left));
+      assert.equal(db.serialize(),before);
+      // A previous valid page may commit. Recovery must be able to
+      // install it while keeping the rejected successor out of SQLite.
+      await assert.rejects(db.sync(log,{limit:1}),problem);
+      assert.equal(db.head.seq,1);
+      db.close();
+      const next=keep(ReplicaFolder.open(one,left));
+      assert.equal(next.head.seq,1);
+      assert.equal(read(left,'Visit.md'),'Visit\n');
+      assert.equal(read(left),file);
+      await assert.rejects(next.sync(log),problem);
+      assert.equal(next.head.seq,1);
+    });
+  }
+}

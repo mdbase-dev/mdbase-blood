@@ -1,5 +1,5 @@
 import type {Engine} from './index.mjs';
-import type {Replica,ReplicaLog,LogOptions,ReplicaOptions} from './replica.mjs';
+import type {Replica,ReplicaLog,LogOptions,ReplicaOptions,Head,View} from './replica.mjs';
 
 interface Durable {
   /** Increases for every committed state change including local submissions. */
@@ -10,10 +10,16 @@ interface Durable {
 
 export interface StoredReplica extends Replica,Durable {}
 export class StoredReplica {
+  /** Called before a changed page commits. Throw to abort. May run again after a race. */
+  receiveChecked(packet:Parameters<Replica['receive']>[0],validate:(view:View)=>undefined):ReturnType<Replica['receive']>;
   constructor(engine:Engine,path:string|URL,options:ReplicaOptions);
 }
 
 export interface StoredReplicaLog extends ReplicaLog,Durable {}
 export class StoredReplicaLog {
+  /** Open a verified existing log. Never seed a new log at a missing path. */
+  static open(engine:Engine,path:string|URL):StoredReplicaLog;
+  /** Import one checked extension in a single transaction. */
+  extend(archive:string):{added:number;head:Head};
   constructor(engine:Engine,path:string|URL,options:LogOptions);
 }

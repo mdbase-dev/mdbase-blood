@@ -23,6 +23,8 @@ export class ReplicaFolder {
   readonly pending:number;
   receipt(key:string):Receipt|undefined;
   view():FolderView;
+  /** Return the durable archive. Call capture first to include unobserved files. */
+  serialize():string;
   asCollection():Collection;
   capture():Receipt|undefined;
   submit(key:string,edits:FolderEdit|readonly FolderEdit[],options?:CaptureOptions):Receipt;
