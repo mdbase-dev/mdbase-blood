@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Optional integration. Read a pinned TaskNotes checkout and reproduce its
+# production workspace in isolation. No original files or account settings.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mode=${1:-test}
+if [[ "$#" -gt 0 ]]; then shift; fi
+upstream=${TASKNOTES:-"$root/../tasknotes-app"}
+rev=753338e2a2aaf8b9c1af40583d1e02f925195314
+git -C "$upstream" cat-file -e "$rev^{commit}" || {
+  echo "Set TASKNOTES to a tasknotes-app checkout containing $rev" >&2
+  exit 1
+}
+stage=${MDBASE_APP_STAGE:-"$HOME/w"}
+mkdir -p "$stage" "$root/build"
+sandbox=$(mktemp -d "$stage/mdbase-blood-app-XXXXXXXX")
+trap 'rm -rf -- "$sandbox"' EXIT
+work="$sandbox/app"
+mkdir -p "$work/host/editor"
+mapfile -t artifacts < <(git -C "$upstream" show "$rev":pnpm-lock.yaml |
+  grep -oE 'file:vendor/[[:alnum:]_.-]+\.tgz' | cut -c6- | sort -u)
+git -C "$upstream" archive "$rev" package.json tsconfig.json tsconfig.node.json tsconfig.app.json \
+  pnpm-lock.yaml pnpm-workspace.yaml apps/import/package.json apps/import/src patches src \
+  scripts/build-identity.ts scripts/vite-ui-catalogues.ts scripts/vitest-repository-guard.mjs \
+  public/tasknotes-mark.svg lingui.config.ts vite.config.ts "${artifacts[@]}" | tar -xf - -C "$work"
+cp -R lib "$work/"
+cp build/mdbase.wasm "$work/engine.wasm"
+cp test/tasknotes/* examples/tasknotes/* "$work/"
+cp examples/editor/{chooser.jsx,handoff.mjs,library.mjs,offline-page.mjs,local.css} "$work/host/editor/"
+cd "$work"
+echo '0650e5891ca0950962df3c60ca2d3bc9001f1c2efeadcfd798b8c6582e229b6a  pnpm-lock.yaml' | sha256sum -c -
+echo '038b5702b527ce637f61c4d5ab8287d2519f3c2494007ef132a6d7330bce593a  vendor/sdk-e1ce549f-production-0.9.143.tgz' | sha256sum -c -
+node -e '
+const fs=require("node:fs"),p=require("./package.json");
+p.scripts["build:blood"]="RAYON_NUM_THREADS=1 node bundle.mjs";
+fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n");
+'
+main=(pnpm)
+bundle=(pnpm)
+if command -v rpnpm >/dev/null && [[ ${MDBASE_PNPM:-} != local ]]; then
+  main=(rpnpm --node 24.11.1)
+  bundle=("${main[@]}" --pull dist)
+else
+  pnpm install --frozen-lockfile
+fi
+case "$mode" in
+  test)
+    "${main[@]}" run test blood.test.ts "$@" --maxWorkers=1 --no-file-parallelism
+    ;;
+  build)
+    "${bundle[@]}" run build:blood
+    install -m 600 dist/tasknotes.html "$root/build/tasknotes.html.part"
+    mv "$root/build/tasknotes.html.part" "$root/build/tasknotes.html"
+    ;;
+  *) echo 'Usage: scripts/tasknotes-app [test|build] [upstream test paths...]' >&2;exit 2 ;;
+esac

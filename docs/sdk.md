@@ -92,6 +92,17 @@ With a client from `host.client()`, use the SDK's public app-facing methods. Rea
 ```js
 const captureTimezone = 'Australia/Melbourne'
 const found = await client.listAppBasesViews({captureTimezone, limit: 10, reportUnreadable: true})
+if (found.kind === 'success' && found.views.length) {
+  const {record, sourceRevision, ordinal} = found.views[0]
+  const key = {record, sourceRevision, ordinal, captureTimezone}
+  const definition = await client.readAppBasesViewSource(key)
+  if (definition.kind === 'success') {
+    for await (const page of client.executeAppBasesPages({...key, hints: new Map()})) {
+      if (page.kind !== 'success') throw new Error(page.problem.code)
+      console.log(page.rows)
+    }
+  }
+}
 ```
 
 See [the runnable discovery and execution example](../test/sdk/bases.mjs) for the pinned source, selected columns, date hints, group summaries and windows. Blood computes the view. The adapter translates typed values, errors, links, dates and group positions to the SDK wire representation. Discovery continuations belong to the current session and snapshot. If the collection changes between pages, restart discovery. Refresh a stale source before retrying execution.

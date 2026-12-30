@@ -269,6 +269,14 @@ editor-reference:
 editor-integration: all node-binding
 	scripts/editor integration
 
+.PHONY: tasknotes-app tasknotes-tests workspace
+tasknotes-app: wasm
+	scripts/tasknotes-app build
+tasknotes-tests: wasm
+	scripts/tasknotes-app test $(TASKNOTES_GROUPS)
+workspace: editor tasknotes-app
+	node scripts/combine-apps.mjs
+
 .PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)

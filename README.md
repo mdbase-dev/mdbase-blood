@@ -39,6 +39,8 @@ Run `make native-library` for [offline editing with a persistent log](docs/nativ
 
 Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host.
 
+Run `make workspace` with local TaskNotes and Connect checkouts to build [TaskNotes and Editor in one offline file](docs/workspace.md). Open `build/workspace.html`, add a task in **Fieldwork**, and select **TaskNotes → Open in Editor**. Edit the Markdown, then return through the collection menu. Both apps use the same Blood database.
+
 Run `make editor` with a Connect checkout to build the [offline mdbase Editor](docs/offline-editor.md). Open `build/editor.html` in Chrome, import a copy of an existing folder or start with Field notes, and download a Markdown ZIP or a complete backup. Its Wasm engine and local IndexedDB store work without a server.
 
 Run `make sdk-demo` with a Connect checkout to use the [production mdbase SDK](docs/sdk.md) on local Blood peers. Queue a change offline, reopen it with the other engine and merge changes across two ordinary folders.
@@ -185,7 +187,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 
 An optional [Connect planner](docs/connect-planner.md) feeds typed mutations and a read-only state view to Blood. You can run Connect’s own Rust replica with Blood linked into Rust, a native subprocess, WASM or a mixture of devices. This is an isolated integration experiment using a local test log.
 
-The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
+The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services and device integrations remain separate. See [architecture and limits](docs/architecture.md).
 
 ## Check the port
 

@@ -217,7 +217,7 @@ export async function openLibrary(bytesOrModule,{database='mdbase-blood-local-ed
           return result;
         }};
       }
-      return {name,client,host,peer,log,close,folderZip,history,backup,review};
+      return {name,client,host,peer,log,engine,close,folderZip,history,backup,review};
     }catch(error){await close();throw error;}
   }
   return {list,open,fromFolder,fromLog,create:(name,files={},mtimes={})=>publish(name,{files,mtimes}),

@@ -1,0 +1,29 @@
+.blood-library,.blood-loading,.blood-setup {
+  --white: var(--color-surface,#fff);
+  --ink: var(--ink-strong,#252423);
+  --muted: var(--ink-secondary,#6d6760);
+  --line: var(--color-border,#dfdbd6);
+  --sans: 'Atkinson Hyperlegible', sans-serif;
+  color-scheme: light;
+}
+.blood-library { color: var(--ink); }
+.blood-setup { display: grid; max-width: min(420px,100%); margin: 9vh auto 0; padding: 20px; gap: 14px; line-height: 1.4; }
+.blood-setup h1 { margin: 0; font-size: 24px; line-height: 1.12; letter-spacing: -.4px; }
+.blood-setup p,.blood-setup ul { margin: 0; }
+.blood-setup ul { list-style: none; padding: 0; }
+.blood-setup li { padding: 6px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+.blood-setup li span { color: var(--muted); }
+.blood-setup .blood-choose { width: 100%; margin: 0; }
+.blood-setup button { padding: 9px; border-radius: 6px; color: var(--ink); background: transparent; cursor: pointer; border: 1px solid var(--line); }
+.blood-setup button[type=submit] { background: #272522; color: white; }
+.blood-setup button:disabled { opacity: .54; cursor: default; }
+.blood-setup button:hover:not(:disabled) { box-shadow: 0 0 0 1px var(--ink); }
+.blood-setup p[role=alert] { color: #982b25; }
+.navigation-rail .blood-tasknotes { min-width: 0; max-width: 100%; align-items: center; }
+.blood-tasknotes>span { min-width: 0; overflow: hidden; line-height: 1.04; text-align: left; }
+.blood-tasknotes span strong { font-weight: 700; }
+.blood-tasknotes small { font-family: inherit; white-space: nowrap; text-overflow: ellipsis; display: block; overflow: hidden; font-size: 12px; font-weight: 400; opacity: .8; margin: 3px 0 0; letter-spacing: 0; }
+.blood-tasknotes svg { flex: none; }
+@media (prefers-color-scheme:dark){
+  .blood-library { color-scheme: dark; --white: #272625; --ink: #eceae7; --muted: #c0bcb4; --line: #484541; }
+}
