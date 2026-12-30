@@ -80,7 +80,9 @@ pub fn open_collection(input: Value) -> Collection {
     if input.peek("files") is .Some(files) { return catalog_files(input,files) }
     catalog_files(input,missing())
 }
-pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Collection {
+// Define the discovery rules before partitioning the source table. A
+// history fills its record and ordinary-file indexes in the same pass.
+priv fn catalog_definitions(input: Value,files: Value) -> Collection {
     let c = Collection {resources:input.get("resources").or_empty()}
     let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
     if config.kind is .Text { c.resources.put("mdbase.yaml",config.clone()) }
@@ -117,6 +119,17 @@ pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Col
         c.register_contract(path,if doc.opening.is_empty() || !doc.problem.is_empty() { missing() } else { doc.fields.clone() })
     }
     c.resolve_implementations()
+    c
+}
+
+priv fn retain_ordinary(mut c: Collection,path: str,source: Value) {
+    if c.resources.has(path) { return }
+    c.ordinary.keys.push(path.clone())
+    c.ordinary.items.push(source.clone())
+}
+
+pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Collection {
+    let c = catalog_definitions(input,files)
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind is .Text && c.record_path(path) {
@@ -124,9 +137,8 @@ pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Col
                 c.files.keys.push(path.clone())
                 c.files.items.push(files.items[i].clone())
             }
-        } else if !c.resources.has(path) && files.items[i].kind is .Text {
-            c.ordinary.keys.push(path.clone())
-            c.ordinary.items.push(files.items[i].clone())
+        } else if files.items[i].kind is .Text {
+            retain_ordinary(mut c,path,files.items[i])
         }
     }
     if input.peek("mtimes") is .Some(times) { c.load_times(times) }

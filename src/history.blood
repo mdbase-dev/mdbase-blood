@@ -100,7 +100,7 @@ priv fn open_history_from(input: Value,planning_view: bool,reuse: bool,mut prior
     }
     checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
     let pinned = input.get("pinned_roles").yes()
-    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { catalog_files(obj(),files,false) },check_roles:pinned}
+    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { catalog_definitions(obj(),files) },check_roles:pinned}
     if reuse {
         checked_arg(pinned)?
         let .Some(saved) = prior.take() else { fail rejection("invalid_request") }
@@ -136,7 +136,7 @@ priv fn open_history_from(input: Value,planning_view: bool,reuse: bool,mut prior
 // 10,000-entry Value tree and parsing its integers back into a hash map.
 priv fn folder_history(files: Value,times: Map<str,i64>) -> RecordHistory fails { WriteError } {
     checked_arg(files.kind is .Object)?
-    let h = RecordHistory {catalog:catalog_files(obj(),files,false),track_times:true}
+    let h = RecordHistory {catalog:catalog_definitions(obj(),files),track_times:true}
     let prior: Option<PlannerCatalog> = .None
     seed_history(move h,obj(),files,times,false,mut prior)?
 }
@@ -169,6 +169,7 @@ priv fn seed_history(move h: RecordHistory,input: Value,files: Value,times: Map<
             let key = path_key(path)
             if (try h.by_path.get(key)) is .Ok { fail rejection("path_conflict") }
             let _ = h.asset_keys.insert(move key)
+            if !pinned { retain_ordinary(mut h.catalog,path,source) }
             h.assets.keys.push(move path)
             h.assets.items.push(source.clone())
             continue
@@ -464,4 +465,30 @@ test "an invalid later history operation never publishes a prefix" {
     let result = record_history(q)
     assert result.get("error").field("code") == "duplicate_batch_path"
     assert result.get("index").i() == 1 && !result.has("entries") && !result.has("state")
+}
+
+test "snapshot and history classify mixed files from the same definitions" {
+    let files = single("mdbase.yaml",string("spec_version: 0.3.0\nsettings:\n  record_extensions: [.md, .note]\n  exclude: ['hide/**']\n"))
+    files.put("a.md",string("A"))
+    files.put("b.NOTe",string("B"))
+    files.put("_types/book.md",string("---\nname: book\n---\n"))
+    files.put("hide/me.md",string("ignored"))
+    files.put("sub/mdbase.yaml",string("nested"))
+    files.put("sub/z.md",string("nested document"))
+    files.put("example.json",string("{}"))
+    files.put("diagram.svg",string("<svg/>"))
+    let reference = catalog_files(obj(),files)
+    let times: Map<str,i64> = Map.new()
+    times.insert("b.NOTe",0)
+    let folder = folder_history(files,times)?
+    let h = open_history(single("files",files.clone()))?
+    assert reference.files.keys.len() == 2 && reference.files.has("b.NOTe")
+    assert reference.ordinary.has("hide/me.md") && reference.ordinary.has("sub/z.md")
+    assert reference.ordinary.has("diagram.svg") && reference.resources.has("_types/book.md")
+    assert folder.catalog.resources.equal(reference.resources) && h.catalog.resources.equal(reference.resources)
+    assert folder.catalog.ordinary.equal(reference.ordinary) && h.catalog.ordinary.equal(reference.ordinary)
+    assert h.assets.equal(folder.assets) && h.assets.keys.len()+2 == files.keys.len()
+    assert h.records.len() == 2 && folder.records.len() == 2
+    assert h.records[0].path == "a.md" && folder.records[1].path == "b.NOTe"
+    assert (folder.records[1].mtime ?? 1) == 0
 }

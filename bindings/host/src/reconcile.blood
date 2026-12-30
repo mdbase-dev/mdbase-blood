@@ -29,6 +29,8 @@ priv fn reopen_bindings(mut engine: Session,viewed: FolderView,previous: Value) 
     let .Some(prior) = previous.peek("prior") else { return .None }
     if prior.items.len() < 128 { return .None }
     let paths = obj()
+    paths.keys.reserve(prior.items.len())
+    paths.items.reserve(prior.items.len())
     for row in prior.items {
         let path = row.field("path")
         if !viewed.index.contains(path) || !viewed.ids.contains(path) { return .None }
@@ -44,6 +46,7 @@ priv fn reopen_bindings(mut engine: Session,viewed: FolderView,previous: Value) 
     if result.get("retry").yes() { return .None }
     if result.get("rebound").yes() {
         let bindings = list()
+        bindings.items.reserve(prior.items.len())
         let replaced = list()
         let originals = list()
         for row in prior.items {

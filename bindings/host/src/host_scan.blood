@@ -11,6 +11,18 @@ priv struct HostScan {
     layout: DirectoryCut = DirectoryCut {}
     seen: u64 = 0
 }
+// Only reserve for a directory that can amortize the extra space. Most
+// directories in mixed collections also contain excluded entries.
+priv fn HostScan.reserve_directory(mut scan: HostScan,count: u64) {
+    if count < 512 { return }
+    let n = if count > 10000 { 10000u64 } else { count }
+    scan.disk.files.keys.reserve(n)
+    scan.disk.files.items.reserve(n)
+    scan.disk.index.reserve(n)
+    scan.disk.times.reserve(n)
+    scan.disk.ids.reserve(n)
+    scan.stamps.reserve(n)
+}
 priv fn definition_issue(path: str,reason: str) -> Value {
     let large = reason == "oversized"
     let info = single("code",string(if large { "resource_ingest_document_limit" } else { "resource_rejected" }))
@@ -211,7 +223,7 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
                 continue
             }
         }
-        if !warm { entries.sort_by(dir_entry_order) }
+        if !warm { entries.sort_by(dir_entry_order); scan.reserve_directory(entries.len()) }
         let paths: Vec<str> = []
         let grouped = workers > 1 && entries.len() >= 512
         for entry in entries {
