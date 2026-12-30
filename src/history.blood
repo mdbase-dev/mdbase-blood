@@ -89,11 +89,18 @@ pub fn RecordHistory.adopt(mut h: RecordHistory,move record: ObservedRecord) fai
 
 pub fn open_history(input: Value) -> RecordHistory fails { WriteError } { open_history_view(input,false)? }
 pub fn open_history_view(input: Value,planning_view: bool) -> RecordHistory fails { WriteError } {
-    checked_arg(input.get("files").kind is .Object)?
-    for key in ["ids","aliases","tombstones","objects","file_tombstones","inclusion"] { checked_arg(input.get(key).kind is .Missing | .Object)? }
+    let prior: Option<PlannerCatalog> = .None
+    open_history_from(input,planning_view,mut prior)?
+}
+priv fn open_history_from(input: Value,planning_view: bool,mut prior: Option<PlannerCatalog>) -> RecordHistory fails { WriteError } {
+    let .Some(files) = input.peek("files") else { fail rejection("invalid_request") }
+    checked_arg(files.kind is .Object)?
+    for key in ["ids","aliases","tombstones","objects","file_tombstones","inclusion"] {
+        if input.peek(key) is .Some(value) { checked_arg(value.kind is .Missing | .Object)? }
+    }
     checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
     let pinned = input.get("pinned_roles").yes()
-    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { open_collection(input.only(["files"])) },check_roles:pinned}
+    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { catalog_files(obj(),files) },check_roles:pinned}
     let times: Map<str,i64> = Map.new()
     if input.peek("mtimes") is .Some(items) {
         if !valid_mtimes(items) { fail rejection("invalid_mtimes") }
@@ -121,17 +128,17 @@ pub fn open_history_view(input: Value,planning_view: bool) -> RecordHistory fail
         if path.kind != .Text || (try reverse.get(path.text)) is .Ok { fail rejection("invalid_identity") }
         reverse.insert(path.text.clone(),i)
     }
-    let files = input.get("files")
     for i in 0..files.keys.len() {
-        let path = files.keys[i]
+        let path = files.keys[i].clone()
         let source = files.items[i]
         history_path(path)?
         checked_arg(source.kind is .Text)?
         let record = if pinned { (try reverse.get(path)) is .Ok } else { h.catalog.record_path(path) }
         if !record {
-            if (try h.by_path.get(path_key(path))) is .Ok { fail rejection("path_conflict") }
-            let _ = h.asset_keys.insert(path_key(path))
-            h.assets.keys.push(path.clone())
+            let key = path_key(path)
+            if (try h.by_path.get(key)) is .Ok { fail rejection("path_conflict") }
+            let _ = h.asset_keys.insert(move key)
+            h.assets.keys.push(move path)
             h.assets.items.push(source.clone())
             continue
         }
@@ -140,10 +147,14 @@ pub fn open_history_view(input: Value,planning_view: bool) -> RecordHistory fail
             ids.keys[index].clone()
         }
         let mtime: Option<i64> = if (try times.get(path)) is .Ok(ms) { .Some(ms) } else { .None }
-        h.adopt(ObservedRecord {id:move id,path:path.clone(),document:source.text.clone(),live:true,mtime})?
+        h.adopt(ObservedRecord {id:move id,path:move path,document:source.text.clone(),live:true,mtime})?
     }
     if ids.kind is .Object && ids.keys.len() != h.records.len() { fail rejection("invalid_identity") }
-    if pinned { h.catalog = staged_assets(h.assets) }
+    if pinned {
+        if prior.take() is .Some(previous) && matching_assets(previous.assets,h.assets) {
+            h.catalog = move previous.catalog
+        } else { h.catalog = staged_assets(h.assets) }
+    }
     let deleted = input.get("tombstones")
     for i in 0..deleted.keys.len() {
         let v = deleted.items[i]

@@ -10,6 +10,7 @@ pub struct Session {
     projection: ProjectionCache = ProjectionCache {}
     version: i64 = 0
     history: Option<RecordHistory> = .None
+    planner: Option<PlannerCatalog> = .None
     replica: Option<Replica> = .None
     admission: str = ""
 }
@@ -190,7 +191,7 @@ priv fn Session.request(mut s: Session,args: Value) -> Value {
         return reject("concurrent_modification")
     }
     let action = args.field("action")
-    if action == "plan_mutation" { return plan_mutation(args) }
+    if action == "plan_mutation" { return plan_observation(args,mut s.planner) }
     if action == "replica_open" || s.replica is .Some { return s.replica_request(args) }
     if action == "history_open" || s.history is .Some { return s.history_request(args) }
     if action == "open" {

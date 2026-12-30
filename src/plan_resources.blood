@@ -27,7 +27,7 @@ pub fn check_resource_edit(op: Value,mode: HistoryMode,mut paths: Set<str>) fail
 }
 
 pub fn staged_assets(assets: Value) -> Collection {
-    let next = open_collection(single("files",assets.clone()))
+    let next = catalog_files(obj(),assets)
     // Registry updates never reassign an existing holder's identity.
     next.files = obj()
     next

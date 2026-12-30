@@ -50,19 +50,58 @@ priv fn focus_supported(m: Value) -> bool {
     }
 }
 
+// One exact, bounded catalog per live planner. Every observation still
+// assigns roles, validates IDs, and reads its own records, settings and
+// tombstones. Even the order of the catalog inputs must agree. A partially
+// applied resource mutation must never provide the next cached catalog.
+priv struct PlannerCatalog {
+    assets: Value
+    catalog: Collection
+}
+priv fn matching_assets(previous: Value,current: Value) -> bool {
+    if previous.keys.len() != current.keys.len() { return false }
+    for i in 0..previous.keys.len() {
+        if previous.keys[i] != current.keys[i] || previous.items[i].text != current.items[i].text { return false }
+    }
+    true
+}
+priv fn cacheable_assets(assets: Value,ops: Value) -> bool {
+    if assets.keys.is_empty() || assets.keys.len() > 2048 { return false }
+    let size = 0u64
+    for i in 0..assets.keys.len() {
+        size += assets.keys[i].len()+assets.items[i].text.len()
+        if size > 4194304 { return false }
+    }
+    for op in ops.items { if resource_edit(op.field("op")) { return false } }
+    true
+}
+
 // One call implements the semantic part of the Connect Planner boundary.
 // The supplied StateView is an immutable observation, even for a submit.
 // A malformed snapshot or RPC is a host error, never a mutation rejection.
 pub fn plan_mutation(args: Value) -> Value {
+    let prior: Option<PlannerCatalog> = .None
+    plan_observation(args,mut prior)
+}
+priv fn plan_observation(args: Value,mut prior: Option<PlannerCatalog>) -> Value {
     let protocol = "mdbase-blood/plan/1"
     if args.field("protocol") != protocol || args.get("mutation").kind != .Object {
         return reject("invalid_request")
     }
-    let h = match try open_history_view(args.get("state"),true) {
+    let .Some(state) = args.peek("state") else {
+        return rejection("invalid_request").result().with("input_error",boolean(true))
+    }
+    let h = match try open_history_from(state,true,mut prior) {
         .Ok(value) => value
         .Err(e) => return e.result().with("input_error",boolean(true))
     }
     let mutation = args.get("mutation")
+    let cacheable = h.check_roles && cacheable_assets(h.assets,mutation.get("ops"))
+    let reply = plan_in_view(args,mut h,move mutation,protocol)
+    if cacheable { prior = .Some(PlannerCatalog {assets:move h.assets,catalog:move h.catalog}) }
+    reply
+}
+priv fn plan_in_view(args: Value,mut h: RecordHistory,move mutation: Value,protocol: str) -> Value {
     if args.get("focused").yes() {
         if !focus_supported(mutation) { return reject("invalid_request") }
         h.focused = true
@@ -99,6 +138,31 @@ pub fn plan_mutation(args: Value) -> Value {
         }
     }
     result.with("protocol",string(protocol))
+}
+
+test "resident plans reuse only an identical ordered catalog and keep no record decisions" {
+    let prior: Option<PlannerCatalog> = .None
+    let args = flow("{protocol:'mdbase-blood/plan/1',state:{pinned_roles:true,files:{},ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
+    let files = single("mdbase.yaml",string("spec_version: 0.3.0\n"))
+    files.put("_types/note.md",string("---\nname: note\n---\n"))
+    let state = args.get("state")
+    for i in 0..7 {
+        if i == 1 { files.put("a.md",string("exists")); state.put("ids",single("existing",string("a.md"))) }
+        if i == 2 { files.put("_types/note.md",string("---\nname: next\n---\n")) }
+        if i == 3 { files.put("mdbase.yaml",string("types_folder: other\n")) }
+        if i == 4 { files = files.without("a.md"); state.put("ids",obj()) }
+        if i == 5 { files = files.without("mdbase.yaml") }
+        if i == 6 { files.put("mdbase.yaml",string("spec_version: 0.3.0\n")) }
+        state.put("files",files.clone())
+        args.put("state",state.clone())
+        let expected = plan_mutation(args)
+        assert plan_observation(args,mut prior).equal(expected)
+        assert plan_observation(args,mut prior).equal(expected)
+        let .Some(saved) = prior else { assert false; return }
+        assert !saved.assets.has("a.md") && saved.assets.equal(files.without("a.md"))
+        assert !matching_assets(saved.assets,files.with("another",string("")))
+        assert !cacheable_assets(saved.assets,flow("[{op:resource_put}]")?)
+    }
 }
 
 test "planner RPC distinguishes a failed host snapshot from rejection inside an atomic mutation" {
