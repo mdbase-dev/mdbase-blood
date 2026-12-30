@@ -1,8 +1,37 @@
 # Saving and reopening 10,000 notes
 
+## How soon can I use the folder?
+
+For an app that **edits one task at a time**, keep Connect's Rust storage. A protected title edit on this machine took 7.25 ms with stock Connect and 11.81 ms with Blood planning the same operation over that store. The split took longer in all eight rounds. The timers inside the Blood planner adapter accounted for 5.25 ms of the 11.81 ms. The difference between the two host times is smaller because the stock host also has to plan the edit.
+
+For an app that **opens a document and makes many queries**, the standalone Blood host is worth testing. It could open the existing collection and find a specific note sooner than Connect in all eight rounds. Asking for the first sorted page changed the result. Standalone paid roughly 200 ms to make more of the collection queryable, then served the same page in about 1.6 ms. Connect took about 14 ms for each repeat but returned the first page sooner. No UI, process launch of the parent Node program or rendering was timed.
+
+[Eight alternating rounds](measurements/current-rounds.csv), on 30 December 2026, through `f77bfd1` using [these binaries](measurements/current-digests.csv), Blood 0.0.28 and Node 22.22.0. Median elapsed milliseconds from the public collection API. The two middle columns that include the first query and first sorted page are cumulative from the start of reopen.
+
+| Host | Save | First open | Reopen | Through ID filter | Through sorted page | Warm ID filter | Warm sorted page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Blood process, one reader | 84.43 | 575 | 387 | 395 | 593 | 0.33 | 1.63 |
+| Blood process, four readers | 69.23 | 606 | 416 | 423 | 638 | 0.34 | 1.55 |
+| Node folder, native Blood | 74.79 | 1,022 | 826 | 834 | 1,039 | 0.38 | 1.72 |
+| Node folder, Wasm Blood | 73.56 | 1,303 | 1,064 | 1,089 | 1,413 | 0.32 | 1.68 |
+| Blood planning, Connect storage | 11.81 | 10,208 | 460 | 469 | 486 | 5.00 | 14.66 |
+| Stock Connect | 7.25 | 9,396 | 445 | 453 | 477 | 4.98 | 14.19 |
+
+Each visit used a new process and independent tmpfs copy with the same migrated 10,000 tasks, 17 definitions and configuration. First open includes building any persistent store. Reopen uses that store after edits, an outside change and close. The client gets one document, issues a one-result ID filter, then requests the first 25 open tasks sorted by title and path. A warm ID filter is a query, distinct from reading a known record directly. Each visit reports the median of 13 title updates, three reopens and 51 calls per warm query. The proof of the compared reads, query pages, edited bytes (clock normalized), outside revision and reopened results matched all 48 times.
+
+The comparison uses each host's default protections. Blood checks the entire folder on save. Connect uses its own publication and ingest rules. Four readers keep the same checks and saved time in seven of eight paired visits. One-minute machine load varied from 15.78 to 29.85 on 16 logical CPUs, so the lower-load [reader comparison](#concurrent-checks-before-a-save) is more useful for estimating the effect of parallelism. Small differences such as which Rust-backed host reopens faster are inconclusive. This is a test with a RAM filesystem and warm system caches. Disk flushes, cold disk reads, and collections with a different schema mix can give different results.
+
+```sh
+make all build/mdbase-local node-oracle shared node-hybrid
+MDBASE_TEST_DIR=/dev/shm node --no-warnings scripts/bench-pair.mjs \
+  --rounds 8 --runs 13 --reopens 3 --query-runs 51 --warmups 9 \
+  native:native standalone:standalone:.:1 four:standalone:.:4 \
+  wasm:wasm storage:hybrid rust:rust
+```
+
 ## A task edit with Blood planning and Connect storage
 
-The most recent comparison uses the same Connect reader, indexes, SQLite history and serialization for all four clients. They differ in how they plan changes. A title save on a 10,000-note vault took **10.20 ms with Blood and 6.48 ms with the original Rust planner**. The new Blood path saved 2.94 ms over the previous hybrid in the same run. The gap is small enough to try in an application. Stock Rust remains faster here.
+This earlier comparison uses the same Connect reader, indexes, SQLite history and serialization for all four clients. They differ in how they plan changes. A title save on a 10,000-note vault took **10.20 ms with Blood and 6.48 ms with the original Rust planner**. The new Blood path saved 2.94 ms over the previous hybrid in the same run. The gap is small enough to try in an application. Stock Rust remains faster here.
 
 [Eight rounds](measurements/draft-rounds.csv) alternate forward and reverse order. Every visit uses a separate copy on tmpfs with 10,000 notes, 17 definitions and the configuration. Each cell is a median across visits, in ms. Each visit measures 19 saves, three reopens and 101 samples per warm query. Planning is the mean time inside both planner calls per save, including requests for additional evidence. Setup and import are excluded. All 32 result digests matched.
 

@@ -17,7 +17,9 @@ const {values,positionals}=parseArgs({allowPositionals:true,options:{
 const n=Number(values.rounds);
 assert(Number.isSafeInteger(n)&&n>0&&n<=100);
 const arms=positionals.map(spec=>{
-  const [label,backend,dir='.']=spec.split(':');
+  const [label,backend,dir='.',width,...extra]=spec.split(':');
+  assert(!extra.length&&(width===undefined||backend==='standalone'&&['1','2','4'].includes(width)),
+    'Expected label:backend[:directory[:readers]], with readers limited to standalone at 1, 2 or 4');
   assert(label&&backend&&/^[\w-]+$/.test(label),'Expected label:backend[:directory]');
   const root=realpathSync(dir);
   const files=['build/mdbase','scripts/bench-local.mjs','package.json',
@@ -27,7 +29,7 @@ const arms=positionals.map(spec=>{
   if(backend==='rust')files.push('.reference/node/rust.node');
   if(backend==='standalone')files.push('build/mdbase-local');
   if(backend.startsWith('hybrid'))files.push('build/hybrid.node','build/libmdbase.so');
-  return {label,backend,root,files};
+  return {label,backend,root,files,...(backend==='standalone'?{readers:width??'1'}:{})};
 });
 assert(arms.length && new Set(arms.map(a=>a.label)).size===arms.length);
 const stamp=arm=>arm.files.map(f=>createHash('sha256').update(readFileSync(join(arm.root,f))).digest('hex'));
@@ -67,7 +69,8 @@ for(let r=results.length/arms.length;r<n;r++){
   // Matched pairs run in forward then reverse order to limit drift.
   for(const arm of order(r)){
     const start=new Date().toISOString(),load=loadavg();
-    const run=spawnSync(process.execPath,[...args,'--backend',arm.backend],{env,cwd:arm.root,
+    const childEnv=arm.readers?{...env,BLOOD_THREADS:arm.readers}:env;
+    const run=spawnSync(process.execPath,[...args,'--backend',arm.backend],{env:childEnv,cwd:arm.root,
       encoding:'utf8',maxBuffer:1024*1024});
     if(run.error)throw run.error;
     assert.equal(run.status,0,[arm.label,run.signal,run.stdout,run.stderr].join('\n'));
