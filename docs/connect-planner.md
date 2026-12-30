@@ -144,6 +144,16 @@ The comparison above requires identical per-thread counts. A timing difference c
 
 After `make planner-host-tests`, run `make ingest-replay` to exercise this specific timing. It runs the original 6,000-file process-death and power-loss cases. A relay between the native host and Blood holds the first declaration decision in the interrupted writer. It releases it only after the test's observer has seen a pending declaration at least twice. It compares the request and reply digests, checks that every extra head call is accounted for by a repeated declaration and requires both original tests to pass. Each case produced 30 submits and 32 heads in the controlled run. The two additional calls had the same input and output bytes as the writer's decision. This test is separate from `make host-planner` and leaves its strict comparison intact.
 
+For comparable counts across all four targets, run
+`make host-planner HOST_PLANNER_ARGS=--pause-ingest`. The test-only driver
+pauses each interrupted writer at its first declaration until the observer
+has reached it twice. It compares the complete mutation descriptions of each
+writer and its two observations, and requires the original assertions and
+identical call counts. The setting applies only to the ingest crash suite.
+In the controlled run each target made 60 submissions, 64 head decisions
+and zero recovery calls across its two imports. The default command continues
+to compare unrestricted schedules, including the call counts.
+
 ## Indexed edits
 
 An ordinary edit can start from one current record, explicit path holders and the catalog. Blood runs lifecycle logic before deciding which other documents may affect the draft. The adapter can answer a request for `candidates` with `StateView.link_targets`, `at_path_key` and `with_value`. Blood recomputes the required keys against the same view, verifies the returned query list and checks the actual candidates. A new write-enforced unique value requires this check even when validation is off. A separate response requests the whole collection when necessary. An intermediate request carries neither an accepted nor a rejected decision.
