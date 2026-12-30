@@ -14,7 +14,7 @@ priv fn spaces_before(s: str, start: u64) -> u64 {
     i
 }
 
-priv fn yaml_lines(src: str) -> Vec<YLine> fails { YamlError } {
+priv fn yaml_lines(src: str,mut roots: u64) -> Vec<YLine> fails { YamlError } {
     // Split once, storing just the text before each line ending. Keep
     // the full byte offsets and whether the final line was terminated.
     let result: Vec<YLine> = Vec.with_capacity(16)
@@ -27,6 +27,7 @@ priv fn yaml_lines(src: str) -> Vec<YLine> fails { YamlError } {
         let text = part(src,start,end)
         if text.contains("\r") { fail YamlError {} }
         let indent = spaces_before(text,0)
+        if indent == 0 && !text.is_empty() { roots += 1 }
         result.push(YLine { text: move text, indent, start, stop, ended })
         start = stop
     }
@@ -54,9 +55,22 @@ priv fn dash(s: str, pos: u64) -> bool {
     at(s,pos) == '-' && (white(at(s,pos+1)) || pos+1 == s.len())
 }
 
+priv fn word_initial(c: u8) -> bool {
+    digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
 // Return the first block mapping separator and the start of a comment.
 // Hash signs inside plain words and colons in timestamps are literal.
 priv fn separators(s: str, offset: u64) -> (u64,u64) {
+    // With no possible comment we only need the first block colon.
+    // An initial word disables quote, collection and tag handling until
+    // that colon. Leave ambiguous colons and other indicators to YScan.
+    if !s.contains("#") {
+        let colon = s.find_from(":",offset) ?? { return (s.len(),s.len()) }
+        if word_initial(at(s,offset)) && (colon+1 == s.len() || white(at(s,colon+1))) {
+            return (colon,s.len())
+        }
+    }
     let state = YScan {}
     scan_segment(s,offset,mut state)
 }
@@ -268,11 +282,12 @@ priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: 
            (source.find_from("'",1) ?? 0) == source.len()-1 {
             return Value {kind:.Text,text:part(source,1,source.len()-1)}
         }
-        // A top-level flow token starting with an ASCII letter/digit
-        // has no YAML indicator. In the absence of a colon or a deeper
-        // data line it is a single plain word or phrase. Its text is
-        // already trimmed. Use the same scalar resolver as flow_value.
-        if (digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && !source.contains(":") {
+        if source == "[]" { return list() }
+        if source == "{}" { return obj() }
+        // In a single-line plain word or phrase only a mapping separator
+        // can change the interpretation of a colon (including the final
+        // colon). A timestamp or URL still uses the same plain resolver.
+        if word_initial(c) && (!source.contains(":") || separators(source,0).0 == source.len()) {
             let n = next_data(lines,row)
             if n == lines.len() || lines[n].indent <= parent { return plain(source) }
         }
@@ -364,7 +379,7 @@ priv fn duplicate_yaml_key(key: str,line: u64,column: u64) -> YamlError {
 }
 
 priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
-              offset: u64, mut layout: Vec<Entry>,editable: bool = false) -> Value fails { YamlError } {
+              offset: u64, mut layout: Vec<Entry>,editable: bool = false,roots: u64 = 0) -> Value fails { YamlError } {
     if depth >= 100 || row >= lines.len() { fail YamlError {} }
     let sequence = dash(lines[row].text,offset)
     // The Core parser enters a block node at every level and a separate
@@ -372,7 +387,10 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
     if sequence && depth >= 99 { fail YamlError {} }
     let out = if sequence { list() } else { obj() }
     if depth == 0 {
-        let hint = if lines.len() > 32 { 32u64 } else { lines.len() }
+        // Nested list entries are not fields of the root object. Size its
+        // two vectors from the unindented rows we saw while splitting.
+        let count = if offset == 0 { roots } else { lines.len() }
+        let hint = if count > 32 { 32u64 } else { count }
         out.items.reserve(hint)
         if !sequence { out.keys.reserve(hint) }
     }
@@ -396,7 +414,7 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                 let unused: Vec<Entry> = []
                 out.items.push(block(lines,mut row,mut anchors,depth+2,begin,mut unused)?)
             } else {
-                out.items.push(read_node(lines,mut row,mut anchors,depth+1,offset,part(line,begin,sep.1).trim(),false)?)
+                out.items.push(read_node(lines,mut row,mut anchors,depth+1,offset,line[begin..sep.1].trim(),false)?)
             }
         } else {
             let sep = separators(line,offset)
@@ -404,7 +422,7 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                 if !first { fail YamlError {} }
                 return read_node(lines,mut row,mut anchors,depth,offset,part(line,offset,sep.1).trim(),false)?
             }
-            let spelling = part(line,offset,sep.0).trim_end()
+            let spelling = line[offset..sep.0].trim_end()
             let key = decode_key(spelling)?
             if anchors.budget.active {
                 if first { anchors.budget.enter()? }
@@ -414,16 +432,18 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                 } else { anchors.budget.owned(key.len())? }
                 anchors.budget.map_key(key)
             }
-            if out.keys.len() < 12 {
+            // A short list avoids building a second, hashed copy of the
+            // entire key set for ordinary frontmatter. Bound the scan.
+            if out.keys.len() < 32 {
                 if out.has(key) { fail duplicate_yaml_key(key,n+1,offset+1) }
             } else {
-                if out.keys.len() == 12 { for prev in out.keys { let _ = seen.insert(prev.clone()) } }
+                if out.keys.len() == 32 { for prev in out.keys { let _ = seen.insert(prev.clone()) } }
                 if !seen.insert(key.clone()) { fail duplicate_yaml_key(key,n+1,offset+1) }
             }
             let start = sep.0+1
             let begin = start
             while begin < sep.1 && white(at(line,begin)) { begin += 1 }
-            let s = part(line,begin,sep.1).trim_end()
+            let s = line[begin..sep.1].trim_end()
             let v = read_node(lines,mut row,mut anchors,depth,offset,s,true)?
             if editable && depth == 0 && !anchors.budget.active {
                 let child = next_data(lines,n+1)
@@ -465,12 +485,13 @@ pub fn parse_yaml(s: str, mut layout: Vec<Entry>,editable: bool = true) -> Value
     parse_yaml_with(s,mut layout,mut anchors,editable)?
 }
 pub fn parse_yaml_with(s: str,mut layout: Vec<Entry>,mut anchors: Anchors,editable: bool = true) -> Value fails { YamlError } {
-    let lines = yaml_lines(s)?
+    let roots = 0u64
+    let lines = yaml_lines(s,mut roots)?
     let row = next_data(lines,0)
     if row < lines.len() && document_marker(lines[row].text,"---") { row = next_data(lines,row+1) }
     if row == lines.len() || (document_marker(lines[row].text,"...") && next_data(lines,row+1) == lines.len()) { return missing() }
     let offset = lines[row].indent
-    let v = block(lines,mut row,mut anchors,0,offset,mut layout,editable)?
+    let v = block(lines,mut row,mut anchors,0,offset,mut layout,editable,roots)?
     row = next_data(lines,row)
     if row < lines.len() && document_marker(lines[row].text,"...") { row = next_data(lines,row+1) }
     if row < lines.len() && document_marker(lines[row].text,"---") {
@@ -533,4 +554,37 @@ test "folded quotes preserve comments, blank lines and escaped line breaks" {
     assert doc.fields.field("y") == "a # quoted"
     assert parse_document("a.base","x: a # end\n  more\n").problem == "yaml_syntax"
     assert parse_document("a.base","x: >\n   \n  less\n").problem == "yaml_syntax"
+}
+
+test "block separator shortcuts preserve both offsets of a full state scan" {
+    for pre in ["","   ","- ","x: # earlier "] {
+        for head in ["","v","Title","A'B","00","v,w","y[","]",":","!", "&tag","A\u{00a0}","ā","#",
+                     "''","*k","'k: one'","[k: v]","{y: z}","a:b","-","A{B#"] {
+            for rest in ["",":",": "," : the end",":\tvalue",":\u{00a0}word","#",": 1 # rest"," : 'a # b'",
+                         "x: 2: 3",":: true",": //a:b:cc","[a:",": \"a: b\""," 'k' # tail","{a: 2}",":\u{0}"] {
+                let line = "$pre$head$rest"
+                let state = YScan {}
+                let expected = scan_segment(line,pre.len(),mut state)
+                let actual = separators(line,pre.len())
+                assert expected.0 == actual.0 && expected.1 == actual.1
+            }
+        }
+    }
+}
+
+test "duplicate spellings report the same key and position on both sides of the hash threshold" {
+    let source = ""
+    for i in 0..68u64 {
+        source.push("field-$i: 0\n")
+        if i < 29 || i > 33 { continue }
+        let line = i+2
+        for key in [0u64,15u64,i] {
+            let repeated = "$source'field-$key': 42\n"
+            for editable in [false,true] {
+                let entries: Vec<Entry> = []
+                let .Err(e) = try parse_yaml(repeated,mut entries,editable) else { assert false; return }
+                assert e.description.contains("field-$key") && e.description.ends_with("line $line, column 1")
+            }
+        }
+    }
 }

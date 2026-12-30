@@ -73,6 +73,8 @@ def visit(exe, threads, folder, expected, edits, names, observed):
                 assert (record["id"], record["revision"], record["frontmatter"]["title"]) == expected
             pages = call("query", query=PAGE)
             stats.update(throughPage=ms(time.perf_counter_ns()-start), throughPageCpu=ms(clock()))
+            stats.update(pageAfterOpen=round(stats["throughPage"]-stats["reopen"], 3),
+                         pageAfterOpenCpu=round(stats["throughPageCpu"]-stats["reopenCpu"], 3))
             assert len(pages["records"]) == 25
             title = record["frontmatter"]["title"]
             page = [(row["path"], row["id"], row["frontmatter"]["title"]) for row in pages["records"]]
