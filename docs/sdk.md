@@ -45,6 +45,21 @@ try {
 
 For a browser, replace the Node loader with `await wasmEngine(bytes)` from `mdbase-blood`. Use a saved or folder-backed device for persistence. A `Replica` and `ReplicaLog` alone are in memory. The caller owns the device and log and closes them after the host.
 
+## Reading larger collections
+
+Use `openReplica` from `mdbase-blood/node` or a device returned by `openBrowserReplicas` for repeated reads. The connector submits the request to Blood's open index with the device version observed when reading the snapshot. A concurrent change falls back to the captured files for that request. The SDK receives the earlier content, identity and pending status together. Call `host.refresh()` after changing the peer outside the connector. An older page cursor then asks the client to restart.
+
+`make sdk-bench BENCH_ARGS="10000 25"` compares this path to a snapshot-only host over the same device. It checks 20 pages of 500 linked notes, compares the IDs, paths and revisions of all 10,000 rows, checks a body search with 527 matches and reads 25 complete documents. Set `MDBASE_SDK_INDEX_ONLY=1` to skip the slower comparison.
+
+One run on a busy shared Linux machine gave these times in milliseconds. Timings include the SDK request and reply. Connection setup and opening the device are measured separately by the script. The first page includes initial query work. These observations illustrate where the index helps and do not set a performance threshold.
+
+| Engine and read path | First 500 | All pages | Search | Median document |
+| --- | ---: | ---: | ---: | ---: |
+| Wasm, open index | 216 | 1,140 | 157 | 0.22 |
+| Wasm, snapshot | 185 | 3,962 | 481 | 100.40 |
+| Native, open index | 88 | 1,384 | 102 | 0.29 |
+| Native, snapshot | 171 | 3,624 | 460 | 96.02 |
+
 ## Behavior
 
 - `host.client(options)` is a convenience for `sdk.connect`. It supplies the connector, an app label and a default of no reconnect. `host.disconnect()` closes open ports and permits a fresh handshake. `host.close()` stops accepting work.

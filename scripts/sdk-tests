@@ -36,8 +36,9 @@ export RAYON_NUM_THREADS=1 VITEST_MAX_THREADS=1
 export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
 case "$mode" in
   setup) exit 0 ;;
+  bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|client|editor|demo]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|client|editor|demo|bench]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json

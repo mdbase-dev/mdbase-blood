@@ -64,6 +64,45 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.deepEqual(resets,['cursor_stale']);
   });
 
+  run('reads through a versioned peer index without mixing in an out-of-band save',async({open})=>{
+    const {client,host,peer}=await open({resident:true,online:false});
+    const plan=peer.plan.bind(peer);
+    const methods=[];
+    const initialVersion=peer.version;
+    let race;
+    peer.plan=async(op,options)=>{
+      assert.equal(options.ifVersion,peer.version);
+      methods.push(op.method??op.op);
+      if(race){
+        const submit=race;
+        race=undefined;
+        await submit();
+      }
+      return plan(op,options);
+    };
+    const first=await client.query({limit:1});
+    assert.equal(first.records[0].path,'A.md');
+    const second=await client.query({limit:1,cursor:first.cursor});
+    assert.equal(second.records[0].path,'See.md');
+    assert.equal((await client.get(byPath,{include})).document,source);
+    assert.equal((await client.backlinks(first.records[0])).backlinks[0].record.path,'See.md');
+    assert.deepEqual(methods,['query','query','get','backlinks']);
+    const ids=(await peer.view()).visible.ids;
+    const id=Object.keys(ids).find(id=>ids[id]==='A.md');
+    race=()=>peer.submit('outside',{op:'update',id,patch:{title:'Later'}});
+    const pinned=await client.get(byPath,{include});
+    assert.ok(peer.version>initialVersion);
+    assert.equal(pinned.document,source);
+    assert.equal(pinned.state.state,'confirmed');
+    await host.refresh();
+    const current=await client.get(byPath,{include});
+    assert.equal(current.frontmatter.title,'Later');
+    assert.equal(current.id,pinned.id);
+    assert.equal(current.state.state,'pending');
+    await assert.rejects(()=>client.query({limit:1,cursor:first.cursor}),{reason:'cursor_stale'});
+    assert.equal(methods.filter(x=>x==='get').length,3);
+  });
+
   run('previews link edits without capturing, then applies them and recovers historical revisions',async({open})=>{
     const {peer,client}=await open({resident:true});
     const a=await client.get(byPath);
@@ -221,7 +260,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const data=initial();
     data.files['_types/task.md']=read('tasks/_types/task.md');
     data.files['Broken.md']='---\ntype: task\ntitle: Errand\nstatus: invalid\n---\n';
-    const {client}=await open({data});
+    const {client}=await open({data,resident:true});
     const bad=await client.get({path:'Broken.md'});
     const a=await client.get(byPath);
     const result=await client.validate({refs:[bad,a.id,{path:'Broken.md'}]});
@@ -234,7 +273,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
   });
 
   run('catalog, temporal typing, resource pages and guarded type creation',async({open})=>{
-    const {client,host}=await open({online:false});
+    const {client,host}=await open({online:false,resident:true});
     const doc=read('tasks/_types/task.md');
     const created=await client.createType(doc);
     assert.equal(created.path,'_types/task.md');
@@ -266,7 +305,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
   });
 
   run('contract projections, filters, nested changes and mapped unset use one catalog',async({open})=>{
-    const {client}=await open({data:{files:bookFiles}});
+    const {client}=await open({data:{files:bookFiles},resident:true});
     const view=await client.getContract({path:card},contract);
     assert.deepEqual(view.fields,{title:'The Waves',finished:false,tags:['fiction']});
     const desc=await client.describe({definitions:true});

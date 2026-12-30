@@ -249,7 +249,9 @@ planner-tests: shared
 upstream-planner: all shared
 	node scripts/test-upstream.mjs
 
-.PHONY: sdk-tests sdk-editor sdk-demo sdk-client
+.PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench
+sdk-bench: all
+	scripts/sdk-tests bench $(BENCH_ARGS)
 sdk-tests: all
 	scripts/sdk-tests test
 sdk-editor: all
