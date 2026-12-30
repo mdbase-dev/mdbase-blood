@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare release builds with empty object and std caches in alternating order.
+"""Compare release builds with empty compiler caches in alternating order.
 
 Each argument is a source root with a pinned .tools/blood. One source root can
 be used twice to measure variability. Keep the original source tree unchanged.
@@ -24,8 +24,9 @@ def run(root, target, version, round_no, cache):
     tool = root / '.tools/blood'
     wasm = target == 'wasm'
     # The checkout, compiler installation, source dependencies and OS page
-    # cache stay in place. Each process gets a new output path and empty
-    # compiler caches. Neither setup nor compression is inside the timer.
+    # cache stay in place. The shipped std-store is a required sysroot.
+    # Each process gets a fresh output and empty compiler cache. Setup
+    # and compression both fall outside the timer.
     with tempfile.TemporaryDirectory(prefix='compiler-', dir=cache) as empty:
         scratch = Path(empty)
         cmd = [str(tool),'build','mdbase' if wasm else 'mdbase.main']
@@ -35,7 +36,7 @@ def run(root, target, version, round_no, cache):
         cmd += ['-o',str(output)]
         env = dict(os.environ, BLOOD_JOBS='1', BLOOD_TOOLCHAIN='local',
                    BLOOD_CC=str(cc), BLOOD_CACHE_DIR=str(scratch/'objects'),
-                   BLOOD_STD_STORE=str(scratch/'std-store'))
+                   BLOOD_STD_STORE=str(root/'.tools/std-store'))
         load = os.getloadavg()
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         start = time.monotonic()
