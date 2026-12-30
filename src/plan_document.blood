@@ -112,7 +112,7 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
     if !h.free(path,id) {
         if mode.api && !mode.recover { fail file_conflict_error("path_conflict") }
         path = h.available(path,slot)
-        if mode.recover { r.note(id,"record_renamed") }
+        if mode.recover { r.relocated(id,proposal.path,path) }
     }
     history_path(path)?
     if !h.catalog.record_path(path) { fail rejection("invalid_path") }

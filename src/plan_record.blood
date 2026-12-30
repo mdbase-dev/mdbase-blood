@@ -5,8 +5,10 @@ namespace mdbase
 pub fn Receipt.compare_revision(mut r: Receipt,id: str,source: str,op: Value,mode: HistoryMode)
     -> bool fails { WriteError } {
     if op.get("if_revision").kind != .Text || op.field("if_revision") == revision(source) { return false }
-    if !mode.recover { fail file_conflict_error("revision") }
-    r.note(id,"concurrent_modification")
+    let current = single("revision",string(revision(source)))
+    if !mode.recover { fail planner_error(file_conflict_error("revision"),move current) }
+    r.request_issue(id,issue("concurrent_modification").with("details",move current))
+    r.merged = true
     true
 }
 pub fn Receipt.record_merges(mut r: Receipt,id: str,result: Value) {
@@ -18,7 +20,12 @@ pub fn Receipt.record_merges(mut r: Receipt,id: str,result: Value) {
     }
 }
 pub fn Receipt.plan_warnings(mut r: Receipt,mode: HistoryMode,id: str,diagnostics: Value) {
-    if mode.submit { for item in diagnostics.items { r.warn(id,item.field("code")) } }
+    if mode.submit {
+        for item in diagnostics.items {
+            if item.field("code") == "path_value_normalized" { r.request_issue(id,item.without("type")) }
+            else { r.report_issue(id,item) }
+        }
+    }
 }
 
 // Collection APIs surface individual write errors. Connect's mutation
@@ -28,9 +35,18 @@ pub fn plan_error(err: WriteError) -> WriteError {
     let reason = err.error.get("details").field("reason")
     match code {
         "path_value_invalid" | "path_value_missing" | "unknown_type" | "invalid_frontmatter" |
-        "lifecycle_failed" | "lifecycle_expression_error" | "type_membership_changed" | "type_conflict" | "path_value_too_long" => file_metadata_error(code)
+        "lifecycle_failed" | "lifecycle_expression_error" | "type_membership_changed" | "type_conflict" | "path_value_too_long" => {
+            let e = file_metadata_error(code)
+            e.member = err.error.field("field")
+            if code == "invalid_frontmatter" && reason != "" { e.context = single("reason",string(reason)) }
+            e
+        }
+        "path_conflict" => file_conflict_error("path_conflict")
         "invalid_request" => {
-            if reason == "path_value_mismatch" || reason == "" { file_metadata_error("invalid_request") }
+            if reason == "path_value_mismatch" {
+                planner_error(file_metadata_error("invalid_request"),single("field",err.error.get("field")).with("reason",string(reason)))
+            }
+            else if reason == "" { file_metadata_error("invalid_request") }
             else { err.clone() }
         }
         _ => err.clone()
@@ -109,10 +125,10 @@ priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op:
     let stored = !h.catalog.stored_fields(record.names).is_empty()
     if !h.free(path,old.id) {
         if !mode.recover && (op.has("path") || stored) {
-            fail file_conflict_error(if stored { "path_conflict" } else { "path_taken" })
+            fail planner_error(file_conflict_error(if stored { "path_conflict" } else { "path_taken" }),single("path",string(path)))
         }
         path = h.available(path,h.records.len())
-        if mode.recover { r.note(old.id,"record_renamed") }
+        if mode.recover { r.relocated(old.id,draft.to_path,path) }
     }
     if h.asset_keys.contains(path_key(path)) { fail file_conflict_error("path_taken") }
     history_path(path)?
@@ -137,7 +153,7 @@ priv fn RecordHistory.rename_record(mut h: RecordHistory,old: ObservedRecord,op:
     let to = op.field("to")
     let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
     if mode.recover {
-        if !h.free(to,old.id) { to = h.available(to,slot); r.note(old.id,"record_renamed") }
+        if !h.free(to,old.id) { to = h.available(to,slot); r.relocated(old.id,op.field("to"),to) }
         if old.path != op.field("from") { r.merged = true }
         if to == old.path { return }
     }
@@ -152,7 +168,9 @@ priv fn RecordHistory.rename_record(mut h: RecordHistory,old: ObservedRecord,op:
     let types = h.catalog.names_for(to,original.fields)
     if !mode.recover { h.catalog.check_stored(types,to,obj())? }
     let stored = h.catalog.stored_fields(types)
-    if !h.free(to,old.id) { fail file_conflict_error(if !stored.is_empty() { "path_conflict" } else { "path_taken" }) }
+    if !h.free(to,old.id) {
+        fail planner_error(file_conflict_error(if !stored.is_empty() { "path_conflict" } else { "path_taken" }),single("path",string(to)))
+    }
     let raw = original.fields.except(stored)
     let source = reassemble(original,raw,original.body)?
     let draft = Draft {from_path:old.path.clone(),to_path:move to,source:move source,update_refs:op.get("update_refs").yes()}

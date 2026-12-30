@@ -42,7 +42,11 @@ pub fn RecordHistory.stage_resources(h: RecordHistory,ops: Value,mode: HistoryMo
         if !resource_edit(op.field("op")) { active = false; continue }
         if !active {
             groups += 1
-            if mode.submit && groups > 8 { fail rejection("too_large") }
+            if mode.submit && groups > 8 {
+                let e = rejection("too_large")
+                e.resource_path = op.field("path")
+                fail e
+            }
             active = true
         }
         stage.paths.push(op.field("path"))
@@ -99,12 +103,13 @@ priv fn RecordHistory.check_registry(h: RecordHistory,stage: ResourceStage,mode:
             if item.field("severity") != "error" { continue }
             let location = item.field("path")
             if location == path || location == "mdbase.yaml" || !stage.before.includes(item) {
-                issues.items.push(item.clone())
+                if r.verbose { issues.items.push(item.with("tier",string("request"))) }
+                else { issues.items.push(item.clone()) }
             }
         }
         if h.catalog.config_valid && issues.items.is_empty() { continue }
         if !mode.recover { fail WriteError {error:issue("invalid_record"),issues:move issues,resource_path:path.clone()} }
-        for problem in issues.items { r.warn("",problem.field("code")) }
+        for problem in issues.items { r.report_issue("",problem) }
     }
 }
 
@@ -126,6 +131,12 @@ pub fn RecordHistory.finish_resources(mut h: RecordHistory,mut stage: ResourceSt
     if stage.paths.len() > 1 { h.check_registry(stage,mode,mut r)? }
 }
 
+priv fn Receipt.changed_resource(mut r: Receipt,current: Value) {
+    let note = issue("concurrent_modification")
+    if r.verbose && current.kind is .Text { note.put("details",string(revision(current.text))) }
+    r.request_issue("",note)
+    r.merged = true
+}
 pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMode,mut stage: ResourceStage,mut r: Receipt)
     fails { WriteError } {
     let path = op.field("path")
@@ -137,12 +148,15 @@ pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMod
     let current = h.assets.get(path)
     let token = op.get("base_revision")
     if token.kind is .Text && (current.kind != .Text || revision(current.text) != token.text) {
-        if !mode.recover { fail file_conflict_error("revision") }
-        r.note("","concurrent_modification")
+        if !mode.recover {
+            if current.kind is .Text { fail planner_error(file_conflict_error("revision"),string(revision(current.text))) }
+            fail file_conflict_error("revision")
+        }
+        r.changed_resource(current)
     }
     if op.get("must_not_exist").yes() && current.kind is .Text {
-        if !mode.recover { fail file_conflict_error("path_taken") }
-        r.note("","concurrent_modification")
+        if !mode.recover { fail planner_error(file_conflict_error("path_taken"),string(revision(current.text))) }
+        r.changed_resource(current)
     }
     r.ends = true
     let next = op.get("document")

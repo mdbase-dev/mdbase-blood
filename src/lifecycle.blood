@@ -106,7 +106,12 @@ pub fn Collection.lifecycle(c: Collection, event: str, names: Vec<str>, path: st
         }
         for i in 0..targets.keys.len() {
             let keys = reference_keys(targets.keys[i],true)?
-            assign_path(mut draft,keys,0,assignments.items[i])?
+            if (try assign_path(mut draft,keys,0,assignments.items[i])) is .Err(problem) {
+                if problem.error.field("code") == "invalid_request" {
+                    fail rejected_field("invalid_request",targets.keys[i])
+                }
+                fail problem
+            }
         }
     }
     draft
@@ -136,7 +141,9 @@ pub fn Collection.apply_lifecycle(c: Collection,event: str,mut names: Vec<str>,p
                 if code == "lifecycle_failed" { fail rejected_field(code,problem.error.field("field")) }
                 fail problem
             }
-            r.warn("",code)
+            let note = issue(code)
+            if problem.error.has("field") { note.put("details",single("field",problem.error.get("field"))) }
+            r.request_issue("",note)
             return fields.clone()
         }
     }

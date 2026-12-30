@@ -5,8 +5,32 @@ namespace mdbase
 pub fn Receipt.warn(mut r: Receipt,id: str,code: str) {
     if r.details || r.recovering {
         let who = if id == "" { nil() } else { string(id) }
-        r.notes.items.push(single("code",string(code)).with("id",move who))
+        let note = single("code",string(code)).with("id",move who)
+        if r.verbose { note.put("tier",string("request")) }
+        r.notes.items.push(move note)
     }
+}
+// The portable receipt stores only stable issue codes. A StateView caller
+// additionally receives the diagnostic, including the exact location.
+pub fn Receipt.report_issue(mut r: Receipt,id: str,item: Value) {
+    if !r.verbose { r.warn(id,item.field("code")); return }
+    let detail = item.clone()
+    detail.put("id",if id == "" { nil() } else { string(id) })
+    r.notes.items.push(move detail)
+}
+pub fn Receipt.request_issue(mut r: Receipt,id: str,item: Value) {
+    if r.verbose { r.report_issue(id,item.with("tier",string("request"))) }
+    else { r.warn(id,item.field("code")) }
+}
+pub fn Receipt.relocated(mut r: Receipt,id: str,requested: str,path: str) {
+    r.merged = true
+    if !r.verbose { r.warn(id,"record_renamed"); return }
+    let location = single("from",string(requested)).with("path",string(path))
+    r.request_issue(id,issue("record_renamed").with("details",move location))
+}
+pub fn Receipt.cross_warning(mut r: Receipt,id: str,item: Value) {
+    if r.verbose { r.report_issue(id,item.with("severity",string("warning")).with("tier",string("cross_record"))) }
+    else { r.warn(id,item.field("code")) }
 }
 pub fn Receipt.touch_id(mut r: Receipt,id: str) {
     if r.details { r.touched.push("i:$id") }
@@ -148,7 +172,7 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
         if mode.submit && level == "error" && has_errors(issues) {
             fail WriteError {error:issue("invalid_record"),issues:move issues}
         }
-        for item in issues.items { r.warn(id,item.field("code")) }
+        for item in issues.items { r.report_issue(id,item) }
     }
     h.check_claims(id,record,mode,mut r)?
     if !r.details || !mode.submit || mode.off { return }
@@ -156,9 +180,9 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
         let remaining = std.u64.MAX
         let resolved = obj()
         let links = h.snapshot.link_issues_in(record,mut resolved,h.index.refs)
-        for item in links.items { r.warn(id,item.field("code")) }
+        for item in links.items { r.cross_warning(id,item) }
         let reports = h.index.unique.filtered(record,h.snapshot.files,"report",mut remaining) ?? { fail rejection("too_large") }
-        for item in reports.items { r.warn(id,item.field("code")) }
+        for item in reports.items { r.cross_warning(id,item) }
         return
     }
     let cut = h.text_snapshot()
@@ -167,6 +191,6 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
     cut.files.put(path,string(source))
     let resolved = obj()
     let index = h.history_index(cut)
-    for item in cut.link_issues_in(record,mut resolved,index).items { r.warn(id,item.field("code")) }
-    for item in cut.unique_issues(record,"report").items { r.warn(id,item.field("code")) }
+    for item in cut.link_issues_in(record,mut resolved,index).items { r.cross_warning(id,item) }
+    for item in cut.unique_issues(record,"report").items { r.cross_warning(id,item) }
 }

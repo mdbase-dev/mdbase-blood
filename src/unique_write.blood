@@ -113,10 +113,14 @@ pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: Histo
         q.report(move paths,mut out)
     }
     for duplicate in out.items {
-        if mode.recover { receipt.warn(id,"duplicate_value") }
+        if mode.recover { receipt.request_issue(id,duplicate) }
         else {
             let e = file_conflict_error("duplicate_value")
             e.member = duplicate.field("field")
+            if receipt.verbose {
+                e.context = duplicate.get("details")
+                e.issues.items.push(duplicate.with("tier",string("request")))
+            }
             fail move e
         }
     }

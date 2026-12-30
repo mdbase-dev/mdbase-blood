@@ -31,8 +31,7 @@ pub fn RecordHistory.free(h: RecordHistory,path: str,id: str) -> bool {
 pub fn RecordHistory.file_path(h: RecordHistory,path: str,markdown: bool) fails { WriteError } {
     let allowed = !h.catalog.outside(path) && !path.ends_with("/mdbase.yaml") &&
         h.catalog.resource_kind(path,h.schemas) == "" && !h.asset_keys.contains(path_key(path))
-    let excluded = for pattern in h.catalog.exclude { if glob(pattern,path) { break true } } else { false }
-    if !allowed || excluded || h.catalog.record_path(path) != markdown {
+    if !allowed || h.catalog.excluded_path(path) || h.catalog.record_path(path) != markdown {
         fail file_metadata_error(if markdown { "not_a_record_path" } else { "not_a_file_path" })
     }
 }

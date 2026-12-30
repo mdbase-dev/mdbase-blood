@@ -1,0 +1,78 @@
+namespace mdbase
+
+// A rejection has a stable short reason. Its optional typed details are
+// independent and may be a scalar (a revision or conflicting identity).
+pub fn planner_error(move err: WriteError,move details: Value) -> WriteError {
+    err.context = move details
+    err
+}
+priv fn planner_rejection(e: WriteError) -> Value {
+    let error = e.error.only(["code","message"])
+    let reason = e.error.get("details").field("reason")
+    if reason != "" { error.put("reason",string(reason)) }
+    if e.context.kind != .Missing { error.put("details",e.context.clone()) }
+    else if reason == "body" { error.put("details",single("reason",string("body_conflict"))) }
+    else if reason == "body_base_unavailable" { error.put("details",single("reason",string(reason))) }
+    else if e.member != "" && reason != "invalid_request" {
+        let key = if reason == "renamed" { "path" } else { "field" }
+        error.put("details",single(key,string(e.member)))
+    }
+    error
+}
+
+// One call implements the semantic part of the Connect Planner boundary.
+// The supplied StateView is an immutable observation, even for a submit.
+// A malformed snapshot or RPC is a host error, never a mutation rejection.
+pub fn plan_mutation(args: Value) -> Value {
+    let protocol = "mdbase-blood/plan/1"
+    if args.field("protocol") != protocol || args.get("mutation").kind != .Object {
+        return reject("invalid_request")
+    }
+    let h = match try open_history_view(args.get("state"),true) {
+        .Ok(value) => value
+        .Err(e) => return e.result().with("input_error",boolean(true))
+    }
+    let mutation = args.get("mutation")
+    mutation.put("details",boolean(true))
+    h.undo.position = std.u64.MAX
+    let result = match try h.apply(mutation,"") {
+        .Ok(receipt) => valid_result(true).with("plan",move receipt)
+        .Err(e) => {
+            let rejected = invalid(planner_rejection(e)).with("issues",e.issues.clone())
+            let pos = h.undo.position
+            if e.resource_path != "" {
+                let ops = mutation.get("ops")
+                for i in 0..ops.items.len() {
+                    let op = ops.items[i]
+                    if resource_edit(op.field("op")) && e.resource_path == op.field("path") { pos = i; break }
+                }
+            }
+            if pos != std.u64.MAX { rejected.put("op_index",integer(pos.to_i64())) }
+            rejected
+        }
+    }
+    result.with("protocol",string(protocol))
+}
+
+test "planner RPC distinguishes a failed host snapshot from rejection inside an atomic mutation" {
+    let input = flow("{protocol:'mdbase-blood/plan/1',state:{files:{},ids:{}},mutation:{source:api,stage:head}}")?
+    let first = flow("{op:create,id:first,path:a.md,document:kept}")?
+    let request = input.get("mutation")
+    let ops = list()
+    ops.items.push(first.clone())
+    request.put("ops",ops.clone())
+    input.put("mutation",request.clone())
+    let ok = plan_mutation(input)
+    assert ok.get("valid").yes() && ok.get("plan").get("effects").items.len() == 1
+    assert ok.get("plan").get("details").get("touches").items.len() == 2
+    assert !ok.has("state")
+    ops.items.push(flow("{op:update,id:missing,patch:{x:3}}")?)
+    request.put("ops",move ops)
+    input.put("mutation",move request)
+    let late = plan_mutation(input)
+    assert late.get("op_index").i() == 1 && !late.has("plan")
+    assert late.field("protocol") == "mdbase-blood/plan/1"
+    input.put("state",flow("{files:{},ids:{ghost:gone.md}}")?)
+    let broken = plan_mutation(input)
+    assert broken.get("input_error").yes() && !broken.has("protocol")
+}

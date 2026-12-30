@@ -46,7 +46,10 @@ pub fn RecordHistory.open_objects(mut h: RecordHistory,entries: Value,live: bool
         file_descriptor(content,"")?
         // A received ordinary file can already be at a newly classified
         // record path. It remains a file until explicitly promoted.
-        if kind == "unindexed_markdown" && content.get("size").u() <= 1048576 { fail file_metadata_error("not_oversized") }
+        // A typed StateView can retain an earlier file kind independently of
+        // today's admission threshold. Only the read-only planner may accept
+        // this starting observation. All effects and archives keep the cap.
+        if !h.planning_view && kind == "unindexed_markdown" && content.get("size").u() <= 1048576 { fail file_metadata_error("not_oversized") }
         if live && !h.check_roles && (h.catalog.outside(path) || h.catalog.resource_kind(path,h.schemas) != "") {
             fail file_metadata_error("not_a_file_path")
         }

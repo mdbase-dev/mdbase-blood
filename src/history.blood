@@ -14,6 +14,7 @@ pub struct ObservedRecord {
 
 pub struct RecordHistory {
     catalog: Collection
+    planning_view: bool = false
     track_times: bool = false
     capture_ms: Option<i64> = .None
     assets: Value = obj()
@@ -39,6 +40,7 @@ pub struct Receipt {
     conflicts: Value = list()
     notes: Value = list()
     details: bool = false
+    verbose: bool = false
     recovering: bool = false
     position: u64 = 0
     touched: Vec<str> = []
@@ -81,12 +83,13 @@ pub fn RecordHistory.adopt(mut h: RecordHistory,move record: ObservedRecord) fai
     h.records.push(move record)
 }
 
-pub fn open_history(input: Value) -> RecordHistory fails { WriteError } {
+pub fn open_history(input: Value) -> RecordHistory fails { WriteError } { open_history_view(input,false)? }
+pub fn open_history_view(input: Value,planning_view: bool) -> RecordHistory fails { WriteError } {
     checked_arg(input.get("files").kind is .Object)?
     for key in ["ids","aliases","tombstones","objects","file_tombstones","inclusion"] { checked_arg(input.get(key).kind is .Missing | .Object)? }
     checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
     let pinned = input.get("pinned_roles").yes()
-    let h = RecordHistory {catalog:if pinned { Collection {} } else { open_collection(input.only(["files"])) },check_roles:pinned}
+    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { open_collection(input.only(["files"])) },check_roles:pinned}
     let times: Map<str,i64> = Map.new()
     if input.peek("mtimes") is .Some(items) {
         if !valid_mtimes(items) { fail rejection("invalid_mtimes") }
@@ -197,12 +200,15 @@ pub fn RecordHistory.state(h: RecordHistory) -> Value {
     state
 }
 
-priv fn RecordHistory.check_ops(h: RecordHistory,ops: Value,mode: HistoryMode) fails { WriteError } {
+priv fn RecordHistory.check_ops(mut h: RecordHistory,ops: Value,mode: HistoryMode) fails { WriteError } {
     if ops.kind != .List || ops.items.is_empty() { fail rejection("empty_mutation") }
     if ops.items.len() > 1000 { fail rejection("too_large") }
     let names: Set<str> = Set.new()
     let ids: Set<str> = Set.new()
-    for op in ops.items {
+    let saved = h.undo.position
+    for i in 0..ops.items.len() {
+        h.undo.position = i
+        let op = ops.items[i]
         if op.has("op") && op.field("op") != "document" {
             if resource_edit(op.field("op")) { check_resource_edit(op,mode,mut names)? }
             else if application_edit(op.field("op")) { check_application_op(op,mode,mut names,mut ids)? }
@@ -211,6 +217,7 @@ priv fn RecordHistory.check_ops(h: RecordHistory,ops: Value,mode: HistoryMode) f
         }
         h.check_document_op(op,mode,mut names,mut ids)?
     }
+    h.undo.position = saved
 }
 
 pub fn RecordHistory.remove(mut h: RecordHistory,i: u64,base: Value,mut receipt: Receipt) {
@@ -271,9 +278,10 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     if guard { admit_sources(ops,synced)? }
     let stage = h.stage_resources(ops,mode)?
     let ids = id_stream(mutation)
-    let receipt = Receipt {details:mode.details,recovering:mode.recover}
+    let receipt = Receipt {details:mode.details,recovering:mode.recover,verbose:h.planning_view}
+    let start = h.undo.position
     for i in 0..ops.items.len() {
-        if h.undo.active { h.undo.position = i }
+        h.undo.position = i
         receipt.position = i
         let edit = ops.items[i]
         let needs_catalog = !resource_edit(edit.field("op")) && edit.field("op") != "conflict_dismiss"
@@ -283,7 +291,13 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
         let incoming: Vec<PendingLink> = if edit.field("op") == "update" { [] } else { h.before_links(edit,mode) }
         if receipt.details && edit.has("id") && edit.field("op") != "file_attach" { receipt.touch_id(edit.field("id")) }
         if mode.api && !mode.recover && needs_catalog && !h.catalog.config_valid {
-            fail rejection("collection_invalid")
+            let error = rejection("collection_invalid")
+            if h.planning_view {
+                for d in h.catalog.diagnostics.items {
+                    error.issues.items.push(d.with("tier",string("request")))
+                }
+            }
+            fail move error
         }
         match try h.apply_typed(edit,mutation,mode,mut ids,mut stage,mut receipt) {
             .Ok => {}
@@ -294,8 +308,11 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
         }
         h.after_links(edit,move incoming,mut receipt)
     }
+    h.undo.position = start
     h.finish_resources(mut stage,mode,mut receipt)?
-    if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
+    if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() {
+        fail planner_error(file_conflict_error("field"),receipt.conflicts.items[0].get("id"))
+    }
     if guard { admit_effects(receipt.effects,synced)? }
     h.keep_bodies()
     receipt.result()

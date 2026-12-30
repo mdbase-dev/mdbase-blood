@@ -114,16 +114,18 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     let before = h.catalog.record(path,old.document)
     let structured = !op.get("patch").keys.is_empty() || !op.get("unset").items.is_empty() ||
         !op.get("add").keys.is_empty() || !op.get("remove").keys.is_empty()
-    if structured && before.doc.problem != "" { fail file_metadata_error("invalid_frontmatter") }
+    if structured && before.doc.problem != "" { fail rejection_reason("invalid_frontmatter",before.doc.problem) }
     let current = before.persisted().to_owned()
     let stored = h.catalog.stored_fields(before.names)
     for field in stored {
         let unset = op.get("unset").strings()
-        if unset.contains(field) || unset.contains("/$field") { fail file_metadata_error("path_value_missing") }
+        if unset.contains(field) || unset.contains("/$field") { fail rejected_field("path_value_missing",field) }
         for base in op.get("base").items {
             if field == base.field("key") && op.get("patch").has(field) && !base.get("observed").equal(current.get(field)) {
-                if !mode.recover { fail file_conflict_error("renamed") }
-                r.note(old.id,"concurrent_modification")
+                let current_path = single("path",string(old.path))
+                if !mode.recover { fail planner_error(file_conflict_error("renamed"),move current_path) }
+                r.request_issue(old.id,issue("concurrent_modification").with("details",move current_path))
+                r.merged = true
             }
         }
     }
@@ -155,8 +157,9 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     if old.live && source == old.document && to == path { return }
     if !h.free(to,old.id) {
         if !mode.recover { fail file_conflict_error("path_conflict") }
-        to = h.available(to,slot)
-        r.note(old.id,"record_renamed")
+        let available = h.available(to,slot)
+        r.relocated(old.id,to,available)
+        to = move available
     }
     let incoming: Vec<PendingLink> = []
     // Connect only runs incoming-link preflight here for a move.

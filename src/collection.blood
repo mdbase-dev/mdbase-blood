@@ -60,11 +60,14 @@ pub fn Collection.record_path(c: Collection, path: str) -> bool {
     let i = path.rfind(".") ?? { return false }
     if i == 0 || at(path,i-1) == '/' { return false }
     if !c.extensions.contains(std.text.ascii_lower_str(tail(path,i+1))) { return false }
-    for part_name in path.split("/") {
-        if part_name.starts_with(".") || part_name == "node_modules" { return false }
+    !c.excluded_path(path)
+}
+pub fn Collection.excluded_path(c: Collection,path: str) -> bool {
+    for segment in path.split("/") {
+        if segment.starts_with(".") || segment == "node_modules" { return true }
     }
-    for pattern in c.exclude { if glob(pattern,path) { return false } }
-    true
+    for pattern in c.exclude { if glob(pattern,path) { return true } }
+    false
 }
 
 priv fn setup_resources(mut c: Collection, folder: str, data: Value) {

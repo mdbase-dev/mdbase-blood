@@ -113,7 +113,9 @@ pub fn RecordHistory.promote(mut h: RecordHistory,old: ObservedRecord,op: Value,
         if doc.problem != "" || (doc.yaml_file && load_yaml(source).kind != .Object) {
             fail rejection_reason("invalid_record","invalid_frontmatter")
         }
-    } else if doc.problem != "" { fail file_metadata_error("invalid_frontmatter") }
+    } else if doc.problem != "" {
+        fail planner_error(file_metadata_error("invalid_frontmatter"),single("reason",string(doc.problem)))
+    }
     h.admit_record(old.id,old.path,source,mode,mut r)?
     let action = if ordinary { "reindex_ordinary_file" } else { "reindex_unindexed_markdown" }
     let effect = single("kind",string(action)).with("id",string(old.id)).with("path",string(old.path)).with("document",string(source))
