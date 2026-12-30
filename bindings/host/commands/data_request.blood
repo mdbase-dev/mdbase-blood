@@ -19,6 +19,31 @@ priv fn data_filters(opts: Value) -> Value {
     }
     move query
 }
+// Connect's CLI deserializes user fields through serde_json's default
+// map at every depth. The field order affects YAML bytes and revisions.
+// Only JSON CLI requests use this ordering. SDK maps retain caller order.
+priv struct InputField { key: str, index: u64 }
+priv fn field_order(a: InputField,b: InputField) -> std.Ordering {
+    std.text.cmp(a.key,b.key)
+}
+priv fn cli_fields(v: Value) -> Value {
+    if v.kind == .List {
+        let result = list()
+        for item in v.items { result.items.push(cli_fields(item)) }
+        return move result
+    }
+    if v.kind != .Object { return v.clone() }
+    let order: Vec<InputField> = []
+    for i in 0..v.keys.len() { order.push(InputField {key:v.keys[i].clone(),index:i}) }
+    order.sort_by(field_order)
+    let result = obj()
+    for field in move order {
+        result.keys.push(move field.key)
+        result.items.push(cli_fields(v.items[field.index]))
+    }
+    move result
+}
+
 priv fn local_data_op(arg: Value) -> Value fails { CliError } {
     let kind = arg.field("op")
     let allowed: Vec<str> = match kind {
@@ -42,7 +67,7 @@ priv fn local_data_op(arg: Value) -> Value fails { CliError } {
     let op = single("op",string(kind))
     if kind == "create" {
         for key in ["path","type"] { if arg.get(key).kind is .Text { op.put(key,arg.get(key)) } }
-        op.put("frontmatter",arg.get("fields").or_empty())
+        op.put("frontmatter",cli_fields(arg.get("fields").or_empty()))
     } else {
         let target = if kind == "rename" { "from" } else { "path" }
         if arg.get(target).kind != .Text { fail bad_argument("Missing $target for $kind") }
@@ -59,7 +84,7 @@ priv fn local_data_op(arg: Value) -> Value fails { CliError } {
         } else if kind == "update" {
             let set = obj()
             let unset = list()
-            let fields = arg.get("fields")
+            let fields = cli_fields(arg.get("fields"))
             for i in 0..fields.keys.len() {
                 if fields.items[i].kind is .Null { unset.items.push(string(fields.keys[i])) }
                 else { set.put(fields.keys[i],fields.items[i].clone()) }

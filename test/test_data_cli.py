@@ -118,14 +118,27 @@ class DataCommandTests(unittest.TestCase):
         self.assertFalse((self.home / "outside.md").exists())
         self.assertFalse((self.folder / ".mdbase/x.md").exists())
 
-    def test_cli_order_is_the_file_order(self):
+    def test_json_field_order_matches_the_rust_cli(self):
         fields = '{"z":"first","a":"second","m":[1,2]}'
         self.cmd("create", "--path", "order.md", "--fields", fields)
         doc = self.cmd("read", "order.md")["document"]
-        self.assertLess(doc.index("z:"), doc.index("a:"))
+        self.assertLess(doc.index("m:"), doc.index("z:"))
         self.assertLess(doc.index("a:"), doc.index("m:"))
         self.cmd("update", "order.md", "--fields", '{"a":null}')
         self.assertNotIn("a", self.cmd("read", "order.md")["frontmatter"])
+
+    def test_cli_key_order_reaches_nested_arrays_and_preserves_numbers(self):
+        fields = {"x": [{"z": 9, "a": 3}, {"z": 1, "a": -8}], "key": 9223372036854775807}
+        self.cmd("create", "--path", "nested.md", "--fields", json.dumps(fields))
+        saved = self.cmd("read", "nested.md")
+        self.assertEqual(saved["frontmatter"], fields)
+        doc = saved["document"]
+        self.assertLess(doc.index("key:"), doc.index("x:"))
+        self.assertLess(doc.index("a: 3"), doc.index("z: 9"))
+        self.assertLess(doc.index("a: -8"), doc.index("z: 1"))
+        self.cmd("update", "nested.md", "--fields", '{"x":[{"s":2,"b":5}]}')
+        changed = self.cmd("read", "nested.md")["document"]
+        self.assertLess(changed.index("b: 5"), changed.index("s: 2"))
 
     def test_profile_overlap_prevents_open(self):
         for state in [self.state, self.home / ".local/state/mdbase"]:

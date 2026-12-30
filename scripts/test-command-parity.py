@@ -230,6 +230,15 @@ def run(rust, blood):
     call("query", "--include-body", "--where", "size(title) > 0")
     call("read", b)
     call("validate")
+    # CLI object iteration can change when Cargo features are unified.
+    # Compare the emitted bytes, including nested arrays, non-BMP keys
+    # and a scalar that cannot be round-tripped through an f64.
+    nested = {"z": [{"z": 9, "a": 3}, {"🧭": 2, "\ue000": 7}], "key": 9223372036854775807}
+    call("create", "--path", "order.md", "--fields", json.dumps(nested, ensure_ascii=False), write=True)
+    call("read", "order.md")
+    request("batch", {"ops": [{"op":"update", "path":"order.md",
+                                "fields": {"y":{"d":2,"c":0}, "q":[{"b":1,"a":-8}]}}]})
+    call("read", "order.md")
     print(f"Data CLI matched {count-len(failures)}/{count}, including {refusals} nonzero reference exits")
     assert not failures, [f[0] for f in failures]
 
