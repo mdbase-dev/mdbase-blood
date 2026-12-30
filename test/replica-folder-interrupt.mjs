@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
-import {existsSync,mkdtempSync,writeFileSync,readFileSync,rmSync,renameSync,unlinkSync} from 'node:fs';
+import {existsSync,mkdtempSync,writeFileSync,readFileSync,readdirSync,statSync,rmSync,renameSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
@@ -22,6 +22,20 @@ const kill=(root,cut,action,backend)=>{
   const proc=spawnSync(process.execPath,['--no-warnings',script,root,cut,'replica',backend,action],{encoding:'utf8',timeout:60000});
   assert.equal(proc.signal,'SIGKILL',[backend,action,cut,proc.error,proc.stderr].join(' '));
 };
+function checkReader(engine,root){
+  const metadata=()=>readdirSync(root,{recursive:true}).sort().map(path=>{
+    const {mtimeNs,ctimeNs,size,ino}=statSync(join(root,path),{bigint:true});
+    return [path,mtimeNs,ctimeNs,size,ino];
+  });
+  const before=metadata();
+  try{
+    const {view}=ReplicaFolder.inspect(engine,root);
+    assert.equal(view.dirty.length,0);
+    for(const [path,body] of Object.entries(view.visible.files))
+      assert.equal(readFileSync(join(root,path),'utf8'),body);
+  }catch(error){assert.equal(error.code,'recovery_required',error.stack);}
+  assert.deepEqual(metadata(),before);
+}
 const folder=()=>{
   const root=mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','peer-folder-interrupt-'));
   for(const [path,bytes] of Object.entries(initial))writeFileSync(join(root,path),bytes);
@@ -50,6 +64,7 @@ for(const [writer,reader] of [['native','wasm'],['wasm','native']]){
         }
         if(action==='recover')kill(root,'install-2','save',writer);
         kill(root,point,action,writer);
+        checkReader(engine,root);
         opened=ReplicaFolder.open(engine,root);
         const view=opened.view();
         assert.equal(existsSync(file('.mdbase-blood-txn')),false);

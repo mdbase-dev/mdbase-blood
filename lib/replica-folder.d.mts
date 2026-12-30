@@ -15,6 +15,8 @@ export type FolderEdit = PlanRecord | DocumentObservation | {op:'conflict_dismis
 export class ReplicaFolder {
   private constructor();
   static create(engine:Engine,directory:string,options:ReplicaOptions):ReplicaFolder;
+  /** Take a read-only snapshot. Unfinished checkouts require an explicit writable open. */
+  static inspect(engine:Engine,directory:string):{collection:string;device:string;view:FolderView;archive:string};
   static open(engine:Engine,directory:string):ReplicaFolder;
   readonly collection:string;
   readonly device:string;

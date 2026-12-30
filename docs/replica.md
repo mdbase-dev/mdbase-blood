@@ -10,6 +10,8 @@ Open `build/exchange.html` after `make playground`. [Creek survey](../examples/b
 
 ## Two Markdown folders
 
+Use [the peer command](exchange.md#edit-the-same-notes-in-ordinary-folders) to join a portable log or keep two sets of notes in sync. `ReplicaFolder.inspect(engine,directory)` reads a saved checkout without recovery or an announcement to other hosts. It returns the archive, view and device and collection IDs. Interrupted writes can require a writable open first.
+
 Run `make replica-demo` on Linux. The [example](../examples/replica.mjs) creates two disposable copies of a typed task, changes one in an ordinary editor, and renames the other through the API. It loses a reply after a successful append, closes all three databases, switches each client and the log to the other backend, and verifies the final note and its backlink.
 
 For a local experiment create fresh directories `camp` and `office`. Put a few Markdown notes in `camp`. The second directory must be empty of managed files. Save this example inside the project and run it once.

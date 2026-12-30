@@ -63,6 +63,16 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   delete PATH                       Remove a record
   run JSON                          Collection operation or array, use - for stdin
   recover                           Inspect an interrupted write, --apply to recover
+  peer init COLLECTION DEVICE       Track a Markdown directory (--apply)
+  peer join LOG.sqlite DEVICE       Check out a log into a fresh folder (--apply)
+  peer status | export              Show local state or write the peer to stdout
+  peer recover                      Finish an interrupted checkout (--apply)
+  peer capture | edit ID INPUT      Queue file edits or a JSON mutation (--apply)
+  peer sync LOG.sqlite              Exchange verified pages (--apply, --limit N)
+    --create-only                   Start a new log on the first sync or import
+  peer log LOG.sqlite               Write a portable log to stdout
+  peer import LOG.sqlite ARCHIVE    Extend from a portable log (--apply)
+  peer accept ID...                 Replace all reviewed held edits (--apply)
   history FILE [--archive]          Replay note and file edits or verify an archive
   replay                            Read a raw Blood operation log on stdin
 
@@ -315,6 +325,13 @@ async function main() {
   if (values.help || !positionals.length) return process.stdout.write(help);
   if (positionals[0]==='watch') return watch(positionals,values);
   const engine = await loadEngine(values.native ? 'native':'wasm');
+  if (positionals[0] === 'peer') {
+    const {peerCommand}=await import('../lib/peer-cli.mjs');
+    const result=await peerCommand(engine,positionals.slice(1),values);
+    process.stdout.write(formatReply(result,values.compact?undefined:2)+'\n');
+    if(result.valid===false)process.exitCode=1;
+    return;
+  }
   if (positionals[0] === 'history') {
     if (positionals.length!==2 || values.directory!=='.' ||
         Object.keys(values).some(k=>!['native','directory','compact','archive'].includes(k))) throw Error('Unexpected history options');

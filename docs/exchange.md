@@ -33,6 +33,46 @@ build/mdbase exchange inspect trip-1.json
 
 `from-folder` reads a snapshot. The source directory stays untouched. A fresh history uses each record's path as its initial ID unless an explicit ID was supplied. Subsequent renames preserve that ID. To create an empty log, run `exchange new COLLECTION`. An optional second argument is a JSON [initial state](replica.md), for example `{"files":{"One.md":"one\n"},"ids":{"one":"One.md"}}`.
 
+## Edit the same notes in ordinary folders
+
+On Linux the `peer` command uses Node.js 22.18+ for SQLite and filesystem access, the native executable for locking, and Blood for all planning and replication. Run `make all`. Work with disposable copies. Keep the log and exported files outside either checkout. Each carries previous versions of the notes, including rejected edits.
+
+```sh
+set -eu
+mdb() { node --no-warnings bin/mdbase-blood.mjs "$@"; }
+mkdir survey survey/camp survey/office
+printf '%s\n' 'First observation' > survey/camp/Stream.md
+mdb -C survey/camp peer init creek camp --apply
+mdb -C survey/camp peer sync survey/shared.sqlite --create-only --apply
+mdb -C survey/office --native peer join survey/shared.sqlite office --apply
+
+printf '%s\n' 'Water clear' >> survey/office/Stream.md
+mdb -C survey/office peer status
+mdb -C survey/office peer capture --apply
+mdb -C survey/office peer export > survey/queued.json
+mdb -C survey/office peer sync survey/shared.sqlite --apply
+mdb -C survey/camp peer sync survey/shared.sqlite --apply
+cmp survey/camp/Stream.md survey/office/Stream.md
+mdb peer log survey/shared.sqlite > survey/log.json
+```
+
+`sync` captures outstanding edits first, so `capture` is only needed for an offline save before syncing. `status` shows the stable IDs, unseen outside edits, outstanding requests, conflicts and any work held for review. To queue an explicit mutation, use `peer edit MUTATION_ID FILE --apply` with the same input as `exchange edit`. Use `-` for stdin. Choose a new ID for each new intention. Reusing an ID returns the earlier receipt with `replayed: true`.
+
+To check out a portable log such as the latest **Shared log** download from Creek survey, make a fresh directory, then import and join. This also works for a log from `exchange from-folder`.
+
+```sh
+mkdir survey/editor
+mdb peer import survey/creek.sqlite creek-log.json --create-only --apply
+mdb -C survey/editor peer join survey/creek.sqlite editor --apply
+# Edit and save a task in survey/editor using any text editor.
+mdb -C survey/editor peer sync survey/creek.sqlite --apply
+mdb peer log survey/creek.sqlite > survey/return.json
+```
+
+Send `survey/return.json` back through **Archives**, then **Sync both**. Bring future extensions into the same database with `peer import` *without* `--create-only`. Blood checks the entire history. Only an exact continuation of the local prefix is accepted. A retry adds zero entries. The initial import stages a complete, private log before publication. An existing SQLite file is updated in one transaction. Avoid branching the shared log. Queue mutations on separate peers instead.
+
+`status`, `log` and `export` are read-only. Export refuses uncaptured files. Use `peer recover --apply` to finish interrupted work. A held or rejected request produces JSON with `valid: false` and exits 1. Inspect the held requests and copy any edits to keep before choosing `peer accept ID... --apply`. This replaces held files with the logged view and keeps the original requests in the archive. You must name the complete set of held mutation IDs. Invalid arguments, unsafe paths and incompatible archives exit 2. See [folder limits and recovery](replica.md#two-markdown-folders).
+
 ## Semantics
 
 - `inspect FILE` replays the entire archive. `visible` includes tentative changes. `confirmed` includes the ordered log only. Inspect `receipts`, `deferred`, `rejections` and `conflicts` before discarding any inputs.
