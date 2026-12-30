@@ -131,7 +131,9 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: standalone
+.PHONY: testbed standalone
+testbed: all
+	node --no-warnings scripts/testbed-run.mjs
 standalone: all
 	spec="$$(scripts/spec-source)" && python3 scripts/spec.py --spec "$$spec"
 

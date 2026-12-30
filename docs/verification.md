@@ -22,6 +22,10 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Official black-box testbed
+
+`make testbed` runs the independently published mdbase-spec runner. All 16 scenarios passed on each backend, covering two data contract, eleven event/action and three runtime scenarios. See [scope, failure model and evidence checks](testbed.md).
+
 ## Local application rehearsal
 
 With six additional declarations, the setup comparison checked 554 requests, including 209 approved full setups and 130 conflicts or refused requests. The other 215 were accepted definition-only assessments. There were no differences under the comparison above. The directory test installed the same six apps into each of two directories in reverse orders, with 12 no-op repeat applications. All 72 existing task files were byte-identical after setup. Two starters were added and the upgraded layout produced three exact backups. A subsequent contract write in each directory changed just one task, using `due` in one and `date_due` in the other.

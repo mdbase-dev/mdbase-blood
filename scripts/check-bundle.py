@@ -44,6 +44,7 @@ def check_clients(folder, env, stage, package=None):
     print(run("node", "scripts/compare.mjs").strip())
     for backend in ["native", "wasm"]:
         run("node", "--no-warnings", "examples/local.mjs", backend)
+        run("node", "--no-warnings", "examples/fieldwork.mjs", backend)
     ext = "dylib" if sys.platform == "darwin" else "so"
     probe = stage / "probe"
     run(env.get("CC", "cc"), "-std=c11", "-pthread", "-Ibuild", "test/embedding.c",
@@ -96,6 +97,8 @@ def environment(stage, root):
 def check(rebuild):
     files = check_files()
     identity = json.loads((ROOT / "BUILD.json").read_text())
+    if "build/testbed.json" in files:
+        subprocess.run(["node", "scripts/testbed-run.mjs", "--verify"], cwd=ROOT, check=True)
     package = ROOT / "build" / f"{identity['name']}-{identity['version']}.tgz"
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="check-") as temp:
         stage = Path(temp)

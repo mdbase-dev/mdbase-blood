@@ -19,6 +19,8 @@ build/mdbase -C examples/tasks query --where 'status == "open"' --select title,p
 
 Open `build/playground.html` in Chrome for the offline application. The [browser guide](../examples/browser/README.md) covers saving and exporting collections. See [embedding](embedding.md) for Python and C. For a local Node application, install `build/mdbase-blood-0.1.0.tgz` with npm. Use `--offline --ignore-scripts`. The native artifacts are specific to the build platform. On the Linux x86-64 machine used here the executable and shared library reference glibc symbols through GLIBC_2.38. WASM has zero imports.
 
+When a matching [testbed report](testbed.md) is present, the archive carries it in `build/testbed.json`. The archive checker verifies the report against the included engines, adapter files and transcript digests. Generate a fresh report with `make testbed` before bundling. A missing or stale report is omitted.
+
 ## Check or rebuild
 
 ```sh

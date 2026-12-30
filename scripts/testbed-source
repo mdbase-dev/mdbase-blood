@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Use the unmodified runner from the exact revision that supplied the suite.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+spec="$(scripts/spec-source)"
+ref="$(cat "$spec/REVISION")"
+root="$spec/packages/testbed"
+if [[ ! -f "$root/src/cli.mjs" ]]; then
+    git -C "${MDBASE_SPEC:-$PWD/../mdbase-spec}" archive "$ref" \
+        packages/testbed/{src,assets,package.json,package-lock.json,LICENSE} | tar -xf - -C "$spec"
+fi
+if [[ ! -d "$root/node_modules/ajv-formats" ]]; then
+    (cd "$root" && npm ci --ignore-scripts --omit=dev --prefer-offline --no-audit --no-fund) >&2
+fi
+diff -r "$spec/testbed/v0.1/scenarios" "$root/assets/suite/scenarios" >&2
+cmp "$spec/testbed/v0.1/fixtures/catalog.json" "$root/assets/suite/fixtures/catalog.json"
+echo "$root"

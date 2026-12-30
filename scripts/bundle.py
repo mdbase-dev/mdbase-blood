@@ -85,6 +85,16 @@ def build(frozen):
         "tracked_edits": bool(output("git", "status", "--porcelain", "-uno")),
         "blood_version": version, "offline_toolchain": frozen,
     }
+    report = BUILD / "testbed.json"
+    if report.is_file():
+        # Testbed is optional. A report from an earlier build is never packaged.
+        verified = subprocess.run(["node", "scripts/testbed-run.mjs", "--verify"],
+                                  cwd=ROOT, capture_output=True)
+        if verified.returncode == 0:
+            files["build/testbed.json"] = report
+            details["testbed_sha256"] = digest(report)
+        else:
+            print("Omitting stale or invalid testbed report. Refresh with make testbed.", file=sys.stderr)
     if frozen:
         compiler = ROOT / output("scripts/toolchain", "--archive")
         files["vendor/" + compiler.name] = compiler
