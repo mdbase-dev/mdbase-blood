@@ -279,20 +279,22 @@ Simple cases varied with load. Compiling the combined rule once reduced median o
 
 ## Real folder API
 
-`node scripts/bench-local.mjs --vault --reference --runs 3` makes three separate copies of the test vault after an in-memory migration. Each copy has 10,000 content notes including 4,200 tasks, 17 type files and the collection configuration. The same public folder methods run on each copy, including journal, lock and local database costs. The comparison checks revision hashes, returned paths and titles, edited bytes, an external change, preserved IDs after reopening and the last query page. The write clock is checked against the time interval separately before comparing the documents.
+`node scripts/bench-local.mjs --vault --reference --runs 5` makes three separate copies of the test vault after an in-memory migration. Each copy has 10,000 content notes including 4,200 tasks, 17 type files and the collection configuration. The same public folder methods run on each copy, including journal, lock and local database costs. The comparison checks revision hashes, returned paths and titles, edited bytes, an external change, preserved IDs after reopening and the last query page. The write clock is checked against the time interval separately before comparing the documents.
 
-Times below are milliseconds on a shared Linux x86-64 machine. The temporary folders were on tmpfs. Open and reopen are single calls, with no persistent state and with existing state respectively. Other cells give medians of three calls after opening and warming the query indexes. The measurements include JavaScript, the worker and host storage. The different engines persist different amounts of state. Use a local disk and repeat with an application workload before predicting latency.
+Times below are milliseconds on a shared Linux x86-64 machine. The temporary folders were on tmpfs. Open and reopen are single calls, with no persistent state and with existing state respectively. Other cells give medians of five calls after opening and warming the query indexes. The measurements include JavaScript, the worker and host storage. The different engines persist different amounts of state. Use a local disk and repeat with an application workload before predicting latency.
 
 | Operation | Native Blood | WASM Blood | Connect Rust |
 | --- | ---: | ---: | ---: |
-| Open new copy | 479.52 | 643.13 | 3981.87 |
-| Read one record by ID | 0.39 | 0.28 | 0.12 |
-| Query one task by ID field | 0.32 | 0.38 | 1.20 |
-| First 25 open tasks by title, then path | 0.61 | 0.74 | 5.31 |
-| Rescan unchanged folder | 59.64 | 62.59 | 42.80 |
-| Save a task title | 85.65 | 80.63 | 2.72 |
-| Rescan after one external change | 60.19 | 55.37 | 50.02 |
-| Reopen | 516.97 | 589.34 | 181.87 |
+| Open new copy | 559.31 | 906.03 | 5873.85 |
+| Read one record by ID | 0.39 | 0.40 | 0.18 |
+| Query one task by ID field | 0.22 | 0.42 | 1.56 |
+| First 25 open tasks by title, then path | 0.68 | 1.18 | 8.84 |
+| Rescan unchanged folder | 31.53 | 45.92 | 43.82 |
+| Save a task title | 82.42 | 123.79 | 4.92 |
+| Rescan after one external change | 38.17 | 72.58 | 46.36 |
+| Reopen | 811.08 | 937.11 | 211.89 |
+
+The Rust client had the fastest saves and reopen. A warm metadata scan can use a single native walk to collect all file stamps, including for the WASM host. Scans fall back to individual file checks when the directory layout changes.
 
 Blood's default save checks the folder for outside edits. A separate run with `--vault --targets --runs 3` measured 9.30 ms for native saves and 4.33 ms for WASM saves. This opt-in mode narrows the check for eligible edits. It can miss changes in unrelated files until the next scan. See [folder write checks](local.md).
 
