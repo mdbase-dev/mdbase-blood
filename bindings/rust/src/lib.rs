@@ -124,6 +124,15 @@ impl Engine {
         Session::bind(self.clone())
     }
 
+    /// Start a durable folder using a JSON request with `root` and
+    /// `options`. The opening reply contains `ok` or `error`. Drop the
+    /// returned handle on a rejected open. Later commands use `name` and
+    /// `input`. This interface allows writes.
+    #[cfg(feature = "folder")]
+    pub fn open_folder(&self, request: &str) -> io::Result<(Session, String)> {
+        Session::folder(self.clone(), request)
+    }
+
     fn stateless(&self, mut call: impl FnMut(&mut [u8]) -> u64) -> io::Result<String> {
         let mut out = vec![0; self.limit.min(4096)];
         let size = check(call(&mut out))?;

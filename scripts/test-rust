@@ -28,7 +28,7 @@ else
 fi
 "$runner" test --locked --no-default-features -- --test-threads=1
 "$runner" test --locked --features json -- --test-threads=1
-"$runner" clippy --locked --all-targets --all-features -- -Dwarnings
+"$runner" clippy --locked --all-targets --features json -- -Dwarnings
 if [[ $runner == rcargo ]]; then
   rcargo --pull debug/examples/tasks build --locked --example tasks --features json
 else

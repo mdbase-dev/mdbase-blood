@@ -20,7 +20,26 @@ const steps=Number(values.steps);
 assert.ok(Number.isSafeInteger(steps)&&steps>=0&&steps<=5000);
 const suites=new RegExp(values.filter);
 const targets=values.backend?[values.backend]:['native','wasm'];
-for(const name of targets)assert.ok(['native','wasm','standalone'].includes(name));
+for(const name of targets)assert.ok(['native','wasm','standalone','addon'].includes(name));
+
+// Pin each upstream package instance to a different shared library.
+// Refuse any fallback to a system or npm build.
+let BloodAddon;
+if (targets.includes('addon')) {
+  const prefix='../.reference/helpers/runtime/packages/mdbase/';
+  const ref=await import(prefix+'dist-node/node/native.js');
+  const other=await import(prefix+'dist-addon/node/native.js');
+  const {createRequire}=await import('node:module');
+  const require=createRequire(import.meta.url);
+  const reference=process.env.MDBASE_NATIVE;
+  assert.equal(ref.native(),require(reference));
+  try {
+    process.env.MDBASE_NATIVE=resolve('build/mdbase-blood.node');
+    assert.equal(other.native(),require(process.env.MDBASE_NATIVE));
+    assert.notEqual(ref.native(),other.native());
+    ({Collection:BloodAddon}=await import(prefix+'dist-addon/node/index.js'));
+  } finally { process.env.MDBASE_NATIVE=reference; }
+}
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const bytes=(a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b));
@@ -47,8 +66,8 @@ function snapshot(root) {
 
 async function trace(backend,name,actions) {
   const root=resolve(fs.mkdtempSync(join(privateFolder,'folder-api-')));
-  const api=backend==='rust'?Connect:Local;
-  const options=backend==='rust'?{}:{backend};
+  const api=backend==='rust'?Connect:backend==='addon'?BloodAddon:Local;
+  const options=api===Local?{backend}:{};
   const ids=new Map(),log=[];
   let c,cursor;
   const filename=path=>join(root,path);
@@ -121,6 +140,40 @@ async function trace(backend,name,actions) {
     await c?.close();
     fs.rmSync(root,{recursive:true,force:true});
   }
+}
+
+// Wire diagnostics on a returned record are intentionally narrower than
+// full validation. A configured zone also changes ordering across the fold.
+async function temporal({open,run,put}) {
+  const config="spec_version: '0.3.0'\nsettings:\n  validation: ";
+  const layout=(level='error',zone='')=>put('mdbase.yaml',config+level+'\n'+(zone?'  timezone: '+zone+'\n':''));
+  layout();
+  put('_types/event.md',[
+    '---','kind: mdbase.type','name: event','version: 1','schema:',
+    '  dialect: json-schema-2020-12','  value:','    type: object','    properties:',
+    '      due: { anyOf: [{type: string, format: date-time}, {type: string, format: local-date-time}] }',
+    '---','',
+  ].join('\n'));
+  await open();
+  const row=await run('create',{path:'local.md',frontmatter:{type:'event',title:'Dawn',due:'2026-11-01T01:30'}});
+  const fixed=await run('create',{path:'offset.md',frontmatter:{type:'event',due:'2026-11-01T06:00:00Z'}});
+  const changed=await run('update',row,{set:{title:'Morning'}});
+  await run('get',row);
+  await run('validateOne',changed);
+  await run('get',fixed);
+  await run('validate');
+  const order=()=>run('query',{types:['event'],order_by:[{field:'due',direction:'asc'}]});
+  await order();
+  for(const [level,zone] of [['error','America/New_York'],['error','America/Los_Angeles'],['off',''],['error','']]){
+    layout(level,zone);
+    await run('rescan');
+    await run('get',row);
+    await order();
+    await run('validateOne',row);
+  }
+  await open();
+  await run('get',changed);
+  await run('validate');
 }
 
 async function basics({open,run,changes,put,filename}) {
@@ -514,7 +567,7 @@ async function inventory({open,run,put,filename}) {
   assert.equal((await run('types')).length,1023);
 }
 
-const programs={basics,guarded,faults,editor,generated,portable,limits,outside,registry,inventory};
+const programs={basics,temporal,guarded,faults,editor,generated,portable,limits,outside,registry,inventory};
 if(suites.test('library'))programs.library=await provisioned(['examples/setup/reading.json']);
 if(values.apps.length && suites.test('apps'))programs.apps=await provisioned(values.apps);
 

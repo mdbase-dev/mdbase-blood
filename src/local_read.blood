@@ -37,6 +37,20 @@ pub fn Record.local_row(r: Record,id: str,body: bool) -> Value {
     row.put("issues",list())
     row
 }
+// The hosted get and write APIs carry wire diagnostics for unzoned
+// local datetimes. Queries omit them. Full validation reports the
+// original JSON Pointer in a separate, human-facing column.
+pub fn Collection.local_view(c: Collection,r: Record,id: str) -> Value {
+    let row = r.local_row(id,true)
+    if c.level != "off" && c.timezone.is_empty() && c.local_times {
+        let warnings = list()
+        c.timezone_warnings(r,mut warnings)
+        let issues = list()
+        for warning in warnings.items { issues.items.push(local_diagnostic(warning,true)) }
+        row.put("issues",move issues)
+    }
+    row
+}
 priv fn Collection.local_catalog(c: Collection) -> Value {
     let out = valid_result(c.config_valid)
     out.put("spec_version",helper_nullable_string(c.config.get("spec_version")))
@@ -150,5 +164,5 @@ pub fn Session.local_read(mut s: Session,h: RecordHistory,args: Value) -> Value 
     let r = s.index.records[pos]
     if name == "document" { return local_ok(string(r.source)) }
     if name == "validate_one" { return local_ok(s.current.local_validation(r)) }
-    local_ok(r.local_row(target.id,true))
+    local_ok(s.current.local_view(r,target.id))
 }

@@ -51,6 +51,20 @@ desktop-client:
 HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/package.blood bindings/host/sqlite.c scripts/blood-host templates/mdbase/README.md
 .PHONY: native-library library-race library-package library-client library-check library-interrupt library-tests library-parity
 native-library: build/mdbase-local
+.PHONY: library-rust library-rust-upstream library-addon library-addon-parity library-addon-race
+library-rust: library-shared
+	scripts/test-library-rust tests
+library-rust-upstream: library-shared
+	scripts/test-library-rust upstream
+library-addon: library-shared
+	scripts/test-library-rust addon
+library-addon-parity: all library-addon
+	@test -f .reference/node/rust.node || { echo 'Run make node-oracle first.' >&2; exit 1; }
+	scripts/package-tests --addon
+	scripts/package-tests --compare --backend addon --steps 1536 $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
+library-addon-race: native-library library-addon-parity
+	node --no-warnings scripts/local-race.mjs --standalone --addon --reference
+
 .PHONY: library-shared library-embedding
 library-shared: build/libmdbase_local.so
 build/libmdbase_local.so: $(HOST_SOURCES) bindings/host/abi.blood $(if $(wildcard build/mdbase_local.h),,missing-header) | build

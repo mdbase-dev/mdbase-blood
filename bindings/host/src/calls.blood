@@ -52,6 +52,7 @@ priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value) -> Value nee
     if !folder.timezone.is_empty() { args.put("timezone",string(folder.timezone)) }
     let resolution = missing()
     if library_writes(name) {
+        if folder.preserve_order { args.put("preserve_order",boolean(true)) }
         args.put("seed",string(cli_seed()?))
         args.put("identity_seed",string(cli_seed()?))
     }

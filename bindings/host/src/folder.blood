@@ -124,6 +124,7 @@ pub linear struct LocalFolder {
     priv lease: HostLease
     priv file: StoreFile
     priv timezone: str = ""
+    priv preserve_order: bool = false
     priv state: FolderState
     priv targets: bool
 }
@@ -156,7 +157,8 @@ pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { Li
     recover_host(lease,file,db)?
     let state = FolderState {feed:FolderFeed {epoch:feed_epoch()?}}
     refresh_host(mut state,lease,file,db,false)?
-    LocalFolder {state:move state,targets:policy.text == "targets",fd:move fd,db:move db,lease:move lease,file:move file,timezone:options.field("timezone")}
+    LocalFolder {state:move state,targets:policy.text == "targets",fd:move fd,db:move db,lease:move lease,file:move file,
+                timezone:options.field("timezone"),preserve_order:options.get("preserve_order").yes()}
 }
 pub fn close_folder(move folder: LocalFolder) needs { std.sys.Fs,LocalSql } {
     let LocalFolder {fd,db,lease,..} = move folder

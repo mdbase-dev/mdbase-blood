@@ -18,6 +18,11 @@ case "${1:---helpers}" in
         export MDBASE_NATIVE="$root/.reference/node/rust.node"
         [[ -f "$MDBASE_NATIVE" ]] || { echo 'Run scripts/build-node-oracle first.' >&2; exit 1; }
         ;;
+    --addon)
+        cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
+        export MDBASE_NATIVE="$root/build/mdbase-blood.node"
+        [[ -f "$MDBASE_NATIVE" ]] || { echo 'Run make library-addon first.' >&2; exit 1; }
+        ;;
     --blood|--native|--standalone)
         cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
         export MDBASE_NATIVE="$root/lib/local-adapter.mjs"
@@ -31,6 +36,10 @@ case "${1:---helpers}" in
         ;;
     --compare)
         node_modules/.bin/tsc --module NodeNext --target ES2022 --types node --skipLibCheck --rootDir src --outDir dist-node src/node/index.ts
+        if [[ "$*" == *addon* ]]; then
+            mkdir -p dist-addon
+            cp -a dist-node/. dist-addon/
+        fi
         cd "$root"
         shift
         exec node --no-warnings scripts/local-compare.mjs "$@"

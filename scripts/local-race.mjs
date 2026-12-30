@@ -12,15 +12,22 @@ const path='Log.md',width=8;
 const module=new URL(import.meta.url);
 const targets=['native','wasm'];
 if (process.argv.includes('--standalone')) targets.push('standalone');
+if (process.argv.includes('--addon')) targets.push('addon');
+
+async function opener(backend,root) {
+  if(backend==='rust'||backend==='addon') {
+    process.env.MDBASE_NATIVE=resolve(backend==='rust'?'.reference/node/rust.node':'build/mdbase-blood.node');
+    const {Collection:Client}=await import('../.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js');
+    return takeOver=>Client.open(root,{takeOver});
+  }
+  return takeOver=>Collection.open(root,{backend,takeOver});
+}
 const file=(root,name=path)=>readFileSync(join(root,name),'utf8');
 
 async function contender(root,backend) {
   const [start]=await once(process,'message');
   let db;
-  if(backend==='rust')process.env.MDBASE_NATIVE=resolve('.reference/node/rust.node');
-  const Client=backend==='rust'
-    ?(await import('../.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js')).Collection:Collection;
-  const open=takeOver=>Client.open(root,backend==='rust'?{takeOver}:{backend,takeOver});
+  const open=await opener(backend,root);
   const wait=async value=>{
     const next=once(process,'message');
     process.send(value);
@@ -144,7 +151,7 @@ async function exercise() {
       }
     }
     for(const backend of targets){
-      const db=await Collection.open(root,{backend});
+      const db=await (await opener(backend,root))(false);
       try {
         const row=await db.get({id});
         assert.deepEqual([row.path,row.revision,row.body],[path,revision,body]);

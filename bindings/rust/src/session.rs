@@ -1,6 +1,25 @@
 use super::{Engine, check, ffi, invalid, resize, text};
 use std::io::{self, Error, ErrorKind};
 
+struct Api {
+    send: unsafe extern "C" fn(u64, *const u8, usize) -> u64,
+    output: unsafe extern "C" fn(u64, *mut u8, usize) -> u64,
+    close: unsafe extern "C" fn(u64) -> bool,
+}
+
+const MEMORY: Api = Api {
+    send: ffi::mdbase_session_command,
+    output: ffi::mdbase_session_output,
+    close: ffi::mdbase_session_close,
+};
+
+#[cfg(feature = "folder")]
+const FOLDER: Api = Api {
+    send: ffi::mdbase_local_command,
+    output: ffi::mdbase_local_output,
+    close: ffi::mdbase_local_close,
+};
+
 /// A session bound to its creating thread. The native handle is private,
 /// cannot be cloned or shared between threads, and closes on drop.
 ///
@@ -10,6 +29,7 @@ use std::io::{self, Error, ErrorKind};
 /// ```
 pub struct Session {
     engine: Engine,
+    api: &'static Api,
     id: Option<u64>,
     poisoned: bool,
 }
@@ -24,9 +44,32 @@ impl Session {
         }
         Ok(Self {
             engine,
+            api: &MEMORY,
             id: Some(id),
             poisoned: false,
         })
+    }
+
+    #[cfg(feature = "folder")]
+    pub(crate) fn folder(engine: Engine, request: &str) -> io::Result<(Self, String)> {
+        // SAFETY: The engine is registered. Blood only reads these bytes
+        // during the call. Ownership transfers to this thread.
+        let id = check(unsafe { ffi::mdbase_local_open(request.as_ptr(), request.len()) })?;
+        if id == 0 {
+            return Err(Error::other("Blood refused a new folder"));
+        }
+        let mut handle = Self {
+            engine,
+            id: Some(id),
+            api: &FOLDER,
+            poisoned: true,
+        };
+        // SAFETY: Zero capacity requests the length only. The new handle
+        // owns exactly one reply, even on a rejected open.
+        let n = check(unsafe { (handle.api.output)(id, std::ptr::null_mut(), 0) })?;
+        let mut reply = vec![];
+        handle.receive(id, n, &mut reply)?;
+        Ok((handle, text(reply)?))
     }
 
     pub fn new() -> io::Result<Self> {
@@ -63,14 +106,18 @@ impl Session {
         self.poisoned = true;
         // SAFETY: Exclusive access to the registered handle. json is
         // immutable for the duration of the call. No pointers are retained.
-        let size = check(unsafe { ffi::mdbase_session_command(id, json.as_ptr(), json.len()) })?;
+        let size = check(unsafe { (self.api.send)(id, json.as_ptr(), json.len()) })?;
+        self.receive(id, size, out)
+    }
+
+    fn receive(&mut self, id: u64, size: u64, out: &mut Vec<u8>) -> io::Result<()> {
         if size == 0 {
             return Err(invalid("session command refused"));
         }
         resize(out, size, self.engine.limit)?;
         // SAFETY: The buffer has exactly size initialized, writable bytes.
         // Only the result copy is performed. The command is never reissued.
-        let copied = check(unsafe { ffi::mdbase_session_output(id, out.as_mut_ptr(), out.len()) });
+        let copied = check(unsafe { (self.api.output)(id, out.as_mut_ptr(), out.len()) });
         if copied.as_ref().ok() != Some(&size) {
             out.clear();
             return Err(copied
@@ -94,7 +141,7 @@ impl Session {
         if let Some(id) = self.id.take() {
             // SAFETY: id is removed before this unique close attempt, with
             // a live registration even for a poisoned session.
-            if !check(unsafe { ffi::mdbase_session_close(id) })? {
+            if !check(unsafe { (self.api.close)(id) })? {
                 return Err(Error::other("Blood refused to close the session"));
             }
         }

@@ -43,7 +43,10 @@ priv fn local_patch(mut op: Value,arg: Value) {
 }
 
 pub fn RecordHistory.prepare_local(h: RecordHistory,args: Value) -> LocalBatch fails { WriteError } {
-    let input = helper_order(args.get("input").get("ops"),true)
+    // Rust's builder and ordered native hosts supply the field order.
+    // The upstream Node addon decodes JSON objects as ordered-by-key maps.
+    let raw = args.get("input").get("ops")
+    let input = if args.get("preserve_order").yes() { move raw } else { helper_order(raw,true) }
     if input.kind != .List { fail local_bad("`ops` must be an array","") }
     let change = args.only(["clock_ms","timezone","local_date","seed"])
     change.put("source",string("api"))
@@ -159,7 +162,7 @@ pub fn RecordHistory.local_result(h: RecordHistory,batch: LocalBatch,receipt: Va
         let holder = h.holder(id)
         if !holder.live { return invalid(local_missing("?")) }
         let record = h.catalog.record(holder.path,holder.document)
-        rows.items.push(record.local_row(id,true))
+        rows.items.push(h.catalog.local_view(record,id))
     }
     let touched: Set<str> = Set.new()
     let effects = list()

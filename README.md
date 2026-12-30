@@ -65,6 +65,8 @@ If an interruption leaves a journal, inspect it with `build/mdbase -C DIRECTORY 
 
 ## Embed it
 
+Use [the Rust collection API](docs/library.md#embed-the-folder-host-in-rust), [Python or C](docs/library.md#c-and-python-in-the-same-process) to open a durable folder in process on Linux. `make library-shared` builds the SQLite-enabled library. With a Connect source checkout, `make library-addon` links its original Node addon to this library. [Run the existing clients](docs/library.md#run-an-existing-application) to compare their edits and file contents.
+
 Use [LocalFolder](docs/library.md) to host a folder directly in a Blood application. It keeps IDs across restarts and renames, publishes changes, repairs backlinks and preserves both versions after conflicting saves. Run `make library-client` to test a separate Blood package or `make native-library` to build `build/mdbase-local`. This optional Linux host uses system SQLite.
 
 To embed the database in [another Blood application](docs/blood.md), run `make blood-client`. The example links the engine as a normal package, opens a collection and queries it without a server. `make blood-package` stages a source-only copy in `build/blood/mdbase`.

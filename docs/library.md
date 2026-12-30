@@ -76,7 +76,7 @@ priv fn lookup(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { m
 }
 ```
 
-The options object accepts `init`, `state_dir`, `take_over`, `constrained`, `write_check` and `timezone`. A failed open raises `CliError`. Call `mdbase.library_failure(error)` to obtain the wire error. Methods return an `ok` or `error` envelope, so a missing record (`ok: null`) remains distinct from a failed lookup. The [convenience methods](../bindings/host/src/methods.blood) take a path, ID object or previously read record as the target. Pass `mdbase.obj()` for empty options. Keep handles on the opening thread. The adapter has 32 connection slots per thread. Close the handle before moving a folder or switching hosts.
+The options object accepts `init`, `state_dir`, `take_over`, `constrained`, `write_check`, `preserve_order` and `timezone`. A failed open raises `CliError`. Call `mdbase.library_failure(error)` to obtain the wire error. Methods return an `ok` or `error` envelope, so a missing record (`ok: null`) remains distinct from a failed lookup. The [convenience methods](../bindings/host/src/methods.blood) take a path, ID object or previously read record as the target. Pass `mdbase.obj()` for empty options. Keep handles on the opening thread. The adapter has 32 connection slots per thread. Close the handle before moving a folder or switching hosts.
 
 ## C and Python in the same process
 
@@ -116,6 +116,56 @@ For C see [the executable test](../test/library.c). Follow the thread registrati
 4. Call `mdbase_local_close` exactly once on each owned handle, including after a failed open. Closing can discard an outstanding reply. It does not undo committed changes.
 
 Zero from open or command signals an ABI failure. Check `blood_last_trap_code()` after each exported operation before interpreting the result. Use a worker process for failure isolation.
+
+## Embed the folder host in Rust
+
+Build `make library-shared` on Linux. In an adjacent Rust application, use the [collection client](../bindings/collection). Set `MDBASE_BLOOD_LIB_DIR` during compilation to select another directory with the matching shared library.
+
+```toml
+[dependencies]
+mdbase = { path = "../mdbase-blood/bindings/collection" }
+```
+
+```rust
+use mdbase::{Collection, Create, InitOptions, Query, Update};
+
+fn main() -> mdbase::Result<()> {
+    let db = Collection::init("camp", InitOptions::default())?;
+    let first = db.create(Create::at("Route.md").field("distance", 20))?;
+    let row = db.update(
+        Update::at(&first).set("distance", 31).if_revision(first.revision)
+    )?;
+    let page = db.query(Query::all().filter("distance > 25"))?;
+    assert_eq!(page.records[0].id, row.id);
+    db.try_close()
+}
+```
+
+Use a fresh folder for the example. The loader needs `libmdbase_local.so` and system SQLite. Set `LD_LIBRARY_PATH` to the absolute build directory or provide an appropriate loader search path when distributing an executable.
+
+`Collection` runs all calls on the opening thread and releases its lease on drop. A second live owner receives `Error::AlreadyHosted`. A guarded edit using a previous revision returns `Error::Conflict`. After an external change call `rescan`. A cursor from before a restart returns `reset`, so reread current state before continuing. `catalog()` gives a typed summary at the last refresh. The full Rust Core catalog and its internal APIs are outside this client. `call` also accepts the raw folder commands. `client(name,version)` is compatibility metadata and does not create a network identity. See [client tests](../bindings/collection/tests/client.rs) for atomic batches, held saves and link rewrites.
+
+The underlying [mdbase-blood](../bindings/rust) crate adds `Engine::open_folder` with the `folder` feature. It returns a session and a JSON greeting. Check the greeting and drop a rejected handle before doing anything else. Use the same instance of the binding for folder and in-memory calls.
+
+## Run an existing application
+
+With the pinned [Connect checkout](connect-planner.md#reproduce-the-experiment) available, the following builds take place in a separate test directory. No source changes are required in Connect.
+
+```sh
+make library-rust
+make library-rust-upstream
+make node-oracle
+make library-addon-parity
+```
+
+- `library-rust` checks the ABI and typed client in this repository, including Clippy. Its engine dependency is the Blood shared library.
+- `library-rust-upstream` checks Connect's six public collection tests and runs its original Rust quickstart. The tests have three adaptations. They verify the Blood index location, refer to this crate's `HostKind` and assert the configured test-machine zone directly in the YAML. The upstream example source is unchanged.
+- `library-addon` builds the original `mdbase-node` addon and links it against the new client. It writes `build/mdbase-blood.node` beside `libmdbase_local.so`. Keep both files together. The Linux loader searches the directory of the addon.
+- `library-addon-parity` runs the original npm tests and compares public calls against a separately loaded, original Rust engine. `library-addon-race` also exercises the process lock and simulated crashes with both addons present.
+
+For a local application using the matching Connect Node entry point that supports `MDBASE_NATIVE`, set that variable to the **absolute** path of `build/mdbase-blood.node` before the first operation. This is an opt-in native loader override. It does not replace the WebAssembly file in an installed package. The published helpers-only npm tarball used in some tests does not expose a `/node` entry point.
+
+A Rust builder or Python dictionary keeps field insertion order. The stock Node addon orders JSON object keys lexically, so its build uses the `node-maps` compatibility feature. Native C and Blood programs can request `"preserve_order":true` at open. The option affects newly emitted fields. Existing YAML layout remains subject to the [writer rules](architecture.md#read-and-write-paths).
 
 ## Use the same store from Node
 

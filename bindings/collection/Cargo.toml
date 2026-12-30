@@ -1,0 +1,17 @@
+[package]
+name = "mdbase"
+version = "0.1.0"
+description = "Rust collection client for the embedded mdbase Blood folder host"
+license = "MIT"
+publish = false
+edition = "2024"
+
+[features]
+# The upstream napi-rs client has ordered-by-key maps. Enable this only
+# when building that addon. Rust builders preserve insertion order.
+node-maps = []
+
+[dependencies]
+mdbase-blood = { path = "../rust", features = ["folder", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

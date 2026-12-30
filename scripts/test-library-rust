@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Build in a clean, small tree. All host and engine logic in this test comes
+# from libmdbase_local. The upstream client and tests can be staged separately.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+work=$root/.reference/folder-embedding
+mode=${1:-tests}
+test -s build/libmdbase_local.so || { echo "Run make library-shared first" >&2; exit 1; }
+mkdir -p "$work/build" "$work/bindings"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+git -C "$work" init -q
+cp -p build/libmdbase_local.so "$work/build/"
+for crate in rust collection; do
+  dest="$work/bindings/$crate"
+  mkdir -p "$dest"
+  for name in Cargo.toml Cargo.lock build.rs src examples tests; do
+    rm -rf "$dest/$name"
+    if [[ -e bindings/$crate/$name ]]; then cp -a "bindings/$crate/$name" "$dest/"; fi
+  done
+done
+runner=cargo
+if command -v rcargo >/dev/null; then runner=rcargo; fi
+if [[ $mode = raw || $mode = tests ]]; then
+  cd "$work/bindings/rust"
+  "$runner" test --locked --all-features -- --test-threads=1
+  "$runner" clippy --locked --all-features --all-targets -- -Dwarnings
+  if [[ $mode = raw ]]; then exit 0; fi
+fi
+cd "$work/bindings/collection"
+if [[ $mode = tests || $mode = crate ]]; then
+  "$runner" test --locked -- --test-threads=1
+  "$runner" clippy --locked --all-targets -- -Dwarnings
+  exit 0
+fi
+if [[ $mode != upstream && $mode != addon ]]; then
+  echo 'usage: scripts/test-library-rust [raw|tests|crate|upstream|addon]' >&2
+  exit 2
+fi
+connect=${CONNECT:-"$root/../mdbase-connect"}
+cd "$work"
+git -C "$connect" archive "$rev" runtime/crates/mdbase/tests runtime/crates/mdbase/examples \
+    runtime/crates/mdbase-node runtime/Cargo.lock templates/mdbase/README.md | tar -xf -
+
+# Keep the addon and example source byte-identical. Build each in a
+# one-consumer workspace so no Rust engine crate can enter the dependency graph.
+if [[ $mode = upstream ]]; then
+  cd runtime/crates/mdbase
+  mkdir -p .cargo
+  cat >.cargo/config.toml <<'TOML'
+[env]
+TZ = { value = "Australia/Melbourne", force = true }
+TOML
+  cat >Cargo.toml <<'TOML'
+[package]
+name = "mdbase-client-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[dependencies]
+mdbase = { path = "../../../bindings/collection" }
+serde_json = "1"
+[workspace]
+TOML
+  cp ../../../bindings/collection/Cargo.lock .
+  # Three implementation-specific assertions. Use the pinned zone above
+  # instead of two private Rust crates to parse the setting and detect it.
+  python3 - <<'PY'
+from pathlib import Path
+test=Path("tests/collection.rs")
+s=test.read_text()
+start=s.index("    let config = mdbn_core::types::Catalog::load(")
+end=s.index('    assert!(root.join(".mdbase/host.lock")',start)
+assert s.count("mdbn_local_host::HostKind")==2 and s.count(".mdbase/library/index.sqlite")==1
+s=s[:start]+'''    assert!(yaml.lines().any(|line| line.trim() == r#"timezone: "Australia/Melbourne""#), "{yaml}");
+'''+s[end:]
+test.write_text(s.replace("mdbn_local_host::HostKind","mdbase::HostKind")
+    .replace(".mdbase/library/index.sqlite",".mdbase/blood/blood-v1.sqlite"))
+PY
+  "$runner" test -- --test-threads=1
+  if [[ $runner = rcargo ]]; then
+    rcargo --pull debug/examples/quickstart build --offline --example quickstart
+  else
+    cargo build --offline --example quickstart
+  fi
+  cp target/debug/examples/quickstart "$root/build/rust-quickstart"
+  cd "$root"
+  sandbox=$(mktemp -d "${MDBASE_TEST_DIR:-$PWD/build}/client-XXXXXXXX")
+  trap 'rm -rf -- "$sandbox"' EXIT
+  LD_LIBRARY_PATH="$root/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" build/rust-quickstart "$sandbox/notes" | tee "$sandbox/log"
+  grep -qx 'now done' "$sandbox/log"
+  grep -q '^status: done' "$sandbox/notes/tasks/write-docs.md"
+  exit 0
+fi
+
+cd runtime
+mkdir -p .cargo
+cat >.cargo/config.toml <<'TOML'
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]
+TOML
+cat >Cargo.toml <<'TOML'
+[workspace]
+members=["crates/mdbase-node"]
+resolver="3"
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+rust-version = "1.94"
+license = "MIT"
+[workspace.dependencies]
+mdbase = { path = "../bindings/collection", features = ["node-maps"] }
+serde_json = "1"
+[workspace.lints.rust]
+unsafe_code = "warn"
+[profile.node-release]
+inherits = "release"
+strip = true
+debug = 0
+TOML
+if [[ $runner = rcargo ]]; then
+  rcargo --pull node-release/libmdbase_node.so build --profile node-release -p mdbase-node
+else
+  cargo build --profile node-release -p mdbase-node
+fi
+cp target/node-release/libmdbase_node.so "$root/build/mdbase-blood.node"
+cd "$root"
+node -e 'console.log("Upstream Node addon linked to Blood",Object.keys(require("./build/mdbase-blood.node")))'

@@ -103,7 +103,8 @@ class Library:
                     state_dir: str | Path | None = None, take_over: bool = False,
                     timezone: str | None = None, constrained: bool = False,
                     write_check: str = "folder") -> LocalFolder:
-        options: Json = {"take_over": take_over, "constrained": constrained, "write_check": write_check}
+        options: Json = {"take_over": take_over, "constrained": constrained,
+                         "preserve_order": True, "write_check": write_check}
         if state_dir is not None:
             options["state_dir"] = str(state_dir)
         if init is not None:
