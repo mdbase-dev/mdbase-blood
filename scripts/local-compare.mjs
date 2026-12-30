@@ -20,12 +20,17 @@ const steps=Number(values.steps);
 assert.ok(Number.isSafeInteger(steps)&&steps>=0&&steps<=5000);
 const suites=new RegExp(values.filter);
 const targets=values.backend?[values.backend]:['native','wasm'];
-for(const name of targets)assert.ok(['native','wasm','standalone','addon'].includes(name));
+for(const name of targets)assert.ok(['native','wasm','standalone','addon','hybrid','hybrid-control'].includes(name));
 
 // Pin each upstream package instance to a different shared library.
 // Refuse any fallback to a system or npm build.
-let BloodAddon;
-if (targets.includes('addon')) {
+let addon;
+const hybrid=values.backend==='hybrid'||values.backend==='hybrid-control';
+if(hybrid){
+  assert.ok(process.env.MDBASE_PLANNER_LOG,'Run make hybrid-parity to collect planner evidence');
+  process.env.MDBASE_PLANNER_TARGET=values.backend==='hybrid'?'embedded':'rust';
+}
+if (hybrid || targets.includes('addon')) {
   const prefix='../.reference/helpers/runtime/packages/mdbase/';
   const ref=await import(prefix+'dist-node/node/native.js');
   const other=await import(prefix+'dist-addon/node/native.js');
@@ -34,10 +39,10 @@ if (targets.includes('addon')) {
   const reference=process.env.MDBASE_NATIVE;
   assert.equal(ref.native(),require(reference));
   try {
-    process.env.MDBASE_NATIVE=resolve('build/mdbase-blood.node');
+    process.env.MDBASE_NATIVE=resolve(hybrid?'build/hybrid.node':'build/mdbase-blood.node');
     assert.equal(other.native(),require(process.env.MDBASE_NATIVE));
     assert.notEqual(ref.native(),other.native());
-    ({Collection:BloodAddon}=await import(prefix+'dist-addon/node/index.js'));
+    ({Collection:addon}=await import(prefix+'dist-addon/node/index.js'));
   } finally { process.env.MDBASE_NATIVE=reference; }
 }
 
@@ -66,7 +71,7 @@ function snapshot(root) {
 
 async function trace(backend,name,actions) {
   const root=resolve(fs.mkdtempSync(join(privateFolder,'folder-api-')));
-  const api=backend==='rust'?Connect:backend==='addon'?BloodAddon:Local;
+  const api=backend==='rust'?Connect:(backend==='addon'||hybrid)?addon:Local;
   const options=api===Local?{backend}:{};
   const ids=new Map(),log=[];
   let c,cursor;
@@ -585,7 +590,7 @@ for(const [name,run] of Object.entries(programs)) {
     for(const [index,want] of reference.entries()){
       const got=actual[index];
       if(isDeepStrictEqual(got,want))continue;
-      if(/^registry\/reintroduced-(before-close|after-open)$/.test(want.label)) {
+      if(!hybrid && /^registry\/reintroduced-(before-close|after-open)$/.test(want.label)) {
         const body='known\n';
         assert.equal(want.result.ok.body,'edited externally\n');
         assert.equal(want.result.ok.revision,'sha256:'+hash(want.result.ok.body));

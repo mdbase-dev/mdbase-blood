@@ -272,7 +272,10 @@ planner-cost: all shared
 	done
 history-bridge: shared
 	scripts/build-replica-oracle --histories
-.PHONY: planner-boundaries
+.PHONY: planner-boundaries planner-catalog
+planner-catalog: all shared
+	node scripts/planner-catalog.mjs
+	node scripts/planner-boundaries.mjs --resident
 planner-boundaries: all shared
 	node scripts/planner-boundaries.mjs
 typed-plans: all shared
@@ -396,11 +399,14 @@ fieldwork: all
 local-demo: all
 	node --no-warnings examples/local.mjs native
 	node --no-warnings examples/local.mjs wasm
-.PHONY: node-hybrid bench-hybrid
+.PHONY: node-hybrid bench-hybrid hybrid-parity
 node-oracle:
 	scripts/build-node-oracle
 node-hybrid: shared
 	scripts/build-node-hybrid
+hybrid-parity: all shared
+	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
+	node scripts/check-hybrid.mjs $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
 bench-hybrid: all shared
 	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
 	node scripts/bench-pair.mjs rust:rust storage:hybrid $(BENCH_ARGS)

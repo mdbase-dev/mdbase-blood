@@ -495,6 +495,7 @@ impl Plan {
 #[serde(deny_unknown_fields)]
 struct Reply {
     protocol: String,
+    catalog_tag: Option<Digest>,
     #[serde(rename = "version")]
     _version: Option<u64>,
     valid: Option<bool>,
@@ -506,17 +507,22 @@ struct Reply {
     op_index: Option<u32>,
 }
 pub(super) enum Response {
+    CatalogMiss,
     Decision(Decision),
     Collection,
     Candidates(Json),
     Referrers(Json),
 }
-pub(super) fn decode(bytes: &[u8]) -> io::Result<Response> {
+pub(super) fn decode(bytes: &[u8], catalog: &mut super::input::Catalog) -> io::Result<Response> {
     let r: Reply = serde_json::from_slice(bytes)
         .map_err(|e| invalid(format!("invalid planner reply: {e}")))?;
     if r.protocol != PROTOCOL {
         return Err(invalid("wrong planner protocol"));
     }
+    catalog.acknowledge(
+        r.catalog_tag.map(|x| x.0.to_string()),
+        r.need.as_deref() == Some("catalog"),
+    )?;
     if let Some(need) = r.need {
         if r.valid.is_some()
             || r.error.is_some()
@@ -527,6 +533,7 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Response> {
             return Err(invalid("ambiguous planner request"));
         }
         return match (need.as_str(), r.coverage) {
+            ("catalog", None) => Ok(Response::CatalogMiss),
             ("collection", None) => Ok(Response::Collection),
             ("candidates", Some(c)) => Ok(Response::Candidates(c)),
             ("referrers", Some(keys)) => Ok(Response::Referrers(keys)),

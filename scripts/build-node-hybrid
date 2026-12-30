@@ -28,17 +28,27 @@ from pathlib import Path
 p = Path("crates/core/src/experiment.rs")
 s = p.read_text()
 for a, b in [
-  ("calls: [usize; 3],", "calls: [usize; 3], nanos: [u128; 3], updates: [usize; 3], elapsed: [u128; 3],"),
-  ("calls: [0; 3],", "calls: [0; 3], nanos: [0; 3], updates: [0; 3], elapsed: [0; 3],"),
-  ("let line = format!", "let [a,b,c]=self.nanos; let [d,e,u]=self.updates; let [g,i,j]=self.elapsed; let line = format!"),
-  (r"{h}\t{r}\n", r"{h}\t{r}\t{a}\t{b}\t{c}\t{d}\t{e}\t{u}\t{g}\t{i}\t{j}\n"),
+  ("calls: [usize; 3],", "calls: [usize; 3], nanos: [u128; 3], updates: [usize; 3], elapsed: [u128; 3], transfer: [u64; 3],"),
+  ("calls: [0; 3],", "calls: [0; 3], nanos: [0; 3], updates: [0; 3], elapsed: [0; 3], transfer: [0; 3],"),
+  ("let line = format!", "let [a,b,c]=self.nanos; let [d,e,u]=self.updates; let [g,i,j]=self.elapsed; let [bytes,refs,misses]=self.transfer; let line = format!"),
+  (r"{h}\t{r}\n", r"{h}\t{r}\t{a}\t{b}\t{c}\t{d}\t{e}\t{u}\t{g}\t{i}\t{j}\t{bytes}\t{refs}\t{misses}\n"),
   ("driver.calls[slot] += 1;", """
         driver.calls[slot] += 1;
         let edit = m.source==crate::intent::Source::Api && matches!(&m.ops[..], [crate::intent::Op::Update(_)]);
         if edit { driver.updates[slot]+=1; }
   """),
-  ("let result = planner.try_plan", "let began=std::time::Instant::now(); let result = planner.try_plan"),
-  ("Some(result)", "let ns=began.elapsed().as_nanos(); driver.nanos[slot]+=ns; if edit { driver.elapsed[slot]+=ns; } Some(result)"),
+  ("let result = planner.try_plan", "let before=planner.stats(); let began=std::time::Instant::now(); let result = planner.try_plan"),
+  ("Some(result)", """
+        let ns=began.elapsed().as_nanos(); driver.nanos[slot]+=ns;
+        if edit {
+            driver.elapsed[slot]+=ns;
+            let after=planner.stats();
+            driver.transfer[0]+=after.request_bytes-before.request_bytes;
+            driver.transfer[1]+=after.catalog_refs-before.catalog_refs;
+            driver.transfer[2]+=after.catalog_misses-before.catalog_misses;
+        }
+        Some(result)
+  """),
 ]:
     assert s.count(a)==1,a
     s=s.replace(a,b)

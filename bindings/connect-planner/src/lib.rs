@@ -46,6 +46,7 @@ enum Transport {
 struct Worker {
     transport: Transport,
     broken: bool,
+    catalog: input::Catalog,
 }
 impl Worker {
     fn exchange(&mut self, request: &[u8]) -> io::Result<output::Response> {
@@ -76,7 +77,7 @@ impl Worker {
         if reply.len() > LIMIT {
             return Err(invalid("planner reply exceeds 128 MiB"));
         }
-        let plan = output::decode(&reply)?;
+        let plan = output::decode(&reply, &mut self.catalog)?;
         self.broken = false;
         Ok(plan)
     }
@@ -107,6 +108,8 @@ pub struct Stats {
     pub indexed: u64,
     pub incoming: u64,
     pub request_bytes: u64,
+    pub catalog_refs: u64,
+    pub catalog_misses: u64,
 }
 
 #[derive(Clone)]
@@ -154,6 +157,7 @@ impl BloodPlanner {
             worker: Rc::new(RefCell::new(Worker {
                 transport,
                 broken: false,
+                catalog: input::Catalog::default(),
             })),
             files: Rc::new(RefCell::new(file_ids.into_iter().collect())),
             stats: Rc::new(Cell::new(Stats::default())),
@@ -213,12 +217,32 @@ impl BloodPlanner {
         let mut indexed = false;
         let mut incoming = false;
         let mut request_bytes = 0;
+        let mut catalog_refs = 0;
+        let mut catalog_misses = 0;
         let mut narrow = targeted;
         let plan = loop {
-            let request = input::encode(m, state, opts, &mut inventory, &mut known, narrow)?;
+            let mut worker = self.worker.borrow_mut();
+            let request = input::encode(
+                m,
+                state,
+                opts,
+                &mut inventory,
+                &mut known,
+                narrow,
+                &mut worker.catalog,
+            )?;
+            catalog_refs += u64::from(worker.catalog.tag.is_some());
             let bytes = serde_json::to_vec(&request)?;
             request_bytes += bytes.len() as u64;
-            let plan = match self.worker.borrow_mut().exchange(&bytes)? {
+            let reply = worker.exchange(&bytes)?;
+            drop(worker);
+            let plan = match reply {
+                output::Response::CatalogMiss => {
+                    // A new worker need not have the previous worker's slot.
+                    // The next attempt must send the complete definitions.
+                    catalog_misses += 1;
+                    continue;
+                }
                 output::Response::Decision(d) => d,
                 output::Response::Referrers(keys) if narrow && input::focused(m) => {
                     incoming = true;
@@ -263,6 +287,8 @@ impl BloodPlanner {
         stats.indexed += u64::from(indexed);
         stats.incoming += u64::from(incoming);
         stats.request_bytes += request_bytes;
+        stats.catalog_refs += catalog_refs;
+        stats.catalog_misses += catalog_misses;
         stats.retries += retries;
         match opts.stage {
             Stage::Submit { .. } => stats.submits += 1,

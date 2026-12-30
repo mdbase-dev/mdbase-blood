@@ -33,6 +33,7 @@ make oracle
 make history-bridge
 make typed-plans
 make planner-boundaries
+make planner-catalog
 make planner-tests
 make upstream-planner
 ```
@@ -41,7 +42,15 @@ make upstream-planner
 
 [Boundary cases](../scripts/planner-boundaries.mjs) submit independent mutations at all three stages. They retain map insertion order, compare rejection precedence within batches, and exercise stale identities, unknown paths, overlapping Unicode body edits, task lifecycles, links with shadowed names and nested lists at the writer limits. The fixture uses `JSON.rawJSON` to send exact 64-bit counters and numeric lexemes. The low-level adapter does not prevalidate the request in Rust. The pinned Core supplies the independent reference answer once Blood has responded.
 
+[Catalog reuse](../scripts/planner-catalog.mjs) edits the same note while its field changes from string to integer and back. It checks each decision against Rust. A test worker also drops its session between calls, runs without acknowledging this extension, and returns an incorrect catalog identifier. The first two cases must recover. A mismatched reply must stop the planner. A second replay adds a YAML comment long enough to activate the protocol in the standard boundary corpus. Each backend used 9,921 references with no misses and matched all 8,058 decisions including messages. The separate test forces a miss.
+
 [Upstream assertions](../scripts/build-planner-tests) compile the Core integration modules that call the public planner and the replica unit tests from the pinned commit. This uses a dispatch hook at the entry of `mdbn_core::plan` in a disposable extraction. The hook runs before Core request validation. A Rust baseline identifies which replica tests actually enter the planner. [The runner](../scripts/test-upstream.mjs) checks each test name and counts submissions, head replays and recoveries independently. One thread handles one test at a time. Detailed logs live in `build/up-*.log`.
+
+## Passing definitions to a resident session
+
+The adapter reads every resource the current plan needs from the supplied `StateView`, including pending changes. On the first call the worker may acknowledge the ordered definitions with a `catalog_tag`. For the next call the adapter compares every name and byte in order. If all match it sends the tag as `catalog_ref` and omits the repeated definitions. Records, tombstones, settings, ownership and all other evidence still come from the new view. A catalog reference never stands in for a storage read.
+
+Each worker retains at most one such set of definitions. This protocol is enabled for 1 KiB to 4 MiB of names and content with at most 2,048 entries. Schema and configuration edits always send the complete definitions. The adapter and the Blood session both reject a record that overlaps a cached resource. A session missing the requested catalog returns `need: "catalog"` before planning. The adapter resends the full input. An older worker can ignore the extension and continue receiving everything.
 
 ## What matched
 
@@ -66,6 +75,16 @@ Of the Core tests, 120 actually invoked the planner, making 18,306 calls per bac
 The [additional fault test](../scripts/replica-faults.rs) blocks pending publication to find the actual boundary. It then reruns a deletion with each earlier store read failing in turn. Each time it requires the submission to fail, the queue to stay empty and the original document to remain present both in the store and on disk after settling. A transient missing row in a later lookup of a known holder used to stop the adapter. It now re-reads that ID once within the frozen view. Connect retains the original store error and refuses the entire submission. A persistently missing owner still fails the host call. Reads after publication can fail while the deletion is already durable. This test makes no rollback claim for those failures.
 
 The separate device exercise compared 2,012 observations over 275 scenarios per run. All three single-engine runs and all 24 mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
+
+## Connect’s Node package with Blood planning
+
+`make node-oracle node-hybrid hybrid-parity` builds the original and instrumented Node addons in disposable extractions and exercises the public `Collection` API. This checks the real folder, index, planner calls, changes and SQLite history. The runner also uses [optional application declarations](verification.md#local-application-rehearsal) from `build/apps/*.json` when present. Each side gets an independent folder. The comparison normalizes generated identifiers, cursors and conflict filenames. It compares each public result and every visible file digest after **each** operation. No exceptions are made for the hybrid.
+
+On Linux x86-64 the instrumented addon matched 2,303 / 2,303 operations including 578 rejections and 179 application operations. The trace recorded 595 submissions and 456 head plans in Blood. All 35 package tests passed with a further 28 submissions and 25 head calls. In particular both versions accepted the outside edit after the Reader schema was repaired. The [standalone Blood folder](library.md) has a different policy for that case.
+
+A control switches only the instrumented addon's planner back to Rust. This caught an integration bug on the first run. Cargo enabled the adapter's ordered JSON maps in the Node facade too. It changed frontmatter order and therefore document revisions on creation. A single difference can affect all subsequent snapshots. The first hybrid comparison reported 1,831 differences. The Rust control reproduced all 110 differences in a focused 118-operation subset. The [build hook](../scripts/stage-planner) now gives the adapter a separate copy of the same `serde_json` source verified against Connect's lockfile. The original dependencies retain their features. The control matched 118 / 118 operations after this change. The crate archive is read from Cargo's cache or downloaded from crates.io. The hook requires Python 3.12 or newer.
+
+The separate `Planner` trait driver deliberately uses ordered JSON for its generated fixtures. Applications embedding that crate should check their own Cargo features and compare public client behavior, especially if they convert ordinary JSON objects into ordered maps before planning.
 
 ## Upstream runtime tests
 

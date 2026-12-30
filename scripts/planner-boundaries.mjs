@@ -11,7 +11,11 @@ import assert from 'node:assert/strict';
 const hash=s=>'sha256:'+createHash('sha256').update(s).digest('hex');
 const stale=hash('outside draft\n');
 const [settings,attach,,,unindex,reindex]=JSON.parse(readFileSync('examples/files.json','utf8')).mutations.map(x=>x.ops[0]);
-const config='spec_version: 0.3.0\nsettings:\n  timezone: UTC\n  id_field: uid\n';
+// Repeat the standard corpus with a large configuration so every planner
+// can use its resident catalog. The extra YAML comment changes no setting.
+const resident=process.argv.includes('--resident');
+const config='spec_version: 0.3.0\nsettings:\n  timezone: UTC\n  id_field: uid\n'+
+  (resident?'# '+ 'Catalog 🪵 '.repeat(128)+'\n':'');
 const body='é🎒 east\nWest.\n';
 const source='---\nuid: lake-01\ntitle: Camp\narea: {name: East}\ntags: [red, green]\n---\n'+body;
 const common={
@@ -202,7 +206,7 @@ for(const [roles,op] of [[false,{...blob,id:'lake'}],[false,{...changed,new:{pat
 const options=process.argv.slice(2);
 const targets=options.filter(x=>!x.startsWith('--'));
 const dir=resolve(process.env.MDBASE_TEST_DIR||'build');
-const input=resolve(dir,'boundary-cases.jsonl');
+const input=resolve(dir,resident?'boundary-resident.jsonl':'boundary-cases.jsonl');
 mkdirSync(dir,{recursive:true});
 const groups=new Map();
 for(const r of rows)groups.set(r.group,(groups.get(r.group)||0)+1);
@@ -237,6 +241,10 @@ if(!options.includes('--capture')){
     assert.equal(run.status,0,'inspect '+errors+' and '+input);
     const stats=JSON.parse(run.stderr.trim());
     assert.equal(stats.histories,rows.length);
+    if(resident){
+      assert.equal(stats.catalog_misses,0);
+      assert.ok(stats.catalog_refs>=rows.length/2,'resident planner was not exercised');
+    }
     assert.equal(stats.structured,rows.length);
     assert.equal(stats.exact,stats.structured,'inspect diagnostic wording with MDBASE_PLAN_MESSAGES');
     assert(stats.targeted>0&&stats.incoming>0&&stats.rejected>0);

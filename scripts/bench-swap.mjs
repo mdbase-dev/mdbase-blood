@@ -139,13 +139,24 @@ async function visit({directory,backend,expected,title,alternate,runs,trace,prof
   return {sample,previous:expected?.[3],pageDigest,next,markdown};
 }
 
-function addPlanning(sample,trace){
-  const entries=readFileSync(trace,'utf8').trim().split('\n').filter(Boolean);
-  const totals=entries.map(row=>row.split('\t').slice(-6).map(Number))
-    .reduce((a,b)=>a.map((n,i)=>n+b[i]),Array(6).fill(0));
-  assert.deepEqual(totals.slice(0,3),[1,1,0],'expected one Blood submit and one head');
+function addPlanning(sample,trace,writes){
+  const entries=readFileSync(trace,'utf8').trimEnd().split('\n').filter(Boolean);
+  let counters=false;
+  const totals=entries.map(row=>{
+    const data=row.split('\t').slice(1).map(Number);
+    assert.ok(data.length===12||data.length===15,'unexpected hybrid trace format');
+    if(data.length===15)counters=true;
+    return data.slice(6);
+  }).reduce((a,b)=>a.map((n,i)=>n+(b[i]??0)),Array(9).fill(0));
+  assert.deepEqual(totals.slice(0,3),[writes,writes,0],'every edit needs a Blood submit and head');
   assert(totals[3]>0&&totals[4]>0);
-  sample.planning=+((totals[3]+totals[4])/1e6).toFixed(3);
+  sample.planning=+((totals[3]+totals[4])/writes/1e6).toFixed(3);
+  if(counters){
+    assert.ok(totals[6]>0);
+    assert.equal(totals[8],0,'unexpected loss of resident catalog');
+    sample.saveBytes=totals[6];
+    sample.catalogRefs=totals[7];
+  }
 }
 
 async function run(client,message){
@@ -157,24 +168,27 @@ async function run(client,message){
   const [code,signal]=await done;
   assert(code===0&&reply,'client '+client.index+' failed ('+(signal??code)+')');
   // The addon appends its counters on thread shutdown, just after close.
-  if(message.backend==='hybrid'&&reply.sample)addPlanning(reply.sample,message.trace);
+  if(message.backend==='hybrid'&&reply.sample)addPlanning(reply.sample,message.trace,message.writes);
   return reply;
 }
 
 async function compare(){
   const {positionals,values}=parseArgs({allowPositionals:true,options:{
-    'standalone-cpu':{type:'boolean'},writes:{type:'string',default:'1'},
+    'standalone-cpu':{type:'boolean'},'compare-adapters':{type:'boolean'},writes:{type:'string',default:'1'},
     size:{type:'string',default:'1000'},vault:{type:'boolean'},queries:{type:'string',default:'21'},
     rounds:{type:'string',default:'8'},backend:{type:'string',default:'standalone'},
   }});
   const backend=values.backend,n=Number(values.rounds),runs=Number(values.queries);
   const profile=values['standalone-cpu']??false,writes=Number(values.writes);
   assert(Number.isSafeInteger(writes)&&writes>=1&&writes<=51&&writes%2===1,'Use an odd write count from 1 to 51');
-  if(writes>1)assert(profile,'Multiple edits require --standalone-cpu');
+  if(values['compare-adapters'])assert.equal(backend,'hybrid');
+  if(writes>1){
+    assert(profile||backend==='hybrid','Multiple edits require --standalone-cpu or hybrid');
+    fields.push('repeatedSave','repeatedSaveCpu');
+  }
   if(profile){
     assert(backend==='standalone'&&process.platform==='linux','--standalone-cpu requires standalone Blood on Linux');
     fields.push('reopenCpu','saveCpu');
-    if(writes>1)fields.push('repeatedSave','repeatedSaveCpu');
   }
   const shared=process.platform==='darwin'?'libmdbase.dylib':'libmdbase.so';
   const binaries={native:'mdbase',wasm:'mdbase.wasm',standalone:'mdbase-local',hybrid:shared};
@@ -189,7 +203,8 @@ async function compare(){
     return {index,root,filename,sha256:digest(filename)};
   });
   if(backend==='hybrid'){
-    assert.equal(digest(join(roots[0],'build/hybrid.node')),digest(join(roots[1],'build/hybrid.node')));
+    for(const client of clients)client.addon=digest(join(client.root,'build/hybrid.node'));
+    if(!values['compare-adapters'])assert.equal(clients[0].addon,clients[1].addon);
     fields.push('planning','reopenCpu','saveCpu');
   }
   const {files,tasks}=fixture(values);
@@ -220,7 +235,10 @@ async function compare(){
     for(let i=1;i<=n;i++)for(const c of (i%2?clients:clients.toReversed()))await measure(c,i);
     const last=await run(clients[1],{directory,backend,expected,trace});
     assert(last.checked);
-    for(const client of clients)assert.equal(digest(client.filename),client.sha256);
+    for(const client of clients){
+      assert.equal(digest(client.filename),client.sha256);
+      if(client.addon)assert.equal(digest(join(client.root,'build/hybrid.node')),client.addon);
+    }
     const loads=results.map(row=>row.load);
     for(const key of fields){
       const [old,next]=clients.map(({index})=>results.filter(r=>r.index===index).map(r=>r[key]));

@@ -53,13 +53,16 @@ for(const backend of targets) {
   const proofs=[];
   function calls(){
     const rows=readFileSync(process.env.MDBASE_PLANNER_LOG,'utf8').trim().split('\n').filter(Boolean);
-    const totals=Array(12).fill(0);
+    const totals=Array(15).fill(0);
+    let hasTransfer=false;
     for(const row of rows){
-      const cells=row.split('\t').slice(-12).map(Number);
-      assert.equal(cells.length,totals.length);
+      const cells=row.split('\t').slice(1).map(Number);
+      // Earlier experiment builds predate byte and session reuse counters.
+      assert.ok(cells.length===12||cells.length===15);
+      if(cells.length===15)hasTransfer=true;
       cells.forEach((n,i)=>totals[i]+=n);
     }
-    return totals;
+    return hasTransfer?totals:totals.slice(0,12);
   }
   const write=(name,source)=>writeFileSync(join(root,name),source);
   const read=name=>readFileSync(join(root,name),'utf8');
@@ -152,13 +155,13 @@ for(const backend of targets) {
         counted=calls();
       }
       const [submit,head,recovery,submitNs,headNs,recoveryNs,saveSubmit,saveHead,saveRecovery,
-        saveSubmitNs,saveHeadNs,saveRecoveryNs]=counted;
+        saveSubmitNs,saveHeadNs,saveRecoveryNs,saveBytes,catalogRefs,catalogMisses]=counted;
       assert.deepEqual([saveSubmit,saveHead,saveRecovery],[runs,runs,0],'each title edit must be planned at both stages');
       assert.ok(submit>=runs && head>=runs,'missing hybrid calls '+JSON.stringify(calls()));
       if(backend==='hybrid')assert.ok(saveSubmitNs>0&&saveHeadNs>0,'Blood was never called');
       else assert.equal(submitNs+headNs+recoveryNs,0);
       output.planner={submit,head,recovery,submitNs,headNs,recoveryNs,saveSubmit,saveHead,saveRecovery,
-        saveSubmitNs,saveHeadNs,saveRecoveryNs};
+        saveSubmitNs,saveHeadNs,saveRecoveryNs,saveBytes,catalogRefs,catalogMisses};
     }
     const reopen=[],firstRead=[],firstQuery=[],broadQuery=[];
     let reopenedPage;

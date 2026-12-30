@@ -223,6 +223,8 @@ fn main() {
         count("indexed", stats.indexed);
         count("incoming", stats.incoming);
         count("sent_bytes", stats.request_bytes);
+        count("catalog_refs", stats.catalog_refs);
+        count("catalog_misses", stats.catalog_misses);
         count("retried", stats.retries);
         count("rejected", stats.rejections);
         if probe {

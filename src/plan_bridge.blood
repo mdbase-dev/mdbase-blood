@@ -55,8 +55,11 @@ priv fn focus_supported(m: Value) -> bool {
 // tombstones. Even the order of the catalog inputs must agree. A partially
 // applied resource mutation must never provide the next cached catalog.
 priv struct PlannerCatalog {
+    tag: str
     assets: Value
+    keys: Set<str>
     catalog: Collection
+    schemas: Set<str>
 }
 priv fn matching_assets(previous: Value,current: Value) -> bool {
     if previous.keys.len() != current.keys.len() { return false }
@@ -91,14 +94,38 @@ priv fn plan_observation(args: Value,mut prior: Option<PlannerCatalog>) -> Value
     let .Some(state) = args.peek("state") else {
         return rejection("invalid_request").result().with("input_error",boolean(true))
     }
-    let h = match try open_history_from(state,true,mut prior) {
+    let token = args.field("catalog_ref")
+    let reuse = token != ""
+    let mutation = args.get("mutation")
+    if reuse {
+        if !args.get("remember_catalog").yes() || !state.get("pinned_roles").yes() {
+            return reject("invalid_request")
+        }
+        for op in mutation.get("ops").items {
+            if resource_edit(op.field("op")) { return reject("invalid_request") }
+        }
+        // The worker may have restarted, or served another view. Ask for
+        // a complete input before making any decision in that case.
+        let available = if prior is .Some(saved) { saved.tag == token } else { false }
+        if !available { return single("protocol",string(protocol)).with("need",string("catalog")) }
+    }
+    let h = match try open_history_from(state,true,reuse,mut prior) {
         .Ok(value) => value
         .Err(e) => return e.result().with("input_error",boolean(true))
     }
-    let mutation = args.get("mutation")
-    let cacheable = h.check_roles && cacheable_assets(h.assets,mutation.get("ops"))
+    let cacheable = reuse || (h.check_roles && cacheable_assets(h.assets,mutation.get("ops")))
     let reply = plan_in_view(args,mut h,move mutation,protocol)
-    if cacheable { prior = .Some(PlannerCatalog {assets:move h.assets,catalog:move h.catalog}) }
+    if cacheable {
+        let tag = token
+        if args.get("remember_catalog").yes() {
+            if !reuse { tag = revision(h.assets.json()) }
+            reply.put("catalog_tag",string(tag))
+        }
+        prior = .Some(PlannerCatalog {
+            tag:move tag,assets:move h.assets,keys:move h.asset_keys,
+            catalog:move h.catalog,schemas:move h.schemas
+        })
+    }
     reply
 }
 priv fn plan_in_view(args: Value,mut h: RecordHistory,move mutation: Value,protocol: str) -> Value {
@@ -138,6 +165,38 @@ priv fn plan_in_view(args: Value,mut h: RecordHistory,move mutation: Value,proto
         }
     }
     result.with("protocol",string(protocol))
+}
+
+test "catalog references acknowledge resources, never record bytes or identities" {
+    let full = flow("{protocol:'mdbase-blood/plan/1',state:{pinned_roles:true,ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
+    let assets = single("mdbase.yaml",string("spec_version: 0.3.0\n"))
+    assets.put("_types/note.md",string("---\nname: note\n---\n"))
+    let view = full.get("state").with("files",assets.clone())
+    full.put("state",view.clone())
+    let prior: Option<PlannerCatalog> = .None
+    let initial = plan_observation(full.with("remember_catalog",boolean(true)),mut prior)
+    let tag = initial.field("catalog_tag")
+    assert tag == revision(assets.json())
+    assert initial.without("catalog_tag").equal(plan_mutation(full))
+    let compact = full.with("remember_catalog",boolean(true)).with("catalog_ref",string(tag))
+    compact.put("state",view.with("files",obj()))
+    assert initial.equal(plan_observation(compact,mut prior))
+    // Re-read live records and re-run the decision even on a cache hit.
+    let changed = view.with("files",single("a.md",string("occupied"))).with("ids",single("other",string("a.md")))
+    let conflict = plan_observation(compact.with("state",changed.clone()),mut prior)
+    assert !conflict.get("valid").yes()
+    changed.put("files",assets.with("a.md",string("occupied")))
+    assert conflict.without("catalog_tag").equal(plan_mutation(full.with("state",changed)))
+    let empty: Option<PlannerCatalog> = .None
+    assert plan_observation(compact,mut empty).field("need") == "catalog"
+    assert plan_observation(compact.with("catalog_ref",string("stale")),mut prior).field("need") == "catalog"
+    let edit = flow("{ops:[{op:resource_put,path:mdbase.yaml}]}")?
+    assert !plan_observation(compact.with("mutation",edit),mut prior).has("protocol")
+    // Reject overlap with a held resource, and extra files without a role.
+    let clash = view.with("files",single("_types/note.md",string("other"))).with("ids",single("other",string("_types/note.md")))
+    assert plan_observation(compact.with("state",clash),mut prior).get("input_error").yes()
+    let _ = plan_observation(full.with("remember_catalog",boolean(true)),mut prior)
+    assert plan_observation(compact.with("state",view),mut prior).get("input_error").yes()
 }
 
 test "resident plans reuse only an identical ordered catalog and keep no record decisions" {

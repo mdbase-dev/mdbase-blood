@@ -456,6 +456,53 @@ fn resources(state: &dyn StateView, targeted: bool) -> io::Result<Json> {
     Ok(files)
 }
 
+// One slot belongs to a worker, never to a folder or a request. Read
+// every resource from the new view first. A tag alone is insufficient:
+// the ordered names and the bytes must match the acknowledged snapshot.
+#[derive(Default)]
+pub(super) struct Catalog {
+    files: Json,
+    pub(super) tag: Option<String>,
+}
+impl Catalog {
+    fn observe(&mut self, files: &mut Json, edits: bool) {
+        let current = files.as_object().unwrap();
+        let size = current
+            .iter()
+            .map(|(k, v)| k.len() + v.as_str().unwrap().len())
+            .sum::<usize>();
+        if edits || current.len() > 2048 || !(1024..=4 * 1024 * 1024).contains(&size) {
+            *self = Self::default();
+        } else if self.tag.is_some()
+            && self
+                .files
+                .as_object()
+                .is_some_and(|old| old.iter().eq(current.iter()))
+        {
+            *files = json!({});
+        } else {
+            self.files = files.clone();
+            self.tag = None;
+        }
+    }
+
+    pub(super) fn acknowledge(&mut self, response: Option<String>, miss: bool) -> io::Result<()> {
+        if miss {
+            if self.tag.is_none() || response.is_some() {
+                return Err(invalid("unexpected catalog miss"));
+            }
+            *self = Self::default();
+        } else if self.tag.is_some() && response != self.tag {
+            return Err(invalid("wrong catalog in planner reply"));
+        } else if response.is_some() && !self.files.is_object() {
+            return Err(invalid("unexpected catalog in planner reply"));
+        } else {
+            self.tag = response;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Held {
     record: Option<StoredRecord>,
@@ -543,6 +590,7 @@ pub(super) fn encode(
     inventory: &mut BTreeSet<Uuid>,
     paths: &mut Paths,
     targeted: bool,
+    catalog: &mut Catalog,
 ) -> io::Result<Json> {
     let mut first = if targeted && m.ops.len() == 1 {
         Held::initial(state, &m.ops[0], paths)?
@@ -581,6 +629,7 @@ pub(super) fn encode(
         .iter()
         .any(|op| matches!(op, Op::ResourcePut(_) | Op::ResourceDelete(_)));
     let mut files = resources(state, targeted && !catalog_edits)?;
+    catalog.observe(&mut files, catalog_edits);
     let mut ids = json!({});
     let mut holders = paths.holders.clone();
     holders.extend(&touched);
@@ -656,7 +705,10 @@ pub(super) fn encode(
     }
     records.sort_unstable_by_key(|(id, _)| *id);
     for (id, r) in records {
-        if id != r.id || !files[&r.path].is_null() {
+        if id != r.id
+            || !files[&r.path].is_null()
+            || (catalog.tag.is_some() && !catalog.files[&r.path].is_null())
+        {
             return Err(invalid("inconsistent record view"));
         }
         // Updates usually keep the old name. A post-plan path lookup that
@@ -681,6 +733,7 @@ pub(super) fn encode(
     };
     Ok(
         json!({"action":"plan_mutation","protocol":PROTOCOL,"focused":targeted && focused(m),
+        "remember_catalog":catalog.files.is_object(), "catalog_ref":catalog.tag,
         "coverage":if targeted {paths.coverage.as_ref()} else {None},
         "inbound":if targeted {paths.inbound.as_ref()} else {None},
         "state":{"files":files,"ids":ids,"pinned_roles":true,"tombstones":deleted,

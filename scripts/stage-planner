@@ -30,8 +30,40 @@ def edit(file,old,new):
     s=p.read_text()
     assert s.count(old)==1,old
     p.write_text(s.replace(old,new))
+# Cargo unifies features by package identity. Enabling preserve_order on
+# Connect's own serde_json changes the Node facade's object iteration and
+# thus the bytes and revisions of files it creates, even with Rust planning.
+# Use the same locked source, verified and staged as a path dependency
+# of the adapter alone. Leave every original dependency edge unchanged.
+import hashlib
+import io
+import os
+import shutil
+import tarfile
+import tomllib
+from urllib.request import urlopen
+
+lock = tomllib.loads(Path("Cargo.lock").read_text())
+package, = (p for p in lock['package'] if p['name'] == 'serde_json' and p.get('checksum'))
+name = 'serde_json-' + package['version']
+cache = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo')) / 'registry/cache'
+archive = next(cache.glob('index.crates.io-*/' + name + '.crate'), None)
+if archive is None:
+    with urlopen('https://static.crates.io/crates/serde_json/' + name + '.crate', timeout=60) as stream:
+        source = stream.read()
+else:
+    source = archive.read_bytes()
+if hashlib.sha256(source).hexdigest() != package['checksum']:
+    sys.exit('serde_json archive differs from the pinned Connect lock')
+folder = Path('planner-json')
+folder.mkdir(exist_ok=True)
+if (folder / name).exists():
+    shutil.rmtree(folder / name)
+with tarfile.open(fileobj=io.BytesIO(source), mode='r:gz') as crate:
+    crate.extractall(folder, filter='data')
+edit("Cargo.toml", 'exclude = ["fuzz"]', 'exclude = ["fuzz", "planner-json"]')
 edit("crates/core/Cargo.toml","[dependencies]\n",'''[dependencies]
-serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+serde_json = { path = "../../planner-json/''' + name + '''", features = ["preserve_order", "float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
 ''')
 anchor="    check_request(mutation)?;"
