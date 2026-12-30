@@ -1,6 +1,6 @@
 namespace mdbase
 
-pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "", member: str = "", context: Value = missing() }
+pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "", member: str = "", context: Value = missing(), emit_failure: bool = false }
 pub fn rejection(code: str) -> WriteError { WriteError {error:issue(code)} }
 pub fn rejected_field(code: str, key: str) -> WriteError { WriteError {error:field_issue(code,key)} }
 pub fn rejection_reason(code: str, reason: str) -> WriteError {
@@ -142,7 +142,11 @@ pub fn reassemble(d: Document, fields: Value, body: str) -> str fails { WriteErr
     if d.yaml_file && !body.is_empty() { fail rejection("invalid_request") }
     let changes = document_delta(d.fields,fields)
     let yaml = if changes.keys.is_empty() { d.yaml.clone() } else {
-        patch_yaml(d,Patch {fields:move changes},fields) ?? { fail rejection_reason("invalid_frontmatter","yaml_syntax") }
+        patch_yaml(d,Patch {fields:move changes},fields) ?? {
+            let error = rejection_reason("invalid_frontmatter","yaml_syntax")
+            error.emit_failure = true
+            fail move error
+        }
     }
     d.assemble(d.bom,yaml,body)
 }

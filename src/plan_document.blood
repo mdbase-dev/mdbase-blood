@@ -17,11 +17,15 @@ pub fn RecordHistory.check_document_op(h: RecordHistory,op: Value,mode: HistoryM
     }
     let base = op.get("base")
     let next = op.get("new")
-    if !(base.kind is .Missing | .Null) { h.check_observed(base)? }
+    if !(base.kind is .Missing | .Null) {
+        if !h.planning_view { h.check_observed(base)? }
+        else { checked_arg(base.get("path").kind is .Text && base.get("document").kind is .Text)? }
+    }
     else if next.kind != .Object { fail file_metadata_error("invalid_request") }
     if next.kind is .Null { return }
     if !legacy { claim_file(mut paths,next.field("path"))? }
-    h.check_observed(next)?
+    if h.planning_view { checked_arg(next.get("document").kind is .Text)? }
+    else { h.check_observed(next)? }
     if legacy && !paths.insert(path_key(next.field("path"))) { fail rejection("duplicate_batch_path") }
 }
 
@@ -72,7 +76,14 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
     let next = op.get("new")
     let old = h.holder(id)
     let slot = h.by_id.get(id) ?? h.records.len()
-    if !old.file_kind.is_empty() { fail file_metadata_error("id_is_file") }
+    // Core's DocumentOp observes the record table only. A file or file
+    // tombstone is not a prior document. The independent history writer
+    // always requires an explicit reindex to change the role of an ID.
+    if !old.file_kind.is_empty() {
+        if !h.planning_view { fail file_metadata_error("id_is_file") }
+        old = ObservedRecord {id:id.clone(),path:"",live:false}
+        slot = h.records.len()
+    }
     if old.live {
         if external_shortcut(op,mode) { check_revision(old.document,op)? }
         else { let _ = r.compare_revision(id,old.document,op,mode)? }
@@ -117,7 +128,7 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
         if mode.recover { r.relocated(id,proposal.path,path) }
     }
     history_path(path)?
-    if !h.catalog.record_path(path) { fail rejection("invalid_path") }
+    if !h.planning_view && !h.catalog.record_path(path) { fail rejection("invalid_path") }
     if mode.api && path != current.path {
         let raw = parse_document(path,proposal.source).fields
         h.catalog.check_move_types(assigned,path,raw,mut r)?

@@ -32,11 +32,14 @@ The audit asks for a second plan over the complete view, checks the typed decisi
 make oracle
 make history-bridge
 make typed-plans
+make planner-boundaries
 make planner-tests
 make upstream-planner
 ```
 
 [Typed histories](../scripts/typed-plans.mjs) generate edits and expected observations with the existing differential suites. The [driver](../scripts/history-bridge.rs) supplies each edit as a typed `Mutation`. It installs Blood’s effects in a Rust `MemState` before asking for the next plan, with retained bodies available through `StateView`. Each decision must agree on the complete and targeted views. The driver reports exact matches separately from matches that allow different diagnostic prose. Logs and differences include full test documents. Use synthetic data only.
+
+[Boundary cases](../scripts/planner-boundaries.mjs) submit independent mutations at all three stages. They retain map insertion order, compare rejection precedence within batches, and exercise stale identities, unknown paths, overlapping Unicode body edits, task lifecycles, links with shadowed names and nested lists at the writer limits. The fixture uses `JSON.rawJSON` to send exact 64-bit counters and numeric lexemes. The low-level adapter does not prevalidate the request in Rust. The pinned Core supplies the independent reference answer once Blood has responded.
 
 [Upstream assertions](../scripts/build-planner-tests) compile the Core integration modules that call the public planner and the replica unit tests from the pinned commit. This uses a dispatch hook at the entry of `mdbn_core::plan` in a disposable extraction. The hook runs before Core request validation. A Rust baseline identifies which replica tests actually enter the planner. [The runner](../scripts/test-upstream.mjs) checks each test name and counts submissions, head replays and recoveries independently. One thread handles one test at a time. Detailed logs live in `build/up-*.log`.
 
@@ -48,11 +51,14 @@ All figures below use the pinned Connect revision and Blood 0.0.26 on Linux x86-
 | --- | --- | --- |
 | Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 |
 | Decisions including diagnostic wording | 14,758 / 20,663 | 14,758 / 20,663 |
+| Generated boundary decisions, excluding diagnostic wording | 8,004 / 8,004 | 8,004 / 8,004 |
 | Core integration tests in eight modules | 151 / 151 | 151 / 151 |
 | Replica tests which call the planner | 464 / 464 | 464 / 464 |
 | Original record preserved after an injected pre-commit read failure | 10 / 10 | 10 / 10 |
 
 The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history.
+
+The boundary run covered 4,442 rejections and 3,562 accepted plans. The extra storage role check blocked 54 of these proposals. It does not change the raw decision or affect the comparison. They include deliberately misclassified inputs. This exercise makes no claim about which operations an application or service would admit.
 
 Of the Core tests, 120 actually invoked the planner, making 18,306 calls per backend. All 1,527 replica tests passed with the original Rust planner. The 464 which called it made 27,929 calls per backend. The checks matched the number of submissions, head calls and recoveries **within each test**. The same pre-commit fault experiment also passed against Rust.
 
@@ -88,6 +94,7 @@ The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mu
 - [Encoding](../bindings/connect-planner/src/input.rs) includes a record ID for every document, file descriptors, referenced tombstones and retained bodies, the inclusion rules, clock and seed. A pure file upload or external document write can use just its source, destination owners and catalog. A mixed batch with multiple record moves requests the complete view. A previously unseen owner of a generated path invalidates the tentative plan and triggers another lookup.
 - `StateView` provides no iterator over binary files. Supply known file IDs to `BloodPlanner::spawn` or `register_files` when loading a snapshot. An empty inventory suffices for an empty replica. IDs introduced by later operations are remembered. A caller switching collections can use `for_collection` to start a separate inventory and counters on the same worker.
 - The native child runs `build/mdbase --session`. The [Node transport](../scripts/wasm-planner.mjs) forwards JSON directly to the same Blood handler in WASM. It never converts 64-bit values to JavaScript numbers.
+- A low-level Core decision assumes its inputs have already been classified. In particular a document observation can name a resource and an ordinary file put can use a live record ID. Use `mdbase_blood_planner::check_storage_roles(view, &plan)?` before materializing effects in a store with one role per identity. This optional check replays the plan in a temporary overlay. The standalone history, local and synced writers already refuse those inputs. The test comparison invokes the raw planner so these differences in responsibility stay visible.
 - [Decoding](../bindings/connect-planner/src/output.rs) constructs the pinned Rust plan types. The adapter checks each accepted plan against a temporary Connect overlay. The caller remains responsible for checking store errors and committing atomically.
 - `try_plan` distinguishes a failed RPC from a domain rejection. The upstream trait has no channel for worker failure. A broken worker stops the isolated experiment and cannot produce a commit or silently dispatch to the Rust planner. Restart the worker after a transport error.
 

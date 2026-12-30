@@ -213,6 +213,7 @@ priv fn RecordHistory.check_ops(mut h: RecordHistory,ops: Value,mode: HistoryMod
     for i in 0..ops.items.len() {
         h.undo.position = i
         let op = ops.items[i]
+        if h.planning_view { planner_paths(op,mode)? }
         if op.has("op") && op.field("op") != "document" {
             if resource_edit(op.field("op")) { check_resource_edit(op,mode,mut names)? }
             else if application_edit(op.field("op")) { check_application_op(op,mode,mut names,mut ids)? }

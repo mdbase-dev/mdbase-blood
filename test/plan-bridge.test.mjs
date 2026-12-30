@@ -46,6 +46,48 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     assert.equal(tooSmall.error.reason,'not_oversized');
   });
 
+  test(name+' keeps raw planner observations separate from the storage writer',()=>{
+    const view={...state,ids:{lake:'Lake.md'},files:{...state.files,'Lake.md':'Camp\n'}};
+    const raw=[{op:'document',id:'lake',base:{path:'Lake.md',document:'Camp\n'},
+      new:{path:'mdbase.yaml',document:'Not a configuration\n'}},
+      {op:'file_put',id:'lake',path:'lake.png',content:{...demote.content,size:23}}];
+    for(const op of raw){
+      const draft=request([op],view);
+      const [proposed,history,local,synced]=engine.batch([draft,
+        {op:'record_history',state:view,mutations:[draft.mutation]},
+        ...['local','synced'].map(policy=>({op:'record_writes',policy,state:view,mutations:[draft.mutation]}))]);
+      assert.equal(proposed.valid,true,JSON.stringify(proposed));
+      assert.equal(proposed.plan.effects[0].kind,op.op==='document'?'put_record':'put_file');
+      for(const refused of [history,local,synced]){
+        assert.equal(refused.valid,false);
+        assert(!('state' in refused));
+      }
+    }
+  });
+
+  test(name+' attributes malformed operations before checking state and preserves writer depth limits',()=>{
+    const empty=run(request([]));
+    assert.equal(empty.error.code,'invalid_request');
+    assert.equal(empty.error.reason,'empty_mutation');
+    assert(!('op_index' in empty));
+    const mixed=run(request([{op:'delete',id:'bad'},
+      {op:'create',id:'bad',path:'../x.md',document:'x',body:'y'}]));
+    assert.equal(mixed.op_index,1);
+    assert.equal(mixed.error.reason,'path_traversal');
+    const view={...state,ids:{lake:'Lake.md'},files:{...state.files,'Lake.md':'Camp\n'}};
+    const nested=n=>run(request([{op:'update',id:'lake',patch:{
+      xs:Array.from({length:n}).reduce(v=>[v],1),
+    }}],view));
+    assert.equal(nested(49).valid,true);
+    for(const n of [50,63,64]){
+      const draft=nested(n);
+      assert.equal(draft.error.code,'invalid_request');
+      assert.equal(draft.error.reason,'invalid_request');
+      assert.equal(draft.op_index,0);
+    }
+    assert.equal(nested(65).error.reason,'nesting');
+  });
+
   test(name+' requests the exact link probes and new unique values before deciding',()=>{
     const view={ids:{trip:'Trail.md'},pinned_roles:true,files:{
       'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {id_field: uid}\n',

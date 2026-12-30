@@ -24,6 +24,7 @@ use std::{
 
 mod input;
 mod output;
+pub use input::check_storage_roles;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const PROTOCOL: &str = "mdbase-blood/plan/1";

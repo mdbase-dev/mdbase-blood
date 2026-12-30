@@ -321,6 +321,39 @@ impl Paths {
     }
 }
 
+/// Check the two storage namespaces on a temporary overlay before a host
+/// materializes effects. The Core planning API trusts preclassified input
+/// to DocumentOp and FilePut. A host receiving edits from an untyped source
+/// must check its own storage invariants separately from planner acceptance.
+/// This is a role check only. It does not grant authority, admit sources
+/// against byte limits or replace transaction and I/O error checks.
+pub fn check_storage_roles(view: &dyn StateView, plan: &Planned) -> io::Result<()> {
+    let mut ov = Overlay::new(view);
+    for e in &plan.effects {
+        match e {
+            Effect::PutRecord { id, path, .. } => {
+                if ov.file(id).is_some()
+                    || ov.resource(path).is_some()
+                    || !ov.catalog().is_record_path(path)
+                {
+                    return Err(invalid("document is not a record in this view"));
+                }
+            }
+            Effect::PutFile { id, path, .. } | Effect::PutAttachmentFile { id, path, .. } => {
+                if ov.record(id).is_some()
+                    || ov.resource(path).is_some()
+                    || ov.catalog().is_resource_path(path)
+                {
+                    return Err(invalid("file collides with a record or resource"));
+                }
+            }
+            _ => {}
+        }
+        ov.apply_effect(e);
+    }
+    Ok(())
+}
+
 // Check the resulting ID/path associations in the same overlay a Connect
 // caller would read after this mutation. Replay includes reads of the old
 // side of a move, promotion or deletion. StoreView retains any I/O failure

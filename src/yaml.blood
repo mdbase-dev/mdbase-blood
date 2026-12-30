@@ -256,7 +256,7 @@ priv fn tagged(tag: str, raw: str, v: Value) -> Value fails { YamlError } {
 
 priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                   parent: u64, source: str, allow_dashes: bool) -> Value fails { YamlError } {
-    if depth > 100 { fail YamlError {} }
+    if depth >= 99 && !source.is_empty() { fail YamlError {} }
     let s = source.clone()
     let anchor = ""
     let tag = ""
@@ -345,8 +345,11 @@ priv fn duplicate_yaml_key(key: str,line: u64,column: u64) -> YamlError {
 
 priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
               offset: u64, mut layout: Vec<Entry>) -> Value fails { YamlError } {
-    if depth > 100 || row >= lines.len() { fail YamlError {} }
+    if depth >= 100 || row >= lines.len() { fail YamlError {} }
     let sequence = dash(lines[row].text,offset)
+    // The Core parser enters a block node at every level and a separate
+    // sequence frame for each list. Its recursion limit counts both.
+    if sequence && depth >= 99 { fail YamlError {} }
     let out = if sequence { list() } else { obj() }
     let seen: Set<str> = Set.new()
     let marker = anchors.budget.compose.len()
@@ -366,9 +369,9 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
             if dash(line,begin) || sep.0 < sep.1 {
                 row = n
                 let unused: Vec<Entry> = []
-                out.items.push(block(lines,mut row,mut anchors,depth+1,begin,mut unused)?)
+                out.items.push(block(lines,mut row,mut anchors,depth+2,begin,mut unused)?)
             } else {
-                out.items.push(read_node(lines,mut row,mut anchors,depth,offset,part(line,begin,sep.1).trim(),false)?)
+                out.items.push(read_node(lines,mut row,mut anchors,depth+1,offset,part(line,begin,sep.1).trim(),false)?)
             }
         } else {
             let sep = separators(line,offset)

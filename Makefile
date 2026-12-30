@@ -163,6 +163,9 @@ planner-cost: all
 	done
 history-bridge:
 	scripts/build-replica-oracle --histories
+.PHONY: planner-boundaries
+planner-boundaries: all
+	node scripts/planner-boundaries.mjs
 typed-plans: all
 	node scripts/typed-plans.mjs
 planner-tests:

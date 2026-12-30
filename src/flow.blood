@@ -124,6 +124,7 @@ pub struct Anchors {
     budget: FrontmatterBudget = FrontmatterBudget {}
     allow_unsigned: bool = false
     saw_unsigned: bool = false
+    deep_request: bool = false
     table: Map<str, Value> = Map.new()
     uses: u64 = 0
     expanded: u64 = 0
@@ -272,7 +273,12 @@ priv fn flow_scalar(s: str,mut i: u64,mut budget: FrontmatterBudget) -> Value fa
 }
 
 priv fn flow_value(s: str, mut i: u64, mut anchors: Anchors, depth: u64) -> Value fails { YamlError } {
-    if depth > 64 { fail YamlError {} }
+    // A planner request wraps the patch value inside several more
+    // containers. Leave room to report the domain's own depth error.
+    if depth > 64 {
+        if !anchors.allow_unsigned || depth > 96 { fail YamlError {} }
+        anchors.deep_request = true
+    }
     skip(s, mut i)
     let c = at(s,i)
     if c == '"' || c == '\'' {
@@ -366,9 +372,11 @@ pub fn session_input(s: str) -> Value fails { YamlError } { parse_request(s,true
 priv fn parse_request(s: str,session: bool) -> Value fails { YamlError } {
     let a = Anchors {allow_unsigned:true}
     let request = inline_value(s,mut a)?
-    if a.saw_unsigned {
+    if a.saw_unsigned || a.deep_request {
         let op = request.field("op")
         let action = request.field("action")
+        if (session && action == "plan_mutation") || (!session && op == "plan_mutation") { return request }
+        if a.deep_request { fail YamlError {} }
         let history = if session {
             action.starts_with("history_") || action == "replica_open" || action == "submit" ||
                 action == "receive" || action == "append"

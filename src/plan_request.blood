@@ -5,6 +5,20 @@ namespace mdbase
 pub fn application_edit(op: str) -> bool {
     op == "create" || op == "update" || op == "rename" || op == "delete"
 }
+// Each operation is checked in input order. Check all named paths
+// before duplicate IDs and mutually exclusive arguments from this op.
+// External writes first pass the source restriction in the usual place.
+pub fn planner_paths(op: Value,mode: HistoryMode) fails { WriteError } {
+    let action = op.field("op")
+    if !mode.api && (application_edit(action) || resource_edit(action)) { return }
+    match action {
+        "rename" | "file_move" => { history_path(op.field("from"))?; history_path(op.field("to"))? }
+        "document" => {
+            if op.get("new").kind is .Object { history_path(op.get("new").field("path"))? }
+        }
+        _ => { if op.has("path") { history_path(op.field("path"))? } }
+    }
+}
 priv fn record_domain(v: Value,depth: u64) fails { WriteError } {
     if v.kind is .UInt { fail file_metadata_error("invalid_request") }
     if depth > 64 { fail rejection_reason("too_large","nesting") }
@@ -68,7 +82,8 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
         }
         if !touched || entry.get("key").kind != .Text { fail file_metadata_error("invalid_request") }
     }
-    for field in ["patch","add","remove","base"] { record_domain(op.get(field),0)? }
+    for value in patch.items { record_domain(value,0)? }
+    for field in ["add","remove","base"] { record_domain(op.get(field),0)? }
 }
 
 pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut ids: Set<str>) fails { WriteError } {
@@ -85,8 +100,8 @@ pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut 
             history_fields(op,["op","id","path","type","frontmatter","body","document"])?
             for field in ["path","type","body","document"] { checked_arg(op.get(field).kind is .Missing | .Text)? }
             checked_arg(op.get("frontmatter").kind is .Missing | .Object)?
-            if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail file_metadata_error("invalid_request") }
             if op.has("path") { claim_file(mut paths,op.field("path"))? }
+            if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail file_metadata_error("invalid_request") }
             record_domain(op.get("frontmatter"),0)?
         }
         "rename" => {

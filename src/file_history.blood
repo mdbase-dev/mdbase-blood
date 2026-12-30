@@ -85,9 +85,11 @@ priv fn RecordHistory.put_file(mut h: RecordHistory,old: ObservedRecord,op: Valu
     h.file_path(path,false)?
     if mode.api && !file_included(h.inclusion,path,incoming.get("size").u()) { fail file_metadata_error("excluded") }
     if !old.file() {
-        if old.live { fail file_metadata_error("id_is_record") }
+        // Core's low-level FilePut observes only files for a replace.
+        // Standalone writes may never reuse a live record's identity.
+        if old.live && !h.planning_view { fail file_metadata_error("id_is_record") }
         let to = h.file_target(path,old.id,mode,false,mut r)?
-        if old.path != "" { r.merged = true }
+        if !old.live && old.path != "" { r.merged = true }
         return h.emit_file(old.id,to,"ordinary",incoming,move mtime,mut r)?
     }
     if old.file_kind != "ordinary" { fail file_metadata_error("kind_mismatch") }

@@ -9,6 +9,11 @@ pub fn planner_error(move err: WriteError,move details: Value) -> WriteError {
 priv fn planner_rejection(e: WriteError) -> Value {
     let error = e.error.only(["code","message"])
     let reason = e.error.get("details").field("reason")
+    if error.field("code") == "empty_mutation" {
+        error.put("code",string("invalid_request"))
+        error.put("reason",string("empty_mutation"))
+        return error
+    }
     if reason != "" { error.put("reason",string(reason)) }
     if e.context.kind != .Missing { error.put("details",e.context.clone()) }
     else if reason == "body" { error.put("details",single("reason",string("body_conflict"))) }

@@ -90,7 +90,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let target = args.next().expect("pass native or wasm");
     let measure = std::env::args().nth(2).as_deref() == Some("--measure");
-    if measure {
+    let probe = std::env::args().nth(2).as_deref() == Some("--probe");
+    if measure || probe {
         args.next();
     }
     let worker = match target.as_str() {
@@ -111,11 +112,23 @@ fn main() {
         let settings = serde_json::from_reader(io::stdin().lock()).unwrap();
         return cost::run(&worker, settings);
     }
+    // Optional diagnostics for synthetic replay only. This is never
+    // enabled by the public API. It can include fixture contents.
+    let mut wording =
+        std::env::var_os("MDBASE_PLAN_MESSAGES").map(|file| std::fs::File::create(file).unwrap());
     let mut counts = BTreeMap::new();
     let mut count = |k: &'static str, n: u64| *counts.entry(k).or_insert(0u64) += n;
     for (i, line) in io::stdin().lock().lines().enumerate() {
         let mut fixture: J = serde_json::from_str(&line.unwrap()).unwrap();
-        fixture.sort_all_objects();
+        if !probe {
+            fixture.sort_all_objects();
+            assert!(fixture.get("expected").is_some());
+        } else {
+            // Preserve map insertion order as supplied by the caller.
+            // Each generated request is independent. Only the pinned
+            // planner supplies an expectation for it.
+            assert_eq!(fixture["request"]["mutations"].as_array().unwrap().len(), 1);
+        }
         let input = &fixture["request"];
         let expected = &fixture["expected"];
         let files = ["objects", "file_tombstones"]
@@ -136,14 +149,51 @@ fn main() {
             let full = blood
                 .try_full_plan(m, view, opts)
                 .unwrap_or_else(|e| panic!("full view case {i} step {step}: {e}"));
-            assert_eq!(
-                a, full,
-                "targeted and complete views differ in case {i} step {step}"
-            );
+            if a != full {
+                count("incomplete", 1);
+                println!(
+                    "{}",
+                    json!({"case":i,"step":step,"field":"incomplete","actual":format!("{a:?}"),"reference":format!("{full:?}")})
+                );
+            }
+            if probe && let Ok(p) = &a {
+                let valid = mdbase_blood_planner::check_storage_roles(view, p).is_ok();
+                count(if valid { "role_ok" } else { "role_blocked" }, 1);
+                if let Some(expected) = fixture["roles"].as_bool() {
+                    assert_eq!(valid, expected, "role check in case {i}");
+                }
+            } else if probe && fixture.get("roles").is_some() {
+                panic!("no accepted plan to inspect in case {i}");
+            }
             let mut b = mdbn_core::plan(m, view, opts);
             let output = a.clone();
             if a == b {
                 count("exact", 1);
+            } else if let Some(f) = &mut wording {
+                use std::io::Write;
+                fn messages(d: &Decision) -> Vec<(String, String)> {
+                    let mut out = vec![];
+                    match d {
+                        Ok(plan) => {
+                            for item in &plan.issues {
+                                out.push((item.issue.code.clone(), item.issue.message.to_string()))
+                            }
+                        }
+                        Err(err) => {
+                            out.push((err.code.as_str().to_owned(), err.message.to_string()));
+                            for item in &err.issues {
+                                out.push((item.code.clone(), item.message.to_string()))
+                            }
+                        }
+                    }
+                    out
+                }
+                writeln!(
+                    f,
+                    "{}",
+                    json!({"case":i,"step":step,"actual":messages(&a),"reference":messages(&b)})
+                )
+                .unwrap();
             }
             without_messages(&mut a);
             without_messages(&mut b);
@@ -172,7 +222,9 @@ fn main() {
         count("sent_bytes", stats.request_bytes);
         count("retried", stats.retries);
         count("rejected", stats.rejections);
-        if &result != expected {
+        if probe {
+            assert_eq!(step, 1);
+        } else if &result != expected {
             count("results", 1);
             println!(
                 "{}",
@@ -181,7 +233,8 @@ fn main() {
         }
     }
     eprintln!("{}", json!(counts));
-    if counts.get("results").copied().unwrap_or_default() > 0
+    if counts.get("incomplete").copied().unwrap_or_default() > 0
+        || counts.get("results").copied().unwrap_or_default() > 0
         || counts.get("structured").copied().unwrap_or_default()
             != counts["submit"] + counts["head"] + counts["recovery"]
     {

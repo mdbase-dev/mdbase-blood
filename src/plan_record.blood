@@ -31,6 +31,7 @@ pub fn Receipt.plan_warnings(mut r: Receipt,mode: HistoryMode,id: str,diagnostic
 // Collection APIs surface individual write errors. Connect's mutation
 // vocabulary groups request errors under invalid_request with a reason.
 pub fn plan_error(err: WriteError) -> WriteError {
+    if err.emit_failure { return file_metadata_error("invalid_request") }
     let code = err.error.field("code")
     let reason = err.error.get("details").field("reason")
     match code {
@@ -56,7 +57,7 @@ pub fn RecordHistory.put_record(mut h: RecordHistory,move next: ObservedRecord,a
     fails { WriteError } {
     let prior = h.holder(next.id)
     let effect = single("kind",string("put_record")).with("id",string(next.id)).with("path",string(next.path))
-    if alias && prior.live && prior.path != next.path {
+    if alias && prior.live && !prior.file() && prior.path != next.path {
         if path_key(prior.path) != path_key(next.path) {
             h.alias(prior.path,next.id)
             r.aliases.items.push(single("id",string(next.id)).with("path",string(prior.path)))
