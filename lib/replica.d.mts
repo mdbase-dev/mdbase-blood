@@ -33,6 +33,8 @@ export interface View extends ViewHeader {
   pending_records:Record<string,string>;
   deferred:Receipt[];
   receipts:Record<string,Receipt>;
+  /** Rejections of previously accepted requests include the original edit. */
+  rejections:Record<string,Receipt & {request?:Request}>;
   conflicts:OpenConflict[];
 }
 export interface Offer extends Page {rejected:Receipt[]}

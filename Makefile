@@ -50,11 +50,15 @@ store-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/store-interrupt.mjs
 local-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
-offline: check test compare host journal-interrupt store-interrupt local-interrupt
-.PHONY: local-race
+offline: check test compare host journal-interrupt store-interrupt local-interrupt replica-interrupt
+.PHONY: local-race replica-race replica-interrupt
+replica-race: all
+	node --no-warnings scripts/replica-race.mjs
+replica-interrupt: all
+	node --no-warnings --test --test-concurrency=1 test/replica-interrupt.mjs
 local-race: all
 	node --no-warnings scripts/local-race.mjs
-conformance: offline embedding journal-model store-race local-race
+conformance: offline embedding journal-model store-race local-race replica-race
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	$(MAKE) helpers
 	node scripts/replays.mjs

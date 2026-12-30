@@ -31,6 +31,10 @@
       "types": "./lib/store.d.mts",
       "import": "./lib/store.mjs"
     },
+    "./replica-store": {
+      "types": "./lib/replica-store.d.mts",
+      "import": "./lib/replica-store.mjs"
+    },
     "./replica": {
       "types": "./lib/replica.d.mts",
       "import": "./lib/replica.mjs"

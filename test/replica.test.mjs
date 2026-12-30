@@ -110,6 +110,9 @@ for(const [name,engine,other] of [['WASM to native',wasm,native],['native to WAS
     assert.equal(a.view().confirmed.files['Clash.md'],'x\n');
     assert.deepEqual(a.view().visible,b.view().visible);
     const reopened=Replica.restore(other,b.serialize());
+    assert.deepEqual(reopened.view().rejections.batch.request.mutation.ops,[add('never'),add('winner','Clash.md')]);
+    assert.deepEqual(log.view().rejections,{});
+    assert.deepEqual(a.view().rejections,{});
     assert.equal(reopened.submit('batch',add('new')).state,'rejected');
     assert.equal(reopened.pending,0);
   });

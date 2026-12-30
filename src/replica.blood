@@ -150,7 +150,12 @@ pub fn open_replica(state: Value) -> Replica fails { WriteError } {
             row.field("state") != "rejected" || row.get("problem").field("code").is_empty() {
             fail rejection("invalid_archive")
         }
-        s.receipts.put(id,row.clone())
+        if row.has("request") {
+            let refused = row.get("request")
+            s.identity(refused)?
+            if refused.field("origin") != s.device || refused.field("id") != id { fail rejection("invalid_archive") }
+        }
+        s.receipts.put(id,row.without("request"))
     }
     for request in s.pending.items {
         s.identity(request)?

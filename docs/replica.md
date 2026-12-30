@@ -36,11 +36,27 @@ Use a stable device name and a fresh mutation ID per logical request, unique acr
 
 Peers start with the same `collection` and the same optional `initial` [history seed](history.md). An empty seed is the default. Supply stable record IDs if files arrive in the seed. `submit(id,ops,options)` takes one [history operation](../lib/index.d.mts) or a batch. If generators need a clock and randomness, supply `clock_ms`, `timezone` and a 32-byte hex `seed`. These inputs travel with the edit. For rename link maintenance pass `update_refs:true`. Use `if_revision` for an exact compare-and-set, `require_live:true` to reject an update after a deletion, and `body_base` to merge against the SHA-256 revision of a Markdown body. The submitting peer captures known base text, including text it would otherwise evict before reconnecting.
 
+## Keeping the queue on disk
+
+On Node, replace the constructors with these equivalents in a private directory outside your collection.
+
+```js
+import {StoredReplica, StoredReplicaLog} from 'mdbase-blood/replica-store';
+
+const log=new StoredReplicaLog(native,'order.db',{collection});
+const laptop=new StoredReplica(native,'laptop.db',{collection,device:'laptop'});
+const phone=new StoredReplica(wasm,'phone.db',{collection,device:'phone'});
+```
+
+Reuse each file with the same options to reopen it. To resume on another backend, close the old handle and pass the other engine. Close the log and both peers in `finally`, or use `using` in TypeScript. All methods except `sync` are synchronous. Each device needs its own file, even if several processes edit the same device's queue. Keep all database files on local storage suitable for SQLite locking. A shared log can be accessed by multiple processes on that machine.
+
+The database has one immutable seed, one row per confirmed entry and a generation counter next to the pending queue. The store reads a consistent snapshot, plans outside the lock and checks the generation and checksum in a write transaction. A stale plan is retried against the new snapshot. New entries, acknowledgments and rejections become visible together. Reopening verifies the seed, every ordered decision, head and archive checksum. The database stores all text in plaintext and keeps confirmed entries indefinitely. It is separate from Connect's stores and from the local folder cache.
+
 ## Observing progress
 
 - `view().confirmed` is the last verified state. `view().visible` includes the optimistic queue. `asCollection()` returns an independent queryable copy of that visible snapshot. Submit changes back through the peer.
 - `pending_records` identifies records affected by the queue. `deferred` lists the queued requests that currently fail on top of the confirmed state. A failed batch leaves no partial records. A later independent edit can still appear.
-- `receipt(id)` returns `undefined` for an unknown ID. A known request is pending, rejected with a problem, or confirmed at one sequence. A rejection stays local. A confirmed edit may itself have a `conflicted` status.
+- `receipt(id)` returns `undefined` for an unknown ID. A known request is pending, rejected with a problem, or confirmed at one sequence. A rejection stays local. Once a previously queued mutation is refused, `view().rejections[id].request` recovers the exact submitted operations, including overwritten text. The shared log never receives that copy. A confirmed edit may itself have a `conflicted` status.
 - `view().conflicts` retains the base, kept and lost sides. To resolve, submit a corrective edit together with `{op:'conflict_dismiss',mutation:originalMutation,id:recordId}`. The original receipt still documents what happened. A conflict can also be dismissed without a corrective edit.
 
 ## What crosses the boundary
@@ -60,6 +76,8 @@ The self-contained archive stores the seed, ordered requests, pending queue and 
 ## Evidence
 
 `make host` includes mixed native/WASM [exchange tests](../test/replica.test.mjs). They cover torn deliveries, retries against a later head, losing a race, stale guards, dependent queues, competing versions, body retention and conflicts across restarts. Blood unit tests also replace a decision and recompute its outer checksum to check that the independent replay rejects it.
+
+`make replica-interrupt` kills actual SQLite writers at 50 transaction boundaries spanning database creation, submission, append, readback and rejection. It reopens the interrupted files using the other backend, retries the request and checks for missing or duplicated effects. `make replica-race` races four separate processes on one log and another shared offline queue.
 
 `make replica-oracle` builds [a reference driver](../scripts/oracle-replica.rs) against the pinned Connect checkout. It uses the real Rust replica and core planner with in-memory storage, a simulated ordered service and a plaintext test sealer. `make replica-reference` checks convergence and the upstream deletion fixture. `make replica-parity` compares both builds against that driver. The [cases](../scripts/replica-cases.mjs) include all pairs of 16 edit types, the six arrival orders of three writers, disconnection, restarts, duplicate IDs and rejected batches. All 275 scenarios and 2,012 observations per target agreed in the recorded run.
 

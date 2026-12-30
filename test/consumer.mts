@@ -4,6 +4,7 @@ import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, reco
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { StoredReplica, StoredReplicaLog } from 'mdbase-blood/replica-store';
 import { Replica, ReplicaLog, type Transport } from 'mdbase-blood/replica';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
 
@@ -29,6 +30,10 @@ const engine = await loadEngine();
   const online=Replica.restore(engine,peer.serialize());
   if ((await online.sync(log)).pending || online.receipt('example')?.seq!==1) throw Error('sync');
   if (online.asCollection().read('a.md').body!=='First\n') throw Error('replay');
+  using offline=new StoredReplica(engine,'peer.sqlite',{device:'a',collection:'remote'});
+  using server=new StoredReplicaLog(engine,'log.sqlite',{collection:'remote'});
+  offline.submit('write',{op:'create',id:'n',path:'offline.md',body:'first'});
+  if((await offline.sync(server)).pending || server.head.seq!==1) throw Error('durable sync');
 }
 const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
 const library=openDirectory(engine,'node_modules/mdbase-blood/examples/legacy');

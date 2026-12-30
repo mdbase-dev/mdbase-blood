@@ -28,6 +28,7 @@ priv fn Replica.view(mut s: Replica) -> Value {
     result.put("pending_records",overlay.get("pending_records"))
     result.put("deferred",overlay.get("deferred"))
     result.put("receipts",s.receipts.clone())
+    result.put("rejections",s.rejected.clone())
     result.put("conflicts",s.conflicts.clone())
     result
 }
@@ -120,7 +121,12 @@ priv fn Replica.prepare(mut s: Replica,input: Value) -> Value fails { WriteError
                 }
                 .Err(e) => {
                     if accepted.items.is_empty() {
-                        refused.items.push(s.refuse(request.field("id"),e.error))
+                        // Preserve the exact captured intent locally for recovery.
+                        // It is no longer in the queue and never enters the log.
+                        let id = request.field("id")
+                        let receipt = s.refuse(id,e.error)
+                        s.rejected.put(id,receipt.with("request",request.clone()))
+                        refused.items.push(move receipt)
                         continue
                     }
                     deferred = true
