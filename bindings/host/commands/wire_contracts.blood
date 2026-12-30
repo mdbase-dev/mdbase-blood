@@ -1,0 +1,104 @@
+namespace mdbase
+
+// The SDK maps contract edits before submitting an ordinary guarded write.
+// All paths, field observations and digests refer to this accepted view.
+priv fn wire_contract_record(c: Collection,h: RecordHistory,m: Cbor,write: bool) -> Cbor fails { CliError } {
+    client_fields(m,if write { 7 } else { 4 })?
+    let pos = if write { 1u64 } else { 2u64 }
+    let args = single("op",string(if write { "map_contract_write" } else { "get_contract" }))
+    args.put("contract",string(client_string(m.field(pos))?))
+    args.put("version",string(client_string(m.field(pos+1))?))
+    if m.field(pos+2).kind != .Missing { args.put("type",string(client_string(m.field(pos+2))?)) }
+    if !write || m.field(4).kind != .Missing {
+        args.put("path",string(client_path(h,m.field(if write { 4 } else { 1 }))?))
+    }
+    if write {
+        args.put("fields",if m.field(5).kind == .Missing { obj() } else { client_value(m.field(5))? })
+        if m.field(6).kind != .Missing { args.put("unset",client_value(m.field(6))?) }
+        if m.field(7).kind != .Missing { args.put("promote",boolean(client_flag(m.field(7))?)) }
+    }
+    let result = c.read_contract_plan(args)
+    client_check(result)?
+    let out = cb_map()
+    out.add(0,cb_uint(1))
+    if !write {
+        out.add(1,wire_id(h.local_id(result.field("path")))?)
+        out.add(2,cb_text(result.field("path")))
+        out.add(3,wire_hash(result.field("revision"))?)
+        out.add(4,cb_text(result.field("type")))
+        out.add(5,wire_value(result.get("fields"))?)
+        out.add(6,wire_hash(result.field("contract_digest"))?)
+        out.add(7,wire_hash(result.field("implementation_digest"))?)
+    } else {
+        let base = cb_array()
+        for field in result.get("base").items {
+            let item = cb_array()
+            item.items.push(cb_text(field.field("key")))
+            if field.has("observed") { item.items.push(wire_value(field.get("observed"))?) }
+            base.items.push(move item)
+        }
+        out.add(1,cb_text(result.field("type")))
+        out.add(2,wire_value(result.get("patch"))?)
+        out.add(3,wire_value(result.get("unset"))?)
+        out.add(4,move base)
+        out.add(5,wire_hash(result.field("contract_digest"))?)
+        out.add(6,wire_hash(result.field("implementation_digest"))?)
+        if result.has("path") {
+            out.add(7,wire_id(h.local_id(result.field("path")))?)
+            out.add(8,cb_text(result.field("path")))
+            out.add(9,wire_hash(result.field("revision"))?)
+        }
+    }
+    move out
+}
+
+priv fn wire_contract(mut s: Session,peer: WirePeer,method: str,m: Cbor,now: i64) -> Cbor fails { CliError } {
+    if m.field(0).kind != .Uint || m.field(0).arg != 1 {
+        fail host_failure("upgrade_required","Unsupported contract API version")
+    }
+    let .Some(h) = s.history else { fail cli_error("No folder history") }
+    if method != "query_contract_v1" { return wire_contract_record(s.current,h,m,method == "map_contract_write_v1")? }
+    client_fields(m,6)?
+    let n = m.field(3)
+    if n.kind != .Uint || n.arg == 0 || n.arg > 1000 { fail bad_data_query("invalid_page","Expected a contract limit from 1 to 1000") }
+    let version = peer.version+s.version.to_u64()
+    let args = single("contract",string(client_string(m.field(1))?))
+    args.put("version",string(client_string(m.field(2))?))
+    args.put("session_timezone",string(peer.timezone))
+    let query = obj()
+    if m.field(5).kind != .Missing { query.put("where",string(client_string(m.field(5))?)) }
+    if m.field(6).kind != .Missing { query.put("order_by",client_value(m.field(6))?) }
+    // The underlying cursor only knows about the concrete types. Bind the
+    // projected predicate and order too, while allowing page size changes.
+    let stamp = revision("contract/$version/${args.json()}/${query.json()}")
+    query.put("limit",integer(n.arg.to_i64()))
+    if m.field(4).kind != .Missing {
+        query.put("after",client_cursor(m.field(4),stamp)?)
+    } else {
+        query.put("clock",string(format_timestamp(now/1000,(now%1000)*1000000)))
+    }
+    args.put("query",move query)
+    let answer = s.current.client_contract_page(args,mut s.index,mut s.pages,s.version)
+    client_check(answer)?
+    let rows = cb_array()
+    for record in answer.get("records").items {
+        let implementations = cb_array()
+        for projection in record.get("implementations").items {
+            let mapped = cb_map()
+            mapped.add(0,cb_text(projection.field("typeName")))
+            mapped.add(1,wire_value(projection.get("fields"))?)
+            mapped.add(2,wire_issues(projection.get("issues"))?)
+            implementations.items.push(move mapped)
+        }
+        let row = cb_map()
+        row.add(0,wire_id(h.local_id(record.field("path")))?)
+        row.add(1,move implementations)
+        rows.items.push(move row)
+    }
+    let out = cb_map()
+    out.add(0,cb_uint(1))
+    out.add(1,wire_page(h,answer,obj(),version,peer.held,stamp)?)
+    out.add(2,move rows)
+    out.add(3,wire_hash(answer.field("digest"))?)
+    move out
+}

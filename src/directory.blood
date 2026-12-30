@@ -10,6 +10,7 @@ pub struct CliError {
     host: str = ""
     stale: bool = false
     issues: Value = missing()
+    details: Value = missing()
 }
 priv fn cli_error(message: str) -> CliError { CliError {message:message.clone()} }
 // File stamps are hints only. Reads for the journal and normal commands

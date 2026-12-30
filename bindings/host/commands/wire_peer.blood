@@ -86,9 +86,8 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,state: FolderStat
     hello.add(5,client_status(state))
     let features = cb_array()
     for feature in params.field(3).items {
-        if feature.text == "validate-page-v1" {
+        if feature.text == "validate-page-v1" || feature.text == "contract-query-order-v1" || feature.text == "contract-query-order-mtime-v1" {
             features.items.push(cb_text(feature.text))
-            break
         }
     }
     hello.add(6,move features)
@@ -123,6 +122,10 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
                 "get_resource" => wire_resource(s.current,params)?
                 _ => wire_validation(s,params)?
             }
+        }
+        "get_contract_v1" | "map_contract_write_v1" | "query_contract_v1" => {
+            let _ = data_ok(folder.types())?
+            wire_contract(mut folder.state.engine,peer,method,params,hosted_now())?
         }
         "subscribe" => {
             observe_client(mut folder,mut peer)?

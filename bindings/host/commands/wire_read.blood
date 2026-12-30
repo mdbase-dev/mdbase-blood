@@ -15,7 +15,7 @@ priv fn client_check(answer: Value) fails { CliError } {
         "unsupported_operation" => "upgrade_required"
         _ => "invalid_request"
     }
-    fail CliError {code:move code,message:e.get("message").or_text(reason),reason:move reason}
+    fail CliError {code:move code,message:e.get("message").or_text(reason),reason:move reason,details:e.get("details"),issues:answer.get("issues")}
 }
 
 priv fn client_cursor(v: Cbor,binding: str) -> Value fails { CliError } {
@@ -48,12 +48,12 @@ priv fn client_query(v: Cbor,version: u64,now: i64) -> Value fails { CliError } 
     move query
 }
 
-priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64,held: Value) -> Cbor fails { CliError } {
+priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64,held: Value,binding: str = "") -> Cbor fails { CliError } {
     let page = cb_map()
     page.add(0,wire_records(h,answer.get("records"),held)?)
     let meta = answer.get("meta")
     let next = meta.get("next_cursor")
-    if next.kind == .Object { page.add(1,wire_cursor(move next,"$version")) }
+    if next.kind == .Object { page.add(1,wire_cursor(move next,if binding.is_empty() { "$version" } else { binding.clone() })) }
     page.add(2,cb_bool(true))
     page.add(3,cb_uint(version))
     if query.has("select") {

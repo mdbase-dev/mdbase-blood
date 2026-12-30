@@ -771,3 +771,18 @@ test('invalid definitions from another editor keep the last good catalog and rep
   await (await c.update(a.id,{body:'repaired'})).published;
   assert.ok(f.read('a.md').endsWith('repaired'));
 });
+
+test('the same contract queries, field mapping and nested writes work across a real folder and a replica',async t=>{
+  const {bookFiles,exerciseBook}=await import('./contract-example.mjs');
+  const f=fixture(t,bookFiles);
+  const h=await f.open({apply:true});
+  await exerciseBook(h.client);
+  await h.close();
+  const {client}=await f.open();
+  const contract={id:'demo.reading',version:'1.0.0'};
+  const saved=await client.getContract({path:'Cards/The Waves.md'},contract);
+  assert.deepEqual(saved.fields,{title:'Edited',finished:false});
+  const added=await client.getContract({path:'Cards/B.md'},contract);
+  assert.equal(added.fields.finished,true);
+  assert.match(f.read('Cards/The Waves.md'),/edition: 1931/);
+});
