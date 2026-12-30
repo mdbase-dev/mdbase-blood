@@ -250,3 +250,15 @@ async function exampleIDB(source:WebAssembly.Module) {
   library.close();
 }
 void exampleIDB;
+
+import {InteropBridge, type Artifact, type ActionOutcome} from 'mdbase-blood/interop';
+const hub=new InteropBridge(engine,{scope:'app'});
+const who={application:'consumer',implementation:'local',version:'1.0.0'};
+const peer=hub.connect('client',{identity:who,allow:{register_contract:true,register_provider:true,invoke:true}});
+const call:Artifact={kind:'mdbase.contract',contract_type:'action',id:'consumer.echo',version:'1.0.0',
+  input_schema:{dialect:'json-schema-2020-12',value:{type:'string'}},
+  output_schema:{dialect:'json-schema-2020-12',value:{type:'string'}}};
+const bound=peer.provide(call,(input,info)=>info.signal.aborted?'':input);
+const response:ActionOutcome=await peer.invoke(bound.contract,'hello');
+if(response.output!=='hello')throw Error('Interop client failed');
+peer.dispose();

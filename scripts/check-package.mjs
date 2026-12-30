@@ -13,9 +13,9 @@ try {
   const [pack] = JSON.parse(run('npm',['pack','--json','--ignore-scripts','--pack-destination',dir],'.'));
   const files = pack.files.map(f=>f.path);
   for (const name of ['build/mdbase','build/mdbase.wasm','bin/mdbase-blood.mjs','LICENSE','BLOOD-LICENSE.txt',
-                      'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/packs.mjs','examples/legacy/mdbase.yaml','examples/legacy/Reading/The Waves.mdx','examples/setup/reading.json','examples/setup/Library.base','examples/setup/starters.json','examples/contracts/Cards/The Waves.md','examples/packs/reading/v2/mdbase-pack.yaml','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts','lib/store.d.mts','lib/history-log.mjs','templates/mdbase/README.md','lib/local.d.mts','lib/local-worker.mjs','lib/local-adapter.mjs','examples/local.mjs','examples/tasks/_types/task.md','docs/local.md','docs/browser.md','lib/browser.mjs','lib/browser.d.mts','lib/browser-idb.mjs','lib/saved-session.mjs'])
+                      'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/packs.mjs','examples/legacy/mdbase.yaml','examples/legacy/Reading/The Waves.mdx','examples/setup/reading.json','examples/setup/Library.base','examples/setup/starters.json','examples/contracts/Cards/The Waves.md','examples/packs/reading/v2/mdbase-pack.yaml','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts','lib/store.d.mts','lib/history-log.mjs','templates/mdbase/README.md','lib/local.d.mts','lib/local-worker.mjs','lib/local-adapter.mjs','examples/local.mjs','examples/tasks/_types/task.md','docs/local.md','docs/browser.md','lib/browser.mjs','lib/browser.d.mts','lib/browser-idb.mjs','lib/saved-session.mjs','lib/interop.mjs','lib/interop.d.mts','examples/fieldwork.mjs','examples/tasks/Tasks/Print maps.md'])
     assert.ok(files.includes(name), 'Missing '+name);
-  for (const f of files) assert.match(f,/^(?:build\/mdbase(?:\.wasm)?|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|docs\/[\w-]+\.md|templates\/mdbase\/README\.md|examples\/local\.mjs|examples\/tasks\/_types\/task\.md|examples\/legacy\/(?:mdbase\.yaml|Definitions\/(?:book|author)\.md|Reading\/The Waves\.mdx|Authors\/Virginia Woolf\.md)|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
+  for (const f of files) assert.match(f,/^(?:build\/mdbase(?:\.wasm)?|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|docs\/[\w-]+\.md|templates\/mdbase\/README\.md|examples\/(?:local|fieldwork)\.mjs|examples\/tasks\/(?:_types\/task|Tasks\/Print maps)\.md|examples\/legacy\/(?:mdbase\.yaml|Definitions\/(?:book|author)\.md|Reading\/The Waves\.mdx|Authors\/Virginia Woolf\.md)|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
   writeFileSync(join(dir,'package.json'),JSON.stringify({private:true,type:'module'}));
   mkdirSync(join(dir,'notes'));
   copyFileSync('test/consumer.mts',join(dir,'consumer.mts'));
@@ -26,6 +26,8 @@ try {
   for (const backend of ['native','wasm']) {
     const out=run(process.execPath,['--no-warnings','node_modules/mdbase-blood/examples/local.mjs',backend]);
     assert.match(out,/Resolved after reopening The guide has maps/);
+    const survey=run(process.execPath,['node_modules/mdbase-blood/examples/fieldwork.mjs',backend]);
+    assert.match(survey,/Review Print maps/);
   }
   run(process.execPath,['--input-type=module','-e',`
     import {readFileSync} from 'node:fs';

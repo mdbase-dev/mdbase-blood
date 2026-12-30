@@ -148,7 +148,10 @@ legacy: all
 playground: wasm
 	node scripts/playground.mjs
 
-.PHONY: local-demo node-oracle local-parity
+.PHONY: fieldwork local-demo node-oracle local-parity
+fieldwork: all
+	node examples/fieldwork.mjs native
+	node examples/fieldwork.mjs wasm
 local-demo: all
 	node --no-warnings examples/local.mjs native
 	node --no-warnings examples/local.mjs wasm

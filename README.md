@@ -67,6 +67,7 @@ Run `make package` with npm and TypeScript 6 available. This builds a private, m
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
 - Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
 - Import `mdbase-blood/indexed` for [indexed queries](docs/indexed.md) and `mdbase-blood/store` for [durable ordered history](docs/store.md).
+- Import `mdbase-blood/interop` for [events and actions](docs/interop.md). Run `make fieldwork` to complete a task, publish an event and create a linked review task.
 - Import `mdbase-blood/runtime` for the Node SQLite runtime store.
 
 The examples below run directly in the repository.

@@ -31,6 +31,10 @@
       "types": "./lib/store.d.mts",
       "import": "./lib/store.mjs"
     },
+    "./interop": {
+      "types": "./lib/interop.d.mts",
+      "import": "./lib/interop.mjs"
+    },
     "./runtime": {
       "types": "./lib/runtime.d.mts",
       "import": "./lib/runtime.mjs"
@@ -61,6 +65,8 @@
     "docs/*.md",
     "templates/mdbase/README.md",
     "examples/local.mjs",
+    "examples/fieldwork.mjs",
+    "examples/tasks/Tasks/Print maps.md",
     "examples/tasks/_types/task.md",
     "examples/packs/reading/",
     "examples/contracts/",
