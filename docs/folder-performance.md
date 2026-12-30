@@ -25,6 +25,39 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
   --rounds 24 --writes 15 --queries 11 ../full .
 ```
 
+## Checking a whole folder with fewer path lookups
+
+On Linux the standalone host opens each file relative to its root directory descriptor, checks the open descriptor before reading and checks the name against the still-open descriptor afterward. The closing `statx` verifies the device, inode, size, change and modification times and supplies the birth time for identity recovery. Saves still walk the names and compare every source byte, including at matching timestamps. Reopen uses the same reader for ordinary notes up to 1 MiB. Larger files still go through the existing admission rules. This change applies to `mdbase-local` and the native SQLite library and stdio host.
+
+A [test barrier](../test/test_host_read.py) paused the production executable after it read a second note and before it checked that name. Same-length rewrites, growth, identical replacements, removal and symlinks all gave a conflict on open and during journal publication. All ten cases preserved the intervening edit and left the proposed file absent after reopening. This still cannot detect every race after the last check.
+
+[All 128 measured visits](measurements/descriptor-visits.csv) alternate the executable from `83298ca` with the new reader on one history per run. Each opens a fresh process on 10,000 notes and 18 definitions, checks the previous revision and query results, then saves five times, alternating two titles. The table gives medians in ms and the number of pairs where the new reader was faster. Repeat save is the median of the four subsequent edits per visit. CPU is time running the standalone process, excluding the waiting Node client.
+
+| Run | Metric | Previous | New | Faster |
+|---|---|---:|---:|---:|
+| Disk pilot | First save | 119.62 | 99.10 | 14/16 |
+| Disk pilot | Repeat save | 118.35 | 97.74 | 16/16 |
+| Disk pilot | Reopen | 393.75 | 357.31 | 10/16 |
+| Busy disk | First save | 751.05 | 736.42 | 15/24 |
+| Busy disk | Repeat save | 795.22 | 814.18 | 11/24 |
+| Busy disk | First save CPU | 100.66 | 81.57 | 23/24 |
+| Busy disk | Repeat save CPU | 98.56 | 81.93 | 23/24 |
+| Busy disk | Reopen | 484.35 | 471.09 | 15/24 |
+| Busy disk | Reopen CPU | 340.19 | 296.79 | 19/24 |
+| tmpfs | First save | 98.34 | 78.66 | 24/24 |
+| tmpfs | Repeat save | 94.80 | 74.62 | 24/24 |
+| tmpfs | Reopen | 408.38 | 380.76 | 19/24 |
+
+The pilot used the same checks with a tuple result before refactoring the file reader to return `HostBlock`. Loads were 12.86–14.33 for the pilot, 13.52–16.05 for the longer disk run and 13.82–18.14 on tmpfs. The two 24-pair runs use identical binaries. Under high shared disk contention most of the save was spent off CPU and repeated saves got slower in wall time. The tmpfs run isolates the change from disk flush latency. It tells us nothing about durability. On the busy disk the warm lookup went from 0.47 to 0.47 ms and the sorted page from 1.25 to 1.29 ms.
+
+For two folders with `make native-library` builds, use an empty scratch directory on the filesystem to be measured.
+
+```sh
+MDBASE_TEST_DIR="$PWD/build" node --no-warnings scripts/bench-swap.mjs \
+  --backend standalone --vault --standalone-cpu --writes 5 --rounds 24 --queries 17 ../before .
+make library-read-races
+```
+
 ## All folder changes together
 
 I repeated the original comparison on 0.0.26 using the completed host changes through `d7f0a93`. Both sides used the same benchmark scripts from `4351dcf`. The [round data](measurements/README.md) includes the load samples and per-operation timings. Each of the four rounds reversed the previous order. Each host had a fresh process and folder, seven saves, three reopens, 16 warmups and 101 measured requests per query. The table gives the median of the round medians in ms. The last row is the independent Rust control.

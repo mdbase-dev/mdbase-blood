@@ -180,7 +180,7 @@ try {
 }
 ```
 
-The adapter starts one `mdbase-local` process per collection. With `backend:'wasm'` or `'native'`, Node owns the filesystem and SQLite work. All three support the same [v3 database](local.md#ingestion-and-local-state), journal format, accepted document cache and held versions. The upstream JS package can use `MDBASE_BLOOD_BACKEND=standalone` with the same local adapter. This private database is separate from the Connect daemon's replica database.
+The adapter starts one `mdbase-local` process per collection. With `backend:'wasm'` or `'native'`, Node owns the filesystem and SQLite work. All three support the same [local database](local.md#ingestion-and-local-state) including the v4 SDK receipt and v5 attachment upgrades, journal format, accepted document cache and held versions. The upstream JS package can use `MDBASE_BLOOD_BACKEND=standalone` with the same local adapter. This private database is separate from the Connect daemon's replica database.
 
 ## Refreshing a live view
 
@@ -191,6 +191,7 @@ Use `rescan` after an external change. A healthy host with a complete previous s
 Each write first prepares a file journal and a pending SQL row. The row contains the transaction ID, expected old and new hashes for each affected path, the identity changes to apply, and a checksum of the ID and payload. A durable commit marker distinguishes rollback from roll-forward. When the active journal is gone, the host compares the complete set of affected files with both sides before inferring a decision. A mismatch or damaged checksum stops recovery and leaves the pending evidence intact. Do not delete the database or run an unrelated writer to force progress. Preserve a copy of the directory and sidecars before investigating. The [journal limitations](recovery.md) apply.
 
 - `make library-tests` checks native source, the separate client, the public Node API, path and store handling, and interrupted transactions. Its probe uses the real filesystem layer plus [test-only SQLite wrappers](../bindings/host/test/host_probe.h). Production builds omit both interruption hooks.
+- `make library-read-races` is part of `make library-tests`. A Linux-only [test helper](../bindings/host/test/read_barrier.c) pauses a read in the normal executable while another process replaces or edits a file. It checks [open and publication](folder-performance.md#checking-a-whole-folder-with-fewer-path-lookups).
 - `make library-race` runs competing native, WebAssembly and standalone hosts. Add a built Rust reference with `node --no-warnings scripts/local-race.mjs --standalone --reference`.
 - `make library-parity` requires the same pinned [Node reference](local.md#try-the-existing-javascript-package) as `make local-parity`. It runs the upstream tests and compares public results and all visible file bytes against Rust.
 - `node --no-warnings scripts/bench-local.mjs --backend standalone --size 10000` measures reads, queries, rescans, edits and reopen on a disposable folder. Use `--vault` for a migrated copy of the sibling fixture.
