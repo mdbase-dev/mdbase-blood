@@ -137,7 +137,7 @@ priv fn compare_host_source(root: str,dir: std.os.DirFd,prior: HostScan,path: st
     if !std.bytes.eq(bytes.view_of(),old.text) || file_stamp(name)? != stamp { fail journal_conflict(path) }
 }
 
-priv fn confirm_published(lease: HostLease,db: IdentityDb,prior: HostScan) needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+priv fn confirm_published(lease: HostLease,db: IdentityDb,prior: HostScan) needs { std.sys.Fs,std.os.Libc,LocalSql,std.sys.Env,std.tasks.Tasks } fails { CliError } {
     if prior.skipped.is_empty() && prior.stamps.len() == prior.disk.index.len() &&
        prior.stamps.get_view("mdbase.yaml").is_some() {
         if scan_host(lease,db,missing(),true,prior)? is .Some { return }
@@ -147,7 +147,7 @@ priv fn confirm_published(lease: HostLease,db: IdentityDb,prior: HostScan) needs
 }
 
 priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: bool)
-    -> HostScan needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    -> HostScan needs { std.sys.Fs,std.os.Libc,LocalSql,std.sys.Env,std.tasks.Tasks } fails { CliError } {
     scan_host(lease,db,pending,publishing,HostScan {})? ?? { fail cli_error("Incomplete folder observation") }
 }
 
@@ -156,9 +156,10 @@ priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: 
 // requires a full observation and identity reconciliation. A write or a
 // recovery always rereads every original source byte, regardless of stamps.
 priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: bool,cache: HostScan)
-    -> Option<HostScan> needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    -> Option<HostScan> needs { std.sys.Fs,std.os.Libc,LocalSql,std.sys.Env,std.tasks.Tasks } fails { CliError } {
     verify_lease(lease)?
     let warm = !cache.stamps.is_empty()
+    let workers = if warm && publishing { check_workers() } else { 1u64 }
     let visited = 0u64
     let scratch = std.bytes.Bytes.new()
     let root = lease.root
@@ -211,6 +212,8 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
             }
         }
         if !warm { entries.sort_by(dir_entry_order) }
+        let paths: Vec<str> = []
+        let grouped = workers > 1 && entries.len() >= 512
         for entry in entries {
             let name = entry.name
             if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
@@ -219,6 +222,15 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
             else if entry.kind is .File && key != "mdbase.yaml" && discovered_path(scan.layout,key) {
                 if warm {
                     visited += 1
+                    if grouped {
+                        if visited > cache.stamps.len() { fail journal_conflict(key) }
+                        paths.push(move key)
+                        if paths.len() == 4096 {
+                            compare_group(root,dir,cache,paths,workers)?
+                            paths = []
+                        }
+                        continue
+                    }
                     if publishing { compare_host_source(root,dir,cache,key,mut scratch)?; continue }
                     let prior = cache.stamps.get(key) ?? { return .None }
                     if prior == file_stamp("$root/$key")? { continue }
@@ -228,6 +240,7 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
                 if warm && !scan.skipped.is_empty() { return .None }
             }
         }
+        if !paths.is_empty() { compare_group(root,dir,cache,paths,workers)? }
         let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
         if !same_directory(local,after) || after.changed.ns != local.changed.ns { fail journal_conflict(sub) }
     }

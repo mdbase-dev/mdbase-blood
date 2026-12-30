@@ -35,7 +35,7 @@ priv fn allocate_slot(input: [u8]) -> FolderSlot needs { LibraryHost } {
 }
 @export("mdbase_local_open")
 pub fn local_open(input: [u8]) -> u64 {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.Tasks.Deterministic } {
         match std.hot.try_box_new(allocate_slot(input)) {
             .Ok(id) => id
             .Err(slot) => { release_slot(move slot); 0u64 }
@@ -61,7 +61,7 @@ priv fn run_in_slot(move slot: FolderSlot,input: [u8]) -> (u64,FolderSlot) needs
 }
 @export("mdbase_local_command")
 pub fn local_command(id: u64,input: [u8]) -> u64 {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.Tasks.Deterministic } {
         let .Some(slot) = std.hot.try_box_take<FolderSlot>(id) else { return 0 }
         let (n,next) = run_in_slot(move slot,input)
         if std.hot.try_box_put(id,move next) is .Some(lost) { release_slot(move lost);return 0 }
@@ -72,7 +72,7 @@ pub fn local_command(id: u64,input: [u8]) -> u64 {
 // length and retrying the copy never reruns a mutation.
 @export("mdbase_local_output")
 pub fn local_output(id: u64,mut dest: [u8]) -> u64 {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.Tasks.Deterministic } {
         let .Some(slot) = std.hot.try_box_take<FolderSlot>(id) else { return 0 }
         let n = slot.output.len()
         if n <= dest.len() {
@@ -85,7 +85,7 @@ pub fn local_output(id: u64,mut dest: [u8]) -> u64 {
 }
 @export("mdbase_local_close")
 pub fn local_close(id: u64) -> bool {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.Tasks.Deterministic } {
         let .Some(slot) = std.hot.try_box_into_inner<FolderSlot>(id) else { return false }
         release_slot(move slot)
         true

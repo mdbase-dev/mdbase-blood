@@ -70,7 +70,7 @@ pub fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails
     0u8
 }
 pub fn main() {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.PoolTasks } {
         let words = std.os.args()
         let code = match try run_data(words) {
             .Ok(result) => result

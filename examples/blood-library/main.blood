@@ -82,7 +82,7 @@ priv fn run(args: Vec<str>) -> mdbase.Value needs { mdbase.LibraryHost } fails {
     move result
 }
 pub fn main() {
-    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql } {
+    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql,std.tasks.PoolTasks } {
         match try run(std.os.args()) {
             .Ok(result) => { let _ = try std.sys.Stdio.write_out(result.reply_json()) }
             .Err(e) => {

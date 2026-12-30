@@ -56,6 +56,33 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
   --rounds 24 --writes 15 --queries 11 ../full .
 ```
 
+## Concurrent checks before a save
+
+The standalone Linux folder host checks files one at a time by default. Set `BLOOD_THREADS=2` or `BLOOD_THREADS=4` before starting it to give the check more readers. This setting affects the final full-folder check after journal publication. It keeps the outside-edit protection in place. The `targets` option skips some checks and has different semantics.
+
+[Three runs on the same 10,018-file fixture](measurements/guard-visits.csv) used Blood 0.0.28. Each run alternated configurations on one history for twelve pairs after a warmup pair. The control run compares `f5c1a26` with the revised build at one reader. The other two runs compare the **same executable** at different reader counts. Each visit starts a process, reopens the folder, reads a task, checks a sorted page, then makes seven guarded title edits. The driver verifies identity, revision against the saved Markdown and title across process boundaries. Times below are medians in milliseconds. Each repeat sample is the median of writes two through seven.
+
+| Control → comparison | Load | Reopen | First save | Repeat save | Repeat CPU | Faster first / repeat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Previous → revised, serial | 9.41–10.07 | 171 → 172 | 57.3 → 57.2 | 59.0 → 59.7 | 58.8 → 59.4 | 5 / 6 |
+| One → two readers | 9.78–10.12 | 186 → 178 | 58.7 → 48.6 | 59.9 → 45.7 | 59.6 → 63.7 | 12 / 12 |
+| One → four readers | 9.06–9.81 | 167 → 166 | 55.4 → 37.2 | 56.2 → 37.0 | 56.1 → 60.2 | 12 / 12 |
+
+Four readers saved about 19 ms per repeat on this machine. Total process CPU across all threads rose by about 4 ms and median peak resident memory rose by 408 KiB. Linux reported five threads after the first save, including the main thread. Opening a folder still runs serially. The individual visits used warm filesystem caches and a temporary in-memory filesystem. Disk latency, directory layout and CPU contention can change the result. Compare within rows.
+
+A directory with at least 512 entries can supply groups of up to 4,096 files. Each reader uses its own scratch space with a borrowed root descriptor and read-only prior snapshot. Fewer than 64 files in a group use a serial read. Groups below 1,024 files use at most two readers. The host joins the readers before verifying the directory again. It reports conflicts in listing order. As with a serial check, an uncooperative writer can race a file that has already been checked.
+
+The Linux tests pause simultaneous reads after fetching the bytes and before verifying the names. They check unchanged files, an equal-size rewrite with the original mtime, growth, replacement with identical bytes, unlink and redirection to a symlink at both widths. Three more rewrites exercise the second group with four, two and one remaining readers. The tests reopen after each attempt and check both the outside change and whether the staged operation took effect.
+
+```sh
+make native-library library-read-races
+for readers in 2 4
+do
+  python3 -B scripts/bench-guard.py build/mdbase-local build/mdbase-local \
+    --threads "$readers" --rounds 12 --writes 7
+done
+```
+
 ## Reopening a protected folder
 
 A Linux CPU profile pointed to two costs that a read can avoid. The host was reading SQLite metadata for a second time and building another table to match the same records. The query index was constructing editing information such as indentation, comments and key spelling for every field.

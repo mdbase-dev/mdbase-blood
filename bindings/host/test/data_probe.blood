@@ -3,7 +3,7 @@ namespace mdbase.data_probe
 // Exercise a real SDK submit through the public command, with the same
 // filesystem interruption points as the standalone LocalFolder suite.
 pub fn main() {
-    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql } {
+    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql,std.tasks.PoolTasks } {
         let cut = std.sys.Env.var("MDBASE_TEST_KILL_AFTER") ?? ""
         provide { mdbase.journal_probe.JournalProbe(move cut,"","") } {
             if (try mdbase.run_data(std.os.args())) is .Err(e) {

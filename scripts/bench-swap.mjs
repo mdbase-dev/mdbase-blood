@@ -58,6 +58,9 @@ function hostCpu(){
 
 async function visit({directory,backend,expected,title,alternate,runs,trace,profile,writes,peer}){
   const hybrid=backend==='hybrid';
+  // schedstat covers a single thread. bench-guard.py measures all
+  // workers for an opt-in parallel folder check.
+  if(profile)process.env.BLOOD_THREADS='1';
   if(hybrid){
     process.env.MDBASE_PLANNER_TARGET='embedded';
     process.env.MDBASE_PLANNER_LOG=trace;

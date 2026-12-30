@@ -29,6 +29,8 @@ cat "$folder/Plan.md"
 
 The old name resolves to `Ridge.md`. The plan now points to `[[Ridge]]`. Each command reopens the database. A successful result is wrapped in `{"ok":...}`. A rejected command returns `{"error":...}` and exits with status 1. `init` creates the configured collection and guide when the config is absent. `--apply` authorizes `apply`, `batch` and `resolve_hold`. Without it these commands are refused. Even a read opens and hosts the collection, can complete recovery, and refreshes local state. Use the [unhosted CLI](native.md) for a preview or inspection without opening this database.
 
+On Linux you can use `BLOOD_THREADS=4 build/mdbase-local -C "$folder" --apply serve` to split the full pre-commit check across readers. This also works with `mdbase-data serve --stdio`. Only `2` and `4` opt in. Leave the variable unset to run serially. The readers divide the files between them and verify the same bytes and identities as a serial check. This setting leaves `write_check` unchanged. It costs some extra CPU and may help on [large folders](folder-performance.md#concurrent-checks-before-a-save). The in-process C library and its Node, Python and Rust callers use the serial provider.
+
 ## Keep a host open
 
 `serve` prints one initial `{"ok":"/absolute/root"}` line. Then send one UTF-8 JSON object per line to stdin and read one reply per line from stdout. EOF closes the folder. An invalid frame gets an error reply without ending the stream. Each input frame is limited to 128 MiB. Reserve standard output for the protocol. Never blindly retry an unanswered write after a transport failure. Reopen the folder and inspect the accepted revision first.
@@ -66,7 +68,7 @@ build/library/example "$parent/demo" --demo
 build/library/example "$parent/demo"
 ```
 
-Use `Dep { name: "mdbase", allow_ffi: true }` in the consumer [manifest](../examples/blood-library/package.blood). The application supplies `std.sys.Host`, `std.os.Libc` and `mdbase.LocalSql`. A linear `LocalFolder` must be closed exactly once. Register cleanup as soon as open succeeds.
+Use `Dep { name: "mdbase", allow_ffi: true }` in the consumer [manifest](../examples/blood-library/package.blood). The application supplies `std.sys.Host`, `std.os.Libc` and `mdbase.LocalSql`, plus a task provider. Use `std.tasks.PoolTasks` as in the example or `std.tasks.Tasks.Deterministic` for a serial host. A linear `LocalFolder` must be closed exactly once. Register cleanup as soon as open succeeds.
 
 ```blood
 priv fn lookup(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { mdbase.CliError } {

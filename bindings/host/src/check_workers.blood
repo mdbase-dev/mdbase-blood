@@ -1,0 +1,56 @@
+namespace mdbase
+
+// The runtime's default width is machine-wide. Keep the host serial unless
+// the operator sets a small explicit thread budget. The foreign host uses
+// the deterministic provider, so it never forks on an embedding thread.
+priv fn check_workers() -> u64 needs { std.sys.Env,std.tasks.Tasks } {
+    if !std.os.linux() { return 1 }
+    let requested = std.os.env("BLOOD_THREADS") ?? { return 1 }
+    if requested != "2" && requested != "4" { return 1 }
+    let width = std.tasks.Tasks.width()
+    if width >= 4 && requested == "4" { return 4 }
+    if width >= 2 { return 2 }
+    1
+}
+
+// Workers only read the observed bytes and use their own scratch buffers.
+// Join everyone before checking the directory again, even if a read failed.
+// Return the first conflict in listing order independently of scheduling.
+priv fn compare_slice(root: str,dir: std.os.DirFd,prior: HostScan,paths: Vec<str>,lo: u64,hi: u64)
+    -> Option<CliError> needs { std.sys.Fs,std.os.Libc } {
+    let buf = std.bytes.Bytes.new()
+    for i in lo..hi {
+        if (try compare_host_source(root,dir,prior,paths[i],mut buf)) is .Err(e) { return .Some(move e) }
+    }
+    .None
+}
+priv fn compare_group(root: str,dir: std.os.DirFd,prior: HostScan,paths: Vec<str>,workers: u64)
+    needs { std.sys.Fs,std.os.Libc,std.tasks.Tasks } fails { CliError } {
+    let n = paths.len()
+    if n < 64 {
+        if compare_slice(root,dir,prior,paths,0,n) is .Some(err) { fail err }
+        return
+    }
+    if n >= 1024 && workers >= 4 {
+        let (a,b,c,d) = all {
+            compare_slice(root,dir,prior,paths,0,n/4),
+            compare_slice(root,dir,prior,paths,n/4,n/2),
+            compare_slice(root,dir,prior,paths,n/2,3*n/4),
+            compare_slice(root,dir,prior,paths,3*n/4,n)
+        }
+        if a is .Some(e) { fail e }
+        if b is .Some(e) { fail e }
+        if c is .Some(e) { fail e }
+        if d is .Some(e) { fail e }
+    } else { compare_pair(root,dir,prior,paths)? }
+}
+
+// Blood 0.0.28 rejects two conditional forks in one function with
+// a captured filesystem layer (the interruption tests exercise that case).
+priv fn compare_pair(root: str,dir: std.os.DirFd,prior: HostScan,paths: Vec<str>)
+    needs { std.sys.Fs,std.os.Libc,std.tasks.Tasks } fails { CliError } {
+    let n = paths.len()
+    let (a,b) = all { compare_slice(root,dir,prior,paths,0,n/2),compare_slice(root,dir,prior,paths,n/2,n) }
+    if a is .Some(e) { fail e }
+    if b is .Some(e) { fail e }
+}

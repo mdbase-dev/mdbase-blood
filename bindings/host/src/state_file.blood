@@ -2,7 +2,7 @@ namespace mdbase
 
 // Share the existing Node folder format. Opening the database does not
 // grant permission to write the collection. Only the lock holder may do so.
-pub bundle LibraryHost = { VaultHost, LocalSql }
+pub bundle LibraryHost = { VaultHost, LocalSql, std.tasks.Tasks }
 
 priv struct StoreFile {
     path: str

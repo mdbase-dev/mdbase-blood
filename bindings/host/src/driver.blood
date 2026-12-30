@@ -242,7 +242,7 @@ priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fa
     result.has("ok")
 }
 pub fn main() {
-    provide { std.sys.Host,std.os.Libc,LocalSql } {
+    provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.PoolTasks } {
         let success = match try run_host(std.os.args()) {
             .Ok(ok) => ok
             .Err(problem) => { let _ = try write_host_reply(library_failure(problem));false }

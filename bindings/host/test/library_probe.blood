@@ -12,7 +12,7 @@ priv fn issue(args: Vec<str>) needs { mdbase.LibraryHost,std.sys.Stdio } fails {
     std.sys.Stdio.eprintln(answer.reply_json())
 }
 pub fn main() {
-    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql } {
+    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql,std.tasks.PoolTasks } {
         let cut = std.sys.Env.var("MDBASE_TEST_KILL_AFTER") ?? ""
         let deny = std.sys.Env.var("MDBASE_TEST_FAIL_BEFORE") ?? ""
         let pause = std.sys.Env.var("MDBASE_TEST_PAUSE") ?? ""
