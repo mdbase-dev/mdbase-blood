@@ -18,7 +18,7 @@ pub fn RecordHistory.admit_local(mut h: RecordHistory,args: Value) -> Value {
     resources.sort()
     let problem = h.local_budget(resources,args)
     if problem.kind is .Object { return move problem }
-    let result = h.attach_local(args)
+    let result = if args.peek("paths") is .Some(ids) { h.bind_exact(ids,args.get("aliases")) } else { h.attach_local(args) }
     if !result.get("valid").yes() { return move result }
     result.put("accepted",boolean(true))
     result.put("resources",texts(resources))

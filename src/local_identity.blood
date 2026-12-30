@@ -124,6 +124,76 @@ pub fn RecordHistory.bind_folder(mut h: RecordHistory,args: Value,require_uuid: 
     valid_result(true).with("bindings",move rows).with("aliases",h.aliases.clone())
 }
 
+// A reopen with exactly the same record paths always resolves in the
+// first (path) round. Check the complete bijection before changing a row.
+// Missing names, moves, reclassification and collisions go through the
+// regular three-round matcher on this same snapshot, with no second read.
+priv fn canonical_local_id(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..36u64 {
+        let b = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else if (b < 48 || b > 57) && (b < 97 || b > 102) { return false }
+    }
+    true
+}
+
+pub fn RecordHistory.bind_exact(mut h: RecordHistory,paths: Value,aliases: Value) -> Value {
+    let retry = valid_result(true).with("retry",boolean(true))
+    if paths.kind != .Object || paths.keys.len() != h.records.len() || aliases.kind != .Object { return retry }
+    let index: Map<str,u64> = Map.new()
+    let order: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for i in 0..paths.keys.len() {
+        let path = paths.keys[i]
+        let id = paths.items[i]
+        let pos = h.by_id.get(path) ?? { return retry }
+        let record = h.records[pos]
+        if !seen.insert(pos) || !record.live || record.path != path || record.id != path || !record.file_kind.is_empty() ||
+           id.kind != .Text || !canonical_local_id(id.text) || index.contains(id.text) { return retry }
+        index.insert(id.text.clone(),pos)
+        order.push(pos)
+    }
+    let names = obj()
+    for i in 0..aliases.keys.len() {
+        let k = aliases.keys[i]
+        let id = aliases.items[i]
+        if k != path_key(k) || k.is_empty() || id.kind != .Text { return retry }
+        if !h.by_path.contains(k) && index.contains(id.text) {
+            names.keys.push(k.clone())
+            names.items.push(id.clone())
+        }
+    }
+    for i in 0..order.len() { h.records[order[i]].id = paths.items[i].text.clone() }
+    h.by_id = move index
+    h.aliases = move names
+    valid_result(true).with("rebound",boolean(true)).with("aliases",h.aliases.clone())
+}
+
+test "exact local reopen is atomic and treats untrusted persisted identities like the full matcher" {
+    let a = "01234567-89ab-cdef-0123-456789abcdef"
+    let b = "12345678-abcd-4321-8123-fedcba987654"
+    assert canonical_local_id(a) && parsed_uuid(a) == a && canonical_local_id(b)
+    for invalid in ["","a","01234567-89aB-cdef-0123-456789abcdef","01234567-89ab-cdef-0123-456789abcdeG",
+                    "0123456789abcdef0123456789abcdef","0123456-789ab-cdef-0123-456789abcdef"] {
+        assert !canonical_local_id(invalid)
+    }
+    let h = open_history(flow("{files:{a.md:A,b.md:B}}")?)?
+    let first = single("b.md",string(b))
+    let exact = first.with("a.md",string(a))
+    let names = single("old.md",string(a)).with("b.md",string(a)).with("lost.md",string("missing"))
+    assert h.bind_exact(first,names).get("retry").yes()
+    assert h.bind_exact(first.with("a.md",string(b)),names).get("retry").yes()
+    assert h.bind_exact(first.with("A.md",string(a)),names).get("retry").yes()
+    assert h.bind_exact(first.with("a.md",string("broken")),names).get("retry").yes()
+    assert h.bind_exact(exact,single("OLD.md",string(a))).get("retry").yes()
+    assert h.records[0].id == "a.md" && h.records[1].id == "b.md"
+    let reply = h.bind_exact(exact,names)
+    assert reply.get("rebound").yes() && reply.get("aliases").equal(single("old.md",string(a)))
+    assert h.records[0].id == a && h.records[1].id == b && h.by_id.get(b)? == 1
+}
+
 test "local identities survive file replacement, edited moves and confirmed aliases" {
     let seed = "0101010101010101010101010101010101010101010101010101010101010101"
     let bind = single("seed",string(seed)).with("clock_ms",integer(1700000000000))

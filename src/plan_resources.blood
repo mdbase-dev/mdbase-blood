@@ -27,10 +27,8 @@ pub fn check_resource_edit(op: Value,mode: HistoryMode,mut paths: Set<str>) fail
 }
 
 pub fn staged_assets(assets: Value) -> Collection {
-    let next = catalog_files(obj(),assets)
     // Registry updates never reassign an existing holder's identity.
-    next.files = obj()
-    next
+    catalog_files(obj(),assets,false)
 }
 pub fn RecordHistory.stage_resources(h: RecordHistory,ops: Value,mode: HistoryMode) -> ResourceStage fails { WriteError } {
     let stage = ResourceStage {}

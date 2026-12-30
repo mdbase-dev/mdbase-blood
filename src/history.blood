@@ -100,7 +100,7 @@ priv fn open_history_from(input: Value,planning_view: bool,mut prior: Option<Pla
     }
     checked_arg(input.get("pinned_roles").kind is .Missing | .Bool)?
     let pinned = input.get("pinned_roles").yes()
-    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { catalog_files(obj(),files) },check_roles:pinned}
+    let h = RecordHistory {planning_view,catalog:if pinned { Collection {} } else { catalog_files(obj(),files,false) },check_roles:pinned}
     let times: Map<str,i64> = Map.new()
     if input.peek("mtimes") is .Some(items) {
         if !valid_mtimes(items) { fail rejection("invalid_mtimes") }

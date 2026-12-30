@@ -80,7 +80,7 @@ pub fn open_collection(input: Value) -> Collection {
     if input.peek("files") is .Some(files) { return catalog_files(input,files) }
     catalog_files(input,missing())
 }
-pub fn catalog_files(input: Value,files: Value) -> Collection {
+pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Collection {
     let c = Collection {resources:input.get("resources").or_empty()}
     let config = if input.has("config") { input.get("config") } else { files.get("mdbase.yaml") }
     if config.kind is .Text { c.resources.put("mdbase.yaml",config.clone()) }
@@ -120,8 +120,10 @@ pub fn catalog_files(input: Value,files: Value) -> Collection {
     for i in 0..files.keys.len() {
         let path = files.keys[i]
         if files.items[i].kind is .Text && c.record_path(path) {
-            c.files.keys.push(path.clone())
-            c.files.items.push(files.items[i].clone())
+            if keep_records {
+                c.files.keys.push(path.clone())
+                c.files.items.push(files.items[i].clone())
+            }
         } else if !c.resources.has(path) && files.items[i].kind is .Text {
             c.ordinary.keys.push(path.clone())
             c.ordinary.items.push(files.items[i].clone())

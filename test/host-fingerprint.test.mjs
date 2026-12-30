@@ -116,6 +116,7 @@ test('guard body table rejects truncated, trailing, repeated or invalid source b
   assert.equal(read([row],'xx'),undefined);
   assert.equal(read([row,row],'xx'),undefined);
   assert.throws(()=>read([row],[255]),/not valid/i);
+  assert.equal(read([row,['bar.md',...row.slice(1)]],'é'),undefined);
 });
 test('cold native observation agrees with the per-file scan on permissions, times, paths and content',t=>{
   const root=fixture(t);
