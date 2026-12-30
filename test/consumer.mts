@@ -277,5 +277,29 @@ const mounted=await delegate.registerActionProvider({declaration_id:'consumer',h
 const echoed=await delegate.invokeAction<string,string>({contract:await api.exactContractReference(echo),input:'hello'});
 if(echoed.status!=='succeeded'||echoed.output!=='hello'||mounted.declaration.declaration_digest!==echoed.provider_declaration_digest)
   throw Error('Profile bridge failed');
+import {createWorkflowRuntime,type RuntimePolicy,type RuntimeWorkflow} from 'mdbase-blood/workflow';
+const workflows=createWorkflowRuntime(engine);
+const rules:RuntimePolicy={type:'runtime_policy',id:'local',version:'1.0.0',enabled:true,grants:[]};
+const notice={
+  kind:'mdbase.contract',contract_type:'event',id:'consumer.notice',version:'1.0.0',
+  data_schema:{dialect:'json-schema-2020-12',value:{type:'string'}},
+} as const;
+await delegate.registerEventSource({declaration_id:'source',contracts:[{contract:notice}]});
+const relay={...echo,id:'consumer.relay',
+  input_schema:{dialect:'json-schema-2020-12',value:{type:'object',required:['text']}}} as const;
+await delegate.registerActionProvider({declaration_id:'relay',handlers:[{
+  contract:relay,handler_id:'relay',handler:input=>input,
+}]});
+const workflow:RuntimeWorkflow={type:'runtime_workflow',id:'consumer.action',name:'Relay',version:'1.0.0',
+  enabled:true,triggers:[{id:'receive',event:await api.exactContractReference(notice)}],
+  steps:[{id:'relay',action:await api.exactContractReference(relay),input:{text:{$expr:'event.data'}}}]};
+const {event:noticeEvent}=await delegate.publishEvent({contract:await api.exactContractReference(notice),data:'test'});
+const job={workflow,policy:rules,event:noticeEvent,trigger_id:'receive',bridge:profile.describe()};
+const plan=await workflows.admitWorkflow(job);
+if(!workflows.validateRuntimeRecord(workflow).valid||plan.plan?.steps[0]?.handler_id!=='relay')
+  throw Error('Workflow admission failed');
+const execution=await workflows.executeRuntimeEvent({...job,client:delegate,getPolicy:()=>rules});
+if(execution.status!=='succeeded'||JSON.stringify(execution.steps[0]?.output)!=='{"text":"test"}')
+  throw Error('Workflow action failed');
 await mounted.dispose();
 await profile.dispose();

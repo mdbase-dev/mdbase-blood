@@ -1,0 +1,173 @@
+namespace mdbase
+
+// A live run has exactly one pending request. The host sees the request and
+// portable pin, executes its callback, then presents one outcome on resume.
+// Persisted retries and leases belong to the separate RuntimeStore protocol.
+pub fn workflow_request(input: Value) -> Value {
+    match input.field("command") {
+        "preflight" => workflow_preflight(input)
+        "admit" => workflow_admit(input)
+        "start" => workflow_start(input)
+        "authority" => workflow_authority(input.get("state"),input.get("policy"))
+        "resume" => workflow_resume(input)
+        _ => workflow_problem("unsupported_operation","Unknown workflow operation.",missing())
+    }
+}
+priv fn workflow_complete(state: Value,status: str,diagnostics: Value) -> Value {
+    let result = workflow_results(diagnostics.clone())
+    result.put("workflow",state.get("workflow").get("id"))
+    result.put("trigger",state.get("trigger_id"))
+    result.put("status",string(status))
+    result.put("steps",state.get("results").or_list())
+    result
+}
+priv fn expression_problems(e: WriteError,source: str) -> Value {
+    let err = e.error
+    let details = single("source",string(source))
+    workflow_error(err.field("code"),err.get("message").or_text("Invalid workflow expression."),details).array()
+}
+priv fn workflow_start(input: Value) -> Value {
+    let admission = workflow_admit(input)
+    if !admission.get("valid").yes() { return workflow_complete(input,"failed",admission.get("diagnostics")) }
+    let w = input.get("workflow")
+    let event = input.get("event")
+    let id = w.field("id")
+    let trigger_id = input.field("trigger_id")
+    let event_id = event.field("id")
+    let clock = event.field("time")
+    let run = input.get("run_id").or_text("run:$event_id:$id:$trigger_id")
+    let trigger = for item in w.get("triggers").items {
+        if item.field("id") == trigger_id { break item.clone() }
+    } else { return workflow_complete(input,"failed",workflow_error("trigger_not_found","No admitted trigger.",missing()).array()) }
+    let rules = w.get("run")
+    if trigger.has("debounce") || trigger.has("minimum_interval") ||
+        rules.has("concurrency") || rules.has("idempotency") || rules.get("limits").has("timeout") {
+        let why = workflow_error("unsupported_runtime_policy","This workflow needs scheduling or durable run state.",missing())
+        return workflow_complete(input,"failed",why.array())
+    }
+    let bindings = single("event",event.clone()).with("steps",obj()).with("vars",obj())
+    let vars = match try workflow_variables(w.get("vars"),bindings,clock) {
+        .Ok(v) => v
+        .Err(e) => return workflow_complete(input,"failed",expression_problems(e,id))
+    }
+    bindings.put("vars",move vars)
+    match try runtime_test(trigger.get("if"),bindings,clock) {
+        .Ok(fire) => if !fire { return workflow_complete(input,"skipped",list()) }
+        .Err(e) => return workflow_complete(input,"failed",expression_problems(e,trigger_id))
+    }
+    let state = input.only(["workflow","trigger_id"])
+    state.put("id",string(run))
+    state.put("bindings",move bindings)
+    state.put("plan",admission.get("plan"))
+    state.put("position",integer(0))
+    state.put("results",list())
+    state.put("usage",list())
+    state.put("diagnostics",list())
+    workflow_next(move state)
+}
+
+priv fn workflow_record(mut state: Value,step: Value,move row: Value,move issues: Value) -> bool {
+    let failed = !issues.items.is_empty()
+    let problems = state.get("diagnostics")
+    for item in issues.items { problems.items.push(item.clone()) }
+    state.put("diagnostics",move problems)
+    row.put("id",step.get("id"))
+    row.put("action",step.get("action").get("id"))
+    row.put("diagnostics",move issues)
+    if failed { row.put("status",string("failed")) }
+    let rows = state.get("results")
+    rows.items.push(row.clone())
+    state.put("results",move rows)
+    let bindings = state.get("bindings")
+    let steps = bindings.get("steps")
+    steps.put(step.field("id"),move row)
+    bindings.put("steps",move steps)
+    state.put("bindings",move bindings)
+    let next = state.get("position").i()+1
+    state.put("position",integer(next))
+    failed && state.get("workflow").get("run").field("on_error") != "continue"
+}
+priv fn workflow_input(step: Value,bindings: Value,clock: str) -> Value fails { WriteError } {
+    if !runtime_test(step.get("if"),bindings,clock)? { return missing() }
+    if step.has("for_each") { fail rejection("unsupported_for_each") }
+    runtime_template(step.get("input").or_empty(),bindings,clock)?
+}
+priv fn workflow_next(move state: Value) -> Value {
+    let steps = state.get("workflow").get("steps")
+    let pins = state.get("plan").get("steps")
+    while state.get("position").u() < steps.items.len() {
+        let i = state.get("position").u()
+        if i >= pins.items.len() { return workflow_problem("invalid_workflow","Missing admitted step.",missing()) }
+        let step = steps.items[i].clone()
+        let binding = pins.items[i].clone()
+        let bindings = state.get("bindings")
+        let event = bindings.get("event")
+        let key = step.field("id")
+        let input = match try workflow_input(step,bindings,event.field("time")) {
+            .Err(e) => {
+                if workflow_record(mut state,step,obj(),expression_problems(e,key)) {
+                    return workflow_complete(state,"failed",state.get("diagnostics"))
+                }
+                continue
+            }
+            .Ok(value) => value
+        }
+        if input.kind is .Missing {
+            let stop = workflow_record(mut state,step,single("status",string("skipped")),list())
+            continue
+        }
+        let name = state.field("id")
+        let request_id = "$name:$key"
+        let request = single("request_id",string(request_id)).with("contract",binding.get("contract"))
+        request.put("correlation_id",string(event.get("correlationid").or_text(name)))
+        request.put("causation_id",event.get("id"))
+        if event.has("subject") { request.put("subject",event.get("subject")) }
+        request.put("idempotency_key",string(request_id))
+        request.put("input",move input)
+        request.put("requested_provider",binding.get("provider").only(["application","implementation","instance_id"]))
+        state.put("pending",request.clone())
+        return single("request",move request).with("binding",move binding).with("state",move state)
+    }
+    let problems = state.get("diagnostics")
+    workflow_complete(state,if has_errors(problems) { "failed" } else { "succeeded" },problems)
+}
+priv fn workflow_resume(input: Value) -> Value {
+    let state = input.get("state")
+    let request = state.get("pending")
+    let steps = state.get("workflow").get("steps")
+    let pins = state.get("plan").get("steps")
+    let index = state.get("position").u()
+    if index >= steps.items.len() || index >= pins.items.len() || request.kind != .Object {
+        return workflow_problem("invalid_workflow","No action is pending.",missing())
+    }
+    let step = steps.items[index].clone()
+    let pin = pins.items[index].clone()
+    let outcome = input.get("outcome")
+    let diagnostics = list()
+    let row = single("input",request.get("input"))
+    if outcome.kind is .Missing {
+        let failure = input.get("failure")
+        diagnostics.items.push(workflow_error(failure.get("code").or_text("handler_failure"),
+            failure.get("message").or_text("The action could not run."),failure.get("details")))
+    } else if outcome.field("kind") != "mdbase.action.outcome" || outcome.field("request_id") != request.field("request_id") ||
+        !outcome.get("contract").strict(pin.get("contract")) || !outcome.get("provider").strict(pin.get("provider")) ||
+        outcome.field("provider_declaration_digest") != pin.field("provider_declaration_digest") {
+        diagnostics.items.push(workflow_error("outcome_indeterminate","The result does not match the admitted request.",missing()))
+    } else {
+        row.put("outcome",outcome.clone())
+        if outcome.field("status") == "succeeded" && outcome.has("output") {
+            row.put("status",string("succeeded"))
+            row.put("output",outcome.get("output"))
+        } else {
+            let problem = outcome.get("error")
+            diagnostics.items.push(workflow_error(problem.field("code"),problem.field("message"),problem.get("details")))
+        }
+        let calls = state.get("usage")
+        let use = pin.only(["contract","provider"]).with("capabilities",step.get("requires").get("capabilities").or_list())
+        calls.items.push(move use)
+        state.put("usage",move calls)
+    }
+    state = state.without("pending")
+    if workflow_record(mut state,step,move row,move diagnostics) { return workflow_complete(state,"failed",state.get("diagnostics")) }
+    workflow_next(move state)
+}

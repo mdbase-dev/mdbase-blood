@@ -131,7 +131,14 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: testbed standalone models interop
+.PHONY: testbed standalone models interop workflow workflow-demo
+workflow-demo: all
+	node --no-warnings examples/workflow.mjs native
+	node --no-warnings examples/workflow.mjs wasm
+workflow: workflow-demo
+	node scripts/workflow-schemas.mjs --check
+	node scripts/workflow-tests.mjs
+	node scripts/workflow-compare.mjs
 interop: all
 	node scripts/interop-tests.mjs
 	node scripts/interop-compare.mjs

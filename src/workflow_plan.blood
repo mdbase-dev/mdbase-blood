@@ -1,0 +1,305 @@
+namespace mdbase
+
+// Portable runtime 0.2 profiles are self-contained descriptions. The
+// SQLite-backed runtime maintains its own lease and permission state.
+pub fn workflow_error(code: str,message: str,details: Value) -> Value {
+    let row = diagnostic(code,"error",message)
+    if details.kind != .Missing { row.put("details",details.clone()) }
+    row
+}
+pub fn workflow_results(move diagnostics: Value) -> Value {
+    valid_result(!has_errors(diagnostics)).with("diagnostics",move diagnostics)
+}
+pub fn workflow_problem(code: str,message: str,details: Value) -> Value {
+    workflow_results(workflow_error(code,message,details).array())
+}
+priv fn check_ids(rows: Value,label: str,mut problems: Value) {
+    let seen: Set<str> = Set.new()
+    let code = if label == "step" { "duplicate_step_id" } else { "duplicate_trigger_id" }
+    for row in rows.items {
+        let id = row.field("id")
+        if !seen.insert(id.clone()) {
+            problems.items.push(workflow_error(code,"Workflow repeats $label ID $id.",missing()))
+        }
+    }
+}
+priv fn workflow_resolve(description: Value,req: Value,kind: str,mut problems: Value) -> Value {
+    let id = req.field("id")
+    let range = req.field("version")
+    if !valid_requirement(range) {
+        problems.items.push(workflow_error("invalid_contract_requirement","$id has invalid SemVer requirement $range.",missing()))
+        return missing()
+    }
+    let best = missing()
+    let hashes = list()
+    for entry in description.get("contracts").items {
+        let ref = entry.get("reference")
+        if entry.get("artifact").field("contract_type") != kind || !compatible_ref(req,ref) { continue }
+        let version = parse_version(ref.field("version")) ?? { continue }
+        if best.kind != .Missing {
+            let previous = parse_version(best.field("version")) ?? { continue }
+            let cmp = version_order(previous,version)
+            if cmp is .Greater { continue }
+            if cmp is .Equal {
+                if ref.field("version") == best.field("version") && !hashes.includes(ref.get("digest")) {
+                    hashes.items.push(ref.get("digest"))
+                }
+                continue
+            }
+        }
+        best = ref.clone()
+        hashes = ref.get("digest").array()
+    }
+    let details = single("requirement",req.clone())
+    if best.kind is .Missing {
+        problems.items.push(workflow_error("unknown_contract","No $kind contract $id satisfies $range.",details))
+    } else if hashes.items.len() != 1 {
+        let version = best.field("version")
+        problems.items.push(workflow_error("contract_digest_conflict","$id $version resolves to conflicting digests.",details.with("digests",move hashes)))
+        return missing()
+    }
+    best
+}
+priv fn workflow_selector(policy: Value,ref: Value,mut problems: Value) -> Value {
+    let selected = missing()
+    for choice in policy.get("provider_selections").items {
+        if !compatible_ref(choice.get("contract"),ref) { continue }
+        if selected.kind != .Missing {
+            let id = policy.field("id")
+            let name = ref.field("id")
+            problems.items.push(workflow_error("ambiguous_provider_policy","Runtime policy $id has multiple provider selections for $name.",missing()))
+            return missing()
+        }
+        selected = choice.get("selector")
+    }
+    selected
+}
+
+// An overlapping range can include versions the policy does not cover.
+// Compare the pinned version and digest for both grants and selections.
+priv fn workflow_grant(grant: Value,ref: Value,provider: Value) -> bool {
+    if grant.has("actions") {
+        let found = false
+        for action in grant.get("actions").items {
+            if ref.kind != .Missing && compatible_ref(action,ref) { found = true; break }
+        }
+        if !found { return false }
+    }
+    if grant.has("providers") {
+        let found = false
+        for selector in grant.get("providers").items {
+            if provider.kind != .Missing && selected_implementation(selector,provider) { found = true; break }
+        }
+        if !found { return false }
+    }
+    true
+}
+priv fn authorize_workflow(policy: Value,requested: Value,ref: Value,provider: Value,mut problems: Value) {
+    let id = policy.field("id")
+    for capability in requested.get("requires").get("capabilities").strings() {
+        let allowed = false
+        for grant in policy.get("grants").items {
+            if grant.field("capability") != capability || !workflow_grant(grant,ref,provider) { continue }
+            if grant.field("mode") == "deny" { allowed = false; break }
+            if grant.field("mode") == "allow" { allowed = true }
+        }
+        if !allowed {
+            let details = single("capability",string(capability))
+            if ref.kind != .Missing { details.put("action",requested.get("action")); details.put("provider",provider.clone()) }
+            problems.items.push(workflow_error("capability_denied","Runtime policy $id does not allow capability $capability in this context.",details))
+        }
+    }
+}
+priv fn verified_declaration(row: Value) -> bool {
+    row.field("declaration_digest") == digest(row.without("declaration_digest"))
+}
+priv fn workflow_sources(description: Value,ref: Value) -> Value {
+    let sources = list()
+    for row in description.get("event_sources").items {
+        for service in row.get("contracts").items {
+            if service.get("resolved").strict(ref) && verified_declaration(row) {
+                sources.items.push(row.clone())
+                break
+            }
+        }
+    }
+    sources
+}
+priv fn workflow_handler(description: Value,step: Value,ref: Value,selector: Value,mut problems: Value) -> Value {
+    let id = ref.field("id")
+    let version = ref.field("version")
+    let candidates = list()
+    let chosen = missing()
+    for group in description.get("action_providers").items {
+        let who = group.get("provider")
+        if !selected_implementation(selector,who) || !verified_declaration(group) { continue }
+        for handler in group.get("handlers").items {
+            if !ref.strict(handler.get("resolved")) { continue }
+            candidates.items.push(who.clone())
+            chosen = single("id",step.get("id")).with("contract",ref.clone()).with("provider",who.clone())
+            chosen.put("provider_declaration_digest",group.get("declaration_digest"))
+            chosen.put("handler_id",handler.get("handler_id"))
+            chosen.put("handler",handler.clone())
+        }
+    }
+    let count = candidates.items.len()
+    let details = single("contract",ref.clone())
+    if count == 0 {
+        if selector.kind is .Missing {
+            problems.items.push(workflow_error("no_provider","No verified provider implements $id $version.",details))
+        } else {
+            details.put("selector",selector.clone())
+            problems.items.push(workflow_error("requested_provider_unavailable","No verified provider matching the explicit selector implements $id $version.",details))
+        }
+    }
+    if count > 1 {
+        details.put("providers",move candidates)
+        problems.items.push(workflow_error("ambiguous_provider","$id $version has $count eligible providers. Select one in the workflow or runtime policy.",details))
+        return missing()
+    }
+    chosen
+}
+pub fn workflow_preflight(input: Value) -> Value {
+    let w = input.get("workflow")
+    let policy = input.get("policy")
+    let description = input.get("bridge")
+    let problems = list()
+    let name = w.field("id")
+    if !w.get("enabled").yes() { problems.items.push(workflow_error("workflow_disabled","Workflow $name is disabled.",missing())) }
+    if !policy.get("enabled").yes() {
+        let p = policy.field("id")
+        problems.items.push(workflow_error("runtime_policy_disabled","Runtime policy $p is disabled.",missing()))
+    }
+    if (try workflow_compile(w)) is .Err(e) {
+        problems.items.push(workflow_error(e.error.field("code"),e.error.get("message").or_text("Invalid workflow expression."),missing()))
+    }
+    check_ids(w.get("triggers"),"trigger",mut problems)
+    check_ids(w.get("steps"),"step",mut problems)
+    authorize_workflow(policy,w,missing(),missing(),mut problems)
+    let triggers = list()
+    let steps = list()
+    for trigger in w.get("triggers").items {
+        let ref = workflow_resolve(description,trigger.get("event"),"event",mut problems)
+        if ref.kind is .Missing { continue }
+        let sources = workflow_sources(description,ref)
+        if sources.items.is_empty() {
+            let id = ref.field("id")
+            let version = ref.field("version")
+            problems.items.push(workflow_error("event_source_unavailable","No verified event source implements $id $version.",single("contract",move ref)))
+            continue
+        }
+        triggers.items.push(single("trigger_id",trigger.get("id")).with("contract",move ref).with("sources",move sources))
+    }
+    for step in w.get("steps").items {
+        let ref = workflow_resolve(description,step.get("action"),"action",mut problems)
+        if ref.kind is .Missing { continue }
+        let selector = if step.has("provider") { step.get("provider") } else { workflow_selector(policy,ref,mut problems) }
+        let chosen = workflow_handler(description,step,ref,selector,mut problems)
+        if chosen.kind is .Missing { continue }
+        authorize_workflow(policy,step,ref,chosen.get("provider"),mut problems)
+        steps.items.push(move chosen)
+    }
+    if has_errors(problems) { return workflow_results(move problems) }
+    let plan = single("profile_version",string("0.2")).with("workflow_revision",string(digest(w)))
+    plan.put("triggers",move triggers)
+    plan.put("steps",move steps)
+    workflow_results(move problems).with("plan",move plan)
+}
+
+priv fn workflow_evidence(description: Value,event: Value,ref: Value) -> bool {
+    let id = ref.field("id")
+    let version = ref.field("version")
+    let hash = ref.field("digest")
+    if event.field("specversion") != "1.0" || event.field("mdbaseprofile") != "0.1" ||
+        event.field("datacontenttype") != "application/json" || !portable_id(event.field("id")) ||
+        event.field("dataschema") != "urn:mdbase:contract:$id:$version:$hash" || event.field("source").is_empty() ||
+        !schema_format("date-time",event.field("time")) { return false }
+    for entry in description.get("contracts").items {
+        if !entry.get("reference").strict(ref) { continue }
+        let def = profile_contract(entry.get("artifact")) ?? { return false }
+        return exact_ref(def).strict(ref) && valid_payload(def,"data_schema",event.get("data"))
+    }
+    false
+}
+pub fn workflow_admit(input: Value) -> Value {
+    let result = workflow_preflight(input)
+    if !result.get("valid").yes() { return result }
+    let plan = result.get("plan")
+    let event = input.get("event")
+    let trigger_id = input.field("trigger_id")
+    let event_id = event.field("id")
+    let trigger = for row in plan.get("triggers").items {
+        if row.field("trigger_id") == trigger_id { break row.clone() }
+    } else {
+        let name = input.get("workflow").field("id")
+        return workflow_problem("trigger_not_found","Workflow $name has no admitted trigger $trigger_id.",missing())
+    }
+    let ref = single("id",event.get("type")).with("version",event.get("mdbasecontractversion")).with("digest",event.get("mdbasecontractdigest"))
+    if !ref.strict(trigger.get("contract")) {
+        let details = single("expected",trigger.get("contract")).with("actual",move ref)
+        return workflow_problem("event_contract_mismatch","Event $event_id does not match the contract pinned for trigger $trigger_id.",details)
+    }
+    let who = single("application",event.get("mdbaseapplication")).with("implementation",event.get("mdbaseimplementation"))
+    who.put("version",event.get("mdbaseimplementationversion"))
+    if event.has("mdbaseinstanceid") { who.put("instance_id",event.get("mdbaseinstanceid")) }
+    let evidence = single("contract",ref.clone()).with("source",who.clone())
+    let selected = for row in trigger.get("sources").items {
+        if row.get("source").strict(who) { break row.get("declaration_digest") }
+    } else {
+        let id = ref.field("id")
+        return workflow_problem("event_source_unavailable","Event $event_id does not identify an admitted source for $id.",evidence)
+    }
+    if !workflow_evidence(input.get("bridge"),event,ref) {
+        return workflow_problem("invalid_event_data","Event $event_id does not match its declared envelope and data contract.",missing())
+    }
+    evidence.put("source_declaration_digest",move selected)
+    let compact = plan.only(["profile_version","workflow_revision"]).with("event",move evidence)
+    let steps = list()
+    for row in plan.get("steps").items { steps.items.push(row.without("handler")) }
+    compact.put("steps",move steps)
+    result.with("plan",move compact)
+}
+
+// This check runs again immediately before a live action. It only uses the
+// selected identities from the plan, even if a policy would now prefer others.
+pub fn workflow_authority(state: Value,policy: Value) -> Value {
+    let w = state.get("workflow")
+    let position = state.get("position").u()
+    let steps = w.get("steps")
+    let bindings = state.get("plan").get("steps")
+    if position >= steps.items.len() || position >= bindings.items.len() || !policy.get("enabled").yes() {
+        return workflow_problem("capability_denied","The workflow no longer has an active policy.",missing())
+    }
+    let chosen = bindings.items[position].clone()
+    let step = steps.items[position].clone()
+    let problems = list()
+    authorize_workflow(policy,w,missing(),missing(),mut problems)
+    authorize_workflow(policy,step,chosen.get("contract"),chosen.get("provider"),mut problems)
+    let calls = state.get("usage")
+    for grant in policy.get("grants").items {
+        let capability = grant.field("capability")
+        let global = w.get("requires").get("capabilities").includes(string(capability)) && workflow_grant(grant,missing(),missing())
+        let local = step.get("requires").get("capabilities").includes(string(capability)) && workflow_grant(grant,chosen.get("contract"),chosen.get("provider"))
+        if grant.field("mode") != "allow" || (!global && !local) { continue }
+        if grant.has("max_records_per_run") {
+            problems.items.push(workflow_error("unsupported_runtime_limit","The in-memory executor cannot count external record changes.",single("capability",string(capability))))
+            continue
+        }
+        if !grant.has("max_calls_per_run") { continue }
+        let count = 0u64
+        for call in calls.items {
+            if global || (call.get("capabilities").includes(string(capability)) &&
+                workflow_grant(grant,call.get("contract"),call.get("provider"))) { count += 1 }
+        }
+        if count >= grant.get("max_calls_per_run").u() {
+            problems.items.push(workflow_error("capability_denied","The workflow reached the call limit for $capability.",single("capability",string(capability))))
+        }
+    }
+    workflow_results(move problems)
+}
+
+test "action version restrictions cover the actual pinned version" {
+    let allow = flow("{capability:edit,mode:allow,actions:[{id:a.b,version:'>=1.1.0 <2.0.0'}]}")?
+    assert workflow_grant(allow,flow("{id:a.b,version:1.1.0}")?,missing())
+    assert !workflow_grant(allow,flow("{id:a.b,version:1.0.5}")?,missing())
+}

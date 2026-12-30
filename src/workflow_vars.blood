@@ -1,0 +1,103 @@
+namespace mdbase
+
+// Read CEL syntax trees so a string literal mentioning vars.x, a key inside a
+// nested map and the iterator of a macro called vars are never mistaken for
+// references to the workflow namespace.
+priv fn variable_reads(e: Expr,mut reads: Vec<str>) fails { WriteError } {
+    if e.kind is .Macro {
+        variable_reads(e.args[0],mut reads)?
+        if e.args[1].name != "vars" {
+            for i in 2u64..e.args.len() { variable_reads(e.args[i],mut reads)? }
+        }
+        return
+    }
+    if (e.kind is .Field | .Presence | .Index) && e.args[0].kind is .Ident && e.args[0].name == "vars" {
+        if e.kind is .Index {
+            let key = e.args[1]
+            if key.kind != .Literal || key.value.kind != .Text { fail rejection("dynamic_variable_dependency") }
+            add_unique(mut reads,key.value.text)
+        } else { add_unique(mut reads,e.name) }
+        return
+    }
+    if e.kind is .Ident && e.name == "vars" { fail rejection("dynamic_variable_dependency") }
+    for arg in e.args { variable_reads(arg,mut reads)? }
+}
+priv fn workflow_expressions(x: Value,variables: bool,mut deps: Vec<str>,depth: u64) fails { WriteError } {
+    if depth > 64 { fail rejection("expression_compile_error") }
+    if x.keys.len() == 1 && x.has("$$expr") {
+        let source = expression_text(x)
+        let e = match try compile_cel(source) {
+            .Ok(code) => code
+            .Err(error) => fail WriteError {error:expr_error("expression_compile_error",error.describe(source))}
+        }
+        if variables { variable_reads(e,mut deps)? }
+        return
+    }
+    for child in x.items { workflow_expressions(child,variables,mut deps,depth+1)? }
+}
+pub fn workflow_order(raw: Value) -> Vec<str> fails { WriteError } {
+    if raw.kind is .Missing { return [] }
+    if raw.kind != .Object || raw.keys.len() > 1024 { fail rejection("invalid_workflow_variables") }
+    let dependencies: Vec<Vec<str>> = []
+    for row in raw.items {
+        let reads: Vec<str> = []
+        workflow_expressions(row,true,mut reads,0)?
+        dependencies.push(move reads)
+    }
+    let done: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for key in raw.keys { names.insert(key.clone()) }
+    let order: Vec<str> = []
+    while order.len() < raw.keys.len() {
+        let before = order.len()
+        for i in 0..raw.keys.len() {
+            let key = raw.keys[i]
+            if done.contains(key) { continue }
+            let ready = for dep in dependencies[i] {
+                if names.contains(dep) && !done.contains(dep) { break false }
+            } else { true }
+            if ready {
+                done.insert(key.clone())
+                order.push(key.clone())
+            }
+        }
+        if order.len() == before { fail rejection("workflow_variable_cycle") }
+    }
+    order
+}
+pub fn workflow_compile(w: Value) fails { WriteError } {
+    let order = workflow_order(w.get("vars"))?
+    let discard: Vec<str> = []
+    for trigger in w.get("triggers").items { workflow_expressions(trigger.get("if"),false,mut discard,0)? }
+    for step in w.get("steps").items {
+        workflow_expressions(step.get("if"),false,mut discard,0)?
+        workflow_expressions(step.get("for_each").get("items"),false,mut discard,0)?
+        workflow_expressions(step.get("input"),false,mut discard,0)?
+    }
+    workflow_expressions(w.get("run").get("concurrency").get("group"),false,mut discard,0)?
+    workflow_expressions(w.get("run").get("idempotency").get("key"),false,mut discard,0)?
+}
+pub fn workflow_variables(raw: Value,context: Value,clock: str) -> Value fails { WriteError } {
+    let order = workflow_order(raw)?
+    let vars = obj()
+    let bindings = context.clone()
+    for key in order {
+        bindings.put("vars",move vars)
+        let value = runtime_template(raw.get(key),bindings,clock)?
+        vars = bindings.get("vars")
+        vars.put(key,move value)
+    }
+    vars
+}
+
+test "workflow variables follow transitive CEL reads across maps and lists" {
+    let instant = "2026-01-01T00:00:00Z"
+    let vars = flow("{c: {labels:[{$$expr:'vars.b + 2'}]}, b: {$$expr: 'vars[\"a\"] * 3'}, a:2, y: {$$expr:'[1,2].map(vars,vars + 1)'}, x: {$$expr:'\"vars.x\"'}}")?
+    let values = workflow_variables(vars,obj(),instant)?
+    assert values.get("c").get("labels").items[0].i() == 8
+    assert values.get("y").json() == "[2,3]"
+    assert values.field("x") == "vars.x"
+    let cycle = flow("{a:{$$expr:'vars.b'},b:{$$expr:'vars.c'},c:{$$expr:'vars.a'}}")?
+    assert (try workflow_order(cycle)) is .Err
+    assert (try workflow_order(flow("{a:{$$expr:'vars[event.data.key]'}}")?)) is .Err
+}

@@ -98,6 +98,7 @@ pub fn Runtime.preflight(rt: Runtime, client: str, workflow: Value, source_id: s
     if !workflow.get("enabled").yes() || id.is_empty() || trigger.field("id").is_empty() ||
         steps.kind != .List || steps.items.is_empty() || steps.items.len() > 1024 { fail rejection("invalid_workflow") }
     if trigger.has("debounce") || trigger.has("minimum_interval") { fail rejection("unsupported_trigger_policy") }
+    workflow_compile(workflow)?
     let plans = list()
     let names: Set<str> = Set.new()
     for step in steps.items {

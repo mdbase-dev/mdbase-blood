@@ -31,6 +31,9 @@ pub fn before_deadline(deadline: Value, now: str) -> bool {
 }
 pub fn Bridge.admit(mut b: Bridge, cmd: Value) -> Value fails { WriteError } { b.admit_pinned(cmd,missing())? }
 pub fn Bridge.admit_pinned(mut b: Bridge, cmd: Value, pinned: Value) -> Value fails { WriteError } {
+    b.admit_request(cmd,pinned,false)?
+}
+pub fn Bridge.admit_request(mut b: Bridge,cmd: Value,pinned: Value,portable: bool) -> Value fails { WriteError } {
     let client = cmd.field("client")
     let req = cmd.get("contract")
     b.authorize(client,"invoke",req.field("id"))?
@@ -58,7 +61,10 @@ pub fn Bridge.admit_pinned(mut b: Bridge, cmd: Value, pinned: Value) -> Value fa
     let mode = def.get("behavior").get("idempotency").or_text("none")
     let dedup = provider.field("idempotency") == "request" && mode != "none"
     if mode == "required" && (!dedup || cmd.field("idempotency_key").is_empty()) { fail rejection("idempotency_required") }
-    if cmd.has("idempotency_key") && !dedup { fail rejection("idempotency_unsupported") }
+    // Portable calls may carry a key as evidence without promising replay.
+    // For a non-deduplicating handler the existing-request branch refuses
+    // every repeat. The low-level and durable interfaces require opt-in.
+    if !portable && cmd.has("idempotency_key") && !dedup { fail rejection("idempotency_unsupported") }
     let id = b.next_id("inv")?
     let invocation = cmd.only(["input","idempotency_key","deadline","correlation_id","causation_id","subject"])
     invocation.put("request_id",string(request_id))

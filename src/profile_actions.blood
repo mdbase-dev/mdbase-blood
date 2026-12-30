@@ -138,7 +138,7 @@ pub fn Bridge.invoke_portable(mut b: Bridge,cmd: Value) -> Value fails { WriteEr
         }
         if active >= limits.get("max_concurrency").u() { fail rejection("request_rejected") }
     }
-    let admitted = b.admit_pinned(cmd,provider)?.get("invocation")
+    let admitted = b.admit_request(cmd,provider,true)?.get("invocation")
     let id = admitted.field("invocation_id")
     let dispatched = b.advance(single("op",string("dispatch")).with("invocation_id",string(id)).with("client",string(client)))?
     let inv = dispatched.get("dispatch")
@@ -167,6 +167,7 @@ priv fn portable_failure(code: str) -> Value {
     let message = match code {
         "invalid_action_output" => "The action returned invalid output."
         "cancelled" => "The action was cancelled."
+        "capability_denied" => "Permission was withdrawn before dispatch."
         "deadline_exceeded" => "The action exceeded its deadline."
         "outcome_indeterminate" => "The provider did not confirm the outcome."
         "request_rejected" => "The action was rejected."
@@ -197,7 +198,7 @@ pub fn Bridge.finish_portable(mut b: Bridge,cmd: Value) -> Value fails { WriteEr
                 declared_portable_error(def,cmd.get("error")) { typed = cmd.get("error") }
             else { action.put("status",string("failed")) }
         }
-        if cmd.field("failure") == "deadline_exceeded" || cmd.field("failure") == "invalid_action_output" {
+        if cmd.field("failure") == "deadline_exceeded" || cmd.field("failure") == "invalid_action_output" || cmd.field("failure") == "capability_denied" {
             action.put("status",string("failed"))
             typed = portable_failure(cmd.field("failure"))
         }

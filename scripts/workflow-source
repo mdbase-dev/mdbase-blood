@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Use one pinned spec and its own file: dependencies for the oracle and tests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+interop="$(scripts/interop-source)"
+pkgs="$(dirname "$interop")"
+spec="$(dirname "$pkgs")"
+ref="$(cat "$spec/REVISION")"
+for p in cel-host runtime-contracts runtime-executor; do
+    if [[ ! -f "$pkgs/$p/package.json" ]]; then
+        git -C "${MDBASE_SPEC:-$PWD/../mdbase-spec}" archive "$ref" "packages/$p" | tar -xf - -C "$spec"
+    fi
+    (
+        cd "$pkgs/$p"
+        if [[ ! -x node_modules/.bin/tsc ]]; then
+            npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+        fi
+        if [[ "$p" == runtime-contracts ]]; then node scripts/generate-schema-module.mjs; fi
+        node_modules/.bin/tsc -p tsconfig.json
+    ) >&2
+done
+echo "$pkgs"

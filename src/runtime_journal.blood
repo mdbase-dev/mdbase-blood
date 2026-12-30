@@ -31,7 +31,7 @@ priv fn Runtime.enqueue(mut rt: Runtime, plan: Value, event: Value, cursor: i64)
     let event_id = event.field("id")
     let instant = rt.bridge.now
     let bindings = single("event",event.clone()).with("steps",obj())
-    let vars = runtime_template(plan.get("vars"),bindings,instant)?
+    let vars = workflow_variables(plan.get("vars"),bindings,instant)?
     bindings.put("vars",move vars)
     if !runtime_test(trigger.get("if"),bindings,instant)? { return missing() }
     let rules = plan.get("run")

@@ -35,6 +35,10 @@
       "types": "./lib/interop.d.mts",
       "import": "./lib/interop.mjs"
     },
+    "./workflow": {
+      "types": "./lib/workflow.d.mts",
+      "import": "./lib/workflow.mjs"
+    },
     "./runtime": {
       "types": "./lib/runtime.d.mts",
       "import": "./lib/runtime.mjs"
@@ -66,6 +70,7 @@
     "templates/mdbase/README.md",
     "examples/local.mjs",
     "examples/fieldwork.mjs",
+    "examples/workflow.mjs",
     "examples/tasks/Tasks/Print maps.md",
     "examples/tasks/_types/task.md",
     "examples/packs/reading/",
