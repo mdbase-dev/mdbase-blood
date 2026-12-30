@@ -87,6 +87,8 @@ The [10,000-task SDK check](sdk.md#page-a-large-collection) discovered 48 views 
 
 The [offline Editor checks](offline-editor.md#application-checks) run a broader set of upstream UI tests. Both the native library in Node and the Wasm module passed 436 of 442 tests with the same six differences. The runner compares every failure by name and message. Six more tests per target use supported input and real guarded type-pack writes. The stale-title case was separately replayed against Connect's Rust planner. The SDK requested conflict rejection and both planners preserved the newer title.
 
+The [native folder comparison](workspace.md#native-folder-tests) uses TaskNotes 1.0.12 and SDK 0.9.143 with each host in its own process. Eight direct cases passed on each. The unmodified upstream assertions passed 35/39 per host. The remaining four failures on both hosts concern inherited settings, timestamp order, skipped occurrences and invalid statuses. The separate [SDK check](stdio.md#checks) compares complete problems for eleven rejected submissions with the Rust dispatcher, including retries and restart.
+
 The [combined workspace](workspace.md) passed 21 Chrome checks, including a draft that blocked switching, a new task, an attachment, Editor and phone views, a native command extending the backup, byte-identical browser re-export and adding all five TaskNotes packs to an empty Editor collection. Editor passed another 32 checks alone. The TaskNotes 1.0.12 run with SDK 0.9.143 used six direct repository cases and 119 upstream baseline cases. Only the six direct cases use the Blood engine in that suite.
 
 ## Local application rehearsal

@@ -50,3 +50,38 @@ Six cases exercise the repository through Blood Wasm, including staged multi-pac
 [The browser test](../scripts/test-workspace.mjs) connects Playwright over `CDP` to a dedicated disposable Chrome desktop. Set `TASKNOTES_TEST_DISPOSABLE=1`, `WORKSPACE_URL` to the absolute `file:///` URL on that desktop, and optionally `PLAYWRIGHT_PATH`. Set `DESK` when the download directory is on the remote desk. It uses a clean context, checks that drafts block a switch, tests the real view, attachment, phone layout, both apps and a native edit, and compares the full backup bytes before closing its context.
 
 Account services, external app directories, remote collaboration, notification delivery, cloud imports, device permissions and production sync are outside this local build. Controls that depend on those services may still appear. This file is for private local testing with access to the upstream code. None of the downloaded applications or SDK tarballs is in the engine distribution.
+
+## Native folder tests
+
+`make tasknotes-folder` runs [eight direct tests](../test/tasknotes/stdio-app.test.ts)
+against the production TaskNotes repository and SDK 0.9.143. They install
+five packs with eleven contracts, then exercise real Markdown files, a
+saved view, time tracking, task updates and deletion, scratchpad rotation,
+reopening, outside edits and rejected writes. All eight passed on Blood
+and on Connect's local Rust runtime.
+
+`make tasknotes-compare` runs three original TaskNotes storage suites
+twice on Linux. One run uses the [Connect test host](../scripts/reference-stdio.rs)
+and the other uses `mdbase-data`. Each gets a separate copy of TaskNotes
+and fresh folders. The [fixture](../test/tasknotes/contract-fixture.ts)
+replaces the in-memory host, writes seed notes to disk, requests a scan
+after outside edits and forwards the test's fake date to the child process.
+The assertions, production repository, SDK and installed definitions
+are unchanged. The [comparison](../scripts/test-tasknotes-contract.py)
+checks every test name, outcome, failing assertion and error category.
+
+**Both passed 35 of 39.** Six reminder cases and one running timer case
+passed on both. Four contract tests make assumptions about the in-memory
+fixture that differ from both folder hosts.
+
+| Upstream expectation | What the folder hosts did |
+| --- | --- |
+| Old projection keeps the prior default | Recomputed the inherited value after the model changed. The Markdown stayed byte-for-byte the same. |
+| A frozen clock makes new tasks tie on update time | Advanced each accepted write by at least a millisecond. Sorting by time affected the order before the path tie-breaker. |
+| Skipping an occurrence fails because there is no skipped status | Used the installed `cancelled` status and updated the parent. |
+| An edit preserves a status outside the allowed values | Opened the file and rejected the edit with `invalid_record` until the status was corrected. |
+
+The eight direct tests include explicit assertions for these cases. The
+comparison fails if any result changes, including an unexpected pass.
+`scripts/tasknotes-app folder-contract` runs the original assertions on
+Blood alone and currently exits nonzero. Logs are in `build/tasknotes-contract-{blood,connect}.log`.

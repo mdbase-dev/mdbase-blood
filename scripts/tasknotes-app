@@ -27,6 +27,9 @@ git -C "$upstream" archive "$rev" package.json tsconfig.json tsconfig.node.json 
 cp -R lib "$work/"
 cp build/mdbase.wasm "$work/engine.wasm"
 cp test/tasknotes/* examples/tasknotes/* "$work/"
+if [[ $mode == folder || $mode == folder-contract ]]; then
+  install -m 755 "${MDBASE_DATA:-$root/build/mdbase-data}" "$work/folder-host"
+fi
 cp examples/editor/{chooser.jsx,handoff.mjs,library.mjs,offline-page.mjs,local.css} "$work/host/editor/"
 cd "$work"
 echo '0650e5891ca0950962df3c60ca2d3bc9001f1c2efeadcfd798b8c6582e229b6a  pnpm-lock.yaml' | sha256sum -c -
@@ -48,10 +51,24 @@ case "$mode" in
   test)
     "${main[@]}" run test blood.test.ts "$@" --maxWorkers=1 --no-file-parallelism
     ;;
+  folder)
+    "${main[@]}" run test stdio-app.test.ts "$@" --maxWorkers=1 --no-file-parallelism
+    ;;
+  folder-contract)
+    # The upstream test freezes Date. Keep both native hosts on that
+    # same wall clock during the freeze. Never preload the Vitest runner.
+    "${CC:-cc}" -O2 -Wall -Wextra -Werror -fPIC -shared "$root/test/fixture-clock.c" -o folder-clock.so
+    mv folder-host folder-runtime
+    install -m 755 "$root/test/clock-host" folder-host
+    mv src/test/{next-task-fixture,memory-task-fixture}.ts
+    mv contract-fixture.ts src/test/next-task-fixture.ts
+    "${main[@]}" run test src/storage/next-repository-{contract,running-timers,reminders}.test.ts \
+      "$@" --testTimeout=90000 --hookTimeout=90000 --maxWorkers=1 --no-file-parallelism
+    ;;
   build)
     "${bundle[@]}" run build:blood
     install -m 600 dist/tasknotes.html "$root/build/tasknotes.html.part"
     mv "$root/build/tasknotes.html.part" "$root/build/tasknotes.html"
     ;;
-  *) echo 'Usage: scripts/tasknotes-app [test|build] [upstream test paths...]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/tasknotes-app [test|folder|folder-contract|build] [upstream test paths...]' >&2;exit 2 ;;
 esac

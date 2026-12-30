@@ -325,11 +325,15 @@ editor-reference:
 editor-integration: all node-binding
 	scripts/editor integration
 
-.PHONY: tasknotes-app tasknotes-tests workspace
+.PHONY: tasknotes-app tasknotes-tests tasknotes-folder tasknotes-compare workspace
 tasknotes-app: wasm
 	scripts/tasknotes-app build
 tasknotes-tests: wasm
 	scripts/tasknotes-app test $(TASKNOTES_GROUPS)
+tasknotes-folder: data-cli wasm
+	scripts/tasknotes-app folder
+tasknotes-compare: data-cli wasm reference-stdio
+	python3 -B scripts/test-tasknotes-contract.py
 workspace: editor tasknotes-app
 	node scripts/combine-apps.mjs
 
