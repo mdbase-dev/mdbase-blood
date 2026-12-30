@@ -78,6 +78,45 @@ priv fn lookup(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { m
 
 The options object accepts `init`, `state_dir`, `take_over`, `constrained`, `write_check` and `timezone`. A failed open raises `CliError`. Call `mdbase.library_failure(error)` to obtain the wire error. Methods return an `ok` or `error` envelope, so a missing record (`ok: null`) remains distinct from a failed lookup. The [convenience methods](../bindings/host/src/methods.blood) take a path, ID object or previously read record as the target. Pass `mdbase.obj()` for empty options. Keep handles on the opening thread. The adapter has 32 connection slots per thread. Close the handle before moving a folder or switching hosts.
 
+## C and Python in the same process
+
+`make library-shared` builds the Linux library `build/libmdbase_local.so` and generates `build/mdbase_local.h`. This library includes the original [embedding calls](embedding.md) alongside four folder functions. Link one library per application and use the matching header. It requires system SQLite. `make library-embedding` runs the C and Python folder tests.
+
+From the checkout, set `PYTHONPATH=bindings/python`. There are no third-party Python dependencies.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from mdbase_blood import Library, MdbaseError
+
+host = Library.with_folders()
+with TemporaryDirectory() as work:
+    path = Path(work) / "road"
+    with host.open_folder(path, init={"timezone": "UTC"}) as db:
+        row = db.create("Route.md", frontmatter={"distance": 20})
+        saved = db.update(row, set={"distance": 31}, if_revision=row["revision"])
+        try:
+            db.replace(row, "stale", if_revision=row["revision"])
+        except MdbaseError as error:
+            assert error.code == "conflict"
+        else:
+            raise AssertionError("Expected a stale write to fail")
+    with host.open_folder(path) as db:
+        assert db.get(row)["revision"] == saved["revision"]
+        print(db.query(where="distance > 25")["records"])
+```
+
+Use a `with` block or close explicitly on the opening thread. Records, issues and envelopes are dictionaries. Python methods use snake case, including `update_refs` and `if_revision`. Pass wire keys such as `ifRevision` inside `batch` operations. `call(name, params)` returns the unwrapped result. `MdbaseError.reply` retains the original error envelope. A lost reply can follow a committed edit. Check the file after reopening.
+
+For C see [the executable test](../test/library.c). Follow the thread registration and trap rules in [the C guide](embedding.md#c-and-other-native-callers). Never send a live handle to another thread.
+
+1. Pass UTF-8 JSON `{"root":"path","options":{"init":{}}}` to `mdbase_local_open`. Omit `init` to require an existing collection. Every nonzero handle owns an opening reply, including failed opens.
+2. Get the required byte length with `mdbase_local_output(handle, NULL, 0)`. Copy into a sufficiently large buffer using the same call. The bytes contain one JSON object without a NUL terminator. A short destination remains untouched and the reply stays pending.
+3. After a successful open, send a frame such as `{"name":"get","input":{"target":"Route.md"}}` with `mdbase_local_command`. Its return value gives the reply length. Retrieve the reply as above. Calling again while a response is pending returns zero and leaves the original reply available. Commands can write to disk.
+4. Call `mdbase_local_close` exactly once on each owned handle, including after a failed open. Closing can discard an outstanding reply. It does not undo committed changes.
+
+Zero from open or command signals an ABI failure. Check `blood_last_trap_code()` after each exported operation before interpreting the result. Use a worker process for failure isolation.
+
 ## Use the same store from Node
 
 ```js

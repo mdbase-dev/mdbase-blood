@@ -35,6 +35,14 @@ cd "$target"
 case "${1:-build}" in
   check) "$compiler" check; "$compiler" lint "${files[@]}" ;;
   test) "$compiler" test -k 'local host' ;;
+  shared|abi-check)
+    cp "$root/bindings/host/abi.blood" src/
+    if [[ "$1" = abi-check ]]; then
+      "$compiler" check
+      "$compiler" lint src/abi.blood
+    else
+      "$compiler" build mdbase --emit cdylib --emit-header ../mdbase_local.h -o ../libmdbase_local.so
+    fi ;;
   package|client)
     base="$root/build/library"
     dest="$base/mdbase"
@@ -61,5 +69,5 @@ case "${1:-build}" in
     "$compiler" build mdbase.host_probe.main --dev -o ../host-probe ;;
   dev) "$compiler" build mdbase.main --dev -o ../local-dev ;;
   build) "$compiler" build mdbase.main -o ../mdbase-local ;;
-  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client]' >&2;exit 2;;
+  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client|shared|abi-check]' >&2;exit 2;;
 esac

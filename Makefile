@@ -51,6 +51,15 @@ desktop-client:
 HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/package.blood bindings/host/sqlite.c scripts/blood-host templates/mdbase/README.md
 .PHONY: native-library library-race library-package library-client library-check library-interrupt library-tests library-parity
 native-library: build/mdbase-local
+.PHONY: library-shared library-embedding
+library-shared: build/libmdbase_local.so
+build/libmdbase_local.so: $(HOST_SOURCES) bindings/host/abi.blood $(if $(wildcard build/mdbase_local.h),,missing-header) | build
+	BLOOD="$(BLOOD)" scripts/blood-host shared
+	touch $@
+library-embedding: library-shared
+	BLOOD="$(BLOOD)" scripts/blood-host abi-check
+	CC="$(CC)" scripts/test-library-abi
+	PYTHONPATH=bindings/python python3 -m unittest discover -s test -p 'test_library.py' -v
 build/mdbase-local: $(HOST_SOURCES) | build
 	BLOOD="$(BLOOD)" scripts/blood-host build
 	touch $@
@@ -276,6 +285,7 @@ package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY)
 	node scripts/check-package.mjs
 
 .PHONY: bundle offline-kit
+bundle offline-kit: $(if $(or $(wildcard build/libmdbase_local.so),$(filter 1,$(HOST_LIBRARY))),library-shared)
 bundle: package shared playground
 	python3 scripts/bundle.py
 offline-kit: package shared playground models

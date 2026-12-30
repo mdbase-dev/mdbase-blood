@@ -1,0 +1,93 @@
+namespace mdbase
+
+// The SQLite connection and the writer lease never cross the ABI. The
+// returned handle is pinned to its registered thread. Even an open error
+// owns a reply, so close every nonzero handle.
+priv linear struct FolderSlot {
+    folder: Option<LocalFolder>
+    output: str
+}
+priv fn release_slot(move slot: FolderSlot) needs { std.sys.Fs,LocalSql } {
+    let FolderSlot {folder,..} = move slot
+    match move folder {
+        .Some(value) => close_folder(move value)
+        .None => {}
+    }
+}
+priv fn open_from_request(input: [u8]) -> LocalFolder needs { LibraryHost } fails { CliError } {
+    if input.len() > 134217728 { fail host_failure("too_large","Open request exceeds 128 MiB") }
+    let text = std.text.from_utf8_slice(input) ?? { fail host_failure("invalid_json","Expected UTF-8") }
+    let request = strict_json(text) ?? { fail host_failure("invalid_json","Malformed open request") }
+    let options = request.get("options")
+    if request.get("root").kind != .Text || !(options.kind is .Object | .Missing) {
+        fail host_failure("invalid_input","Expected {root,options}")
+    }
+    LocalFolder.open(request.field("root"),options)?
+}
+priv fn allocate_slot(input: [u8]) -> FolderSlot needs { LibraryHost } {
+    match try open_from_request(input) {
+        .Ok(folder) => {
+            let reply = single("ok",string(folder.root())).reply_json()
+            FolderSlot {folder:.Some(move folder),output:move reply}
+        }
+        .Err(e) => FolderSlot {folder:.None,output:library_failure(e).reply_json()}
+    }
+}
+@export("mdbase_local_open")
+pub fn local_open(input: [u8]) -> u64 {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        match std.hot.try_box_new(allocate_slot(input)) {
+            .Ok(id) => id
+            .Err(slot) => { release_slot(move slot); 0u64 }
+        }
+    }
+}
+priv fn run_in_slot(move slot: FolderSlot,input: [u8]) -> (u64,FolderSlot) needs { LibraryHost } {
+    if !slot.output.is_empty() { return (0u64,move slot) }
+    let FolderSlot {folder,..} = move slot
+    match move folder {
+        .None => (0u64,FolderSlot {folder:.None,output:""})
+        .Some(host) => {
+            let result = if input.len() > 134217728 {
+                library_failure(host_failure("too_large","Request exceeds 128 MiB"))
+            } else {
+                host_frame(mut host,std.text.from_utf8_slice(input) ?? "",true)
+            }
+            let text = result.reply_json()
+            let n = text.len()
+            (n,FolderSlot {folder:.Some(move host),output:move text})
+        }
+    }
+}
+@export("mdbase_local_command")
+pub fn local_command(id: u64,input: [u8]) -> u64 {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        let .Some(slot) = std.hot.try_box_take<FolderSlot>(id) else { return 0 }
+        let (n,next) = run_in_slot(move slot,input)
+        if std.hot.try_box_put(id,move next) is .Some(lost) { release_slot(move lost);return 0 }
+        n
+    }
+}
+// A short destination keeps the entire response pending. Fetching the
+// length and retrying the copy never reruns a mutation.
+@export("mdbase_local_output")
+pub fn local_output(id: u64,mut dest: [u8]) -> u64 {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        let .Some(slot) = std.hot.try_box_take<FolderSlot>(id) else { return 0 }
+        let n = slot.output.len()
+        if n <= dest.len() {
+            for i in 0..n { dest[i] = slot.output.byte(i) }
+            slot.output = ""
+        }
+        if std.hot.try_box_put(id,move slot) is .Some(lost) { release_slot(move lost);return 0 }
+        n
+    }
+}
+@export("mdbase_local_close")
+pub fn local_close(id: u64) -> bool {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        let .Some(slot) = std.hot.try_box_into_inner<FolderSlot>(id) else { return false }
+        release_slot(move slot)
+        true
+    }
+}

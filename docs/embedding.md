@@ -4,6 +4,8 @@ Run `make shared` to compile a C-compatible library and its matching `build/mdba
 
 This uses the same Blood entry points as the import-free WebAssembly build. All content crosses the boundary as UTF-8. The library has no knowledge of your file tree or application credentials. An in-process runtime failure can affect your application. For additional isolation use the [native subprocess](sessions.md) or a dedicated worker.
 
+For persistent folders on Linux, [the SQLite-enabled library](library.md#c-and-python-in-the-same-process) exports this same interface plus the hosted API. Only that build can open your files.
+
 ## Rust
 
 The [Rust crate](../bindings/rust) wraps the generated ABI. Run `make rust-embedding` for the integration tests, Rustdoc examples, Clippy and a [task example](../bindings/rust/examples/tasks.rs). The example links the shared library, opens two tasks, previews an update, commits it, then checks a CEL query.

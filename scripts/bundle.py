@@ -82,6 +82,9 @@ def build(frozen):
         files["build/" + name] = BUILD / name
     if (BUILD / "mdbase-local").is_file():
         files["build/mdbase-local"] = BUILD / "mdbase-local"
+    if (BUILD / "libmdbase_local.so").is_file():
+        for name in ("libmdbase_local.so", "mdbase_local.h"):
+            files["build/" + name] = BUILD / name
     version = (ROOT / ".blood-version").read_text().strip()
     details = {
         "name": package["name"], "version": package["version"], "platform": host,
@@ -89,6 +92,7 @@ def build(frozen):
         "tracked_edits": bool(output("git", "status", "--porcelain", "-uno")),
         "blood_version": version, "offline_toolchain": frozen,
         "native_library": "build/mdbase-local" in files,
+        "folder_abi": "build/libmdbase_local.so" in files,
     }
     report = BUILD / "testbed.json"
     if report.is_file():

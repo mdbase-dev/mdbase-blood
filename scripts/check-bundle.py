@@ -45,6 +45,9 @@ def check_clients(folder, env, stage, package=None):
     if (folder / "build/mdbase-local").is_file():
         run("node", "--no-warnings", "examples/local.mjs", "standalone")
         print("Verified standalone SQLite folder client")
+    if (folder / "build/libmdbase_local.so").is_file():
+        print(run("scripts/test-library-abi").strip())
+        run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "test", "-p", "test_library.py")
     for backend in ["native", "wasm"]:
         run("node", "--no-warnings", "examples/local.mjs", backend)
         run("node", "--no-warnings", "examples/fieldwork.mjs", backend)
@@ -127,9 +130,13 @@ def check(rebuild):
             goals = ["all", "shared", "test", "playground", "models"]
             if identity.get("native_library"):
                 goals.extend(["native-library", "library-client"])
+            if identity.get("folder_abi"):
+                goals.append("library-shared")
             subprocess.run(["make", *goals], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
         additional = ["mdbase-local"] if identity.get("native_library") else []
+        if identity.get("folder_abi"):
+            additional.extend(["libmdbase_local.so", "mdbase_local.h"])
         for output in ["mdbase", "mdbase.wasm", *additional, "playground.html", "exchange.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:
             name = "build/" + output

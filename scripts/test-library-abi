@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+"${CC:-cc}" -std=c11 -pthread -Wall -Wextra -Werror -O2 -Ibuild test/library.c \
+    -Lbuild -lmdbase_local -o build/test-library-abi
+base=${MDBASE_TEST_DIR:-"$root/build"}
+sandbox=$(mktemp -d "$(cd "$base" && pwd)/host-client-XXXXXXXX")
+trap 'rm -rf -- "$sandbox"' EXIT
+cd "$sandbox"
+LD_LIBRARY_PATH="$root/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$root/build/test-library-abi"

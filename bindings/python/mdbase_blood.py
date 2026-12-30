@@ -14,7 +14,7 @@ import threading
 from typing import Any, Callable, Iterator, Mapping, Sequence, TypeVar
 import uuid
 
-__all__ = ["Library", "Session", "IndexedSession", "HistorySession", "MdbaseError"]
+__all__ = ["Library", "Session", "IndexedSession", "HistorySession", "LocalFolder", "MdbaseError"]
 
 _LIMIT = 128 << 20
 _WRITES = {"create", "update", "save", "rename", "delete", "batch", "create_contract_record", "update_contract_record"}
@@ -24,7 +24,7 @@ Json = dict[str, Any]
 Operation = Mapping[str, Any]
 Operations = Operation | Sequence[Operation]
 ModificationTimes = Mapping[str, int | None]
-_Handle = TypeVar('_Handle', bound='_Resident')
+_Handle = TypeVar('_Handle', bound='_Pinned')
 
 
 def _utc() -> str:
@@ -58,12 +58,24 @@ def _bind(lib: ffi.CDLL) -> None:
         fn.argtypes = parameters
         fn.restype = result
 
+    if hasattr(lib, "mdbase_local_open"):
+        for name, result, parameters in (
+            ("mdbase_local_open", u64, [read, length]),
+            ("mdbase_local_command", u64, [u64, read, length]),
+            ("mdbase_local_output", u64, [u64, write, length]),
+            ("mdbase_local_close", ffi.c_bool, [u64]),
+        ):
+            fn = getattr(lib, name)
+            fn.argtypes = parameters
+            fn.restype = result
+
 
 class MdbaseError(RuntimeError):
     """A rejected operation. Inspect reply for the original Blood diagnostics."""
 
     def __init__(self, reply: Json):
         self.reply = reply
+        self.code = (reply.get("error") or {}).get("code") if isinstance(reply.get("error"), dict) else None
         first = (reply.get("results") or [{}])[0]
         detail = (first.get("error") or first.get("diagnostics") or
                   reply.get("catalog", {}).get("diagnostics") or reply.get("error"))
@@ -79,6 +91,26 @@ class Library:
             path = Path(__file__).resolve().parents[2] / "build" / filename
         self._lib = ffi.CDLL(str(Path(path).resolve()))
         _bind(self._lib)
+
+    @classmethod
+    def with_folders(cls, path: str | Path | None = None) -> Library:
+        """Load the Linux build that adds SQLite folder support to the same engine."""
+        if path is None:
+            path = Path(__file__).resolve().parents[2] / "build" / "libmdbase_local.so"
+        return cls(path)
+
+    def open_folder(self, root: str | Path, *, init: Mapping[str, Any] | None = None,
+                    state_dir: str | Path | None = None, take_over: bool = False,
+                    timezone: str | None = None, constrained: bool = False,
+                    write_check: str = "folder") -> LocalFolder:
+        options: Json = {"take_over": take_over, "constrained": constrained, "write_check": write_check}
+        if state_dir is not None:
+            options["state_dir"] = str(state_dir)
+        if init is not None:
+            options["init"] = dict(init)
+        if timezone is not None:
+            options["timezone"] = timezone
+        return LocalFolder(self, root, options)
 
     # Count nested calls to the same loaded library across Library instances.
     # Calling thread_leave while any session still owns an arena is unsafe.
@@ -172,19 +204,199 @@ class Library:
         return HistorySession(self, state, admission=admission, now=now)
 
 
-class _Resident:
+class _Pinned:
     """One checked-out Blood handle owned by the creating thread."""
 
-    def __init__(self, library: Library, opening: Json, *,
-                 now: Callable[[], str], seed: Callable[[], str]):
+    def __init__(self, library: Library, release: Callable[[int], bool]):
         self._library = library
         self._owner = threading.current_thread()
+        self._release = release
+        self._handle = 0
+        library._enter()
+
+    def _require_owner(self) -> None:
+        if threading.current_thread() is not self._owner:
+            raise RuntimeError("Use the session on its creating thread")
+        if not self._handle:
+            raise RuntimeError("Session is closed")
+
+    def close(self) -> None:
+        if not self._handle:
+            return
+        self._require_owner()
+        handle, self._handle = self._handle, 0
+        try:
+            self._library._check(self._release(handle), "session close")
+        finally:
+            self._library._leave()
+
+    def __enter__(self: _Handle) -> _Handle:
+        self._require_owner()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+
+class LocalFolder(_Pinned):
+    """One writable folder with a private SQLite index. Use a with block.
+
+    A call can commit even if the reply is lost. Transport failures close
+    the handle. Reopen and check the record before sending another write.
+    """
+
+    def __init__(self, library: Library, root: str | Path, options: Mapping[str, Any]):
+        lib = library._lib
+        if not hasattr(lib, "mdbase_local_open"):
+            raise RuntimeError("Use Library.with_folders() and build with make library-shared")
+        if not isinstance(root, (str, Path)) or not str(root) or "\0" in str(root):
+            raise ValueError("Expected a folder path")
+        raw = _encode({"root": str(root), "options": dict(options)})
+        super().__init__(library, lib.mdbase_local_close)
+        try:
+            self._handle = library._check(lib.mdbase_local_open(raw, len(raw)), "folder open")
+        except BaseException:
+            library._leave()
+            raise
+        try:
+            n = library._check(lib.mdbase_local_output(self._handle, None, 0), "open result")
+            value = self._receive(n)
+            if not isinstance(value, str):
+                raise RuntimeError("Expected the opened folder path")
+            self.root = Path(value)
+        except BaseException:
+            self.close()
+            raise
+
+    def _receive(self, n: int) -> Any:
+        lib = self._library._lib
+        out = ffi.create_string_buffer(n)
+        copied = self._library._check(lib.mdbase_local_output(self._handle, out, n), "folder output")
+        if copied != n:
+            raise RuntimeError("Inconsistent folder reply length")
+        reply = json.loads(out.raw)
+        if "error" in reply:
+            raise MdbaseError(reply)
+        return reply["ok"]
+
+    def call(self, name: str, params: Mapping[str, Any] | None = None) -> Any:
+        self._require_owner()
+        raw = _encode({"name": name, "input": {} if params is None else dict(params)})
+        lib = self._library._lib
+        try:
+            n = self._library._check(lib.mdbase_local_command(self._handle, raw, len(raw)), "folder command")
+            return self._receive(n)
+        except MdbaseError:
+            raise
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def _target(target: str | Path | Operation) -> str | Operation:
+        if isinstance(target, Mapping):
+            if "id" in target:
+                return {"id": target["id"]}
+            if "path" in target:
+                return {"path": target["path"]}
+            raise ValueError("Expected a path or id")
+        if not isinstance(target, (str, Path)):
+            raise TypeError("Expected a path or a record")
+        return str(target)
+
+    def get(self, target: str | Path | Operation) -> Json | None:
+        return self.call("get", {"target": self._target(target)})
+
+    def document(self, target: str | Path | Operation) -> str | None:
+        return self.call("document", {"target": self._target(target)})
+
+    def query(self, query: Operation | None = None, **fields: Any) -> Json:
+        return self.call("query", {"query": dict(query or {}, **fields)})
+
+    def _apply(self, op: Json) -> Json:
+        return self.call("apply", {"ops": [op]})[0]
+
+    def create(self, path: str | Path | None = None, **fields: Any) -> Json:
+        if path is not None:
+            fields["path"] = str(path)
+        return self._apply(dict(fields, op="create"))
+
+    def update(self, target: str | Path | Operation, *, if_revision: str | None = None, **fields: Any) -> Json:
+        if if_revision is not None:
+            fields["ifRevision"] = if_revision
+        return self._apply(dict(fields, op="update", target=self._target(target)))
+
+    def replace(self, target: str | Path | Operation, document: str, *, if_revision: str | None = None) -> Json:
+        op = {"op": "replace", "target": self._target(target), "document": document}
+        if if_revision is not None:
+            op["ifRevision"] = if_revision
+        return self._apply(op)
+
+    def delete(self, target: str | Path | Operation, *, if_revision: str | None = None) -> None:
+        op = {"op": "delete", "target": self._target(target)}
+        if if_revision is not None:
+            op["ifRevision"] = if_revision
+        self.call("apply", {"ops": [op]})
+
+    def rename(self, target: str | Path | Operation, to: str | Path, *,
+               update_refs: bool = True, if_revision: str | None = None) -> Json:
+        op = {"op": "rename", "target": self._target(target), "to": str(to), "updateRefs": update_refs}
+        if if_revision is not None:
+            op["ifRevision"] = if_revision
+        return self._apply(op)
+
+    def batch(self, ops: Sequence[Operation]) -> list[Json]:
+        batch = [dict(op, target=self._target(op["target"])) if "target" in op else dict(op) for op in ops]
+        return self.call("batch", {"ops": batch})
+
+    def catalog(self) -> Json:
+        return self.call("catalog")
+
+    def types(self) -> list[str]:
+        return self.call("types")
+
+    def links(self, target: str | Path | Operation) -> Json:
+        return self.call("links", {"target": self._target(target)})
+
+    def changes(self, cursor: str | None = None) -> Json:
+        return self.call("changes", {} if cursor is None else {"cursor": cursor})
+
+    def validate(self) -> list[Json]:
+        return self.call("validate")
+
+    def validate_one(self, target: str | Path | Operation) -> list[Json]:
+        return self.call("validate_one", {"target": self._target(target)})
+
+    def holds(self) -> list[Json]:
+        return self.call("holds")
+
+    def resolve_hold(self, record_id: str, how: str, *, text: str | None = None) -> None:
+        data = {"id": record_id, "how": how}
+        if text is not None:
+            data["text"] = text
+        self.call("resolve_hold", data)
+
+    def status(self) -> Json:
+        return self.call("status")
+
+    def scan_report(self) -> Json:
+        return self.call("scan_report")
+
+    def rescan(self) -> None:
+        self.call("rescan")
+
+    def settle(self, max_wait_ms: int = 5000) -> bool:
+        return self.call("settle", {"maxWaitMs": max_wait_ms})
+
+
+class _Resident(_Pinned):
+    def __init__(self, library: Library, opening: Json, *,
+                 now: Callable[[], str], seed: Callable[[], str]):
         self._now = now
         self._seed = seed
-        self._handle = 0
         self._version = 0
         self.catalog: Json = {}
-        library._enter()
+        super().__init__(library, library._lib.mdbase_session_close)
         try:
             self._handle = library._check(library._lib.mdbase_session_new(), "session allocation")
         except BaseException:
@@ -199,29 +411,6 @@ class _Resident:
     @property
     def version(self) -> int:
         return self._version
-
-    def _require_owner(self) -> None:
-        if threading.current_thread() is not self._owner:
-            raise RuntimeError("Use the session on its creating thread")
-        if not self._handle:
-            raise RuntimeError("Session is closed")
-
-    def close(self) -> None:
-        if not self._handle:
-            return
-        self._require_owner()
-        handle, self._handle = self._handle, 0
-        try:
-            self._library._check(self._library._lib.mdbase_session_close(handle), "session close")
-        finally:
-            self._library._leave()
-
-    def __enter__(self: _Handle) -> _Handle:
-        self._require_owner()
-        return self
-
-    def __exit__(self, *_) -> None:
-        self.close()
 
     @staticmethod
     def _accepted(reply: Json) -> Json:
