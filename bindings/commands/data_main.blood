@@ -1,0 +1,80 @@
+namespace mdbase
+
+priv fn say_data(s: str) needs { std.sys.Stdio } fails { CliError } {
+    std.sys.Stdio.write_out(s) ?? { fail cli_error("Could not write stdout") }
+}
+priv fn warn_data(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(s) ?? { return }
+}
+priv fn print_data(v: Value) needs { std.sys.Stdio } fails { CliError } { say_data("${v.json()}\n")? }
+
+priv fn data_error(e: CliError,json: bool) -> u8 needs { std.sys.Stdio } {
+    let key = e.code
+    let reason = if !e.reason.is_empty() { e.reason.clone() } else {
+        match key {
+            "conflict" => "concurrent_modification"
+            "invalid_revision" | "invalid_request" | "not_a_collection" | "contains_collection" | "already_hosted" |
+            "registry" | "daemon_not_running" | "daemon_required" | "query_index_stale" => key.clone()
+            "invalid_input" | "invalid_path" | "invalid_json" => "invalid_request"
+            _ => ""
+        }
+    }
+    let code = match key {
+        "daemon_not_running" | "daemon_required" | "query_index_stale" => "unavailable"
+        "not_found" | "conflict" | "invalid_record" | "unavailable" | "internal" => key.clone()
+        "io" | "store" => "internal"
+        _ => "invalid_request"
+    }
+    if json {
+        let detail = single("code",string(code)).with("message",string(e.message))
+        if !reason.is_empty() { detail.put("reason",string(reason)) }
+        print_data(single("error",move detail)) ?? { return 1u8 }
+    } else { warn_data("${e.message}\n") }
+    if key == "daemon_not_running" || key == "daemon_required" { 3u8 } else { 1u8 }
+}
+priv fn data_ok(reply: Value) -> Value fails { CliError } {
+    if reply.has("ok") { return reply.get("ok") }
+    let e = reply.get("error")
+    let code = e.field("code")
+    let message = if code == "not_found" { "no such record" }
+                  else if e.field("reason") == "revision" { "the record changed since it was read" }
+                  else { e.field("message") }
+    fail CliError {code:code.clone(),message:move message,reason:e.field("reason")}
+}
+
+priv fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if words.is_empty() { say_data(data_help())?;return 0u8 }
+    let c = data_arguments(words)?
+    if c.name == "help" { say_data(data_help())?;return 0u8 }
+    let json = c.opts.has("json")
+    let state = data_state_dir(c.opts)?
+    let machine = data_zone()
+    if c.name == "init" {
+        data_init(c,state,machine,json)?
+        return 0u8
+    }
+    let request = data_request(c)?
+    let root = host_path(c.opts.get("root").or_text("."),false)?
+    check_data_profile(root,state)?
+    let folder = LocalFolder.open(root,single("timezone",string(machine)))?
+    defer close_folder(move folder)
+    if !data_ok(folder.settle(5000))?.yes() { fail host_failure("unavailable","Folder scan has not finished") }
+    match c.name {
+        "validate" => return data_validate(mut folder,c.args,json)?
+        "types" => data_types(mut folder,c.args,json)?
+        "query" => data_query(mut folder,request,json,c.opts.has("include-body"))?
+        "read" => data_read(mut folder,c.args[0],json)?
+        _ => data_write(mut folder,request,json)?
+    }
+    0u8
+}
+pub fn main() {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        let words = std.os.args()
+        let code = match try run_data(words) {
+            .Ok(result) => result
+            .Err(e) => data_error(e,words.contains("--json"))
+        }
+        if code != 0u8 { std.sys.Process.exit(code) }
+    }
+}

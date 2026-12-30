@@ -82,6 +82,8 @@ def build(frozen):
         files["build/" + name] = BUILD / name
     if (BUILD / "mdbase-engine.node").is_file():
         files["build/mdbase-engine.node"] = BUILD / "mdbase-engine.node"
+    if (BUILD / "mdbase-data").is_file():
+        files["build/mdbase-data"] = BUILD / "mdbase-data"
     if (BUILD / "mdbase-local").is_file():
         files["build/mdbase-local"] = BUILD / "mdbase-local"
     if (BUILD / "libmdbase_local.so").is_file():
@@ -93,6 +95,7 @@ def build(frozen):
         "source_commit": output("git", "rev-parse", "HEAD"),
         "tracked_edits": bool(output("git", "status", "--porcelain", "-uno")),
         "blood_version": version, "offline_toolchain": frozen,
+        "data_cli": "build/mdbase-data" in files,
         "native_library": "build/mdbase-local" in files,
         "folder_abi": "build/libmdbase_local.so" in files,
         "node_binding": "build/mdbase-engine.node" in files,

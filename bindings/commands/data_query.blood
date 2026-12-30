@@ -1,0 +1,74 @@
+namespace mdbase
+
+priv fn bad_data_query(code: str,message: str) -> CliError {
+    CliError {code:"invalid_request",message:message.clone(),reason:code.clone()}
+}
+priv fn data_query_problem(e: QueryError) -> CliError {
+    let where_text = if e.location.is_empty() { "None" } else { "Some(${string(e.location).json()})" }
+    let message = "QueryError { code: \"${e.code}\", message: ${string(e.message).json()}, location: $where_text }"
+    bad_data_query("invalid_query",message)
+}
+priv fn data_query(mut folder: LocalFolder,query: Value,json: bool,body: bool)
+    needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if (try query_shape(query,false)) is .Err(e) { fail data_query_problem(e) }
+    let timezone = query.get("timezone")
+    if timezone.kind is .Text && plausible_timezone(timezone.text) && zone(timezone.text).is_none() {
+        fail bad_data_query("invalid_timezone",zone_error(timezone.text).text)
+    }
+    let plan = match try compile_query(query) {
+        .Ok(p) => move p
+        .Err(e) => { fail data_query_problem(e) }
+    }
+    if !plan.summaries.is_empty() || !plan.groups.is_empty() {
+        fail bad_data_query("query_profile_unavailable","grouping and summaries require a bounded whole-query executor")
+    }
+    let links = plan.link_needs()
+    let evaluated = !plan.select.is_empty() || !plan.projections.is_empty() || links.records || links.edges || plan.context.kind is .Text
+    if plan.limit == 0 && !evaluated { fail host_failure("query_index_stale","invalid keyset page; restart query") }
+    // This refresh also checks the lease and binds the read index to the
+    // latest observed history before issuing the projection.
+    let _ = data_ok(folder.types())?
+    let now = hosted_now()
+    let request = query.with("clock",string(format_timestamp(now/1000,(now%1000)*1000000)))
+    if !request.has("timezone") {
+        request.put("timezone",string(folder.state.engine.current.clock_zone(folder.timezone)))
+    }
+    let result = data_rows(mut folder.state.engine,request,body,json)?
+    if !json {
+        for path in result.get("paths").items { say_data("${path.text}\n")? }
+        if result.get("meta").get("has_more").yes() {
+            let next = plan.offset+result.get("paths").items.len()
+            warn_data("more records match; continue with --offset $next\n")
+        }
+        return
+    }
+    let out = single("records",result.get("records")).with("complete",boolean(true))
+    out.put("has_more",result.get("meta").get("has_more"))
+    if !plan.select.is_empty() {
+        let columns = list()
+        for col in plan.select { columns.items.push(string(col.name)) }
+        out.put("columns",move columns)
+    }
+    if evaluated { out.put("diagnostics",result.get("diagnostics")) }
+    print_data(out)?
+}
+
+priv fn data_rows(mut s: Session,request: Value,body: bool,json: bool) -> Value fails { CliError } {
+    let result = s.current.query_records(request,mut s.index,mut s.pages)
+    if result.has("error") {
+        let e = result.get("error")
+        fail bad_data_query(e.field("code"),e.field("message"))
+    }
+    if !json { return move result }
+    let rows = list()
+    let .Some(h) = s.history else { fail cli_error("Missing folder history") }
+    for item in result.get("results").items {
+        let path = item.field("path")
+        let pos = s.index.refs.paths.get(path) ?? { fail cli_error("Missing query result") }
+        let row = data_record(s.index.records[pos].local_row(h.local_id(path),body),body)
+        if item.has("values") { row.put("values",item.get("values")) }
+        rows.items.push(move row)
+    }
+    result.put("records",move rows)
+    move result
+}

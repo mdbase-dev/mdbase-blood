@@ -1,0 +1,108 @@
+namespace mdbase
+
+priv fn data_object(text: str) -> Value fails { CliError } {
+    let value = strict_json(text) ?? { fail bad_argument("Expected valid JSON") }
+    if value.kind != .Object { fail bad_argument("Expected a JSON object") }
+    move value
+}
+priv fn data_filters(opts: Value) -> Value {
+    let query = opts.only(["types","where","offset","limit"])
+    if opts.has("order-by") {
+        let order = list()
+        for term in opts.get("order-by").items {
+            let desc = term.text.starts_with("-")
+            let column = single("field",string(if desc { tail(term.text,1) } else { term.text.clone() }))
+            column.put("direction",string(if desc { "desc" } else { "asc" }))
+            order.items.push(move column)
+        }
+        query.put("order_by",move order)
+    }
+    move query
+}
+priv fn local_data_op(arg: Value) -> Value fails { CliError } {
+    let kind = arg.field("op")
+    let allowed: Vec<str> = match kind {
+        "create" => ["op","type","path","fields","body"]
+        "update" => ["op","path","fields","body","if_revision"]
+        "delete" => ["op","path","if_revision"]
+        "rename" => ["op","from","to","update_refs","if_revision"]
+        _ => { fail bad_argument("Unsupported batch operation '$kind'") }
+    }
+    for key in arg.keys {
+        if !allowed.contains(key) { fail bad_argument("Unexpected member '$key' for $kind") }
+        let tag = arg.get(key).kind
+        if key == "fields" {
+            if tag != .Object { fail bad_argument("fields must be an object") }
+        } else if key == "update_refs" {
+            if tag != .Bool { fail bad_argument("update_refs must be a boolean") }
+        } else if tag != .Text && !(tag is .Null && (key == "if_revision" || key == "body" || kind == "create")) {
+            fail bad_argument("Expected text for $key")
+        }
+    }
+    let op = single("op",string(kind))
+    if kind == "create" {
+        for key in ["path","type"] { if arg.get(key).kind is .Text { op.put(key,arg.get(key)) } }
+        op.put("frontmatter",arg.get("fields").or_empty())
+    } else {
+        let target = if kind == "rename" { "from" } else { "path" }
+        if arg.get(target).kind != .Text { fail bad_argument("Missing $target for $kind") }
+        op.put("target",arg.get(target))
+        let token = arg.get("if_revision")
+        if token.kind is .Text {
+            let digest = local_revision(token) ?? { fail host_failure("invalid_revision","${token.json()} is not a revision") }
+            op.put("ifRevision",string(digest))
+        }
+        if kind == "rename" {
+            if arg.get("to").kind != .Text { fail bad_argument("Missing to for rename") }
+            op.put("to",arg.get("to"))
+            op.put("updateRefs",boolean(arg.get("update_refs").or_bool(true)))
+        } else if kind == "update" {
+            let set = obj()
+            let unset = list()
+            let fields = arg.get("fields")
+            for i in 0..fields.keys.len() {
+                if fields.items[i].kind is .Null { unset.items.push(string(fields.keys[i])) }
+                else { set.put(fields.keys[i],fields.items[i].clone()) }
+            }
+            op.put("set",move set)
+            op.put("unset",move unset)
+        }
+    }
+    if arg.get("body").kind is .Text { op.put("body",arg.get("body")) }
+    move op
+}
+
+priv fn data_request(c: DataArgs) -> Value needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    let opts = c.opts
+    if c.name == "read" || c.name == "validate" || c.name == "types" { return obj() }
+    let file = if opts.has("request") { data_object(cli_source(opts.field("request"))?)? } else { obj() }
+    if c.name == "query" {
+        if opts.has("request") { return move file }
+        return data_filters(opts)
+    }
+    let dry = opts.has("dry-run")
+    let ops = list()
+    if c.name == "batch" {
+        for name in file.keys {
+            if name != "ops" && name != "dry_run" { fail bad_argument("Unknown batch member $name") }
+        }
+        if file.has("dry_run") && file.get("dry_run").kind != .Bool { fail bad_argument("dry_run must be a boolean") }
+        dry = dry || file.get("dry_run").yes()
+        let raw = file.get("ops")
+        if raw.kind != .List || raw.items.is_empty() { fail bad_argument("The request has no ops") }
+        for arg in raw.items { ops.items.push(local_data_op(arg)?) }
+    } else {
+        let arg = opts.only(["path","type","body"])
+        arg.put("op",string(c.name))
+        if opts.has("fields") { arg.put("fields",data_object(opts.field("fields"))?) }
+        if opts.has("body-file") { arg.put("body",string(cli_source(opts.field("body-file"))?)) }
+        if opts.has("if-revision") { arg.put("if_revision",opts.get("if-revision")) }
+        if c.name == "rename" {
+            arg.put("from",string(c.args[0]))
+            arg.put("to",string(c.args[1]))
+            arg.put("update_refs",boolean(!opts.has("no-update-refs")))
+        } else if c.name != "create" { arg.put("path",string(c.args[0])) }
+        ops.items.push(local_data_op(arg)?)
+    }
+    single("ops",move ops).with("dry_run",boolean(dry))
+}

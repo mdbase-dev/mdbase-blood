@@ -2,7 +2,7 @@ namespace mdbase
 
 // Native directory scanner. All paths handed to the engine remain
 // relative. Do not normalize document text, BOMs or newline spelling.
-pub struct CliError { message: str, code: str = "io", path: str = "", host: str = "", stale: bool = false }
+pub struct CliError { message: str, code: str = "io", path: str = "", reason: str = "", host: str = "", stale: bool = false }
 priv fn cli_error(message: str) -> CliError { CliError {message:message.clone()} }
 // File stamps are hints only. Reads for the journal and normal commands
 // always check the bytes. The watcher compares two accepted generations.

@@ -109,7 +109,7 @@ priv fn repeated_subject(ops: Value) -> str {
     }
     "path"
 }
-pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Value {
+pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError,wire: bool) -> Value {
     let code = e.error.field("code")
     let reason = e.error.get("details").field("reason")
     let path = if position < batch.paths.len() { batch.paths[position].clone() } else { "" }
@@ -150,6 +150,11 @@ pub fn LocalBatch.failure(batch: LocalBatch,position: u64,e: WriteError) -> Valu
     }
     for field in op.get("unset").strings() {
         if op.get("patch").has(field) { message = "`$field` is both patched and unset" }
+    }
+    if wire {
+        let error = single("code",string(code)).with("message",string(message))
+        if !reason.is_empty() { error.put("reason",string(reason)) }
+        return move error
     }
     local_rejection(code,reason,message,e.issues)
 }

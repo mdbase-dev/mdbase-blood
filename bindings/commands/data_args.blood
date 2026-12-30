@@ -1,0 +1,114 @@
+namespace mdbase
+
+// Deliberately separate from the preview-first CLI. Only the data command
+// binary interprets an unqualified create/update/rename/delete as a write.
+priv struct DataArgs {
+    name: str = ""
+    args: Vec<str> = []
+    opts: Value = obj()
+}
+priv fn bad_argument(message: str) -> CliError { host_failure("invalid_request",message) }
+
+priv fn data_help() -> str {
+    let text = "mdbase-data [--json] [--state-dir DIR] COMMAND [-C FOLDER]\n"
+    text.push("  init [PATH] [--name NAME] [--timezone ZONE]\n")
+    text.push("  read PATH                         Print Markdown or a JSON record\n")
+    text.push("  query [--types T,U] [--where EXPR] [--order-by FIELD,-FIELD]\n")
+    text.push("        [--offset N] [--limit N] [--include-body]  or  query --request FILE\n")
+    text.push("  validate [PATH ...]               Exit 1 on errors\n")
+    text.push("  types list | types show NAME\n")
+    text.push("  create [--path PATH] [--type TYPE] [--fields JSON] [--body TEXT | --body-file FILE]\n")
+    text.push("  update PATH [--fields JSON] [--body TEXT | --body-file FILE]\n")
+    text.push("  delete PATH | rename PATH TO [--no-update-refs]\n")
+    text.push("  batch --request FILE              Atomic {ops:[...]} request\n")
+    text.push("Writes apply by default. Use --dry-run to preview. Supply --if-revision HEX on\n")
+    text.push("update, delete or rename to guard a write. A FILE of - reads UTF-8 stdin.\n")
+    text.push("Only unregistered local folders are supported. Use the installed mdbase for daemon access.\n")
+    text
+}
+
+priv fn data_options(cmd: str) -> Vec<str> fails { CliError } {
+    match cmd {
+        "init" => ["name","timezone"]
+        "read" | "types" | "validate" => []
+        "query" => ["types","where","order-by","offset","limit","include-body","request"]
+        "create" => ["path","type","fields","body","body-file","dry-run"]
+        "update" => ["fields","body","body-file","if-revision","dry-run"]
+        "delete" => ["if-revision","dry-run"]
+        "rename" => ["update-refs","no-update-refs","if-revision","dry-run"]
+        "batch" => ["request","dry-run"]
+        _ => { fail bad_argument("Unknown command '$cmd'. See mdbase-data --help") }
+    }
+}
+priv fn check_data_args(c: DataArgs) fails { CliError } {
+    let allowed = data_options(c.name)?
+    for key in c.opts.keys {
+        if key == "json" || key == "state-dir" || key == "root" || key == "yes" { continue }
+        if !allowed.contains(key) { fail bad_argument("Unexpected option --$key for ${c.name}") }
+    }
+    let n = c.args.len()
+    let ok = match c.name {
+        "init" => n == 0 || (n == 1 && !c.opts.has("root"))
+        "types" => (n == 1 && c.args[0] == "list") || (n == 2 && c.args[0] == "show")
+        "validate" => true
+        "read" | "update" | "delete" => n == 1
+        "rename" => n == 2
+        _ => n == 0
+    }
+    if !ok { fail bad_argument("Invalid arguments for ${c.name}. See mdbase-data --help") }
+    if c.opts.has("request") && c.name == "query" {
+        for key in ["types","where","order-by","offset","limit"] {
+            if c.opts.has(key) { fail bad_argument("--request conflicts with --$key") }
+        }
+    }
+    if c.name == "batch" && !c.opts.has("request") { fail bad_argument("batch requires --request FILE") }
+    if c.opts.has("update-refs") && c.opts.has("no-update-refs") { fail bad_argument("Conflicting reference options") }
+    if c.opts.has("body") && c.opts.has("body-file") { fail bad_argument("Choose --body or --body-file") }
+}
+
+priv fn data_arguments(words: Vec<str>) -> DataArgs fails { CliError } {
+    let out = DataArgs {}
+    let literal = false
+    let i = 0u64
+    while i < words.len() {
+        let word = words[i]
+        i += 1
+        if !literal && word == "--" { literal = true;continue }
+        if literal || !word.starts_with("-") || word == "-" {
+            if out.name.is_empty() { out.name = word.clone() } else { out.args.push(word.clone()) }
+            continue
+        }
+        if word == "--help" || word == "-h" { out.name = "help";return move out }
+        if word == "-c" || word == "--collection" || word.starts_with("--collection=") {
+            fail host_failure("daemon_required","Use mdbase to access a daemon collection")
+        }
+        if !word.starts_with("--") && !word.starts_with("-C") { fail bad_argument("Unknown option $word") }
+        let stop = word.find("=") ?? word.len()
+        let key = if word.starts_with("-C") { "root" } else { part(word,2,stop) }
+        let flag = key == "json" || key == "dry-run" || key == "yes" || key == "include-body" || key == "update-refs" || key == "no-update-refs"
+        let multiple = key == "types" || key == "order-by"
+        if !multiple && out.opts.has(key) { fail bad_argument("Duplicate option --$key") }
+        if flag {
+            if stop < word.len() { fail bad_argument("Unexpected value for --$key") }
+            out.opts.put(key,boolean(true))
+            continue
+        }
+        let value = ""
+        if word.starts_with("-C") && word.len() > 2 && !word.starts_with("-C=") { value = tail(word,2) }
+        else if stop < word.len() { value = tail(word,stop+1) }
+        else {
+            if i == words.len() || words[i].starts_with("--") || words[i] == "-C" { fail bad_argument("Missing value after --$key") }
+            value = words[i].clone()
+            i += 1
+        }
+        if multiple {
+            let values = if out.opts.has(key) { out.opts.get(key) } else { list() }
+            for v in value.split(",") { values.items.push(string(v)) }
+            out.opts.put(key,move values)
+        } else if key == "limit" || key == "offset" {
+            out.opts.put(key,cli_number(value) ?? { fail bad_argument("Expected a nonnegative integer for --$key") })
+        } else { out.opts.put(key,string(value)) }
+    }
+    check_data_args(out)?
+    out
+}

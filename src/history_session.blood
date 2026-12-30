@@ -163,7 +163,7 @@ priv fn Session.local_write(mut s: Session,mut h: RecordHistory,args: Value) -> 
     h.begin_change()
     let result = match try s.plan_step(mut h,batch.change,true) {
         .Ok(receipt) => h.local_result(batch,receipt)
-        .Err(e) => invalid(batch.failure(h.undo.position,e))
+        .Err(e) => invalid(batch.failure(h.undo.position,e,args.get("wire_errors").yes()))
     }
     if result.get("valid").yes() {
         s.commit_plan_reads(h)

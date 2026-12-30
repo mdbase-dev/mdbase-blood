@@ -42,6 +42,9 @@ def check_clients(folder, env, stage, package=None):
         if actual != result:
             raise SystemExit("JS and native queries differ")
     print(run("node", "scripts/compare.mjs").strip())
+    if (folder / "build/mdbase-data").is_file():
+        run(sys.executable, "-B", "test/test_data_cli.py")
+        print("Verified standalone data commands")
     if (folder / "build/mdbase-local").is_file():
         run("node", "--no-warnings", "examples/local.mjs", "standalone")
         print("Verified standalone SQLite folder client")
@@ -139,6 +142,8 @@ def check(rebuild):
             goals = ["all", "shared", "test", "playground", "models"]
             if identity.get("node_binding"):
                 goals.append("node-binding")
+            if identity.get("data_cli"):
+                goals.append("data-cli")
             if identity.get("native_library"):
                 goals.extend(["native-library", "library-client"])
             if identity.get("folder_abi"):
@@ -146,6 +151,8 @@ def check(rebuild):
             subprocess.run(["make", *goals], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
         additional = ["mdbase-local"] if identity.get("native_library") else []
+        if identity.get("data_cli"):
+            additional.append("mdbase-data")
         if identity.get("node_binding"):
             additional.append("mdbase-engine.node")
         if identity.get("folder_abi"):

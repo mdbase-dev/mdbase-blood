@@ -1,0 +1,42 @@
+namespace mdbase
+
+// Open folders only when the selected Linux profile grants no ownership to
+// the daemon. A stopped daemon still owns its registrations. This executable
+// does not read account data or use the daemon control protocol.
+priv fn data_state_dir(options: Value) -> str needs { std.sys.Env } fails { CliError } {
+    if options.has("state-dir") {
+        let path = options.field("state-dir")
+        if path.is_empty() { fail bad_argument("--state-dir expects a directory") }
+        return move path
+    }
+    let override = std.sys.Env.var("MDBASE_HOME") ?? ""
+    if !override.is_empty() { return move override }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { fail bad_argument("No HOME. Supply --state-dir to check folder ownership") }
+    "$home/.local/state/mdbase"
+}
+
+priv fn check_data_profile(root: str,state: str) needs { std.sys.Fs } fails { CliError } {
+    let file = "$state/collections.json"
+    if require_regular(file)? is .None { return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file,16777216) ?? {
+        fail host_failure("registry","Cannot read the collection registry")
+    }
+    let text = bytes.to_str() ?? { fail host_failure("registry","Expected a UTF-8 collection registry") }
+    let registry = strict_json(text) ?? { fail host_failure("registry","Cannot parse the collection registry") }
+    let collections = registry.get("collections")
+    if registry.get("schema_version").kind != .Int || registry.get("schema_version").i() != 1 || collections.kind != .List {
+        fail host_failure("registry","Unsupported collection registry")
+    }
+    for entry in collections.items {
+        let path = entry.field("root")
+        if !path.starts_with("/") || path.contains("\u{0}") { fail host_failure("registry","Invalid collection registration") }
+        let registered = std.path.normalize(path)
+        if registered == "/" || registered == root || root.starts_with("$registered/") {
+            fail host_failure("daemon_not_running","This folder is registered. Open it through mdbase and its daemon")
+        }
+        if registered.starts_with("$root/") {
+            fail host_failure("contains_collection","This folder contains a registered collection")
+        }
+    }
+}

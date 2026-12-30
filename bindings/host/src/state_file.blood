@@ -22,7 +22,7 @@ priv fn private_directory(path: str) -> std.sys.Stat needs { std.sys.Fs } fails 
 }
 
 priv fn unsafe_host_path(path: str) -> CliError { host_failure("invalid_path","Unsafe path $path") }
-priv fn host_path(directory: str,create: bool) -> str needs { std.sys.Fs } fails { CliError } {
+priv fn host_absolute(directory: str) -> str needs { std.sys.Fs } fails { CliError } {
     if directory.is_empty() || directory.contains("\u{0}") { fail host_failure("invalid_input","Expected a directory") }
     // Fs.resolve follows links, including in the existing prefix of a
     // missing path. Only resolve the process cwd. Inspect user components
@@ -31,6 +31,10 @@ priv fn host_path(directory: str,create: bool) -> str needs { std.sys.Fs } fails
     let full = if directory.starts_with("/") { std.path.normalize(directory) }
                else { std.path.normalize("$cwd/$directory") }
     if !full.starts_with("/") || full == "/" { fail unsafe_host_path(full) }
+    move full
+}
+priv fn host_path(directory: str,create: bool) -> str needs { std.sys.Fs } fails { CliError } {
+    let full = host_absolute(directory)?
     let prefix = ""
     for name in full.split("/") {
         if name.is_empty() { continue }

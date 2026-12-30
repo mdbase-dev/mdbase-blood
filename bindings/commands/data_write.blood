@@ -1,0 +1,57 @@
+namespace mdbase
+
+// One ephemeral session per invocation. A preview is discarded when its
+// folder closes. It never enters the file journal or installs identities.
+priv fn data_write(mut folder: LocalFolder,request: Value,json: bool)
+    needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    assert_ownership(folder)?
+    let now = hosted_now()
+    let dry = request.get("dry_run").yes()
+    let args = single("action",string("local_call")).with("name",string("apply"))
+    args.put("input",request.clone())
+    args.put("preserve_order",boolean(true))
+    args.put("wire_errors",boolean(true))
+    if !folder.timezone.is_empty() { args.put("timezone",string(folder.timezone)) }
+    args.put("clock_ms",integer(now))
+    args.put("clock",string(format_timestamp(now/1000,(now%1000)*1000000)))
+    args.put("seed",string(cli_seed()?))
+    args.put("identity_seed",string(cli_seed()?))
+    let ids = id_stream(single("seed",string(cli_seed()?)))
+    let mutation = ids.uuid_v7(now)
+    if mutation.is_empty() { fail cli_error("Cannot allocate mutation ID") }
+    let reply = folder.state.engine.command(args)
+    if !reply.has("ok") && !reply.has("error") { fail observation_error(reply) }
+    let records = data_ok(reply)?
+    let out = if json { data_receipt(folder.state.engine,reply,mutation,dry) } else { nil() }
+    if !dry { deliver_draft(mut folder,reply,request,missing())? }
+    if json { print_data(out)?;return }
+    let n = 0u64
+    for op in request.get("ops").items {
+        let kind = op.field("op")
+        let verb = if dry { "would $kind" } else { "${kind}d" }
+        if kind == "delete" { say_data("$verb ${op.field("target")}\n")?;continue }
+        if kind == "rename" { say_data("$verb ${op.field("target")} -> ${op.field("to")}\n")? }
+        else { say_data("$verb ${records.items[n].field("path")}\n")? }
+        n += 1
+    }
+    for row in records.items {
+        for issue in row.get("issues").items {
+            warn_data("${row.field("path")}: ${issue.field("severity")} ${issue.field("code")}: ${issue.field("message")}\n")
+        }
+    }
+}
+
+priv fn data_receipt(s: Session,reply: Value,id: str,dry: bool) -> Value {
+    let out = single("dry_run",boolean(dry)).with("mutation",string(id))
+    out.put("published",string("published"))
+    let records = list()
+    if s.history is .Some(h) {
+        for effect in reply.get("effects").items {
+            if !effect.has("document") { continue }
+            let r = h.catalog.record(effect.field("path"),effect.field("document"))
+            records.items.push(data_record(h.catalog.local_view(r,effect.field("id")),false))
+        }
+    }
+    out.put("records",move records)
+    move out
+}

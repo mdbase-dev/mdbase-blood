@@ -1,0 +1,39 @@
+namespace mdbase
+
+priv fn data_zone() -> str needs { std.sys.Fs,std.sys.Env } {
+    let name = std.sys.Env.var("TZ") ?? ""
+    if plausible_timezone(name) && zone(name).is_some() { return move name }
+    let link = std.sys.Fs.resolve("/etc/localtime") ?? ""
+    if (try link.find("zoneinfo/")) is .Ok(i) {
+        let detected = tail(link,i+9)
+        if plausible_timezone(detected) && zone(detected).is_some() { return move detected }
+    }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("/etc/timezone",1024) ?? { return "" }
+    let text = data.to_str() ?? { return "" }
+    let detected = text.trim()
+    if plausible_timezone(detected) && zone(detected).is_some() { return detected.clone() }
+    ""
+}
+
+// Init writes the same config and guide as LocalFolder. Do not require an
+// index build to initialize a directory full of existing notes.
+priv fn data_init(c: DataArgs,state: str,machine: str,json: bool)
+    needs { VaultHost,std.sys.Stdio } fails { CliError } {
+    let path = if c.args.is_empty() { c.opts.get("root").or_text(".") } else { c.args[0].clone() }
+    check_data_profile(host_absolute(path)?,state)?
+    let root = host_path(path,true)?
+    if require_regular("$root/mdbase.yaml")? is .None {
+        let init = c.opts.only(["name","timezone"])
+        if !init.has("timezone") && !machine.is_empty() { init.put("timezone",string(machine)) }
+        if !local_config(init).get("valid").yes() { fail bad_argument("Expected an IANA time zone") }
+        let root_id = root_stat(root)?
+        let parent = private_directory("$root/.mdbase")?
+        let fd = writer_fd(root)?
+        defer unlock_writer(move fd)
+        let lease = announce_host(root,root_id,parent,fd,obj())?
+        defer relinquish(lease)
+        initialize_layout(lease,init)?
+    }
+    if json { print_data(single("path",string(root)))? }
+    else { say_data("Collection folder: $root\n")? }
+}

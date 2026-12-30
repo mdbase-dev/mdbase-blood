@@ -19,6 +19,8 @@ build/mdbase -C examples/tasks query \
 
 The [native CLI](docs/native.md) can validate files, evaluate CEL, execute views and keep an interactive collection open. Edits are previews by default. On a disposable copy you can add `--apply` to commit a valid plan through the [local journal](docs/recovery.md).
 
+For scripts that use the current mdbase CLI, run `make data-cli` and try [the local data commands](docs/data-cli.md) in a disposable folder. `build/mdbase-data` supports init, read, query, types, validate, create, update, rename, delete and batch. Its writes **apply by default**. Pass `--dry-run` for a preview.
+
 With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.
 
 ```sh

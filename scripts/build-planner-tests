@@ -7,6 +7,7 @@ ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
 root="$PWD"
 work="$root/.reference/upstream"
 if [[ ${1:-} == hosts ]]; then work="$root/.reference/host-planner"; fi
+if [[ ${1:-} == commands ]]; then work="$root/.reference/commands"; fi
 mkdir -p "$work" build
 if command -v flock >/dev/null; then
   exec 8>"$work/.build-lock"
@@ -15,13 +16,20 @@ fi
 case "${1:-core}" in
   core) args=(-p mdbn-core --test blood_upstream); stem=blood_upstream ;;
   replica) args=(-p mdbn-replica --lib --features testing); stem=mdbn_replica ;;
+  commands)
+    args=(-p mdbn-daemon --test data_commands)
+    stem=command-tests ;;
   hosts)
     args=(--tests -p mdbn-hosted-worker -p mdbn-wasm -p mdbn-platform-native -p mdbn-local-host --features mdbn-wasm/app-runtime)
     stem=planner-hosts ;;
-  *) echo 'Usage: scripts/build-planner-tests [core|replica|hosts]' >&2; exit 2 ;;
+  *) echo 'Usage: scripts/build-planner-tests [core|replica|hosts|commands]' >&2; exit 2 ;;
 esac
 inputs=(runtime/{Cargo.lock,Cargo.toml,conformance,crates/core,crates/wire,crates/replica})
-if [[ "$stem" == planner-hosts ]]; then
+if [[ "$stem" == command-tests ]]; then
+  inputs+=(runtime/crates/{conformance,wasm,local-host,noise,store-file,platform-native,trust,log-service,log-server,daemon}
+    runtime/docs/account-collection-quota-message.txt config/next-trust/production.json templates/mdbase/README.md)
+  git init -q "$work"
+elif [[ "$stem" == planner-hosts ]]; then
   # Keep the original relative paths for compile-time sources and fixtures.
   inputs+=(runtime/crates/{conformance,hosted-worker,local-host,wasm,noise,store-file,platform-native}
     runtime/packages/sdk/test/fixtures/native-record-links-query.hex templates/mdbase/README.md)
@@ -31,7 +39,13 @@ else
 fi
 git -C "${CONNECT:-$root/../mdbase-connect}" archive "$ref" "${inputs[@]}" | tar xf - -C "$work"
 cd "$work/runtime"
-if [[ "$stem" == planner-hosts ]]; then
+if [[ "$stem" == command-tests ]]; then
+  sed -i 's/"crates\/\*", "xtask"/"crates\/*"/' Cargo.toml
+  # The original test fixture calls a debug-only loopback helper.
+  printf '\n[profile.node-release.package.mdbn-daemon]\ndebug-assertions = true\n' >> Cargo.toml
+  "$root/scripts/stage-binding" crates/daemon
+  python3 "$root/scripts/planner-hosts.py" commands
+elif [[ "$stem" == planner-hosts ]]; then
   sed -i 's/"crates\/\*", "xtask"/"crates\/*"/' Cargo.toml
   "$root/scripts/stage-binding" crates/{hosted-worker,local-host,platform-native,wasm}
   python3 "$root/scripts/planner-hosts.py" stage
@@ -55,6 +69,7 @@ print("Core integration modules:",", ".join(modules))
 PY
 opts=(test --profile node-release --no-run "${args[@]}")
 if command -v rcargo >/dev/null; then
+  cargo locate-project --workspace --message-format plain >/dev/null
   cargo_cmd=rcargo
 else
   cargo_cmd=cargo
@@ -69,6 +84,10 @@ for line in open(sys.argv[1]):
         print(obj['message'].get('rendered',''),file=sys.stderr)
 PY
   exit 1
+fi
+if [[ "$stem" == command-tests ]]; then
+  python3 "$root/scripts/planner-hosts.py" command-install "$cargo_cmd" "${opts[@]}"
+  exit
 fi
 if [[ "$stem" == planner-hosts ]]; then
   python3 "$root/scripts/planner-hosts.py" install "$cargo_cmd" "${opts[@]}"

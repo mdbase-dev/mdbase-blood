@@ -4,7 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$PWD" in
-  "$root"/.reference/replica/runtime|"$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime) ;;
+  "$root"/.reference/replica/runtime|"$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime|"$root"/.reference/commands/runtime) ;;
   *) echo "Expected temporary replica or upstream workspace" >&2; exit 2 ;;
 esac
 lib=libmdbase.so
@@ -21,7 +21,7 @@ fi
 for crate in "$@"; do
   [[ $crate != --baseline ]] || continue
   case "$crate" in
-    replica-oracle|crates/core|crates/replica|crates/hosted-worker|crates/local-host|crates/platform-native|crates/wasm) ;;
+    replica-oracle|crates/core|crates/replica|crates/hosted-worker|crates/local-host|crates/platform-native|crates/wasm|crates/daemon) ;;
     *) exit 2 ;;
   esac
   loader="$crate/build.rs"

@@ -51,6 +51,20 @@ desktop-client:
 HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/package.blood bindings/host/sqlite.c scripts/blood-host templates/mdbase/README.md
 .PHONY: native-library library-race library-package library-client library-check library-interrupt library-tests library-parity
 native-library: build/mdbase-local
+.PHONY: data-cli data-check data-tests data-upstream data-parity
+data-cli: build/mdbase-data
+build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/commands/*.blood) | build
+	BLOOD="$(BLOOD)" scripts/blood-host commands
+	touch $@
+data-check: | build
+	BLOOD="$(BLOOD)" scripts/blood-host commands-check
+data-tests: data-check data-cli
+	python3 -B test/test_data_cli.py
+data-upstream: shared
+	scripts/build-planner-tests commands
+data-parity: all shared data-cli
+	python3 -B scripts/test-data-commands.py $(DATA_TARGETS)
+	python3 -B scripts/test-command-parity.py
 .PHONY: library-rust library-rust-upstream library-addon library-addon-parity library-addon-race
 library-rust: library-shared
 	scripts/test-library-rust tests
@@ -371,6 +385,7 @@ package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY)
 	node scripts/check-package.mjs
 
 .PHONY: bundle offline-kit
+bundle offline-kit: $(if $(or $(wildcard build/mdbase-data),$(filter 1,$(HOST_LIBRARY))),data-cli)
 bundle offline-kit: $(if $(or $(wildcard build/libmdbase_local.so),$(filter 1,$(HOST_LIBRARY))),library-shared)
 bundle: package shared playground
 	python3 scripts/bundle.py

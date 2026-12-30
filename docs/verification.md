@@ -22,6 +22,10 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Direct data commands
+
+The [data CLI checks](data-cli.md#reproduce-the-comparison) exercise the real Connect CLI and daemon with each planner, the standalone Blood executable and disposable folder comparisons. `make data-tests` runs the independent black-box tests without a Connect checkout.
+
 ## Connect planner
 
 The [planner experiment](connect-planner.md) runs the original Connect device, compares complete typed decisions, and compiles upstream test suites against the same adapter. It needs the pinned Connect checkout and Rust build tools. The distributed binaries remain independent of Rust.
@@ -71,7 +75,7 @@ The [host tests](../test/unique-write.test.mjs) also include two offline clients
 
 ## Production SDK against local Blood peers
 
-`make sdk-tests` runs the [local connector](sdk.md) across both targets against Editor’s pinned SDK 0.9.138. Each engine passed 36 direct client cases, 35 Editor record cases and 8 observation cases. Five exercise pack installation and upgrades, seven cover Bases discovery and execution, and five cover file replacement, ranges and pagination, interrupted uploads, corruption and retry across a restart. Seven more exercise live SDK room text, disconnects, presence, offline checkpoints, stale fields and durable folder holds. Two cross-engine runs closed and reopened ordinary folder devices while a write was unconfirmed. The client and the two Editor modules are unchanged. The testing fixture drives Blood replicas and supplies one simulated hold. No Connect gateway or account participates.
+`make sdk-tests` runs the [local connector](sdk.md) across both targets against Editor’s pinned SDK 0.9.138. Each engine passed 37 direct client cases, 35 Editor record cases and 8 observation cases. Five exercise pack installation and upgrades, seven cover Bases discovery and execution, and five cover file replacement, ranges and pagination, interrupted uploads, corruption and retry across a restart. Seven more exercise live SDK room text, disconnects, presence, offline checkpoints, stale fields and durable folder holds. Two cross-engine runs closed and reopened ordinary folder devices while a write was unconfirmed. The client and the two Editor modules are unchanged. The testing fixture drives Blood replicas and supplies one simulated hold. No Connect gateway or account participates.
 
 The [10,000-task SDK check](sdk.md#page-a-large-collection) discovered 48 views in three requests and executed one in 40 windows of 250 rows. Both targets scanned the catalog once, received one full path order and used 39 compact continuations. On a shared Linux host, one run through the public SDK took 1.56 seconds for the Wasm view and 0.99 seconds for the native view. Median subsequent pages took 28.6 ms and 17.7 ms respectively. Discovery took 204 ms and 96 ms separately. These are single-run observations with variable machine load. The assertions cover results and work counts, with no timing threshold.
 

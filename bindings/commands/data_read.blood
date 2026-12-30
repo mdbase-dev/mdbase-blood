@@ -1,0 +1,94 @@
+namespace mdbase
+
+// The native library exposes revisions as sha256:HEX and nullable members.
+// The command line uses bare hex and omits members that were not requested.
+priv fn data_record(row: Value,body: bool) -> Value {
+    let record = row.only(["id","path","frontmatter","types"])
+    let token = row.field("revision")
+    record.put("revision",string(if token.starts_with("sha256:") { tail(token,7) } else { token.clone() }))
+    if body { record.put("body",row.get("body")) }
+    let issues = row.get("issues")
+    if !issues.items.is_empty() {
+        let diagnostics = list()
+        for issue in issues.items { diagnostics.items.push(data_diagnostic(issue,false)) }
+        record.put("diagnostics",move diagnostics)
+    }
+    move record
+}
+priv fn data_read(mut folder: LocalFolder,path: str,json: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let target = string(path)
+    let text = data_ok(folder.call("document",single("target",target.clone())))?
+    if text.kind != .Text { fail host_failure("not_found","no such record") }
+    if json {
+        let result = data_record(data_ok(folder.get(target))?,true)
+        result.put("document",move text)
+        print_data(result)?
+    } else { say_data(text.text)? }
+}
+priv fn data_types(mut folder: LocalFolder,args: Vec<str>,json: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let catalog = data_ok(folder.catalog())?
+    let types = list()
+    for entry in catalog.get("types").items {
+        let summary = entry.only(["name","path"])
+        if entry.get("version").kind != .Null { summary.put("version",entry.get("version")) }
+        if args[0] == "show" {
+            if entry.field("name") != args[1] { continue }
+            let definition = folder.state.engine.current.types.get(args[1])
+            if definition.has("schema") { summary.put("schema",definition.get("schema").get("value")) }
+            summary.put("definition",move definition)
+            print_data(summary)?
+            return
+        }
+        if json { types.items.push(move summary) }
+        else { say_data("${entry.field("name")}\t${entry.field("path")}\n")? }
+    }
+    if args[0] == "show" { fail CliError {code:"not_found",message:"no type named ${args[1]}",reason:"not_found"} }
+    if json { print_data(types)? }
+}
+
+priv fn data_diagnostic(issue: Value,location: bool) -> Value {
+    let out = issue.only(["code","severity","message"])
+    if location && issue.get("location").kind is .Text { out.put("location",issue.get("location")) }
+    if issue.has("details") && issue.get("details").kind != .Null { out.put("details",issue.get("details")) }
+    move out
+}
+priv fn data_count(n: u64,noun: str) -> str {
+    if n == 1 { "1 $noun" } else { "$n ${noun}s" }
+}
+priv fn data_validate(mut folder: LocalFolder,paths: Vec<str>,json: bool) -> u8 needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let checked = paths.len()
+    let rows = list()
+    if paths.is_empty() {
+        rows = data_ok(folder.validate())?
+        checked = folder.state.engine.index.records.len()
+    } else {
+        for path in paths {
+            let result = folder.validate_one(string(path))
+            if result.get("error").field("code") == "not_found" { fail host_failure("not_found","No such validation record.") }
+            let issues = data_ok(result)?
+            if !issues.items.is_empty() { rows.items.push(single("path",string(path)).with("issues",move issues)) }
+        }
+        rows.items.sort_by(local_path_order)
+    }
+    let errors = 0u64
+    let warnings = 0u64
+    let result = list()
+    for row in rows.items {
+        let issues = list()
+        for issue in row.get("issues").items {
+            if issue.field("severity") == "error" { errors += 1 } else { warnings += 1 }
+            if json { issues.items.push(data_diagnostic(issue,true)) }
+            else {
+                let loc = if issue.get("location").kind is .Text { " ${issue.field("location")}" } else { "" }
+                say_data("${row.field("path")}$loc: ${issue.field("severity")} ${issue.field("code")}: ${issue.field("message")}\n")?
+            }
+        }
+        if json { result.items.push(single("path",row.get("path")).with("issues",move issues)) }
+    }
+    if json { print_data(result)? }
+    else if rows.items.is_empty() { say_data("no issues in ${data_count(checked,"record")}\n")? }
+    else {
+        say_data("${data_count(errors,"error")}, ${data_count(warnings,"warning")} in ${rows.items.len()} of ${data_count(checked,"record")}\n")?
+    }
+    if errors > 0 { 1u8 } else { 0u8 }
+}

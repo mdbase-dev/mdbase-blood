@@ -31,9 +31,21 @@ PYGUIDE
 cp .blood-version "$target/"
 cp bindings/wasm/helpers.c "$target/bindings/wasm/"
 cp bindings/host/{package.blood,sqlite.c} "$target/"
+if [[ ${1:-} == commands* ]]; then
+  rm "$target/src/driver.blood" "$target/src/checkout_driver.blood"
+  files=()
+  for unit in bindings/commands/*.blood; do
+    file="src/${unit##*/}"
+    if [[ -e "$target/$file" ]]; then echo "Duplicate Blood source $file" >&2; exit 1; fi
+    cp "$unit" "$target/$file"
+    files+=("$file")
+  done
+fi
 cd "$target"
 case "${1:-build}" in
-  check) "$compiler" check; "$compiler" lint "${files[@]}" ;;
+  commands) "$compiler" build mdbase.main -o ../mdbase-data ;;
+  commands-dev) "$compiler" build mdbase.main --dev -o ../data-dev ;;
+  check|commands-check) "$compiler" check; "$compiler" lint "${files[@]}" ;;
   test) "$compiler" test -k 'local host' ;;
   shared|abi-check)
     cp "$root/bindings/host/abi.blood" src/
@@ -69,5 +81,5 @@ case "${1:-build}" in
     "$compiler" build mdbase.host_probe.main --dev -o ../host-probe ;;
   dev) "$compiler" build mdbase.main --dev -o ../local-dev ;;
   build) "$compiler" build mdbase.main -o ../mdbase-local ;;
-  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client|shared|abi-check]' >&2;exit 2;;
+  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client|shared|abi-check|commands|commands-check|commands-dev]' >&2;exit 2;;
 esac
