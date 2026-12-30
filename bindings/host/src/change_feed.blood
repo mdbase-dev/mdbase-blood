@@ -53,8 +53,7 @@ priv fn append_feed(mut feed: FolderFeed,old: Map<str,Value>,delta: Value,touche
         push_event(mut feed,FolderEvent {version,index,change:move change})
         index += 1
     }
-    if delta.has("asset") {
-        let asset = delta.get("asset")
+    for asset in asset_group(delta.get("asset")).items {
         for side in ["from","to"] {
             let path = asset.field(side)
             if path.is_empty() || (side == "from" && path == asset.field("to")) { continue }

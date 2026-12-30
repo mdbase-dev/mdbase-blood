@@ -37,7 +37,9 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     }
     let reply = file_local_result(h,batch,planned,files.expected)?
     client_check(reply)?
-    let applied = client_witness(h,write,planned,assets)?
+    let applied = if files.expected.kind != .Missing {
+        client_witness(h,write,planned,files.projected)?
+    } else { client_witness(h,write,planned,assets)? }
     // Validate the full response envelope before crossing the commit point.
     // A committed reply must fit even with an eight-byte request ID.
     let raw = client_wire_bytes(applied)?
@@ -97,14 +99,12 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
         enable_receipts(folder.db)?
     }
     let _ = data_ok(folder.types())?
-    if write.include.get("links").yes() && peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer,"")? }
+    if write.include.get("links").yes() && peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer)? }
     let files = file_intent(folder,write,replace)?
     if !write.dry && files.expected.kind != .Missing { enable_assets(folder.db)? }
     let draft = client_plan(mut folder.state.engine,write,digest,mut files,peer.assets)?
     if !write.dry {
-        let sent = if write.change.get("ops").items[0].field("op") == "file_move" {
-            try deliver_draft(mut folder,draft.reply,write.change,missing(),files.prior)
-        } else { try deliver_draft(mut folder,draft.reply,write.change,missing(),data) }
+        let sent = try deliver_draft(mut folder,draft.reply,write.change,missing(),data,files.moves)
         if sent is .Err(error) {
             // A rejected publication refreshes the accepted reader.
             peer.version += 4294967296
@@ -115,7 +115,7 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
         if draft.reply.has("asset") && !peer.assets.binding.is_empty() {
             // A post-commit race cannot turn an accepted submission into a
             // failure. Invalidate the snapshot and retry on the next read.
-            if (try observe_assets(mut folder,mut peer,draft.reply.get("asset").field("id"))) is .Err {
+            if (try observe_assets(mut folder,mut peer,draft.reply.get("asset"))) is .Err {
                 peer.assets = AssetIndex {}
             }
         }

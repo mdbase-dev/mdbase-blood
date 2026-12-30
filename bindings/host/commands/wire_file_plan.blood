@@ -1,31 +1,26 @@
 namespace mdbase
 
-// Only the requested file needs a content descriptor. Other file names
-// participate in destination checks and link resolution, never in queries.
+// File operations share a single observation. Only the requested files
+// need content descriptors. Other names participate in link resolution.
 priv struct FileIntent {
     holders: Vec<ObservedRecord> = []
+    projected: AssetIndex = AssetIndex {}
+    moves: AssetMoves = AssetMoves {}
     expected: Value = missing()
-    prior: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 priv fn asset_descriptor(hash: str,size: u64) -> Value {
     single("kind",string("blob")).with("revision",string("sha256:$hash")).with("blob_id",string(hash))
         .with("size",integer(size.to_i64())).with("id_epoch",integer(0)).with("part_size",integer(1048576))
 }
 
-priv fn file_intent(folder: LocalFolder,write: ClientWrite,replace: bool)
-    -> FileIntent needs { LibraryHost } fails { CliError } {
-    let ops = write.change.get("ops")
-    let file = for op in ops.items { if op.field("op").starts_with("file_") { break true } } else { false }
-    if !file { return FileIntent {} }
-    if ops.items.len() != 1 { fail host_failure("upgrade_required","Submit each local file change separately") }
-    let op = ops.items[0]
+priv fn intent_member(folder: LocalFolder,mut intent: FileIntent,index: AssetIndex,op: Value,replace: bool)
+    -> Value needs { LibraryHost } fails { CliError } {
     let kind = op.field("op")
     let id = op.field("id")
     let to = if kind == "file_put" { op.field("path") } else { op.field("to") }
     if kind != "file_delete" && !asset_path(folder.state,to) {
         fail CliError {code:"invalid_request",reason:"not_a_file_path",message:"Expected an ordinary file path"}
     }
-    let index = asset_index(folder)?
     let from = index.ids.get(id) ?? ""
     if from.is_empty() && (kind != "file_put" || replace || op.has("if_revision")) { fail missing_asset() }
     if kind == "file_put" && !replace && !from.is_empty() { fail asset_conflict() }
@@ -36,30 +31,100 @@ priv fn file_intent(folder: LocalFolder,write: ClientWrite,replace: bool)
         }
         let _ = journal_parent_exists(folder.lease.root,to)?
     }
-    let intent = FileIntent {}
     let before = ""
-    for path in index.paths {
-        let .Some(item) = index.assets.get_view(path) else { fail asset_conflict() }
-        let content = missing()
-        if path == from {
-            intent.prior = asset_bytes(folder.lease.root,item)?
-            before = std.enc.hex_32(std.crypto.sha256(intent.prior.view_of()))
-            content = asset_descriptor(before,intent.prior.len())
-        } else if !op.get("update_refs").yes() { continue }
-        intent.holders.push(ObservedRecord {id:item.id.clone(),path:path.clone(),live:true,file_kind:"ordinary",content:move content})
+    if !from.is_empty() {
+        let .Some(item) = index.assets.get_view(from) else { fail missing_asset() }
+        let prior = asset_bytes(folder.lease.root,item)?
+        before = std.enc.hex_32(std.crypto.sha256(prior.view_of()))
+        let content = asset_descriptor(before,prior.len())
+        intent.holders.push(ObservedRecord {id:id.clone(),path:from.clone(),live:true,file_kind:"ordinary",content:move content})
+        if kind == "file_move" {
+            intent.moves.total += prior.len()
+            if intent.moves.total > 134217728 {
+                fail host_failure("too_large","A batch may move at most 128 MiB of file data")
+            }
+            intent.moves.bytes.insert(id.clone(),move prior)
+        }
     }
     let after = if kind == "file_delete" { "" } else if kind == "file_put" { op.get("content").field("blob_id") } else { before.clone() }
     let expected = single("id",string(id)).with("from",string(from)).with("to",string(to))
     expected.put("before",string(before))
     expected.put("after",string(after))
     expected.put("binding",string(index.binding))
-    intent.expected = move expected
+    move expected
+}
+
+priv fn file_intent(folder: LocalFolder,write: ClientWrite,replace: bool)
+    -> FileIntent needs { LibraryHost } fails { CliError } {
+    let ops = write.change.get("ops")
+    let ids: Set<str> = Set.new()
+    let targets: Vec<u64> = []
+    let check_records: Vec<str> = []
+    let destinations: Set<str> = Set.new()
+    let references = ops.items.len() > 1
+    for i in 0..ops.items.len() {
+        let op = ops.items[i]
+        let kind = op.field("op")
+        if !kind.starts_with("file_") {
+            // Both discovery and uploads mint v8 IDs in derived_asset_id.
+            // Check explicit creates against a fresh inventory, even on a
+            // peer that hasn't listed files. Normal v7 creates need no scan.
+            if kind == "create" || kind == "document" {
+                let id = op.field("id")
+                if id.len() == 36 && id.byte(14) == '8' { check_records.push(id.clone()) }
+            }
+            continue
+        }
+        let to = if kind == "file_put" { op.field("path") } else { op.field("to") }
+        if !ids.insert(op.field("id")) || (!to.is_empty() && !destinations.insert(path_key(to))) {
+            fail CliError {code:"invalid_request",reason:"duplicate_batch_path",message:"A batch names the same file twice"}
+        }
+        targets.push(i)
+        if op.get("update_refs").yes() { references = true }
+    }
+    if targets.is_empty() && check_records.is_empty() { return FileIntent {} }
+    let index = asset_index(folder)?
+    for id in check_records {
+        if index.ids.get_view(id).is_some() { fail asset_conflict() }
+    }
+    if targets.is_empty() { return FileIntent {} }
+    let intent = FileIntent {expected:list()}
+    for i in targets {
+        let entry = intent_member(folder,mut intent,index,ops.items[i],replace)?
+        intent.expected.items.push(move entry)
+    }
+    if references {
+        for path in index.paths {
+            let .Some(file) = index.assets.get_view(path) else { fail asset_conflict() }
+            if ids.contains(file.id) { continue }
+            intent.holders.push(ObservedRecord {id:file.id.clone(),path:path.clone(),live:true,file_kind:"ordinary"})
+        }
+    }
+    if write.include.get("links").yes() {
+        // Only these projected name and identity maps are used for the
+        // receipt. Leave the peer's visible index intact until publication.
+        for entry in intent.expected.items {
+            let from = entry.field("from")
+            let to = entry.field("to")
+            if from.is_empty() { continue }
+            let file = index.assets.remove(from) ?? { fail missing_asset() }
+            let _ = index.folded.remove(path_key(from))
+            if !to.is_empty() {
+                file.path = to.clone()
+                index.assets.insert(to.clone(),move file)
+                index.folded.insert(path_key(to),to.clone())
+            }
+        }
+        intent.projected = move index
+    }
     move intent
 }
 priv fn attach_files(mut h: RecordHistory,mut intent: FileIntent) fails { CliError } {
     if intent.expected.kind == .Missing { return }
     // Text holders, including tombstones, may never be reused as files.
-    if (try h.by_id.get(intent.expected.field("id"))) is .Ok { fail asset_conflict() }
+    for entry in intent.expected.items {
+        if (try h.by_id.get(entry.field("id"))) is .Ok { fail asset_conflict() }
+    }
     while !intent.holders.is_empty() {
         let holder = intent.holders.try_pop() ?? { break }
         if (try h.adopt(move holder)) is .Err { fail asset_conflict() }
@@ -72,31 +137,47 @@ priv fn attach_files(mut h: RecordHistory,mut intent: FileIntent) fails { CliErr
 priv fn file_local_result(h: RecordHistory,batch: LocalBatch,planned: Value,expected: Value) -> Value fails { CliError } {
     if expected.kind == .Missing { return client_local_result(h,batch,planned)? }
     let records = list()
-    let changed = false
+    let remaining: Map<str,u64> = Map.new()
+    for i in 0..expected.items.len() { remaining.insert(expected.items[i].field("id"),i) }
     for effect in planned.get("effects").items {
         let action = effect.field("kind")
         if action != "put_file" && action != "remove_file" { records.items.push(effect.clone()); continue }
-        let remove = expected.field("to").is_empty()
-        let path = if remove { expected.field("from") } else { expected.field("to") }
-        if changed || (action == "remove_file") != remove || expected.field("id") != effect.field("id") ||
-           effect.field("path") != path || (!remove && effect.get("content").field("blob_id") != expected.field("after")) {
+        let i = remaining.remove(effect.field("id")) ?? { fail cli_error("Unexpected file effect") }
+        let entry = expected.items[i]
+        let remove = entry.field("to").is_empty()
+        let path = if remove { entry.field("from") } else { entry.field("to") }
+        if (action == "remove_file") != remove || effect.field("path") != path ||
+           (!remove && effect.get("content").field("blob_id") != entry.field("after")) {
             fail cli_error("Unexpected file effect")
         }
-        changed = true
     }
-    let required = expected.field("from") != expected.field("to") || expected.field("before") != expected.field("after")
-    if required != changed { fail cli_error("Incomplete file plan") }
-    let result = h.local_result(batch,planned.with("effects",move records))
-    if changed { result.put("asset",expected.clone()) }
-    else { result.put("unchanged_asset",expected.clone()) }
+    let result = client_local_result(h,batch,planned.with("effects",move records))?
+    if expected.items.len() == 1 {
+        let entry = expected.items[0]
+        let changed = entry.field("from") != entry.field("to") || entry.field("before") != entry.field("after")
+        if changed != remaining.is_empty() { fail cli_error("Incomplete file plan") }
+        result.put(if changed { "asset" } else { "unchanged_asset" },entry.clone())
+    } else {
+        if !remaining.is_empty() { fail cli_error("Incomplete file plan") }
+        result.put("asset",expected.clone())
+    }
     move result
 }
 
 priv fn detach_files(mut h: RecordHistory) fails { CliError } {
+    // Files were attached at the undo boundary. A create in this same
+    // transaction can have appended a new text holder after those files.
+    // Reinsert the new records in order and repair their slot indexes.
+    let keep: Vec<ObservedRecord> = []
     while h.records.len() > h.undo.count {
         let holder = h.records.try_pop() ?? { fail cli_error("Missing temporary file") }
-        if holder.file_kind != "ordinary" { fail cli_error("Unexpected new holder during file edit") }
         let _ = h.by_id.remove(holder.id)
         if holder.live { let _ = h.by_path.remove(path_key(holder.path)) }
+        if holder.file_kind.is_empty() { keep.push(move holder) }
+        else if holder.file_kind != "ordinary" { fail cli_error("Unexpected holder during file edit") }
+    }
+    while !keep.is_empty() {
+        let holder = keep.try_pop() ?? { break }
+        if (try h.adopt(move holder)) is .Err { fail asset_conflict() }
     }
 }

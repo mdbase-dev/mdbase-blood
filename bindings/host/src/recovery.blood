@@ -12,9 +12,10 @@ priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliErr
     if files.kind != .List || files.items.is_empty() || files.items.len() > 100000 ||
        delta.get("put").kind != .List || delta.get("remove").kind != .List { fail invalid_pending() }
     if delta.has("client_receipt") { check_client_row(delta.get("client_receipt"))? }
-    let asset = delta.get("asset")
+    let group = asset_group(delta.get("asset"))
+    let paths = asset_paths(group)?
     if delta.has("asset") {
-        check_asset_delta(asset)?
+        if group.items.is_empty() { fail invalid_pending() }
         if !delta.has("client_receipt") || delta.has("asset_native") { fail invalid_pending() }
     }
     let names: Set<str> = Set.new()
@@ -28,18 +29,16 @@ priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliErr
             }
         }
         if entry.get("old").strict(entry.get("new")) { fail invalid_pending() }
-        if asset_member(asset,name) {
+        if (try paths.get(name)) is .Ok(slot) {
+            let asset = group.items[slot]
             let old = if name == asset.field("from") { asset.get("before") } else { nil() }
             let next = if name == asset.field("to") { asset.get("after") } else { nil() }
             if !old.strict(entry.get("old")) || !next.strict(entry.get("new")) { fail invalid_pending() }
         }
     }
-    if delta.has("asset") {
-        for path in [asset.field("from"),asset.field("to")] {
-            if !path.is_empty() && !names.contains(path) { fail invalid_pending() }
-        }
-    }
+    for path in paths.keys_view() { if !names.contains(path) { fail invalid_pending() } }
     let ids: Set<str> = Set.new()
+    for asset in group.items { let _ = ids.insert(asset.field("id")) }
     for key in delta.get("remove").items {
         if key.kind != .Text || !uuid_text(key.text) || !ids.insert(key.text.clone()) { fail invalid_pending() }
     }
@@ -72,11 +71,12 @@ priv fn pending_matches_journal(files: Value,journal: NativeJournal) -> bool {
     true
 }
 priv fn observed_side(root: str,disk: HostScan,pending: Value,asset: Value,side: str) -> bool needs { std.sys.Fs } fails { CliError } {
+    let paths = asset_paths(asset_group(asset))?
     for file in pending.items {
         let path = file.field("name")
         if disk.skipped.get_view(path).is_some() { return false }
         let expect = file.get(side)
-        if asset_member(asset,path) {
+        if paths.get_view(path).is_some() {
             if view_file(disk.disk,path).is_some() || !asset_side(root,path)?.strict(expect) { return false }
             continue
         }

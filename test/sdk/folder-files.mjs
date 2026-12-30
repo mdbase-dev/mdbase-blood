@@ -281,14 +281,291 @@ if(probe)for(const recovery of ['stdio','wasm']){
   });
 }
 
-test('rejects stale file guards, an outside text edit and mixed batches before publishing',async t=>{
+test('previews and publishes a file move alongside an update, creation and deletion',async t=>{
+  const f=fixture(t,{[map]:sample,'Travel.md':'Travel\n','Old.md':'Discard\n'});
+  const first=await f.open({apply:true}),c=first.client;
+  const file=await c.files.get({path:map});
+  const travel=await c.get({path:'Travel.md'}),old=await c.get({path:'Old.md'});
+  const dest='archive/Loch.jpg',id=sdk.uuidv7(),mutationId=sdk.uuidv7();
+  const include={links:true,body:true};
+  const ops=[
+    {kind:'update',id:travel.id,ifRevision:travel.revision,patch:new Map([['visited',true]])},
+    {kind:'file_move',id:file.id,from:map,to:dest,ifRevision:file.digest,updateRefs:true},
+    {kind:'create',id,path:'New.md',body:'![[archive/Loch.jpg]]\n'},
+    {kind:'delete',id:old.id,ifRevision:old.revision},
+  ];
+  const cursor=(await c.changes()).cursor;
+  const preview=await c.submit(ops,{dryRun:true,include,mutationId});
+  const projected=preview.receipt.records;
+  assert.deepEqual(projected.map(r=>r.id),[travel.id,id]);
+  assert.deepEqual(projected[1].links[0].resolution,{kind:'file',target:file.id,path:dest});
+  assert.equal(await c.find(id),null);
+  assert.equal(f.read('Travel.md'),'Travel\n');
+  assert.equal(f.read('Old.md'),'Discard\n');
+  assert.deepEqual(readBytes(f,map),sample);
+  assert.equal((await c.files.get(file.id)).path,map);
+  assert.equal((await c.changes({cursor})).changes.length,0);
+  const receipt=await (await c.submit(ops,{include,mutationId})).published;
+  // Preview and publication capture separate wall clocks.
+  const persisted=({mtime,...row})=>{assert.ok(Number.isFinite(mtime));return row;};
+  assert.deepEqual(receipt.records.map(persisted),projected.map(persisted));
+  assert.equal(f.read('Log.md'),'See ![[archive/Loch.jpg|300]] and [map](archive/Loch.jpg).\n');
+  assert.equal(f.read('New.md'),'![[archive/Loch.jpg]]\n');
+  assert.equal((await c.get(travel.id)).frontmatter.visited,true);
+  assert.equal(await c.find(old.id),null);
+  assert.equal((await c.get(id,{include})).links[0].resolution.target,file.id);
+  const {changes}=await c.changes({cursor});
+  assert.equal(new Set(changes.map(e=>e.version)).size,1);
+  assert.deepEqual(changes.map(e=>e.path).sort(),['Log.md','New.md','Old.md','Travel.md',map,dest].sort());
+  await first.close();
+  const second=await f.open({apply:true}),next=second.client;
+  assert.equal((await next.get({path:'New.md'})).id,id);
+  assert.equal((await next.files.get(file.id)).path,dest);
+  assert.deepEqual(await next.files.download(file.id),sample);
+  await (await next.submit(ops,{mutationId})).confirmed;
+  const remove={kind:'file_delete',id:file.id,ifRevision:file.digest};
+  await (await next.submit([remove,{kind:'delete',id}])).published;
+  assert.equal(await next.find(id),null);
+  await assert.rejects(()=>next.files.get(file.id),{code:'not_found'});
+  assert.throws(()=>readBytes(f,dest),{code:'ENOENT'});
+});
+
+function groupFixture(t){
+  return fixture(t,{[map]:sample,'lens.png':sample.slice(2),'erase.pdf':sample.slice(1)});
+}
+
+async function groupEdit(client) {
+  const [a,b,c]=await Promise.all([map,'lens.png','erase.pdf'].map(path=>client.files.get({path})));
+  const id=sdk.uuidv7(),mutationId=sdk.uuidv7();
+  const dest='archive/Bay.jpg',photo='archive/Camera.png';
+  const move=(f,to,updateRefs)=>({kind:'file_move',id:f.id,from:f.path,to,ifRevision:f.digest,updateRefs});
+  const ops=[
+    move(a,dest,true),
+    {kind:'create',id,path:'New.md',body:'![[archive/Bay.jpg]] ![[archive/Camera.png]]\n'},
+    move(b,photo,false),
+    {kind:'file_delete',id:c.id,ifRevision:c.digest},
+  ];
+  return {a,b,c,id,mutationId,dest,photo,ops};
+}
+
+async function checkGroup(f,client,edit,after) {
+  const {a,b,c,id,dest,photo}=edit;
+  for(const [file,to,bytes] of [[a,dest,sample],[b,photo,sample.slice(2)]]){
+    const at=after?to:file.path;
+    assert.equal((await client.files.get(file.id)).path,at);
+    assert.deepEqual(await client.files.download(file.id),bytes);
+    assert.deepEqual(readBytes(f,at),bytes);
+    assert.throws(()=>readBytes(f,after?file.path:to),{code:'ENOENT'});
+  }
+  const at=after?dest:a.path;
+  assert.equal(f.read('Log.md'),'See ![['+at+'|300]] and [map]('+at+').\n');
+  if(after){
+    assert.throws(()=>readBytes(f,c.path),{code:'ENOENT'});
+    await assert.rejects(()=>client.files.get(c.id),{code:'not_found'});
+    const note=await client.get(id,{include:{links:true,body:true}});
+    assert.equal(note.body,f.read('New.md'));
+    assert.deepEqual(note.links.map(l=>l.resolution.target),[a.id,b.id]);
+  }else{
+    assert.deepEqual(await client.files.download(c.id),sample.slice(1));
+    assert.equal(await client.find(id),null);
+    assert.throws(()=>f.read('New.md'),{code:'ENOENT'});
+  }
+}
+
+test('two file moves, a file deletion and text changes use one guarded observation and feed version',async t=>{
+  const f=groupFixture(t);
+  const s=await f.open({apply:true}),client=s.client;
+  const edit=await groupEdit(client),{ops,mutationId}=edit;
+  const {cursor}=await client.changes();
+  const include={body:true,links:true};
+  const stale={...ops[3],ifRevision:'sha256:'+'f'.repeat(64)};
+  await assert.rejects(()=>client.submit([...ops.slice(0,-1),stale],{mutationId}),{code:'conflict'});
+  await assert.rejects(()=>client.submit([ops[0],{...ops[2],to:ops[0].to.toUpperCase()}]),{code:'invalid_request'});
+  await assert.rejects(()=>client.submit([ops[2],ops[2]]),{code:'invalid_request'});
+  const preview=await client.submit(ops,{include,mutationId,dryRun:true});
+  assert.deepEqual(preview.receipt.records[0].links.map(l=>l.resolution.target),[edit.a.id,edit.b.id]);
+  await checkGroup(f,client,edit,false);
+  assert.equal((await client.changes({cursor})).changes.length,0);
+  const accepted=await (await client.submit(ops,{include,mutationId})).confirmed;
+  assert.deepEqual(accepted.records[0].links,preview.receipt.records[0].links);
+  await checkGroup(f,client,edit,true);
+  const page=await client.changes({cursor});
+  assert.equal(page.changes.length,7);
+  assert.equal(new Set(page.changes.map(e=>e.version)).size,1);
+  assert.deepEqual(page.changes.filter(e=>e.entity==='file').map(e=>[e.kind,e.path]),[
+    ['remove',edit.a.path],['put',edit.dest],['remove',edit.b.path],['put',edit.photo],['remove',edit.c.path],
+  ]);
+  assert.equal((await client.changes({cursor:page.cursor})).changes.length,0);
+  await s.close();
+  const second=await f.open({apply:true});
+  await (await second.client.submit(ops,{mutationId})).published;
+  await checkGroup(f,second.client,edit,true);
+});
+
+test('a schema, typed note and file move validate and commit together',async t=>{
+  const f=fixture(t,{[map]:sample});
+  const first=await f.open({apply:true});
+  const c=first.client,file=await c.files.get({path:map});
+  const mutationId=sdk.uuidv7(),id=sdk.uuidv7();
+  const doc=readFileSync(new URL('../../examples/tasks/_types/task.md',import.meta.url),'utf8');
+  const ops=status=>[
+    {kind:'resource_put',path:'_types/task.md',doc,mustNotExist:true},
+    {kind:'file_move',id:file.id,from:map,to:'photo.jpg',ifRevision:file.digest,updateRefs:false},
+    {kind:'create',id,path:'Tasks/Try.md',body:'![[/photo.jpg]] ![[photo.jpg]]',
+      frontmatter:new Map([['type','task'],['title','Try'],['status',status]])},
+  ];
+  await assert.rejects(()=>c.submit(ops('invalid'),{mutationId}),{code:'invalid_record'});
+  assert.throws(()=>f.read('_types/task.md'),{code:'ENOENT'});
+  assert.equal(await c.find(id),null);
+  assert.equal((await c.files.get(file.id)).path,map);
+  await (await c.submit(ops('open'),{mutationId})).confirmed;
+  assert.equal(f.read('_types/task.md'),doc);
+  await first.close();
+  const next=(await f.open({apply:true})).client;
+  assert.equal((await next.files.get(file.id)).path,'photo.jpg');
+  const note=await next.get(id,{include:{links:true}});
+  assert.deepEqual(note.types,['task']);
+  // A bare wiki target searches record names and IDs. A file at
+  // the collection root needs an explicit path.
+  assert.deepEqual(note.links.map(l=>l.resolution),[
+    {kind:'file',target:file.id,path:'photo.jpg'}, {kind:'not_found'},
+  ]);
+  assert.ok(note.frontmatter.created);
+});
+
+if(probe)for(const recovery of ['stdio','wasm']){
+  test('preserves all recovery material if the SQL row and journal disagree via '+recovery,async t=>{
+    const {LocalFolder}=await import('../../lib/local-folder.mjs');
+    const {DatabaseSync}=await import('node:sqlite');
+    const {createHash}=await import('node:crypto');
+    const {readdirSync}=await import('node:fs');
+    for(const point of ['install-3','committed']){
+      const f=groupFixture(t),setup=await f.open();
+      const edit=await groupEdit(setup.client);
+      await setup.close();
+      const {mutationId,ops}=edit;
+      interrupt(f,point,[request(1,'submit',sdk.wire.submitParams.enc({mutationId,ops}))]);
+      const file=join(f.folder,'.mdbase','blood','blood-v1.sqlite');
+      const sql=action=>{
+        const db=new DatabaseSync(file);
+        try{return action(db);}finally{db.close();}
+      };
+      const saved=sql(db=>db.prepare('SELECT * FROM pending').get());
+      const stage=payload=>sql(db=>db.prepare('UPDATE pending SET payload=?,checksum=?')
+        .run(payload,createHash('sha256').update(saved.id+payload).digest('hex')));
+      const dir=join(f.folder,'.mdbase-blood-txn');
+      const journal=()=>readdirSync(dir).sort().map(name=>[name,readFileSync(join(dir,name))]);
+      const before=journal(), visible=[f.read('New.md'),f.read('Log.md'),readBytes(f,edit.dest)];
+      const retry=async()=>{
+        const session=recovery==='stdio'?await f.open():await LocalFolder.open(f.folder,null,{backend:'wasm'});
+        await session.close();
+      };
+      for(const change of ['order','hash']){
+        const pending=JSON.parse(saved.payload);
+        if(change==='order')pending.files.reverse();
+        else pending.files.find(e=>e.name==='Log.md').new='a'.repeat(64);
+        const raw=JSON.stringify(pending);
+        stage(raw);
+        await assert.rejects(retry,recovery==='stdio'?/different file transaction/i:/pending files and journal/i);
+        assert.deepEqual(journal(),before);
+        assert.deepEqual([f.read('New.md'),f.read('Log.md'),readBytes(f,edit.dest)],visible);
+        assert.equal(sql(db=>db.prepare('SELECT payload FROM pending').get().payload),raw);
+      }
+      stage(saved.payload);
+      await retry();
+      const s=await f.open({apply:true});
+      await checkGroup(f,s.client,edit,point==='committed');
+      await (await s.client.submit(ops,{mutationId})).confirmed;
+      await checkGroup(f,s.client,edit,true);
+      await s.close();
+    }
+  });
+
+  test('refuses a damaged file binding or unexpected bytes before completing recovery via '+recovery,async t=>{
+    const {LocalFolder}=await import('../../lib/local-folder.mjs');
+    const {DatabaseSync}=await import('node:sqlite');
+    const {createHash}=await import('node:crypto');
+    const f=groupFixture(t);
+    const setup=await f.open();
+    const edit=await groupEdit(setup.client);
+    await setup.close();
+    const {mutationId,ops,dest,photo}=edit;
+    interrupt(f,'before-identity',[request(1,'submit',sdk.wire.submitParams.enc({mutationId,ops}))]);
+    const file=join(f.folder,'.mdbase','blood','blood-v1.sqlite');
+    function access(dbFn){
+      const db=new DatabaseSync(file);
+      try{return dbFn(db);}finally{db.close();}
+    }
+    const saved=access(db=>db.prepare('SELECT * FROM pending').get());
+    const retry=async()=>{
+      const session=recovery==='stdio'?await f.open():await LocalFolder.open(f.folder,null,{backend:'wasm'});
+      await session.close();
+    };
+    const checkPending=()=>access(db=>{
+      assert.equal(db.prepare('SELECT count(*) AS n FROM pending').get().n,1);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM client_assets').get().n,0);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM client_receipts').get().n,0);
+    });
+    const stage=payload=>access(db=>{
+      const hash=createHash('sha256').update(saved.id+payload).digest('hex');
+      db.prepare('UPDATE pending SET payload=?,checksum=?').run(payload,hash);
+    });
+    const damaged=JSON.parse(saved.payload);
+    assert.equal(damaged.delta.asset.length,3);
+    damaged.delta.asset[1].id=damaged.delta.asset[0].id;
+    stage(JSON.stringify(damaged));
+    await assert.rejects(retry);
+    checkPending();
+    stage(saved.payload);
+    const outside=sample.slice(2).reverse();
+    f.write(photo,outside);
+    await assert.rejects(retry);
+    checkPending();
+    assert.deepEqual(readBytes(f,photo),outside);
+    assert.deepEqual(readBytes(f,dest),sample);
+    f.write(photo,sample.slice(2));
+    await retry();
+    const s=await f.open({apply:true});
+    await checkGroup(f,s.client,edit,true);
+    await (await s.client.submit(ops,{mutationId})).confirmed;
+  });
+
+  test('recovers every member of an interrupted file group via '+recovery,async t=>{
+    const {LocalFolder}=await import('../../lib/local-folder.mjs');
+    const before=['before-prepare','prepared','published','install-0','install-1',
+      'backup-2','install-3','backup-4','install-5','backup-6'];
+    const after=['committed','release-new','retired','before-identity','during-identity','before-commit','identity'];
+    for(const point of before.concat(after)){
+      const f=groupFixture(t);
+      const setup=await f.open();
+      const edit=await groupEdit(setup.client);
+      await setup.close();
+      const {mutationId,ops}=edit;
+      interrupt(f,point,[request(1,'submit',sdk.wire.submitParams.enc({mutationId,ops}))]);
+      if(recovery==='wasm'){
+        const other=await LocalFolder.open(f.folder,null,{backend:'wasm'});
+        await other.close();
+      }
+      const s=await f.open({apply:true});
+      await checkGroup(f,s.client,edit,after.includes(point));
+      await (await s.client.submit(ops,{mutationId})).published;
+      await checkGroup(f,s.client,edit,true);
+      await s.close();
+    }
+  });
+}
+
+test('rejects a stale final member or outside edit before publishing any file or note',async t=>{
   const f=fixture(t,{[map]:sample,'Other.md':'before\n'});
   const s=await f.open({apply:true}),c=s.client;
   const old=await c.files.get({path:map});
   const move={kind:'file_move',id:old.id,from:map,to:'new.jpg',updateRefs:true,ifRevision:old.digest};
   const note=await c.get({path:'Other.md'});
-  const del={kind:'delete',id:note.id,ifRevision:note.revision};
-  await assert.rejects(()=>c.submit([move,del]),{code:'upgrade_required'});
+  const del={kind:'delete',id:note.id,ifRevision:'sha256:'+'0'.repeat(64)};
+  await assert.rejects(()=>c.submit([move,del]),{code:'conflict'});
+  assert.equal((await c.files.get(old.id)).path,map);
+  assert.deepEqual(readBytes(f,map),sample);
+  assert.match(f.read('Log.md'),/maps\/Loch\.JPG/);
   assert.equal(f.read('Other.md'),'before\n');
   const mutationId=sdk.uuidv7();
   f.write('Other.md','changed outside\n');
@@ -305,6 +582,9 @@ test('rejects stale file guards, an outside text edit and mixed batches before p
   const current=await c.files.get(old.id);
   await (await c.files.move(current,'new.jpg',{mutationId,ifRevision:current.digest})).confirmed;
   assert.deepEqual(readBytes(f,'new.jpg'),changed);
+  assert.equal(f.read('Log.md'),'See ![[/new.jpg|300]] and [map](new.jpg).\n');
+  const moved=await c.get({path:'Log.md'},{include:{links:true}});
+  assert.deepEqual(moved.links.map(link=>link.resolution.target),[current.id,current.id]);
   assert.equal(f.read('Other.md'),'changed outside\n');
 });
 
@@ -349,4 +629,33 @@ test('resolves linked files in direct lookup, query and live projections across 
     await (await c.files.delete(file)).confirmed;
     await until('not_found');
   }finally{live.close()}
+});
+
+test('a record cannot take the identity of a discovered or uploaded file',async t=>{
+  const f=fixture(t,{[map]:sample});
+  const first=await f.open({apply:true});
+  const existing=await first.client.files.get({path:map});
+  const file=await first.client.files.upload('maps/Coast.jpg',sample);
+  await file.confirmed;
+  const uploaded=await first.client.files.get({path:'maps/Coast.jpg'});
+  assert.equal(uploaded.id,file.fileId);
+  for(const fixture of [existing,uploaded]){
+    assert.equal(fixture.id[14],'8');
+    const ops=[{kind:'create',id:fixture.id,path:'Taken.md',body:'test'}];
+    await assert.rejects(first.client.submit(ops,{dryRun:true}),{code:'conflict'});
+  }
+  await first.close();
+  const {client}=await f.open({apply:true});
+  const cursor=(await client.changes()).cursor;
+  for(const fixture of [existing,uploaded]){
+    const ops=[{kind:'create',id:fixture.id,path:'Taken.md',body:'test'}];
+    await assert.rejects(client.submit(ops),{code:'conflict'});
+  }
+  assert.equal((await client.changes({cursor})).changes.length,0);
+  await assert.rejects(client.get({path:'Taken.md'}),{code:'not_found'});
+  assert.deepEqual(await client.files.download(existing.id),sample);
+  assert.deepEqual(await client.files.download(uploaded.id),sample);
+  const id='00000000-0000-8000-8000-000000000000';
+  await (await client.submit([{kind:'create',id,path:'Other.md',body:'ok'}])).published;
+  assert.equal((await client.get({path:'Other.md'})).id,id);
 });

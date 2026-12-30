@@ -154,7 +154,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         }
         "list_files" | "get_file" | "read_file" => {
             let _ = data_ok(folder.types())?
-            observe_assets(mut folder,mut peer,"")?
+            observe_assets(mut folder,mut peer)?
             start_file_read(folder,mut peer,method,params)?
         }
         "ack_chunks" | "cancel_stream" => file_read_control(mut peer,params,method=="cancel_stream")?

@@ -24,6 +24,8 @@ priv fn asset_identities(db: IdentityDb) -> Map<str,str> needs { LocalSql } fail
 priv fn check_asset_delta(asset: Value) fails { CliError } {
     let from = asset.field("from")
     let to = asset.field("to")
+    if asset.get("from").kind != .Text || asset.get("to").kind != .Text ||
+        asset.get("before").kind != .Text || asset.get("after").kind != .Text { fail invalid_pending() }
     if asset.kind != .Object || !uuid_text(asset.field("id")) || (from.is_empty() && to.is_empty()) { fail invalid_pending() }
     for name in ["from","to"] {
         let path = asset.field(name)
@@ -33,8 +35,36 @@ priv fn check_asset_delta(asset: Value) fails { CliError } {
         } else if !host_filename(path) || !hash_string("sha256:$hash") { fail invalid_pending() }
     }
 }
-priv fn asset_member(asset: Value,path: str) -> bool {
-    !path.is_empty() && (path == asset.field("from") || path == asset.field("to"))
+// A single file retains the original v5 object shape. A group occupies the
+// same field, so older readers reject the non-object before recovering it.
+// The database still has one binding row per file and one receipt per batch.
+priv fn asset_group(value: Value) -> Value {
+    if value.kind == .List { return value.clone() }
+    let group = list()
+    if value.kind != .Missing { group.items.push(value.clone()) }
+    move group
+}
+priv fn asset_paths(group: Value) -> Map<str,u64> fails { CliError } {
+    let paths: Map<str,u64> = Map.new()
+    let ids: Set<str> = Set.new()
+    let names: Map<str,u64> = Map.new()
+    if group.items.len() > 1000 { fail invalid_pending() }
+    for i in 0..group.items.len() {
+        let asset = group.items[i]
+        check_asset_delta(asset)?
+        if !ids.insert(asset.field("id")) { fail invalid_pending() }
+        let from = asset.field("from")
+        let to = asset.field("to")
+        for side in ["from","to"] {
+            let name = asset.field(side)
+            if name.is_empty() || (side == "to" && from == to) { continue }
+            let normalized = path_key(name)
+            if (names.get(normalized) ?? i) != i { fail invalid_pending() }
+            names.insert(move normalized,i)
+            paths.insert(name.clone(),i)
+        }
+    }
+    move paths
 }
 priv fn asset_side(root: str,path: str) -> Value needs { std.sys.Fs } fails { CliError } {
     if !journal_parent_exists(root,path)? { return nil() }
@@ -51,26 +81,33 @@ priv fn asset_side(root: str,path: str) -> Value needs { std.sys.Fs } fails { Cl
 // The statx identity and digest refer to the same stable regular file.
 priv fn bind_installed_asset(root: str,mut delta: Value) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     if !delta.has("asset") { return }
-    let asset = delta.get("asset")
-    check_asset_delta(asset)?
-    let from = asset.field("from")
-    let to = asset.field("to")
-    if !from.is_empty() && from != to && asset_side(root,from)?.kind != .Null { fail journal_conflict(from) }
-    if to.is_empty() { return }
-    if !journal_parent_exists(root,to)? { fail journal_conflict(to) }
-    let stamp = file_stamp("$root/$to")?
-    if asset_side(root,to)?.text != asset.field("after") { fail journal_conflict(to) }
+    let bindings = obj()
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail journal_conflict(root) }
     defer dir.close_quiet()
-    let key = hosted_file_identity(dir,to,stamp)?
-    delta.put("asset_native",string(key))
+    for asset in asset_group(delta.get("asset")).items {
+        check_asset_delta(asset)?
+        let from = asset.field("from")
+        let to = asset.field("to")
+        if !from.is_empty() && from != to && asset_side(root,from)?.kind != .Null { fail journal_conflict(from) }
+        if to.is_empty() { continue }
+        if !journal_parent_exists(root,to)? { fail journal_conflict(to) }
+        let stamp = file_stamp("$root/$to")?
+        if asset_side(root,to)?.text != asset.field("after") { fail journal_conflict(to) }
+        bindings.put(asset.field("id"),string(hosted_file_identity(dir,to,stamp)?))
+    }
+    delta.put("asset_native",move bindings)
 }
 priv fn finish_asset(db: IdentityDb,delta: Value) needs { LocalSql } fails { CliError } {
-    let asset = delta.get("asset")
-    check_asset_delta(asset)?
-    let _ = db.write("DELETE FROM client_assets WHERE id=?",[asset.get("id")])?
-    if !asset.field("to").is_empty() {
-        if delta.field("asset_native").is_empty() { fail invalid_pending() }
-        let _ = db.write("INSERT INTO client_assets(native,id) VALUES(?,?)",[delta.get("asset_native"),asset.get("id")])?
+    let group = asset_group(delta.get("asset"))
+    for asset in group.items {
+        check_asset_delta(asset)?
+        let _ = db.write("DELETE FROM client_assets WHERE id=?",[asset.get("id")])?
+    }
+    let bindings = delta.get("asset_native")
+    for asset in group.items {
+        if asset.field("to").is_empty() { continue }
+        let key = bindings.field(asset.field("id"))
+        if key.is_empty() { fail invalid_pending() }
+        let _ = db.write("INSERT INTO client_assets(native,id) VALUES(?,?)",[string(key),asset.get("id")])?
     }
 }

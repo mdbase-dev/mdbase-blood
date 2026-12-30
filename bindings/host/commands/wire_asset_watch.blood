@@ -6,7 +6,7 @@ namespace mdbase
 priv fn start_link_reads(mut folder: LocalFolder,mut peer: WirePeer,name: str,p: Cbor)
     needs { LibraryHost } fails { CliError } {
     if !peer.assets.binding.is_empty() { return }
-    if name == "resolve_links" || client_flag(p.field(1).field(4))? { observe_assets(mut folder,mut peer,"")? }
+    if name == "resolve_links" || client_flag(p.field(1).field(4))? { observe_assets(mut folder,mut peer)? }
 }
 priv fn asset_event(mut feed: FolderFeed,file: DiskAsset,kind: str,version: u64,mut index: u64) {
     let change = single("id",string(file.id)).with("path",string(file.path))
@@ -15,20 +15,22 @@ priv fn asset_event(mut feed: FolderFeed,file: DiskAsset,kind: str,version: u64,
     push_event(mut feed,FolderEvent {version,index,change:move change})
     index += 1
 }
-priv fn diff_assets(mut feed: FolderFeed,old: AssetIndex,next: AssetIndex,committed: str) -> bool {
+priv fn diff_assets(mut feed: FolderFeed,old: AssetIndex,next: AssetIndex,committed: Value) -> bool {
+    let reported: Set<str> = Set.new()
+    for entry in asset_group(committed).items { let _ = reported.insert(entry.field("id")) }
     let version = feed.version+1
     let index = 0u64
     // A rename releases the old path before adding the new one. A
     // replacement from outside may even change the ID at the same path.
     for path in old.paths {
         let .Some(file) = old.assets.get_view(path) else { continue }
-        if file.id == committed { continue }
+        if reported.contains(file.id) { continue }
         if next.assets.get_view(path) is .Some(other) && other.id == file.id { continue }
         asset_event(mut feed,file,"remove",version,mut index)
     }
     for path in next.paths {
         let .Some(file) = next.assets.get_view(path) else { continue }
-        if file.id == committed { continue }
+        if reported.contains(file.id) { continue }
         if old.assets.get_view(path) is .Some(other) && other.id == file.id && other.stamp == file.stamp { continue }
         asset_event(mut feed,file,"put",version,mut index)
     }
@@ -36,7 +38,7 @@ priv fn diff_assets(mut feed: FolderFeed,old: AssetIndex,next: AssetIndex,commit
     feed.version += 2
     true
 }
-priv fn observe_assets(mut folder: LocalFolder,mut peer: WirePeer,committed: str)
+priv fn observe_assets(mut folder: LocalFolder,mut peer: WirePeer,committed: Value = missing())
     needs { LibraryHost } fails { CliError } {
     let next = asset_index(folder)?
     if next.binding == peer.assets.binding { return }

@@ -303,6 +303,7 @@ priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Val
 pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) -> Value fails { WriteError } {
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
+    mode.local_files = admission == "local"
     h.check_ops(ops,mode)?
     if h.referencing { h.require_referrers(ops.items[0],mode)? }
     h.capture_ms = if h.track_times && mode.timed { .Some(mode.clock) } else { .None }

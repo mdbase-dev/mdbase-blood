@@ -1,5 +1,12 @@
 namespace mdbase
 
+// Keep the exact source bytes for moves. An upload is already owned by
+// the resumable transfer and can be borrowed without copying it again.
+priv struct AssetMoves {
+    bytes: Map<str,std.bytes.Bytes> = Map.new()
+    total: u64 = 0
+}
+
 priv fn asset_entry(mut tx: DirectoryWrite,asset: Value,path: str,data: std.bytes.Bytes,mut mode: u32)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let root = tx.journal.root
