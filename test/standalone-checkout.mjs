@@ -7,9 +7,14 @@ import {parse,formatReply} from '../lib/engine.mjs';
 export const binary=process.env.MDBASE_PEER_BINARY||'build/mdbase-local';
 export function checkout(root,action,input,write=false) {
   const args=['checkout',action,root];
-  if(input!==undefined)args.push('-');
+  // A command refused without --apply exits before reading stdin. Pass
+  // small unprivileged test requests inline so a closed pipe cannot mask
+  // the real exit code and error. Writes still exercise the stdin form.
+  const payload=input===undefined?undefined:formatReply(input);
+  const inline=!write&&payload!==undefined&&Buffer.byteLength(payload)<65536;
+  if(payload!==undefined)args.push(inline?payload:'-');
   if(write)args.push('--apply');
-  const result=spawnSync(binary,args,{encoding:'utf8',input:input===undefined?undefined:formatReply(input),
+  const result=spawnSync(binary,args,{encoding:'utf8',input:inline?undefined:payload,
     timeout:60000,maxBuffer:100*1024*1024});
   assert.ifError(result.error);
   assert.equal(result.signal,null,result.stderr);
