@@ -22,6 +22,12 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Binary format
+
+`make wire-oracle wire-parity` compares [the Blood decoder](../src/cbor.blood) and [encoder](../src/cbor_encode.blood) with Connect's `mdbn-wire` at `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. Native Blood and Wasm agreed with Rust on 70,420 inputs, including 65,098 rejections. The [test](../scripts/test-wire-codec.mjs) checks the sequence of decoded types, original bytes after re-encoding and exact error variants for all 181 upstream wire fixtures, every zero-, one- and two-byte input and a series of constructed structures, lengths, numeric boundaries and nested maps.
+
+At the `mdb-cbor/1` syntax layer only 12 fixtures are invalid. Other negative cases contain well-formed CBOR with a field or value that violates a specific message schema. This comparison counts them as syntax successes and makes no claim about their acceptance by a typed endpoint. Structure keys are ascending unsigned numbers. User data maps retain insertion order. Floats keep their bits including signed zero. The decoder preserves even a negative CBOR argument beyond the signed range until conversion to an application value. It limits input to 64 MiB, nesting to 128 and values including keys to 524,288. These local budgets can reject larger messages that Rust could decode.
+
 ## Direct data commands
 
 The [data CLI checks](data-cli.md#reproduce-the-comparison) exercise the real Connect CLI and daemon with each planner, the standalone Blood executable and disposable folder comparisons. `make data-tests` runs the independent black-box tests without a Connect checkout.

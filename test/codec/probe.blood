@@ -1,0 +1,57 @@
+namespace mdbase
+
+// Test-only replay endpoint, one hex input per line. Report independently
+// decoded wire kinds as well as the bytes from a fresh encode.
+priv fn shape(value: Cbor,mut out: str) {
+    let kind = match value.kind {
+        .Uint => "u"
+        .Nint => "i"
+        .Bytes => "b"
+        .Text => "s"
+        .Float => "f"
+        .Bool => "?"
+        .Null => "n"
+        .Array => "["
+        .Map => "{"
+        .Missing => "!"
+    }
+    out.push(kind)
+    for item in value.items { shape(item,mut out) }
+    if value.kind is .Map || value.kind is .Array { out.push(".") }
+}
+priv fn transcode(data: [u8]) -> str fails { CborError } {
+    let value = decode_cbor(data)?
+    let out = ""
+    shape(value,mut out)
+    out.push(":")
+    out.push(std.enc.hex_str(encode_cbor(value)?))
+    move out
+}
+priv fn replay_items(lines: str) -> str {
+    let out = ""
+    for line in lines.split("\n") {
+        if line.is_empty() { continue }
+        let bytes = std.enc.hex_decode_vec(line[1..line.len()]) ?? { return "bad fixture\n" }
+        match try transcode(bytes) {
+            .Ok(value) => out.push(value)
+            .Err(error) => out.push("!${error.code}")
+        }
+        out.push("\n")
+    }
+    move out
+}
+@export("mdbase_replay")
+pub fn replay(input: [u8],mut dest: [u8]) -> u64 {
+    let source = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = replay_items(source)
+    if result.len() <= dest.len() {
+        for i in 0..result.len() { dest[i] = result.byte(i) }
+    }
+    result.len()
+}
+pub fn main() fails { std.sys.IoError,std.Malformed } {
+    provide { std.sys.Host } {
+        let text = std.sys.Stdio.read_all_bytes(67108864)?.to_str()?
+        std.sys.Stdio.write_out(replay_items(text))?
+    }
+}

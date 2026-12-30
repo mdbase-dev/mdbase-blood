@@ -1,0 +1,145 @@
+namespace mdbase
+
+// mdb-cbor/1 (Connect runtime/docs/contracts/00-overview.md). Bytes never
+// pass through UTF-8. The numeric payload holds raw CBOR arguments or the
+// exact IEEE 754 bit pattern, so the wire can retain unsigned IDs and -0.0.
+@derive(Copy, Eq)
+pub enum CborKind { Missing, Uint, Nint, Bytes, Text, Array, Map, Bool, Null, Float }
+pub struct Cbor {
+    kind: CborKind = .Missing
+    arg: u64 = 0
+    text: str = ""
+    bytes: Vec<u8> = []
+    items: Vec<Cbor> = []
+}
+pub struct CborError { code: str }
+pub fn bad_cbor(code: str) -> CborError { CborError {code:code.clone()} }
+pub fn cb_uint(n: u64) -> Cbor { Cbor {kind:.Uint,arg:n} }
+pub fn cb_int(n: i64) -> Cbor {
+    if n >= 0 { return cb_uint(n.to_u64()) }
+    Cbor {kind:.Nint,arg:(-1-n).to_u64()}
+}
+pub fn cb_text(s: str) -> Cbor { Cbor {kind:.Text,text:s.clone()} }
+pub fn cb_bytes(move data: Vec<u8>) -> Cbor { Cbor {kind:.Bytes,bytes:move data} }
+pub fn cb_bool(v: bool) -> Cbor { Cbor {kind:.Bool,arg:if v { 1 } else { 0 }} }
+pub fn cb_null() -> Cbor { Cbor {kind:.Null} }
+pub fn cb_array() -> Cbor { Cbor {kind:.Array} }
+pub fn cb_map() -> Cbor { Cbor {kind:.Map} }
+
+// Maps contain key, value, key, value, ... in their encoded order. Numeric
+// field keys are strictly increasing. The order of text keys is user data.
+pub fn Cbor.add(mut m: Cbor,key: u64,move item: Cbor) {
+    m.items.push(cb_uint(key))
+    m.items.push(move item)
+}
+pub fn Cbor.pair(mut m: Cbor,key: str,move item: Cbor) {
+    m.items.push(cb_text(key))
+    m.items.push(move item)
+}
+pub fn Cbor.field(v: Cbor,key: u64) -> Cbor {
+    if v.kind is .Map {
+        let i = 0u64
+        while i+1 < v.items.len() {
+            if v.items[i].kind != .Uint || v.items[i].arg > key { break }
+            if v.items[i].arg == key { return v.items[i+1].clone() }
+            i += 2
+        }
+    }
+    Cbor {}
+}
+pub fn Cbor.at(v: Cbor,pos: u64) -> Cbor {
+    if v.kind is .Array && pos < v.items.len() { return v.items[pos].clone() }
+    Cbor {}
+}
+
+priv fn cbor_keys(map: Cbor) fails { CborError } {
+    if map.items.is_empty() { return }
+    if map.items.len()%2 != 0 { fail bad_cbor("UnexpectedEnd") }
+    let key = map.items[0].kind
+    let seen: Set<str> = Set.new()
+    let i = 0u64
+    while i < map.items.len() {
+        let k = map.items[i]
+        if k.kind != key { fail bad_cbor("MixedMapKeys") }
+        if key is .Uint {
+            if i > 0 && map.items[i-2].arg >= k.arg { fail bad_cbor("UnsortedKeys") }
+        } else if key is .Text {
+            if !seen.insert(k.text.clone()) { fail bad_cbor("DuplicateKey") }
+        } else { fail bad_cbor("MixedMapKeys") }
+        i += 2
+    }
+}
+
+// Independent of the host's pointer width. Avoid preallocation using
+// declared container counts. Work and memory are also bounded for dense
+// arrays of single-byte values, not just for large text and binary blobs.
+priv struct CborReader { pos: u64 = 0, left: u64 = 524288 }
+priv fn CborReader.take(mut r: CborReader,b: [u8],n: u64) -> u64 fails { CborError } {
+    if n > b.len()-r.pos { fail bad_cbor("UnexpectedEnd") }
+    let start = r.pos
+    r.pos += n
+    start
+}
+priv fn CborReader.word(mut r: CborReader,b: [u8],n: u64) -> u64 fails { CborError } {
+    let start = r.take(b,n)?
+    let value = 0u64
+    for i in start..r.pos { value = (value << 8) | b[i].to_u64() }
+    value
+}
+priv fn CborReader.argument(mut r: CborReader,b: [u8],ai: u64) -> u64 fails { CborError } {
+    if ai < 24 { return ai }
+    if ai == 31 { fail bad_cbor("Indefinite") }
+    if ai > 27 { fail bad_cbor("NonCanonicalHead") }
+    let n = 1u64 << (ai-24)
+    let v = r.word(b,n)?
+    let min = if ai == 24 { 24u64 } else { 1u64 << (n*4) }
+    if v < min { fail bad_cbor("NonCanonicalHead") }
+    v
+}
+priv fn CborReader.item(mut r: CborReader,b: [u8],depth: u64) -> Cbor fails { CborError } {
+    if depth > 128 { fail bad_cbor("TooDeep") }
+    if r.left == 0 { fail bad_cbor("TooLong") }
+    r.left -= 1
+    let head = r.word(b,1)?
+    let major = head >> 5
+    let ai = head & 31
+    if major == 6 { fail bad_cbor("Tag") }
+    if major == 7 {
+        if ai == 20 || ai == 21 { return cb_bool(ai == 21) }
+        if ai == 22 { return cb_null() }
+        if ai == 31 { fail bad_cbor("Indefinite") }
+        if ai == 25 || ai == 26 { fail bad_cbor("Float") }
+        if ai != 27 { fail bad_cbor("Simple") }
+        let bits = r.word(b,8)?
+        if !std.f64.from_bits(bits).is_finite() { fail bad_cbor("Float") }
+        return Cbor {kind:.Float,arg:bits}
+    }
+    let n = r.argument(b,ai)?
+    if major == 0 { return cb_uint(n) }
+    if major == 1 { return Cbor {kind:.Nint,arg:n} }
+    if n > b.len()-r.pos { fail bad_cbor("UnexpectedEnd") }
+    if major == 2 {
+        let start = r.take(b,n)?
+        let data: Vec<u8> = []
+        for i in start..r.pos { data.push(b[i]) }
+        return cb_bytes(move data)
+    }
+    if major == 3 {
+        let start = r.take(b,n)?
+        let text = std.text.from_utf8_slice(b[start..r.pos]) ?? { fail bad_cbor("Utf8") }
+        return Cbor {kind:.Text,text:move text}
+    }
+    let count = if major == 4 { n } else { n*2 }
+    if count > r.left { fail bad_cbor("TooLong") }
+    let value = if major == 4 { cb_array() } else { cb_map() }
+    for _ in 0..count { value.items.push(r.item(b,depth+1)?) }
+    if major == 5 { cbor_keys(value)? }
+    move value
+}
+pub fn decode_cbor(input: [u8]) -> Cbor fails { CborError } {
+    if input.len() > 67108864 { fail bad_cbor("TooLong") }
+    let r = CborReader {}
+    let v = r.item(input,0)?
+    if r.pos != input.len() { fail bad_cbor("TrailingBytes") }
+    move v
+}

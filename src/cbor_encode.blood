@@ -1,0 +1,91 @@
+namespace mdbase
+
+priv fn cbor_head(mut out: Vec<u8>,major: u8,n: u64) {
+    let prefix = major << 5
+    if n < 24 { out.push(prefix | n.to_u8()) }
+    else if n <= 255 { out.push(prefix | 24);out.push(n.to_u8()) }
+    else if n <= 65535 { out.push(prefix | 25);out.push_u16_be(n.to_u16()) }
+    else if n <= 4294967295 { out.push(prefix | 26);out.push_u32_be(n.to_u32()) }
+    else { out.push(prefix | 27);out.push_u64_be(n) }
+}
+priv fn append_cbor(mut out: Vec<u8>,value: Cbor,depth: u64,mut left: u64) fails { CborError } {
+    if depth > 128 { fail bad_cbor("TooDeep") }
+    if left == 0 || out.len() >= 67108864 { fail bad_cbor("TooLong") }
+    left -= 1
+    match value.kind {
+        .Uint => cbor_head(mut out,0,value.arg)
+        .Nint => cbor_head(mut out,1,value.arg)
+        .Bytes => {
+            if value.bytes.len() > 67108864-out.len() { fail bad_cbor("TooLong") }
+            cbor_head(mut out,2,value.bytes.len())
+            out.append_copy(value.bytes)
+        }
+        .Text => {
+            if value.text.len() > 67108864-out.len() { fail bad_cbor("TooLong") }
+            cbor_head(mut out,3,value.text.len())
+            out.push_str(value.text)
+        }
+        .Array | .Map => {
+            if value.items.len() > left { fail bad_cbor("TooLong") }
+            if value.kind is .Array { cbor_head(mut out,4,value.items.len()) }
+            else {
+                cbor_keys(value)?
+                cbor_head(mut out,5,value.items.len()/2)
+            }
+            for item in value.items { append_cbor(mut out,item,depth+1,mut left)? }
+        }
+        .Null => out.push(246)
+        .Bool => {
+            if value.arg > 1 { fail bad_cbor("Simple") }
+            out.push(if value.arg == 1 { 245u8 } else { 244u8 })
+        }
+        .Float => {
+            if !std.f64.from_bits(value.arg).is_finite() { fail bad_cbor("Float") }
+            out.push(251)
+            out.push_u64_be(value.arg)
+        }
+        .Missing => { fail bad_cbor("Simple") }
+    }
+}
+pub fn encode_cbor(value: Cbor) -> Vec<u8> fails { CborError } {
+    let bytes: Vec<u8> = []
+    let left = 524288u64
+    append_cbor(mut bytes,value,0,mut left)?
+    if bytes.len() > 67108864 { fail bad_cbor("TooLong") }
+    move bytes
+}
+
+test "wire CBOR preserves floats, text order, arbitrary bytes and integer endpoints" {
+    for raw in ["00","17","1818","190100","1a00010000","1b0000000100000000","1bffffffffffffffff",
+        "3b7fffffffffffffff","fb8000000000000000","fb0000000000000001","fb7fefffffffffffff",
+        "a2616200616101","8463e282ac42ff00f4f5","a200f60182001818"] {
+        let b = std.enc.hex_decode_vec(raw)?
+        let v = decode_cbor(b)?
+        assert std.enc.hex_str(encode_cbor(v)?) == raw
+    }
+    assert std.enc.hex_str(encode_cbor(cb_int(std.i64.MIN))?) == "3b7fffffffffffffff"
+    let fields = cb_map()
+    fields.add(1,cb_text("ω"))
+    fields.add(5,cb_array())
+    assert fields.field(1).text == "ω"
+    assert fields.field(0).kind is .Missing
+    assert fields.field(5).at(0).kind is .Missing
+    let bytes = encode_cbor(fields)?
+    assert decode_cbor(bytes)?.field(1).text == "ω"
+}
+test "wire CBOR rejects mixed maps and duplicate keys while encoding and decoding" {
+    for raw in ["a201000000","a201000100","a20100616100","a2616100616100","a1f500",
+        "c000","7f","4303","fc","fb7ff0000000000000","1800","61ff","0001","830001","9f01ff"] {
+        let b = std.enc.hex_decode_vec(raw)?
+        assert (try decode_cbor(b)) is .Err
+    }
+    let m = cb_map()
+    m.pair("file",cb_null())
+    m.pair("file",cb_uint(0))
+    assert (try encode_cbor(m)) is .Err
+    let s = cb_map()
+    s.add(7,cb_null())
+    s.add(2,cb_null())
+    assert (try encode_cbor(s)) is .Err
+    assert (try encode_cbor(Cbor {kind:.Float,arg:std.f64.NAN.to_bits()})) is .Err
+}

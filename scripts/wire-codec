@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$PWD/$compiler"
+work=build/codec
+mkdir -p "$work"
+cp .blood-version src/cbor.blood src/cbor_encode.blood test/codec/{package,probe}.blood "$work/"
+cd "$work"
+"$compiler" test
+"$compiler" build mdbase.main -o ../wire-blood
+"$compiler" build mdbase --target wasm32-unknown-unknown --emit cdylib -o ../wire-blood.wasm

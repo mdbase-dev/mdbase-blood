@@ -51,6 +51,14 @@ desktop-client:
 HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/package.blood bindings/host/sqlite.c scripts/blood-host templates/mdbase/README.md
 .PHONY: native-library library-race library-package library-client library-check library-interrupt library-tests library-parity
 native-library: build/mdbase-local
+.PHONY: wire-oracle wire-codec wire-parity
+wire-oracle: | build
+	scripts/wire-oracle
+wire-codec: | build
+	BLOOD="$(BLOOD)" scripts/wire-codec
+wire-parity: wire-codec
+	node scripts/test-wire-codec.mjs
+
 .PHONY: data-cli data-check data-tests data-upstream data-parity
 data-cli: build/mdbase-data
 build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood) | build
