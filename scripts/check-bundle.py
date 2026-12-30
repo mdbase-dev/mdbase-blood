@@ -113,7 +113,12 @@ def check(rebuild):
         env = environment(stage, here)
         subprocess.run(["make", "setup"], check=True, env=env, cwd=here)
         env["BLOOD"] = "./.tools/blood"
-        subprocess.run(["make", "all", "shared", "test", "playground"], check=True, env=env, cwd=here)
+        # Blood rejects cache paths anywhere in the parent Git checkout.
+        base = Path(os.getenv("BLOOD_CACHE_DIR") or os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="mdbase-blood-check-", dir=base.resolve()) as empty:
+            env["BLOOD_CACHE_DIR"] = empty
+            subprocess.run(["make", "all", "shared", "test", "playground"], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
         for output in ["mdbase", "mdbase.wasm", "playground.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:
