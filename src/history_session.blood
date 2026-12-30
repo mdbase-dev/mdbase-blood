@@ -241,7 +241,8 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
     match action {
         "local_call" => {
             if args.field("name") == "apply" || args.field("name") == "batch" { return s.local_write(mut h,args) }
-            s.refresh_plan_reads(h)
+            let name = args.field("name")
+            if name != "get" && name != "document" { s.refresh_plan_reads(h) }
             s.local_read(h,args)
         }
         "local_resolve" => {
@@ -256,6 +257,14 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
             reply
         }
         "local_observe" => s.local_observe(mut h,args)
+        "local_paths" => {
+            // The journal must validate its paths independently of planning.
+            // Reuse this live worker so each save avoids starting another VM.
+            let .Some(paths) = args.peek("paths") else { return reject("invalid_request") }
+            let checks = list()
+            for path in paths.items { checks.items.push(string(check_path(path.text))) }
+            valid_result(true).with("checks",move checks)
+        }
         "local_times" => {
             let observed = args.get("mtimes")
             if !valid_mtimes(observed) { return reject("invalid_mtimes") }

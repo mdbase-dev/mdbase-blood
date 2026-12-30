@@ -1,0 +1,146 @@
+namespace mdbase
+
+// Read-only child of one local folder worker. Send the observation with raw
+// UTF-8 bodies, then keep that exact reference for later journal checks.
+// The writer sends only its committed changes. Each new comparison still
+// discovers every name and reads the bytes, including files whose size,
+// inode, ctime and mtime match. A failed comparison retires this guard.
+priv struct FolderGuard {
+    files: Map<str,str> = Map.new()
+    size: u64 = 0
+}
+priv fn FolderGuard.remember(mut g: FolderGuard,k: str,body: str) fails { CliError } {
+    if body.len() > 67108864-g.size { fail cli_error("Guard capacity exceeded") }
+    g.size += body.len()
+    g.files.insert(k.clone(),body.clone())
+}
+priv fn FolderGuard.amend(mut g: FolderGuard,changes: Value) fails { CliError } {
+    if changes.kind != .Object { fail cli_error("Invalid file delta") }
+    for i in 0..changes.keys.len() {
+        let k = changes.keys[i]
+        if g.files.remove(k) is .Some(old) { g.size -= old.len() }
+        let v = changes.items[i]
+        if v.kind is .Null { continue }
+        if v.kind != .Text { fail cli_error("Invalid file delta") }
+        g.remember(k,v.text)?
+    }
+    if g.files.len() > 100000 { fail cli_error("Guard file limit exceeded") }
+}
+// Checking a journal requires no UTF-8 decoding and no second catalog.
+// Compare a bounded read of each current regular file with the bytes
+// already admitted. A short read, a special file, or a changed directory
+// goes through the ordinary diagnostic scan. No timestamp can prove a hit.
+priv fn guard_bytes(dir: std.os.DirFd,name: str,text: str,mut scratch: std.bytes.Bytes) -> bool
+    needs { std.sys.Fs,std.os.Libc } {
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(name,flags,0) ?? { return false }
+    defer std.os.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? { return false }
+    if !(stat.kind is .File) || stat.len != text.len() { return false }
+    let n = text.len()+1
+    if scratch.len() < n { scratch.resize(n,0u8) }
+    let read = fd.pread(mut scratch.slice_mut(0,n),0) ?? { return false }
+    read == text.len() && std.bytes.eq(scratch.view_range(0,read),text)
+}
+
+priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let config = g.files.get("mdbase.yaml") ?? { return false }
+    let rules = open_collection(single("files",single("mdbase.yaml",string(config)))).discovery()
+    let cut = DirectoryCut {}
+    for ext in rules.extensions { add_unique(mut cut.extensions,ext) }
+    cut.definitions = ["${rules.types_folder}/","${rules.contracts_folder}/"]
+    let root_before = root_stat(root)?
+    let pending: Vec<str> = [""]
+    let visited: Set<str> = Set.new()
+    let scratch = std.bytes.Bytes.new()
+    while !pending.is_empty() {
+        let prefix = pending.try_pop() ?? { break }
+        let child = std.text.strip_suffix(prefix,"/") ?? ""
+        let folder = if prefix.is_empty() { root.clone() } else { "$root/$child" }
+        let before = root_stat(folder)?
+        let dir = std.os.DirFd.open_dir_nofollow(folder) ?? { return false }
+        defer dir.close_quiet()
+        let entries = entries_in(folder,!prefix.is_empty(),false)?
+        for entry in entries {
+            let name = entry.name
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            let path = "$prefix$name"
+            if name == "mdbase.yaml" && !prefix.is_empty() {
+                // entries_in returns only the collection marker in this case.
+                if !g.files.contains(path) || !visited.insert(move path) { return false }
+                break
+            }
+            if entry.kind is .Dir { pending.push("$path/"); continue }
+            if !(entry.kind is .File) || (path != "mdbase.yaml" && !discovered_path(cut,path)) { continue }
+            let .Some(bytes) = g.files.get_view(path) else { return false }
+            if !guard_bytes(dir,name,bytes,mut scratch) || !visited.insert(move path) { return false }
+        }
+        let after = root_stat(folder)?
+        if before.changed.ns != after.changed.ns || before.inode != after.inode || before.dev != after.dev { return false }
+    }
+    let root_after = root_stat(root)?
+    visited.len() == g.files.len() && root_before.changed.ns == root_after.changed.ns &&
+        root_before.inode == root_after.inode && root_before.dev == root_after.dev
+}
+
+priv fn begin_guard(root: str) -> FolderGuard needs { std.sys.Fs,std.os.Libc,std.sys.Stdio } fails { CliError } {
+    if !std.os.linux() { fail cli_error("statx unavailable") }
+    let cut = scan_directory(root,false,true,Map.new<str,FileStamp>())?
+    let rows = snapshot_rows(root,cut,true)?
+    if rows.len() > 67108864 { fail cli_error("Snapshot header too large") }
+    let guard = FolderGuard {}
+    let raw: Vec<u8> = []
+    raw.reserve_u8(67108864-cut.remaining)
+    for i in 0..cut.files.keys.len() {
+        let text = cut.files.items[i].text
+        guard.remember(cut.files.keys[i],text)?
+        raw.push_str(text)
+    }
+    if guard.files.len() != cut.files.keys.len() { fail cli_error("Repeated filename") }
+    let header: Vec<u8> = []
+    header.push_u32_be(rows.len().to_u32())
+    header.push_u32_be(raw.len().to_u32())
+    std.sys.Stdio.write_out(header) ?? { fail cli_error("Writing guard header") }
+    std.sys.Stdio.write_out(rows) ?? { fail cli_error("Writing guard rows") }
+    std.sys.Stdio.write_out(raw) ?? { fail cli_error("Writing guard snapshot") }
+    move guard
+}
+priv fn guard_folder(directory: str) needs { std.sys.Fs,std.os.Libc,std.sys.Stdio } fails { CliError } {
+    let root = directory_root(directory)?
+    let g = begin_guard(root)?
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) ?? { fail cli_error("Reading guard request") }
+        if n == 0 { return }
+        if n > 134217728-line.len() { fail cli_error("Guard request too large") }
+        if chunk.byte(n-1) != 10 {
+            line.push_bytes(chunk.view_of())
+            continue
+        }
+        line.push_bytes(chunk.view_range(0,n-1))
+        if !line.is_empty() {
+            let delta = strict_json(line.to_str() ?? "") ?? { fail cli_error("Invalid guard request") }
+            g.amend(delta)?
+            line.clear()
+        }
+        if !g.compare(root)? {
+            std.sys.Stdio.write_out("0") ?? { fail cli_error("Writing guard result") }
+            return
+        }
+        std.sys.Stdio.write_out("1") ?? { fail cli_error("Writing guard result") }
+    }
+}
+
+test "folder guard advances the expected bytes including deletes and empty files" {
+    let g = FolderGuard {}
+    let initial = single("one.md",string("1\n")).with("two.md",string("2\n"))
+    g.amend(initial)?
+    assert g.size == 4 && g.files.len() == 2
+    assert (g.files.get("one.md") ?? "") == "1\n"
+    g.amend(single("one.md",string("9\n")))?
+    assert (g.files.get("one.md") ?? "") == "9\n" && g.size == 4
+    g.amend(single("two.md",nil()).with("empty.md",string("")))?
+    assert !g.files.contains("two.md") && g.files.contains("empty.md") && g.size == 2
+}

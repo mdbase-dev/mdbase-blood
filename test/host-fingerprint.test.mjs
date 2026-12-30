@@ -8,6 +8,9 @@ import {Collection} from 'mdbase-blood/local';
 import {observeDirectory} from '../lib/directory.mjs';
 import {fingerprint,verified,initialView,warmView,LocalInputs,sameInputs} from '../lib/local-input.mjs';
 
+import {startGuard} from '../lib/local-guard.mjs';
+import {snapshotView} from '../lib/local-input.mjs';
+
 const engine=await loadEngine();
 
 function fixture(t) {
@@ -49,6 +52,71 @@ test('the fingerprint covers ordered UTF-8 paths and exact bytes including BOM, 
 });
 
 const limits={maxFiles:100000,maxBytes:64*1024*1024};
+
+test('the read-only guard compares the last admitted bytes and exact set after a series of writes',async t=>{
+  const root=fixture(t);
+  const unicode='notes/💚.md';
+  fs.writeFileSync(join(root,unicode),'\ufeffA\r\nβ\0x');
+  fs.writeFileSync(join(root,'empty.md'),'');
+  const control=initialView(root,limits);
+  if(!control){t.skip('no statx birth time');return;}
+  const {disk,guard}=await startGuard(root,limits);
+  t.after(()=>guard.close());
+  assert.deepEqual(disk,control);
+  assert.equal(await guard.check(disk),true);
+  const update=async changes=>{
+    for(const [k,v] of Object.entries(changes)){
+      if(v===null){
+        fs.unlinkSync(join(root,k));
+        delete disk.files[k];
+      }else{
+        fs.writeFileSync(join(root,k),v);
+        disk.files[k]=v;
+      }
+    }
+    guard.advance(disk,disk,Object.keys(changes));
+    assert.equal(await guard.check(disk),true);
+  };
+  await update({[unicode]:'\ufeffA\r\n'+'β\n'.repeat(85000)+'\0x'});
+  await update({'note.md':disk.files[unicode],[unicode]:null});
+  await update({'note.md':null,'empty.md':'nonempty'});
+  await update({'empty.md':'','new.md':'file'});
+  fs.writeFileSync(join(root,'child','nested.md'),'nested collections are outside the comparison');
+  assert.equal(await guard.check(disk),true);
+  fs.writeFileSync(join(root,'new.md'),'File');
+  assert.equal(await guard.check(disk),false);
+  fs.writeFileSync(join(root,'new.md'),'file');
+  assert.equal(await guard.check(disk),false,'a mismatch retires this guard');
+});
+test('a stopped guard, changed membership or an invalid observation cannot confirm a save',async t=>{
+  const root=fixture(t);
+  if(!initialView(root,limits)){t.skip('no statx birth time');return;}
+  for(const change of [
+    async ({guard})=>guard.close(),
+    ()=>fs.writeFileSync(join(root,'other.md'),''),
+    ()=>fs.unlinkSync(join(root,'empty.md')),
+    ()=>fs.writeFileSync(join(root,'_types/data.txt'),'changed'),
+    ()=>fs.unlinkSync(join(root,'child/mdbase.yaml')),
+    ()=>fs.writeFileSync(join(root,'mdbase.yaml'),'# changed\n'),
+  ]){
+    fs.writeFileSync(join(root,'empty.md'),'');
+    fs.mkdirSync(join(root,'_types'),{recursive:true});
+    const observation=await startGuard(root,limits);
+    t.after(()=>observation.guard.close());
+    await change(observation);
+    assert.equal(await observation.guard.check(observation.disk),false);
+  }
+  assert.equal(await startGuard(root,{...limits,maxFiles:1}),undefined);
+  assert.equal(await startGuard(root,{...limits,maxBytes:1}),undefined);
+});
+test('guard body table rejects truncated, trailing, repeated or invalid source bytes',()=>{
+  const row=['foo.md',1,'stamp','fileid','birth',0];
+  const read=(rows,data)=>snapshotView([[],[],rows],limits,Buffer.from(data));
+  assert.equal(read([row],''),undefined);
+  assert.equal(read([row],'xx'),undefined);
+  assert.equal(read([row,row],'xx'),undefined);
+  assert.throws(()=>read([row],[255]),/not valid/i);
+});
 test('cold native observation agrees with the per-file scan on permissions, times, paths and content',t=>{
   const root=fixture(t);
   fs.writeFileSync(join(root,'😀.MD'),'\ufeffÄ\r\n💚\0');

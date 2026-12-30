@@ -229,6 +229,9 @@ priv fn host_snapshot(directory: str) -> str needs { std.sys.Fs,std.os.Libc } fa
     if !std.os.linux() { fail cli_error("statx unavailable") }
     let root = directory_root(directory)?
     let cut = scan_directory(root,false,true,Map.new<str,FileStamp>())?
+    snapshot_rows(root,cut,false)?
+}
+priv fn snapshot_rows(root: str,cut: DirectoryCut,lengths: bool) -> str needs { std.os.Libc } fails { CliError } {
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot open root") }
     defer dir.close_quiet()
     let out = "["
@@ -245,7 +248,8 @@ priv fn host_snapshot(directory: str) -> str needs { std.sys.Fs,std.os.Libc } fa
         if stamp.regular {
             if stamp.bytes > 1048576 { fail cli_error("Check accepted large files") }
             out.push(",")
-            out.push(std.json.encode(cut.files.items[i].text))
+            if lengths { std.text.push_u64(mut out,stamp.bytes) }
+            else { out.push(std.json.encode(cut.files.items[i].text)) }
             out.push(",")
             out.push(host_entry(dir,path,stamp)?)
         }

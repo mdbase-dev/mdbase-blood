@@ -159,10 +159,43 @@ pub fn Session.local_read(mut s: Session,h: RecordHistory,args: Value) -> Value 
         if name == "get" || name == "document" { return local_ok(nil()) }
         return invalid(local_missing(target.display))
     }
+    // A cold point read needs exactly one admitted source. The first
+    // collection-wide read still builds the ordinary incremental index.
+    if !s.index.refs.active && (name == "get" || name == "document") {
+        let at = h.by_id.get(target.id) ?? { return reject("missing_record") }
+        let row = h.records[at]
+        if name == "document" { return local_ok(string(row.document)) }
+        let one = h.catalog.record(row.path,row.document)
+        return local_ok(h.catalog.local_view(one,target.id))
+    }
     let pos = s.index.refs.paths.get(target.path) ?? { return reject("missing_record") }
     if name == "links" { return s.local_links(h,pos) }
     let r = s.index.records[pos]
     if name == "document" { return local_ok(string(r.source)) }
     if name == "validate_one" { return local_ok(s.current.local_validation(r)) }
     local_ok(s.current.local_view(r,target.id))
+}
+
+test "local point reads use the admitted source before the first query" {
+    let s = Session {}
+    let id = "a3000011-dd94-4bf7-8a4c-69c34f3ce7ef"
+    let doc = "---\r\ntitle: One\r\n---\r\nBody\r\n"
+    let state = single("files",single("note.md",string(doc)).with("Other.md",string("Other")))
+    state.put("ids",single(id,string("note.md")).with("other",string("Other.md")))
+    state.put("aliases",single("old.md",string(id)))
+    let init = single("action",string("history_open")).with("policy",string("local")).with("state",move state)
+    assert s.command(init).get("valid").yes()
+    let request = single("action",string("local_call")).with("name",string("get"))
+    request.put("input",single("target",string("old.md")))
+    let cold = s.command(request).get("ok")
+    assert cold.field("id") == id && cold.field("path") == "note.md" && cold.field("revision") == revision(doc)
+    assert !s.index.refs.active
+    let by_id = single("input",single("target",single("id",string(id))))
+    by_id.put("action",string("local_call"))
+    by_id.put("name",string("document"))
+    assert s.command(by_id).field("ok") == doc && !s.index.refs.active
+    let run = flow("{action:local_call,name:query,input:{query:{limit:1}}}")?
+    let _ = s.command(run)
+    assert s.index.refs.active
+    assert s.command(request).get("ok").equal(cold)
 }
