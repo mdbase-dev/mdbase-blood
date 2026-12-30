@@ -121,7 +121,7 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
 
 ## Reading the folder on startup
 
-The read index in the next section is built after opening. Here we measure the earlier file observation and identity work separately. All probes used Blood 0.0.28 on Linux, a persistent 10,000-note task folder on tmpfs, an untimed warmup pair followed by alternating visits and three title changes per visit. [The raw samples](measurements/opening-visits.csv) include CPU time across all threads, process size, worker count, the first sorted page, saves and the SHA-256 of each executable. Load is the one-minute system average on 16 logical CPUs. Times below are medians in ms.
+The read index in the next section is built after opening. Here we measure the earlier file observation and identity work separately. All probes used Blood 0.0.28 on Linux, a persistent 10,000-note task folder on tmpfs or ext4, an untimed warmup pair followed by alternating visits and three title changes per visit. [The raw samples](measurements/opening-visits.csv) include CPU time across all threads, process size, worker count, the first sorted page, saves and the SHA-256 of each executable. Load is the one-minute system average on 16 logical CPUs. Times below are medians in ms.
 
 First, `1fbcd2e` classifies every entry once while building a history and reserves space in the observation tables for large directories. Comparing one reader with the previous one-reader index build, reopen CPU time improved from 299 to 288 ms in median, winning 9 of 12 pairs. Elapsed time moved from 471 to 341 ms under load 24.56–28.48. The difference in CPU time is a better guide to the work saved than the large change in elapsed time.
 
@@ -134,6 +134,10 @@ Next we tried overlapping the initial file reads. Small groups of 128 names lost
 | Four workers | 22.92–23.44 | 325 → 304 | 284 → 305 | 449 → 428 | 7/12 | 5/12 |
 | Four workers | 14.15–15.01 | 201 → 179 | 200 → 218 | 274 → 248 | 10/12 | 10/12 |
 | Four workers, final build | 13.81–17.80 | 309 → 319 | 286 → 305 | 466 → 443 | 5/16 | 10/16 |
+| Four workers, final build, ext4 | 11.33–13.19 | 168 → 142 | 156 → 167 | 221 → 194 | 14/16 | 13/16 |
+| Four workers, final build, tmpfs | 10.82–11.15 | 189 → 162 | 187 → 200 | 254 → 226 | 14/16 | 14/16 |
+
+The last two comparisons ran back to back at lower load. `disk-4` used ext4 on NVMe. `quiet-4` and all preceding trials used tmpfs. These are process reopens with a warm filesystem cache. The host never dropped the machine's disk cache. Compare each row internally, since other system load and CPU scheduling change between runs.
 
 The default and two-worker configurations open serially. The four-worker configuration is opt-in and trades extra CPU for a chance to reduce latency. Measure it on the intended storage. The `wide` and `relaxed` samples include the experimental two-reader branch. `finalopen` removed it. The baseline `once` executable has symbols for CPU sampling. The trial builds use the ordinary release target.
 
@@ -142,6 +146,7 @@ On Linux the reader can buffer 1,024 small files at a time from a directory with
 ```sh
 python3 -B scripts/bench-guard.py /path/to/1fbcd2e/mdbase-local build/mdbase-local \
   --baseline-threads 4 --threads 4 --rounds 16 --writes 3
+# Set MDBASE_TEST_DIR to choose another filesystem.
 make library-read-races
 ```
 
