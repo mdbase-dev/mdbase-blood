@@ -3,7 +3,8 @@
 # These dependencies belong only to the reference. The port runs without them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+ref=$connect_revision
 connect="${CONNECT:-$PWD/../mdbase-connect}"
 root="$PWD/.reference/node"
 mkdir -p "$root"

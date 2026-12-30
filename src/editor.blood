@@ -92,7 +92,7 @@ priv fn relink_result(v: Vault,args: Value) -> Value {
     for edit in edits {
         let row = single("path",string(edit.path)).with("field",string(edit.field))
         out.items.push(row.with("old",string(edit.old)).with("new",string(edit.new)))
-        if edit.field.is_empty() && !bodies.has(edit.path) {
+        if edit.body && !bodies.has(edit.path) {
             let old = previous.get(edit.path) ?? edit.path.clone()
             let pos = v.live.db.index.refs.paths.get(old) ?? { return reject("invalid_move") }
             let body = v.live.db.index.records[pos].doc.body

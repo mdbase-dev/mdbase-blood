@@ -7,10 +7,10 @@ priv fn helper_ops() -> Vec<str> {
      "validate_schema","check_query","load_pack","parse_lock","assess_type_pack",
      "apply_type_pack","assess_collection_resources","apply_collection_resources"]
 }
+// Must agree with the Core version guard in the planner adapter.
+priv fn connect_semantics() -> Value { Value {kind:.List,items:[integer(1),integer(4)]} }
 priv fn helper_info() -> Value {
-    let sem = list()
-    sem.items.push(integer(1))
-    sem.items.push(integer(3))
+    let sem = connect_semantics()
     let out = single("abi",integer(1)).with("ops",texts(helper_ops()))
     out.put("sem",move sem)
     out.put("spec_versions",texts(["0.3.0"]))

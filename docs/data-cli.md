@@ -59,7 +59,7 @@ make data-upstream     # requires the pinned Connect checkout
 make data-parity
 ```
 
-The first target includes nine black-box tests that work without Connect. `data-upstream` stages Connect `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`, its `data_commands.rs` tests and the [planner dispatch hook](connect-planner.md) in the ignored `.reference/commands` workspace. The test's binary and fixture paths resolve on the test machine. The staged daemon uses debug assertions so the loopback test fixture compiles. No assertion changes or live account are needed.
+The first target includes nine black-box tests that work without Connect. `data-upstream` stages Connect `70fda8eee7410ae80b5790860febbe2b2e58edc8`, its `data_commands.rs` tests and the [planner dispatch hook](connect-planner.md) in the ignored `.reference/commands` workspace. The test's binary and fixture paths resolve on the test machine. The staged daemon uses debug assertions so the loopback test fixture compiles. No assertion changes or live account are needed.
 
 The [test driver](../scripts/test-data-commands.py) runs all nine upstream tests with Rust, linked Blood, subprocess Blood and Wasm planners, including comparison with the local daemon. Each configuration passed all nine and made 69 submission and 60 replay calls. The pure Blood CLI runs the eight folder cases. It skips the daemon equivalence test. These cases cover, among other things, validation of 1,503 records, external moves and deletions, and refusal to open folders owned by another host.
 

@@ -98,7 +98,7 @@ async function run(files,mtimes,configs){
       const expected=oracle.results[ix];
       const manifest=await host.indexManifest(options);
       assert.equal(manifest.version,2);assert.equal(manifest.projection_version,5);
-      assert.deepEqual(manifest.sem,[1,3]);
+      assert.deepEqual(manifest.sem,[1,4]);
       assert.deepEqual(await wasm.indexManifest(options),manifest);
       compareData(manifest.columns,expected.columns,{ix,part:'columns'});
       assert.equal(manifest.generation,generation(files,expected.columns));

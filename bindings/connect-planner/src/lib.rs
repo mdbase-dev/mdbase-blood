@@ -27,7 +27,7 @@ mod output;
 pub use input::check_storage_roles;
 
 const LIMIT: usize = 128 * 1024 * 1024;
-const PROTOCOL: &str = "mdbase-blood/plan/1";
+const PROTOCOL: &str = "mdbase-blood/plan/2";
 pub type Decision = Result<Planned, Rejection>;
 
 fn invalid(reason: impl Into<String>) -> io::Error {

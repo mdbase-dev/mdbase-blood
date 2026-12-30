@@ -5,7 +5,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work="$root/.reference/connect-wasm"
-rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source "$root/scripts/connect-version"
+rev=$connect_revision
 profile=wasm-release
 variant=runtime
 features=()

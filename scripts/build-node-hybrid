@@ -3,7 +3,8 @@
 # Only the dispatch in Core differs. The embedded planner fails closed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+ref=$connect_revision
 root=$PWD
 work="$root/.reference/hybrid"
 mkdir -p "$work"

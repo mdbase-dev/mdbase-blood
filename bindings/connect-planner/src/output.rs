@@ -411,7 +411,7 @@ struct Plan {
 impl Plan {
     fn convert(self) -> io::Result<Planned> {
         let mut out = Planned::noop();
-        if (out.sem.major, out.sem.minor) != (1, 3) {
+        if (out.sem.major, out.sem.minor) != (1, 4) {
             return Err(invalid("unexpected Connect semantics version"));
         }
         out.status = match self.status.as_str() {

@@ -6,7 +6,7 @@ The two runtimes can open each other's local collections. An application loads o
 
 ## Reproduce
 
-Use the compiler from `make setup`, Node.js 22.18 or newer, npm and the Rust `wasm32-unknown-unknown` target. Use a sibling `../mdbase-connect` checkout or set `CONNECT` to a checkout containing `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. The [build](../scripts/build-connect-wasm) uses rcargo when available. All staged edits stay under `.reference`.
+Use the compiler from `make setup`, Node.js 22.18 or newer, npm and the Rust `wasm32-unknown-unknown` target. Use a sibling `../mdbase-connect` checkout or set `CONNECT` to a checkout containing `70fda8eee7410ae80b5790860febbe2b2e58edc8`. The [build](../scripts/build-connect-wasm) uses rcargo when available. All staged edits stay under `.reference`.
 
 ```sh
 make connect-wasm

@@ -3,7 +3,8 @@
 # a registry install nor a build of the client or the reference WASM is needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+ref=$connect_revision
 connect="${CONNECT:-$PWD/../mdbase-connect}"
 out="$PWD/.reference/helpers"
 archive="$out/mdbase.tgz"

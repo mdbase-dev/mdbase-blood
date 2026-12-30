@@ -9,7 +9,7 @@ pub fn relative_to(origin: str,to: str) -> str {
 // Supplement the record engine's inbound reference edits. These describe
 // changes to a moved record's outgoing paths or a sidecar's spelling. The
 // host still owns the sidecars and decides when to move them.
-pub struct Relink { path: str, old: str, new: str, field: str }
+pub struct Relink { path: str, old: str, new: str, field: str, body: bool }
 
 priv fn move_target(origin: str,next: str,link: Link,files: Map<str,str>) -> Option<str> {
     let src = link.target
@@ -44,7 +44,7 @@ pub fn Vault.relinks(v: Vault,records: Map<str,str>,files: Map<str,str>) -> Vec<
             // The rename operation deals with these during the move. A
             // guessed replacement here could double-edit a link chain.
             if hit.by_id || hit.invalid || !hit.candidates.is_empty() || records.contains(hit.path) { continue }
-            out.push(Relink {path:after.clone(),old:link.raw.clone(),new:link.rewrite(new),field:link.field.clone()})
+            out.push(Relink {path:after.clone(),old:link.raw.clone(),new:link.rewrite(new),field:link.field.clone(),body:link.place.is_empty()})
         }
     }
     out
@@ -56,7 +56,7 @@ pub fn relinked(body: str,path: str,edits: Vec<Relink>) -> str {
     let by_link: Map<str,u64> = Map.new()
     for i in 0..edits.len() {
         let edit = edits[i]
-        if edit.path == path && edit.field.is_empty() { by_link.insert(edit.old.clone(),i) }
+        if edit.path == path && edit.body { by_link.insert(edit.old.clone(),i) }
     }
     if by_link.len() == 0 { return body.clone() }
     let result = ""

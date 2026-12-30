@@ -38,7 +38,7 @@ def task_edit(files, run):
                      retained_bodies={}, inclusion=dict(include=["image", "audio", "video", "pdf", "other"],
                                                         exclude=[], max_size=None))
         change = dict(mutation, stage="head", validation="error") if head else mutation
-        return _encode(dict(action="plan_mutation", protocol="mdbase-blood/plan/1", focused=True,
+        return _encode(dict(action="plan_mutation", protocol="mdbase-blood/plan/2", focused=True,
                             remember_catalog=True, catalog_ref=tag, coverage=coverage,
                             inbound=None, state=state, mutation=change))
 

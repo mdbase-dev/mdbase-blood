@@ -148,7 +148,7 @@ pub fn RecordHistory.after_links(h: RecordHistory,op: Value,move incoming: Vec<P
         let broken = single("op_index",integer(receipt.position.to_i64())).with("target",string(target.id))
         broken.put("id",string(current.id))
         broken.put("path",string(current.path))
-        broken.put("field",if inc.link.field.is_empty() { nil() } else { string(inc.link.field) })
+        broken.put("field",if inc.link.place.is_empty() { nil() } else { string(inc.link.field) })
         broken.put("value",string(inc.link.raw))
         receipt.broken.items.push(move broken)
     }

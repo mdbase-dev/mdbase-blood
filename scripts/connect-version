@@ -1,0 +1,5 @@
+# Single input for the reference builds, planner hooks and SDK fixtures.
+# Extracted from a sibling Connect checkout at this exact commit.
+connect_revision=70fda8eee7410ae80b5790860febbe2b2e58edc8
+connect_sdk=sdk-6f705625-production-0.9.146.tgz
+connect_sdk_digest=9341ad2031ac61c08a3362bc279fed72cbeaf6b7bad43d2aaf6084b30917195a

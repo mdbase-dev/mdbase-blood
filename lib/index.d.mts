@@ -366,7 +366,7 @@ export interface IndexManifest {
   generation: string;
   version: 2;
   projection_version: 5;
-  sem: [1,3];
+  sem: [1,4];
   columns: {name:string; source:0; path_key:string}[];
   body: boolean;
   max_bytes: number;

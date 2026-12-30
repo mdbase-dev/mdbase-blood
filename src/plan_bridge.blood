@@ -98,7 +98,7 @@ pub fn plan_mutation(args: Value) -> Value {
     plan_observation(args,mut prior)
 }
 priv fn plan_observation(args: Value,mut prior: Option<PlannerCatalog>) -> Value {
-    let protocol = "mdbase-blood/plan/1"
+    let protocol = "mdbase-blood/plan/2"
     if args.field("protocol") != protocol || args.get("mutation").kind != .Object {
         return reject("invalid_request")
     }
@@ -173,7 +173,7 @@ priv fn plan_in_view(args: Value,mut h: RecordHistory,move mutation: Value,proto
 }
 
 test "catalog references acknowledge resources, never record bytes or identities" {
-    let full = flow("{protocol:'mdbase-blood/plan/1',state:{pinned_roles:true,ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
+    let full = flow("{protocol:'mdbase-blood/plan/2',state:{pinned_roles:true,ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
     let assets = single("mdbase.yaml",string("spec_version: 0.3.0\n"))
     assets.put("_types/note.md",string("---\nname: note\n---\n"))
     let view = full.get("state").with("files",assets.clone())
@@ -206,7 +206,7 @@ test "catalog references acknowledge resources, never record bytes or identities
 
 test "resident plans reuse only an identical ordered catalog and keep no record decisions" {
     let prior: Option<PlannerCatalog> = .None
-    let args = flow("{protocol:'mdbase-blood/plan/1',state:{pinned_roles:true,files:{},ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
+    let args = flow("{protocol:'mdbase-blood/plan/2',state:{pinned_roles:true,files:{},ids:{}},mutation:{source:api,stage:head,ops:[{op:create,id:first,path:a.md,document:kept}]}}")?
     let files = single("mdbase.yaml",string("spec_version: 0.3.0\n"))
     files.put("_types/note.md",string("---\nname: note\n---\n"))
     let state = args.get("state")
@@ -230,7 +230,7 @@ test "resident plans reuse only an identical ordered catalog and keep no record 
 }
 
 test "planner RPC distinguishes a failed host snapshot from rejection inside an atomic mutation" {
-    let input = flow("{protocol:'mdbase-blood/plan/1',state:{files:{},ids:{}},mutation:{source:api,stage:head}}")?
+    let input = flow("{protocol:'mdbase-blood/plan/2',state:{files:{},ids:{}},mutation:{source:api,stage:head}}")?
     let first = flow("{op:create,id:first,path:a.md,document:kept}")?
     let request = input.get("mutation")
     let ops = list()
@@ -246,7 +246,7 @@ test "planner RPC distinguishes a failed host snapshot from rejection inside an 
     input.put("mutation",move request)
     let late = plan_mutation(input)
     assert late.get("op_index").i() == 1 && !late.has("plan")
-    assert late.field("protocol") == "mdbase-blood/plan/1"
+    assert late.field("protocol") == "mdbase-blood/plan/2"
     input.put("state",flow("{files:{},ids:{ghost:gone.md}}")?)
     let broken = plan_mutation(input)
     assert broken.get("input_error").yes() && !broken.has("protocol")

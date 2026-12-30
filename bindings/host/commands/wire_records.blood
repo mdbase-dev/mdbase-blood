@@ -48,7 +48,7 @@ priv fn wire_issues(items: Value,tiers: bool = false,problem: bool = false) -> C
         for k in 0..item.keys.len() {
             let key = item.keys[k]
             if key == "code" || key == "severity" || key == "message" || key == "details" { continue }
-            if tiers && (key == "tier" || key == "location" || key == "type") { continue }
+            if tiers && (key == "tier" || key == "location" || key == "type" || (key == "field" && item.has("location"))) { continue }
             extra.put(key,item.items[k].clone())
         }
         if !extra.keys.is_empty() { issue.add(3,wire_value(extra)?) }

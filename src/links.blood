@@ -15,42 +15,127 @@ pub fn Collection.as_link(c: Collection, path: str) -> str {
     let stem = c.stem(path)
     if path.contains("/") { "[[$stem]]" } else { "[[/$stem]]" }
 }
-pub fn Collection.link_rules(c: Collection, names: Vec<str>) -> Value {
-    let rules = obj()
+// A declaration describes a selector, whereas each link carries the
+// concrete path to one string. Keep both through validation and rename.
+priv struct LinkRule {
+    field: str
+    pointer: bool
+    steps: Vec<str>
+    spec: Value
+}
+priv fn Collection.link_rules(c: Collection,names: Vec<str>) -> Vec<LinkRule> {
+    let rules: Vec<LinkRule> = []
     for name in names {
         let .Some(links) = c.policy_section(name,"links") else { continue }
-        for i in 0..links.keys.len() {
-            let field = links.keys[i].clone()
-            if field.starts_with("/") { field = pointer_key(tail(field,1)) }
-            if field.ends_with("[]") { field = part(field,0,field.len()-2) }
-            if !rules.has(field) { rules.put(field,links.items[i].clone()) }
+        // Connect stores a type's selectors in a BTreeMap. In case of
+        // overlap its first declaration wins independently for each slot.
+        let selectors = links.keys.clone()
+        selectors.sort()
+        for key in selectors {
+            let steps = match try mapped_steps(key) {
+                .Ok(path) => move path
+                .Err(_) => { continue }
+            }
+            let pointer = key.starts_with("/")
+            let simple = (steps.len() == 1 && (!pointer || pointer_index(steps[0]) is .None)) ||
+                (!pointer && steps.len() == 2 && steps[1] == "[]")
+            let field = if simple { steps[0].clone() } else { key.clone() }
+            rules.push(LinkRule {field:move field,steps:move steps,pointer,spec:links.get(key)})
         }
     }
     rules
 }
-pub fn frontmatter_links(fields: Value, rules: Value) -> Vec<Link> {
-    let links: Vec<Link> = []
-    let keys = rules.keys.clone()
-    for k in fields.keys { add_unique(mut keys,k) }
-    for key in keys {
-        let value = fields.get(key).array()
-        let declared = rules.has(key)
-        for i in 0..value.items.len() {
-            if value.items[i].kind != .Text { continue }
-            let link = parse_link(value.items[i].text,declared) ?? { continue }
-            if !declared && link.kind != .Wiki { continue }
-            link.field = key.clone()
-            link.index = i
-            links.push(move link)
-        }
-    }
-    links
+priv struct LinkScan {
+    links: Vec<Link> = []
+    seen: Set<str> = Set.new()
+    path: Vec<str> = []
+    overlaps: bool
 }
-pub fn Collection.record_links(c: Collection, r: Record) -> Vec<Link> {
-    let links = frontmatter_links(r.persisted(),c.link_rules(r.names))
+priv fn LinkScan.add(mut s: LinkScan,field: str,text: str,declared: bool) {
+    let link = parse_link(text,declared) ?? { return }
+    if !declared && link.kind != .Wiki { return }
+    if s.overlaps && !s.seen.insert(contract_pointer(s.path)) { return }
+    link.place = s.path.clone()
+    link.field = field.clone()
+    s.links.push(move link)
+}
+priv fn LinkScan.visit(mut s: LinkScan,field: str,v: Value,declared: bool) {
+    if v.kind is .Text { s.add(field,v.text,declared); return }
+    if v.kind != .List { return }
+    for i in 0..v.items.len() {
+        if v.items[i].kind != .Text { continue }
+        s.path.push("$i")
+        s.add(field,v.items[i].text,declared)
+        let _ = s.path.pop() ?? ""
+    }
+}
+priv fn LinkScan.select(mut s: LinkScan,v: Value,rule: LinkRule,i: u64) {
+    if i == rule.steps.len() { s.visit(rule.field,v,true); return }
+    let key = rule.steps[i]
+    // The literal key "[]" in a JSON Pointer never means "each".
+    if !rule.pointer && key == "[]" {
+        if v.kind != .List { return }
+        for j in 0..v.items.len() {
+            s.path.push("$j")
+            s.select(v.items[j],rule,i+1)
+            let _ = s.path.pop() ?? ""
+        }
+        return
+    }
+    if v.kind is .Object {
+        let .Some(child) = v.peek(key) else { return }
+        s.path.push(key.clone())
+        s.select(child,rule,i+1)
+        let _ = s.path.pop() ?? ""
+    } else if rule.pointer && v.kind is .List {
+        let j = pointer_index(key) ?? { return }
+        if j >= v.items.len() { return }
+        s.path.push(key.clone())
+        s.select(v.items[j],rule,i+1)
+        let _ = s.path.pop() ?? ""
+    }
+}
+priv fn frontmatter_links(fields: Value,rules: Vec<LinkRule>) -> Vec<Link> {
+    let scan = LinkScan {overlaps:!rules.is_empty()}
+    for rule in rules { scan.select(fields,rule,0) }
+    for i in 0..fields.keys.len() {
+        let v = fields.items[i]
+        if v.kind != .Text && v.kind != .List { continue }
+        let key = fields.keys[i]
+        scan.path.push(key.clone())
+        scan.visit(key,v,false)
+        let _ = scan.path.pop() ?? ""
+    }
+    move scan.links
+}
+priv fn all_links(r: Record,rules: Vec<LinkRule>) -> Vec<Link> {
+    let links = frontmatter_links(r.persisted(),rules)
     let body = body_facts(r.doc.body)
     for link in body.links { links.push(link.clone()) }
     links
+}
+pub fn Collection.record_links(c: Collection,r: Record) -> Vec<Link> {
+    all_links(r,c.link_rules(r.names))
+}
+priv fn link_spec(rules: Vec<LinkRule>,link: Link) -> Value {
+    if !link.place.is_empty() {
+        for rule in rules { if rule.field == link.field { return rule.spec.clone() } }
+    }
+    missing()
+}
+priv fn link_location(link: Link,fields: Value,move d: Value) -> Value {
+    if link.place.is_empty() { return move d }
+    // A top-level list is reported on the field. For deeper links keep
+    // every key and index, including numeric keys in objects.
+    if link.place.len() == 2 {
+        if fields.peek(link.place[0]) is .Some(v) && v.kind is .List {
+            let key = pointer_encode(link.place[0])
+            d.put("location",string("/$key"))
+            return move d
+        }
+    }
+    d.put("location",string(contract_pointer(link.place)))
+    move d
 }
 
 pub fn Collection.resolve(c: Collection, link: Link, origin: str) -> Resolution {
@@ -90,16 +175,20 @@ pub fn Collection.link_issues(c: Collection, r: Record, mut resolved: Value) -> 
 pub fn Collection.link_issues_in(c: Collection, r: Record, mut resolved: Value,index: LinkIndex) -> Value {
     let issues = list()
     let rules = c.link_rules(r.names)
-    for l in c.record_links(r) {
+    for l in all_links(r,rules) {
         let result = c.resolve_in(l,r.path,index)
-        let rule = rules.get(l.field)
-        if !result.candidates.is_empty() { issues.items.push(ambiguous_issue(l,result)); continue }
+        let rule = link_spec(rules,l)
+        if !result.candidates.is_empty() { issues.items.push(link_location(l,r.persisted(),ambiguous_issue(l,result))); continue }
         if result.path.is_empty() {
-            if rule.get("validate_exists").yes() { issues.items.push(record_issue("link_not_found","error","",l.field,"Link target not found")) }
+            if rule.get("validate_exists").yes() {
+                let d = record_issue("link_not_found","error","",l.field,"`${l.raw}` does not resolve")
+                issues.items.push(link_location(l,r.persisted(),move d))
+            }
             continue
         }
-        if !l.field.is_empty() { resolved.put(l.field,string(result.path)) }
-        let target = type_key(rule.field("target_type"))
+        if !l.place.is_empty() { resolved.put(l.field,string(result.path)) }
+        let want = rule.field("target_type")
+        let target = type_key(want)
         if target.is_empty() { continue }
         let text = if index.active {
             let k = index.paths.get(result.path) ?? { continue }
@@ -108,9 +197,9 @@ pub fn Collection.link_issues_in(c: Collection, r: Record, mut resolved: Value,i
         let correct = if result.path == r.path { r.is_target(target) }
             else { c.record(result.path,text).is_target(target) }
         if !correct {
-            let d = record_issue("link_target_type_mismatch","error","",l.field,"Expected link to type $target")
+            let d = record_issue("link_target_type_mismatch","error","",l.field,"`${l.raw}` is not a `$want`")
             d.put("details",single("target",string(result.path)))
-            issues.items.push(move d)
+            issues.items.push(link_location(l,r.persisted(),move d))
         }
     }
     issues

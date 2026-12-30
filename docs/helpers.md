@@ -31,7 +31,7 @@ The thirteen functions cover version reporting, contract and implementation dige
 
 ## Check the integration
 
-`make helpers` uses the package tarball committed in the [pinned Connect source](https://github.com/mdbase-dev/mdbase-connect/tree/ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03/runtime/packages/mdbase). Set `CONNECT` to the checkout when it is outside the default sibling path. Run `make oracle` first for the shared fixtures.
+`make helpers` uses the package tarball committed in the [pinned Connect source](https://github.com/mdbase-dev/mdbase-connect/tree/70fda8eee7410ae80b5790860febbe2b2e58edc8/runtime/packages/mdbase). Set `CONNECT` to the checkout when it is outside the default sibling path. Run `make oracle` first for the shared fixtures.
 
 The [loader test](../scripts/helper-compare.mjs) runs identical calls with the published Rust WASM and with Blood WASM. Each full result or structured exception must also agree with the native Blood replay. The [pack](../scripts/helper-packs.mjs) and [setup](../scripts/helper-setup.mjs) fixtures use approvals created by the Rust package. Optional JSON app declarations can be passed to `node scripts/helper-setup.mjs`.
 

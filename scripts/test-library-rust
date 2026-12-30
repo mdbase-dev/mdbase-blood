@@ -4,7 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+rev=$connect_revision
 work=$root/.reference/folder-embedding
 mode=${1:-tests}
 test -s build/libmdbase_local.so || { echo "Run make library-shared first" >&2; exit 1; }

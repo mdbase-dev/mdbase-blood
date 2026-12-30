@@ -2,9 +2,17 @@
 
 The [published helper comparison](helpers.md) also runs the original 0.5.0 JavaScript loader with both WASM implementations and checks native Blood. The 13,769 comparisons include 4,107 structured errors across all 13 operations. This total excludes the separate Vitest run and optional local app fixtures.
 
+## Nested links and Core 1.4
+
+The [reference pin](../scripts/connect-version) advances Connect from `ee2e6890` to `70fda8ee` and the Editor SDK from 0.9.138 to 0.9.146. The vendored spec did not change. Performance tables and test counts below are individual runs. Use the commit named beside each run for historical comparisons. The previous SDK and planner pair can be rebuilt at `cde588b`.
+
+All 156 Core tests passed with stock Rust, embedded Blood, native Blood and Wasm Blood. Each ran the five upstream nested-link tests. 121 tests in each suite reached the planner, making the same 18,307 calls. The [engine tests](../src/nested_links.blood) also exercise overlapping selectors, pointer escaping, numeric object keys and malformed subtrees. Run `make planner-tests upstream-planner` after building the engine.
+
+The [SDK comparison](../test/sdk/nested.mjs) changed five references across four selectors, including repeated targets, a relative path and an alias. It checked backlinks, identity and revisions after restart. The three hosts produced identical Markdown, leaving undeclared references and inline code alone. All three reported the same diagnostics, messages, severity, details and concrete pointers for two invalid links. The pinned Rust transport omits outgoing links from a record and has no receipt field for preview rewrites. The SDK therefore shows an empty preview on both Connect builds. Standalone Blood supplies outgoing links and previews all five edits. Use `make sdk-receipt-parity sdk-hybrid` to repeat the comparisons.
+
 ## Reproduce a run
 
-The reference is the Rust core in mdbase-connect at `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. That checkout vendors [mdbase-spec](https://github.com/mdbase-dev/mdbase-spec/tree/0f10c9eed906adf8312a33e91baa6e51744f6a03) at `0f10c9eed906adf8312a33e91baa6e51744f6a03`. The comparison covers this pinned snapshot. Results may change on newer revisions.
+The reference is the Rust core in mdbase-connect at `70fda8eee7410ae80b5790860febbe2b2e58edc8`. That checkout vendors [mdbase-spec](https://github.com/mdbase-dev/mdbase-spec/tree/0f10c9eed906adf8312a33e91baa6e51744f6a03) at `0f10c9eed906adf8312a33e91baa6e51744f6a03`. The comparison covers this pinned snapshot. Results may change on newer revisions.
 
 ```sh
 make setup
@@ -24,7 +32,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 ## Binary format
 
-`make wire-oracle wire-parity` compares [the Blood decoder](../bindings/wire/cbor.blood) and [encoder](../bindings/wire/cbor_encode.blood) with Connect's `mdbn-wire` at `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. Native Blood and Wasm agreed with Rust on 70,420 inputs, including 65,098 rejections. The [test](../scripts/test-wire-codec.mjs) checks the sequence of decoded types, original bytes after re-encoding and exact error variants for all 181 upstream wire fixtures, every zero-, one- and two-byte input and a series of constructed structures, lengths, numeric boundaries and nested maps.
+`make wire-oracle wire-parity` compares [the Blood decoder](../bindings/wire/cbor.blood) and [encoder](../bindings/wire/cbor_encode.blood) with Connect's `mdbn-wire` at `70fda8eee7410ae80b5790860febbe2b2e58edc8`. Native Blood and Wasm agreed with Rust on 70,420 inputs, including 65,098 rejections. The [test](../scripts/test-wire-codec.mjs) checks the sequence of decoded types, original bytes after re-encoding and exact error variants for all 181 upstream wire fixtures, every zero-, one- and two-byte input and a series of constructed structures, lengths, numeric boundaries and nested maps.
 
 At the `mdb-cbor/1` syntax layer only 12 fixtures are invalid. Other negative cases contain well-formed CBOR with a field or value that violates a specific message schema. This comparison counts them as syntax successes and makes no claim about their acceptance by a typed endpoint. Structure keys are ascending unsigned numbers. User data maps retain insertion order. Floats keep their bits including signed zero. The decoder preserves even a negative CBOR argument beyond the signed range until conversion to an application value. It limits input to 64 MiB, nesting to 128 and values including keys to 524,288. These local budgets can reject larger messages that Rust could decode.
 

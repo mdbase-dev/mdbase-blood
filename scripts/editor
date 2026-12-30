@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 root=$PWD
 work="$root/.reference/editor"
 connect=${CONNECT:-"$root/../mdbase-connect"}
-rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+rev=$connect_revision
 mode=${1:-test}
 if [[ "$#" -gt 0 ]]; then shift; fi
 mkdir -p "$work" "$root/build"
@@ -33,9 +34,9 @@ git -C "$connect" archive "$rev" packages/ui packages/i18n/src packages/i18n/scr
   apps/portal/src/record-link.ts scripts/lib/managed-app-origins.mjs | tar -xf - -C "$work"
 cp test/editor/* examples/editor/* test/sdk/editor-fixture.mjs "$work/"
 cd "$work"
-digest=d1fb8387fdca2aaf1775f07c0b57a45f42ec5cf6d6ae8c7c4d612493354caf82
+digest=$connect_sdk_digest
 hosted=9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f
-echo "$digest  vendor/sdk-2a11a6a0-production-0.9.138.tgz" | sha256sum -c -
+echo "$digest  vendor/$connect_sdk" | sha256sum -c -
 echo "$hosted  vendor/sdk-self-hosted-$hosted.tgz" | sha256sum -c -
 fingerprint=$(sha256sum package.json package-lock.json vendor/*.tgz | sha256sum)
 if [[ ! -x node_modules/.bin/vitest || ! -s .installed || $(cat .installed) != "$fingerprint" ]]; then

@@ -5,7 +5,7 @@ import {nativeEngine,wasmEngine,parse} from '../lib/node.mjs';
 
 const sample=parse(readFileSync('examples/files.json','utf8'));
 const [settings,put,,,demote]=sample.mutations.map(x=>x.ops[0]);
-const protocol='mdbase-blood/plan/1';
+const protocol='mdbase-blood/plan/2';
 const exe=process.env.MDBASE_DEV?'build/dev':'build/mdbase';
 const config='spec_version: 0.3.0\nsettings: {exclude: ["temp/**"]}\n';
 const state={files:{'mdbase.yaml':config},ids:{},inclusion:settings.settings,pinned_roles:true};
@@ -233,7 +233,7 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     const bad=run(request([put],{...state,ids:{lost:'lost.md'}}));
     assert.equal(bad.input_error,true);
     assert(!('plan' in bad||'protocol' in bad));
-    const wrong=run({...request([put]),protocol:'mdbase-blood/plan/2'});
+    const wrong=run({...request([put]),protocol:'mdbase-blood/plan/1'});
     assert(!('protocol' in wrong||'plan' in wrong));
     const missing=run(request([{op:'update',id:'lost',patch:{status:'ok'}}]));
     assert.equal(missing.protocol,protocol);

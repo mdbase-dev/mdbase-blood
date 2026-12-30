@@ -3,7 +3,8 @@
 # and FakeLogService. The test-only transport is never linked into Blood.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+rev=$connect_revision
 root="$PWD"
 target=replica-oracle
 bin=replica-oracle

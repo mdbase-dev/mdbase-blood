@@ -2,7 +2,8 @@
 # Extract only the reference core, without moving the caller's checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+ref=$connect_revision
 connect="${CONNECT:-$PWD/../mdbase-connect}"
 mkdir -p .reference
 git -C "$connect" archive "$ref" runtime/crates/core runtime/crates/conformance/src runtime/conformance runtime/Cargo.toml runtime/Cargo.lock | tar -xf - -C .reference

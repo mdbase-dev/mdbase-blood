@@ -101,7 +101,7 @@ pub fn IndexSpec.manifest(spec: IndexSpec,records: u64) -> Value {
     let result = valid_result(true)
     result.put("version",integer(INDEX_VERSION))
     result.put("projection_version",integer(PROJECTION_VERSION.to_i64()))
-    result.put("sem",Value {kind:.List,items:[integer(1),integer(3)]})
+    result.put("sem",connect_semantics())
     result.put("generation",string(spec.generation))
     result.put("columns",spec.columns.clone())
     result.put("max_bytes",integer(spec.width.to_i64()))

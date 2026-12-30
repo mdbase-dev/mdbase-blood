@@ -38,7 +38,7 @@ test('package helper ABI consumes input, handles invalid encodings and survives 
   assert.equal(raw('','{}').error.code,'unknown_op');
   const info=call('info').ok;
   assert.equal(info.abi,1);
-  assert.deepEqual(info.sem,[1,3]);
+  assert.deepEqual(info.sem,[1,4]);
   assert.equal(new Set(info.ops).size,13);
 });
 

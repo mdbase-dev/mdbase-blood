@@ -38,6 +38,7 @@ pub fn helper_snapshot(resources: Value) -> Collection {
 pub fn helper_diagnostic(d: Value,tier: str) -> Value {
     let issue = d.only(["code","severity","message","type","details","location"])
     issue.put("tier",string(tier))
+    if d.has("location") { return issue }
     if d.has("field") {
         let field = d.field("field")
         issue.put("location",string("/$field"))

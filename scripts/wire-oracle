@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+source scripts/connect-version
+ref=$connect_revision
 stage="$root/.reference/wire"
 mkdir -p "$stage" build
 if command -v flock >/dev/null; then exec 8>"$stage/.lock"; flock 8; fi

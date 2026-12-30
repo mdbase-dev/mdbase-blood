@@ -34,7 +34,7 @@ After a [native edit](backup.md), open **Apply updates** on the original browser
 
 ## Building locally
 
-Use a local mdbase-connect checkout containing commit `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`, Node.js 24 or newer, npm and a built Wasm target.
+Use a local mdbase-connect checkout containing commit `70fda8eee7410ae80b5790860febbe2b2e58edc8`, Node.js 24 or newer, npm and a built Wasm target.
 
 ```sh
 CONNECT=../mdbase-connect make editor

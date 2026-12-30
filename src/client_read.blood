@@ -23,7 +23,7 @@ priv fn client_links(index: RecordIndex,c: Collection,source: Record,only: str,f
         let result = projected_target(c,link,source.path,index.refs,files)
         if !only.is_empty() && result.path != only { continue }
         let item = single("raw",string(link.raw)).with("embed",boolean(link.embed))
-        if !link.field.is_empty() { item.put("field",string(link.field)) }
+        if !link.place.is_empty() { item.put("field",string(link.field)) }
         item.put("resolution",client_resolution(result))
         links.items.push(move item)
     }
@@ -43,8 +43,9 @@ priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value,
     if include.get("diagnostics").yes() {
         let budget = 16777216u64
         let fields = obj()
-        let issues = index.issues(c,r,mut fields,mut budget,include.get("tiers").yes()) ?? { return reject("too_large") }
-        out.put("diagnostics",move issues)
+        let explicit = include.get("tiers").yes()
+        let issues = index.issues(c,r,mut fields,mut budget,explicit) ?? { return reject("too_large") }
+        out.put("diagnostics",level_issues(issues,c.level,explicit))
     }
     move out
 }

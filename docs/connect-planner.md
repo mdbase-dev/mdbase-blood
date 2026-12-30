@@ -4,9 +4,13 @@ The [experimental Rust adapter](../bindings/connect-planner/src/lib.rs) implemen
 
 This differs from [standalone peers](replica.md), where Blood owns the queue and replay as well. The portable archive and exchange format belong to that separate experiment.
 
+Core semantics 1.4 includes links declared below a top-level field. The [engine](../src/links.blood) keeps the selector for reporting and the concrete pointer for each matched occurrence. A path such as `cards[].record` can select several links. The planner changes only the selected strings. If two selectors address the same string, the first matching declaration wins. A list at the top level retains its original field name and issue location. Deeper issues report the exact item, such as `/cards/1/record`.
+
+The private planner protocol is now `mdbase-blood/plan/2`. The adapter refuses other Core versions and the worker refuses requests from the previous adapter. Rebuild the adapter and engine together. The SDK handshake and the helper ABI are separate version numbers.
+
 ## Reproduce the experiment
 
-Start with the compiler and [build prerequisites](../README.md#try-it). Set `CONNECT` to a Git checkout containing `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. The default is `../mdbase-connect`. Run these targets one at a time from the project root.
+Start with the compiler and [build prerequisites](../README.md#try-it). Set `CONNECT` to a Git checkout containing `70fda8eee7410ae80b5790860febbe2b2e58edc8`. The default is `../mdbase-connect`. Run these targets one at a time from the project root.
 
 ```sh
 make all
@@ -195,7 +199,7 @@ Use the same library and Rust sources as the driver. A standalone host should ha
 
 ## Host contract
 
-The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mutation"` and `protocol: "mdbase-blood/plan/1"`. The equivalent one-shot operation uses `op: "plan_mutation"`. The caller supplies a frozen `state` and one `mutation`. The request has no access to a running collection. The reply contains a plan or an attributed rejection. The rejection’s `reason` is independent of `details`, which can be absent, a record ID, a revision or a mapping. An operation-specific rejection carries a zero-based `op_index`. Error replies from malformed snapshots have no protocol success marker and are treated as host errors.
+The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mutation"` and `protocol: "mdbase-blood/plan/2"`. The equivalent one-shot operation uses `op: "plan_mutation"`. The caller supplies a frozen `state` and one `mutation`. The request has no access to a running collection. The reply contains a plan or an attributed rejection. The rejection’s `reason` is independent of `details`, which can be absent, a record ID, a revision or a mapping. An operation-specific rejection carries a zero-based `op_index`. Error replies from malformed snapshots have no protocol success marker and are treated as host errors.
 
 - [Encoding](../bindings/connect-planner/src/input.rs) includes a record ID for every document, file descriptors, referenced tombstones and retained bodies, the inclusion rules, clock and seed. A pure file upload or external document write can use just its source, destination owners and catalog. A mixed batch with multiple record moves requests the complete view. A previously unseen owner of a generated path invalidates the tentative plan and triggers another lookup.
 - `StateView` provides no iterator over binary files. Supply known file IDs to `BloodPlanner::spawn` or `register_files` when loading a snapshot. An empty inventory suffices for an empty replica. IDs introduced by later operations are remembered. A caller switching collections can use `for_collection` to start a separate inventory and counters on the same worker.

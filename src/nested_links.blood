@@ -1,0 +1,69 @@
+namespace mdbase
+
+priv fn board_fixture(extra: str,source: str) -> Collection {
+    let config = "spec_version: '0.3.0'\nsettings:\n  validation: warn\n"
+    let board = "---\nkind: mdbase.type\nname: board\nmatch:\n  path_glob: 'boards/*.md'\nschema:\n  dialect: json-schema-2020-12\n  value:\n    type: object\ncollection:\n  links:\n    cards[].record:\n      target_type: note\n      validate_exists: true\n    meta.owner: {}\n    /first/0/ref: {}\n    groups[].members[]: {}\n${extra}---\n"
+    let note = "---\nkind: mdbase.type\nname: note\nmatch: {path_glob: 'notes/*.md'}\nschema: {dialect: json-schema-2020-12, value: {type: object}}\n---\n"
+    let files = single("mdbase.yaml",string(config))
+    files.put("_types/board.md",string(board))
+    files.put("_types/note.md",string(note))
+    files.put("notes/a.md",string("Alpha"))
+    files.put("notes/b.md",string("Bravo"))
+    files.put("boards/x.md",string(source))
+    open_collection(single("files",move files))
+}
+
+test "declared nested links retain their exact slot through a rename" {
+    let source = "---\ncards:\n  - id: one\n    record: '[[notes/a|Alpha]]'\n    title: '[[notes/a|Alpha]]'\n  - id: two\n    record: '[[notes/b]]'\nmeta:\n  owner: ../notes/a.md\nfirst:\n  - ref: '[[notes/a]]'\ngroups:\n  - members: ['[[notes/b]]', '[[notes/a]]', '[[notes/a]]']\nloose: {record: '[[notes/a]]'}\n---\nunchanged\n"
+    let c = board_fixture("",source)
+    let r = c.record("boards/x.md",source)
+    let links = c.record_links(r)
+    assert links.len() == 7
+    assert links[0].field == "/first/0/ref"
+    assert links[1].field == "cards[].record"
+    assert links[2].field == "cards[].record"
+    assert links[4].field == "groups[].members[]"
+    assert contract_pointer(links[4].place) == "/groups/0/members/1"
+    assert links[6].field == "meta.owner"
+    let edit = c.write(flow("{op:rename,from:'notes/a.md',to:'notes/z.md',update_refs:true}")?)
+    assert edit.get("valid").yes() && edit.get("references_updated").items.len() == 5
+    let actual = parse_document("boards/x.md",c.files.field("boards/x.md"))
+    let expected = source.replace("record: '[[notes/a|","record: '[[notes/z|").replace("../notes/a.md","../notes/z.md")
+    expected = expected.replace("ref: '[[notes/a]]'","ref: '[[notes/z]]'").replace("'[[notes/a]]', '[[notes/a]]'","'[[notes/z]]', '[[notes/z]]'")
+    let want = parse_document("boards/x.md",expected)
+    assert actual.fields.equal(want.fields) && actual.body == want.body
+}
+
+test "nested declarations tolerate malformed containers and identify the failed list item" {
+    let source = "---\ncards: [2, {record: '[[notes/missing]]'}, {record: '[[boards/x]]'}]\nmeta: 3\ngroups: [false, {members: 2}]\n---\n"
+    let c = board_fixture("",source)
+    let r = c.record("boards/x.md",source)
+    let resolved = obj()
+    let issues = c.link_issues(r,mut resolved)
+    assert issues.items.len() == 2
+    assert issues.items[0].field("code") == "link_not_found"
+    assert issues.items[0].field("location") == "/cards/1/record"
+    assert issues.items[1].field("code") == "link_target_type_mismatch"
+    assert issues.items[1].field("location") == "/cards/2/record"
+    let malformed = c.record("boards/x.md","---\ncards: '[[notes/a]]'\nmeta: 3\n---\n")
+    let links = c.record_links(malformed)
+    assert links.len() == 1 && links[0].field == "cards"
+}
+
+test "overlapping selectors count once and pointer tokens retain their meaning" {
+    let source = "---\na/b:\n  '~':\n    '0': '[[gone]]'\n    '[]': '[[missing]]'\ncards: [{record: '[[notes/a]]'}]\nlist: ['[[missing]]', '[[notes/b]]']\nplain: '[[notes/a]]'\n---\n"
+    let extra = "    /a~1b/~0/0: {validate_exists: true}\n    '/a~1b/~0/[]': {validate_exists: true}\n    /cards/0/record: {}\n    /list/00: {}\n    /list/0: {validate_exists: true}\n    list[]: {}\n"
+    let c = board_fixture(extra,source)
+    let r = c.record("boards/x.md",source)
+    let links = c.record_links(r)
+    assert links.len() == 6
+    assert links[2].field == "/cards/0/record"
+    assert links[3].field == "/list/0" && links[4].field == "list"
+    assert links[5].field == "plain"
+    let resolved = obj()
+    let issues = c.link_issues(r,mut resolved)
+    assert issues.items.len() == 3
+    assert issues.items[0].field("location") == "/a~1b/~0/0"
+    assert issues.items[1].field("location") == "/a~1b/~0/[]"
+    assert issues.items[2].field("location") == "/list"
+}

@@ -13,7 +13,8 @@ pub struct Link {
     target_start: u64 = 0
     target_end: u64 = 0
     field: str = ""
-    index: u64 = 0
+    // Empty for body spans, otherwise the exact object keys and list indices.
+    place: Vec<str> = []
 }
 pub fn Link.relative(link: Link) -> bool {
     if link.kind is .Wiki { return link.target.starts_with("./") || link.target.starts_with("../") }

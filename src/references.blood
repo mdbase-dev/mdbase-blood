@@ -36,15 +36,32 @@ pub struct References {
     drafts: Vec<Draft> = []
 }
 priv fn rewrite_field(mut fields: Value, link: Link, replacement: str) fails { WriteError } {
-    let value = fields.get(link.field)
-    if value.kind is .Text {
-        fields.put(link.field,string(value.text.replace(link.raw,replacement)))
-    } else if value.kind is .List && link.index < value.items.len() {
-        let before = value.items[link.index].text
-        let changed = before.replace(link.raw,replacement)
-        value.items[link.index] = string(changed)
-        fields.put(link.field,move value)
-    } else { fail rejected_field("invalid_link",link.field) }
+    // Walk the original exact slot. A second edit in the same object
+    // must observe the first one without recreating or reordering keys.
+    replace_link_value(mut fields,link,0,replacement)?
+}
+priv fn replace_link_value(mut value: Value,link: Link,i: u64,replacement: str) fails { WriteError } {
+    if i == link.place.len() {
+        if value.kind != .Text || value.text.trim() != link.raw { fail rejected_field("invalid_link",link.field) }
+        value.text = value.text.replace(link.raw,replacement)
+        return
+    }
+    let key = link.place[i]
+    if value.kind is .List {
+        let index = pointer_index(key) ?? { fail rejected_field("invalid_link",link.field) }
+        if index < value.items.len() {
+            replace_link_value(mut value.items[index],link,i+1,replacement)?
+            return
+        }
+    } else if value.kind is .Object {
+        for j in 0..value.keys.len() {
+            if value.keys[j] == key {
+                replace_link_value(mut value.items[j],link,i+1,replacement)?
+                return
+            }
+        }
+    }
+    fail rejected_field("invalid_link",link.field)
 }
 
 // Resolve against both snapshots before writing any changes to referrers.
@@ -71,7 +88,7 @@ pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previ
             if draft.to_path.is_empty() || !draft.update_refs {
                 let broken = single("path",string(path))
                 broken.put("value",string(link.raw))
-                broken.put("field",if link.field.is_empty() { nil() } else { string(link.field) })
+                broken.put("field",if link.place.is_empty() { nil() } else { string(link.field) })
                 plan.broken.items.push(move broken)
                 continue
             }
@@ -84,7 +101,7 @@ pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previ
             let edit = single("path",string(path))
             edit.put("old_value",string(link.raw))
             edit.put("new_value",string(replacement))
-            if link.field.is_empty() {
+            if link.place.is_empty() {
                 if link.start < cursor || link.end > record.doc.body.len() { fail rejection("invalid_link") }
                 body.push(record.doc.body[cursor..link.start])
                 body.push(replacement)
