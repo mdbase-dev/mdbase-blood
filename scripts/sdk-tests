@@ -39,13 +39,16 @@ case "$mode" in
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
     export MDBASE_SDK_BACKENDS=stdio
-    node --no-warnings --test --test-concurrency=1 stdio.mjs folder-files.mjs bases.mjs
+    node --no-warnings --test --test-concurrency=1 stdio.mjs receipts.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
+  receipts)
+    export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio"
+    exec node --no-warnings --test receipts.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
   folder-bench) shift;exec node --no-warnings bench-folder.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|stdio|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|stdio|receipts|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json

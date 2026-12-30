@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Test-only SDK transport for Connect's own local replica. No planner hook.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+work="$root/.reference/stdio"
+mkdir -p "$work" "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"; flock 8
+fi
+git -C "${CONNECT:-$root/../mdbase-connect}" archive "$rev" runtime/crates runtime/xtask runtime/Cargo.toml \
+    runtime/Cargo.lock runtime/conformance/spec runtime/packages/mdbase templates/mdbase | tar -xf - -C "$work"
+git -C "$work" init -q
+cd "$work/runtime"
+bin=reference-stdio
+cp "$root/scripts/$bin.rs" "crates/local-host/src/bin/$bin.rs"
+args=(build --locked --profile node-release -p mdbn-local-host --bin "$bin")
+if command -v rcargo >/dev/null; then
+  rcargo --pull "node-release/$bin" "${args[@]}"
+else
+  cargo "${args[@]}"
+fi
+install -m 755 "target/node-release/$bin" "$root/build/$bin"

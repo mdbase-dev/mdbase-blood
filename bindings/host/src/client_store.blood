@@ -10,11 +10,13 @@ priv fn enable_receipts(db: IdentityDb) needs { LocalSql } fails { CliError } {
     db.execute("CREATE TABLE client_receipts(mutation TEXT PRIMARY KEY,digest TEXT NOT NULL,outcome TEXT NOT NULL) STRICT;PRAGMA user_version=4")?
     db.execute("COMMIT")?
 }
-priv fn check_client_row(row: Value) fails { CliError } {
+// A recovery delta is always a completed write. Rejections are written
+// directly to the table in one SQLite statement and never enter a journal.
+priv fn check_client_row(row: Value,stored: bool = false) fails { CliError } {
     let token = row.field("digest")
     let status = row.field("outcome")
     if !uuid_text(row.field("mutation")) || !hash_string("sha256:$token") ||
-        (status != "applied" && status != "merged") {
+        (status != "applied" && status != "merged" && !(stored && status.starts_with("rejected:"))) {
         fail store_failure("Damaged SDK receipt")
     }
 }
@@ -23,7 +25,7 @@ priv fn check_client_row(row: Value) fails { CliError } {
 priv fn client_row(db: IdentityDb,id: str) -> Value needs { LocalSql } fails { CliError } {
     if db.one("PRAGMA user_version",[])?.get("user_version").i() < 4 { return missing() }
     let row = db.one("SELECT mutation,digest,outcome FROM client_receipts WHERE mutation=?",[string(id)])?
-    if row.kind != .Missing { check_client_row(row)? }
+    if row.kind != .Missing { check_client_row(row,true)? }
     move row
 }
 priv fn store_client_row(db: IdentityDb,row: Value) needs { LocalSql } fails { CliError } {

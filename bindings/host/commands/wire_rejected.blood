@@ -1,0 +1,58 @@
+namespace mdbase
+
+// Reuse the format-4 outcome column. Earlier hosts validate the outcome
+// before using it, so an unfamiliar entry fails closed on an old binary.
+priv fn decision_error(e: CliError) -> bool {
+    match e.code {
+        "invalid_record" | "invalid_request" | "not_found" | "conflict" | "invalid_path" => true
+        _ => false
+    }
+}
+
+priv fn rejected_receipt(id: str,move problem: Cbor) -> Cbor fails { CliError } {
+    let out = cb_map()
+    out.add(0,wire_id(id)?)
+    out.add(1,cb_uint(2))
+    out.add(6,move problem)
+    move out
+}
+
+priv fn rejected_submission(db: IdentityDb,write: ClientWrite,digest: str,e: CliError) -> Cbor
+    needs { LocalSql } fails { CliError } {
+    let problem = wire_problem(e)
+    let bytes = client_wire_bytes(problem)?
+    // Only retain the diagnostic, never a request, document or projection.
+    // Bound unusually large validation reports before committing the reply.
+    if bytes.len() > 262144 {
+        problem = wire_problem(CliError {code:e.code.clone(),reason:e.reason.clone(),
+            message:"The submission failed validation. The full report exceeds 256 KiB."})
+        bytes = client_wire_bytes(problem)?
+    }
+    let receipt = rejected_receipt(write.mutation,move problem)?
+    if !write.dry {
+        let id = write.mutation
+        let body = std.enc.hex_str(bytes)
+        let hash = journal_hash("$id:$digest:$body")
+        let outcome = "rejected:$hash$body"
+        let _ = db.write("INSERT INTO client_receipts(mutation,digest,outcome) VALUES(?,?,?)",
+            [string(id),string(digest),string(outcome)])?
+    }
+    move receipt
+}
+priv fn bad_rejection() -> CliError { store_failure("Damaged rejection receipt") }
+priv fn load_rejection(stored: Value) -> Cbor fails { CliError } {
+    let id = stored.field("mutation")
+    let digest = stored.field("digest")
+    let value = stored.field("outcome")
+    if value.len() <= 73 || value.len() > 73+524288 || !std.text.is_ascii(value) { fail bad_rejection() }
+    let hash = part(value,9,73)
+    let body = part(value,73,value.len())
+    if journal_hash("$id:$digest:$body") != hash { fail bad_rejection() }
+    let bytes = std.enc.hex_decode_vec(body) ?? { fail bad_rejection() }
+    let problem = decode_cbor(bytes.view_of()) ?? { fail bad_rejection() }
+    if problem.kind != .Map || problem.field(0).kind != .Text ||
+       problem.field(1).kind != .Uint || problem.field(2).kind != .Text {
+        fail bad_rejection()
+    }
+    rejected_receipt(id,move problem)?
+}

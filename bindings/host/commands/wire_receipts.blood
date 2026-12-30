@@ -26,6 +26,7 @@ priv fn client_result(id: str,status: str,dry: bool,move records: Cbor) -> Cbor 
 priv fn prior_result(peer: WirePeer,stored: Value) -> Cbor fails { CliError } {
     if stored.kind == .Missing { fail host_failure("not_found","No receipt for that mutation") }
     let id = stored.field("mutation")
+    if stored.field("outcome").starts_with("rejected:") { return load_rejection(stored)? }
     for item in peer.witnesses {
         if item.mutation == id {
             if (try decode_cbor(item.raw.view_of())) is .Ok(out) { return move out }

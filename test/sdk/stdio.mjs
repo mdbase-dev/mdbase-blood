@@ -200,7 +200,7 @@ test('writes by UUID, previews link repair, journals referrers and retires delet
   assert.equal(applied.frontmatter.title,'Edited');
   assert.equal(applied.id,a.id);
   await assert.rejects(()=>c.query({limit:1,cursor:page.cursor}),{reason:'cursor_stale'});
-  await assert.rejects(()=>c.update(a,{patch:{rank:0},ifRevision:a.revision}),{code:'conflict',reason:'revision'});
+  await assert.rejects((await c.update(a,{patch:{rank:0},ifRevision:a.revision})).confirmed,{code:'conflict',reason:'revision'});
   const preflight=await c.preflightRename(applied,'New.md');
   assert.equal(preflight.rewrites.length,3);
   assert.equal((await c.get(b.id,{include})).document,link);
@@ -291,7 +291,7 @@ test('the binary enforces viewer grants and never ignores unknown preconditions'
   assert.equal(f.read('b.md'),link);
 });
 
-test('a later stale guard rolls back earlier operations, and clients can safely retry the whole batch',async t=>{
+test('a later stale guard rejects the whole batch and a correction uses a fresh mutation ID',async t=>{
   const f=fixture(t);
   const {client:c}=await f.open({apply:true});
   const a=await c.get(byPath);
@@ -302,15 +302,19 @@ test('a later stale guard rolls back earlier operations, and clients can safely 
     {kind:'update',id:a.id,patch:new Map([['rank',17]]),ifRevision:a.revision},
     {kind:'delete',id:b.id,ifRevision:a.revision},
   ];
-  await assert.rejects(()=>c.submit(ops,{mutationId}),{code:'conflict',reason:'revision'});
-  await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
+  const refused=await c.submit(ops,{mutationId});
+  assert.equal(refused.receipt.state,'rejected');
+  await assert.rejects(refused.confirmed,{code:'conflict',reason:'revision'});
+  assert.deepEqual(await c.receipt(mutationId),refused.receipt);
   assert.equal(await c.find(id),null);
   assert.equal((await c.get(a.id)).frontmatter.rank,8);
   assert.equal(f.read('a.md'),source);
   assert.equal(f.read('b.md'),link);
   assert.throws(()=>f.read('New.md'),{code:'ENOENT'});
   ops[2].ifRevision=b.revision;
-  const committed=await (await c.submit(ops,{mutationId})).published;
+  assert.deepEqual((await c.submit(ops,{mutationId})).receipt,refused.receipt);
+  assert.equal(await c.find(id),null);
+  const committed=await (await c.submit(ops,{mutationId:sdk.uuidv7()})).published;
   assert.deepEqual(committed.records.map(r=>r.id),[id,a.id]);
   assert.equal(committed.records[1].frontmatter.rank,17);
   assert.equal((await c.get(id)).path,'New.md');
@@ -558,13 +562,13 @@ test('definition creation, replacement and deletion honor revision guards and re
   assert.equal(initial.size,Buffer.byteLength(taskDoc));
   assert.equal(initial.text,taskDoc);
   await assert.rejects(()=>c.createType(taskDoc),{code:'conflict',reason:'type_conflict'});
-  await assert.rejects(()=>c.resources.put(created.path,taskDoc,{mustNotExist:true}),{code:'conflict',reason:'path_taken'});
-  await assert.rejects(()=>c.resources.put(created.path,'---\nbad: true\n---\n',{baseRevision:initial.revision}),{code:'invalid_record'});
+  await assert.rejects((await c.resources.put(created.path,taskDoc,{mustNotExist:true})).confirmed,{code:'conflict',reason:'path_taken'});
+  await assert.rejects((await c.resources.put(created.path,'---\nbad: true\n---\n',{baseRevision:initial.revision})).confirmed,{code:'invalid_record'});
   assert.equal(f.read(created.path),taskDoc);
   const edited=taskDoc+'\nExtra documentation.\n';
   await (await c.resources.put(created.path,edited,{baseRevision:initial.revision})).published;
   assert.equal((await c.describe()).types[0].revision,sdk.revisionOf(edited));
-  await assert.rejects(()=>c.resources.delete(created.path,{baseRevision:initial.revision}),{code:'conflict',reason:'revision'});
+  await assert.rejects((await c.resources.delete(created.path,{baseRevision:initial.revision})).confirmed,{code:'conflict',reason:'revision'});
   await assert.rejects(()=>c.resources.delete('mdbase.yaml'),{code:'invalid_request'});
   await h.close();
   const next=(await f.open({apply:true})).client;
@@ -588,7 +592,7 @@ test('a batch can define a type and use it immediately, including lifecycle defa
   const f=fixture(t);
   const h=await f.open({apply:true});
   const c=h.client;
-  await assert.rejects(()=>c.submit(typedSubmission('invalid')),error=>
+  await assert.rejects((await c.submit(typedSubmission('invalid'))).confirmed,error=>
     error.code==='invalid_record'&&error.issues?.some(issue=>issue.code==='schema_enum'));
   assert.deepEqual((await c.describe()).types,[]);
   assert.throws(()=>f.read('_types/task.md'),{code:'ENOENT'});

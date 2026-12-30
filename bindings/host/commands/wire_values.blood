@@ -87,7 +87,9 @@ priv fn wire_problem(e: CliError) -> Cbor {
         _ => e.code.clone()
     }
     let recovery = match code {
-        "conflict" | "not_found" => 1u64
+        "not_found" => 1u64
+        "conflict" => 2u64
+        "collection_invalid" => 4u64
         "forbidden" | "permission_denied" | "read_only" => 3u64
         "unavailable" => 5u64
         "upgrade_required" => 7u64

@@ -26,8 +26,12 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     let planned = match try s.plan_step(mut h,write.change,true) {
         .Ok(done) => move done
         .Err(e) => {
-            let error = batch.failure(h.undo.position,e,true)
-            fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason"),issues:move e.issues}
+            let ops = write.change.get("ops")
+            let pos = h.rejection_index(e,ops)
+            let op = if pos < ops.items.len() { ops.items[pos].clone() } else { obj() }
+            let error = h.planner_rejection(e,op)
+            fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason"),
+                details:error.get("details"),issues:move e.issues}
         }
     }
     if !planned.get("conflicts").items.is_empty() {
@@ -87,6 +91,7 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
     if !write.dry {
         let prior = client_row(folder.db,write.mutation)?
         if prior.kind != .Missing {
+            if prior.field("outcome").starts_with("rejected:") { return prior_result(peer,prior)? }
             if prior.field("digest") != digest {
                 fail CliError {code:"conflict",reason:"mutation_reused",message:"This mutation ID was already used for another write"}
             }
@@ -102,7 +107,16 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
     if write.include.get("links").yes() && peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer)? }
     let files = file_intent(folder,write,replace)?
     if !write.dry && files.expected.kind != .Missing { enable_assets(folder.db)? }
-    let draft = client_plan(mut folder.state.engine,write,digest,mut files,peer.assets)?
+    let draft = match try client_plan(mut folder.state.engine,write,digest,mut files,peer.assets) {
+        .Ok(decision) => move decision
+        .Err(e) => {
+            // The planner has undone its draft. No disk mutation has been
+            // attempted. A semantic rejection is a definite SDK outcome.
+            // Never turn a publication, storage or transport error into one.
+            if !decision_error(e) { fail e }
+            return rejected_submission(folder.db,write,digest,e)?
+        }
+    }
     if !write.dry {
         let sent = try deliver_draft(mut folder,draft.reply,write.change,missing(),data,files.moves)
         if sent is .Err(error) {

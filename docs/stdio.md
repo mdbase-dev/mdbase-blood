@@ -124,11 +124,27 @@ A rejected external catalog appears as a `read_only` incident in `getStatus` and
 
 ## Retries and recovery
 
-Supply the **same mutation ID and operations** on retry. Keep the same timezone, validation and conflict options. Presentation options such as `include` and `wait` may differ. The host verifies the request digest and returns the original outcome even if a later edit has changed the document. Reusing an accepted key with different inputs returns `conflict/mutation_reused`. A preview or refusal does not reserve the ID.
+Supply the **same mutation ID and operations** on retry. Keep the same timezone, validation and conflict options. Presentation options such as `include` and `wait` may differ. The host verifies the request digest and returns the original outcome even if a later edit has changed the document. Reusing an accepted key with different inputs returns `conflict/mutation_reused`. A preview does not reserve the ID. A planner rejection does. To correct a rejected edit, use a fresh mutation ID.
+
+A well-formed request that reaches the planner can fail validation or a
+revision guard. As in Connect, `await client.submit(ops)` still returns a
+write handle. Inspect `write.receipt.state`, or await `write.confirmed`
+or `write.published`. The latter two reject with the problem. The distinction
+is visible in TaskNotes. If an unlisted status makes an edit invalid, the
+app can explain the validation failure instead of asking the user to wait
+for an unknown outcome. A failed dry run returns the same problem without
+reserving the ID. A retry of a rejected mutation returns the same rejection,
+even when the supplied operations have changed.
+
+Malformed requests, permissions, unresolved holds, attachment inventory
+checks and outside edits detected during publication are separate from
+the planner's decision. Those can fail the call directly. Disk and
+transport errors can occur after a commit. Check the receipt before
+retrying when the outcome is uncertain.
 
 The first enabled submit upgrades the side database to format 4 before staging files. Earlier binaries cannot open a format 4 folder. The existing Markdown and host lock formats are unchanged. The file journal carries a mutation UUID, request digest and result alongside the pending identity update. Both the native and Node/Wasm recovery paths commit the receipt in the transaction that installs the recovered identities. Deleting the side database destroys that retry protection and the stable IDs.
 
-`receipt` and `awaitReceipt` return the compact result after reopening. The optional records are available only while cached on the original connection, up to 128 results or 4 MiB of encoded data. The receipt table keeps one compact row per accepted mutation. It does not keep historical document bytes. The separate accepted-view cache still holds current content for recovery.
+`receipt` and `awaitReceipt` return the compact result after reopening. The optional records are available only while cached on the original connection, up to 128 results or 4 MiB of encoded data. The receipt table keeps one compact row per accepted or rejected mutation. A rejection is a single SQLite insert. It stores the problem in the existing outcome column, with a checksum covering the mutation ID, request digest and encoded diagnostic. Reports larger than 256 KiB retain the code, reason and a short message. An older reader refuses an unfamiliar outcome. Recovery of file changes continues to accept only successful outcomes. The receipt table does not keep document snapshots. The separate accepted-view cache still holds current content for recovery.
 
 ## Measuring linked reads
 
@@ -141,6 +157,8 @@ In a separate [four-visit run](measurements/attachment-10k.csv) at load 12.99–
 ## Checks
 
 `make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. It also exercises the pinned Editor's production `NextEditorRecords` and `NativeNoteObservation` modules. They read and change a real temporary folder, including a three-page inventory, a rename with a backlink, an outside edit, an atomic batch, deletion and restoration, and a lost create reply followed by changes to the form. Only the lost reply is simulated after the file is already published.
+
+`make sdk-receipt-parity` builds [a test-only stdio adapter](../scripts/reference-stdio.rs) around Connect's original `LocalReplica` and `Frames`, from the pinned checkout with no planner substitution. The [receipt suite](../test/sdk/receipts.mjs) sends the same invalid creates, edits, definition and stale batch to both engines. It checks problem categories, recovery guidance, validation issues, revisions, preview behavior, retries with and without changed operations, and a fresh process. The adapter relies on an explicit `get_status` rescan barrier for outside writes. It serves one trusted local SDK and has no background watcher.
 
 `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 24 interruptions cover creating a definition with its first typed note and installing a pack with its lock. Another 52 kill the process while moving an image with link repair or replacing its non-UTF-8 bytes, then check both recovery hosts and repeat the original request. The grouped tests interrupt 17 stages on each host for two moves, one removal, a rewritten note and a new note. They also exercise six interrupted batches with damaged metadata or an intervening outside edit. Both recovery hosts check the ordered names and before/after hashes against the directory journal before repair. No crash controls are compiled into the release command.
 

@@ -101,8 +101,8 @@ test('uploads real bytes, replaces with a guard, restarts and replays a durable 
   assert.equal(next.digest,sdk.revisionOf(big));
   assert.equal(progress.at(-1).done,big.length);
   assert.equal(progress.at(-1).total,big.length);
-  await assert.rejects(()=>files.upload(map,sample,{fileId:saved.id,ifRevision:saved.digest}),{code:'conflict',reason:'revision'});
-  await assert.rejects(()=>files.delete(saved),{code:'conflict'});
+  await assert.rejects((await files.upload(map,sample,{fileId:saved.id,ifRevision:saved.digest})).confirmed,{code:'conflict',reason:'revision'});
+  await assert.rejects((await files.delete(saved)).confirmed,{code:'conflict'});
   const retry=await files.upload(map,sample,{mutationId});
   await retry.confirmed;
   assert.equal(retry.fileId,saved.id);
@@ -379,7 +379,7 @@ test('two file moves, a file deletion and text changes use one guarded observati
   const {cursor}=await client.changes();
   const include={body:true,links:true};
   const stale={...ops[3],ifRevision:'sha256:'+'f'.repeat(64)};
-  await assert.rejects(()=>client.submit([...ops.slice(0,-1),stale],{mutationId}),{code:'conflict'});
+  await assert.rejects((await client.submit([...ops.slice(0,-1),stale])).confirmed,{code:'conflict'});
   await assert.rejects(()=>client.submit([ops[0],{...ops[2],to:ops[0].to.toUpperCase()}]),{code:'invalid_request'});
   await assert.rejects(()=>client.submit([ops[2],ops[2]]),{code:'invalid_request'});
   const preview=await client.submit(ops,{include,mutationId,dryRun:true});
@@ -414,7 +414,10 @@ test('a schema, typed note and file move validate and commit together',async t=>
     {kind:'create',id,path:'Tasks/Try.md',body:'![[/photo.jpg]] ![[photo.jpg]]',
       frontmatter:new Map([['type','task'],['title','Try'],['status',status]])},
   ];
-  await assert.rejects(()=>c.submit(ops('invalid'),{mutationId}),{code:'invalid_record'});
+  const failedId=sdk.uuidv7();
+  const rejected=await c.submit(ops('invalid'),{mutationId:failedId});
+  await assert.rejects(rejected.confirmed,{code:'invalid_record'});
+  assert.deepEqual(await c.receipt(failedId),rejected.receipt);
   assert.throws(()=>f.read('_types/task.md'),{code:'ENOENT'});
   assert.equal(await c.find(id),null);
   assert.equal((await c.files.get(file.id)).path,map);
@@ -423,6 +426,7 @@ test('a schema, typed note and file move validate and commit together',async t=>
   await first.close();
   const next=(await f.open({apply:true})).client;
   assert.equal((await next.files.get(file.id)).path,'photo.jpg');
+  assert.deepEqual(await next.receipt(failedId),rejected.receipt);
   const note=await next.get(id,{include:{links:true}});
   assert.deepEqual(note.types,['task']);
   // A bare wiki target searches record names and IDs. A file at
@@ -562,7 +566,7 @@ test('rejects a stale final member or outside edit before publishing any file or
   const move={kind:'file_move',id:old.id,from:map,to:'new.jpg',updateRefs:true,ifRevision:old.digest};
   const note=await c.get({path:'Other.md'});
   const del={kind:'delete',id:note.id,ifRevision:'sha256:'+'0'.repeat(64)};
-  await assert.rejects(()=>c.submit([move,del]),{code:'conflict'});
+  await assert.rejects((await c.submit([move,del])).confirmed,{code:'conflict'});
   assert.equal((await c.files.get(old.id)).path,map);
   assert.deepEqual(readBytes(f,map),sample);
   assert.match(f.read('Log.md'),/maps\/Loch\.JPG/);
@@ -574,13 +578,13 @@ test('rejects a stale final member or outside edit before publishing any file or
   assert.deepEqual(readBytes(f,map),sample);
   const changed=sample.slice(1);
   f.write(map,changed);
-  await assert.rejects(()=>c.submit([move],{mutationId}),{code:'conflict'});
-  await assert.rejects(()=>c.files.delete(old,{ifRevision:old.digest}),{code:'conflict'});
+  await assert.rejects((await c.submit([move],{mutationId})).confirmed,{code:'conflict'});
+  await assert.rejects((await c.files.delete(old,{ifRevision:old.digest})).confirmed,{code:'conflict'});
   assert.deepEqual(readBytes(f,map),changed);
   assert.equal(f.read('Log.md'),'See ![[maps/Loch.JPG|300]] and [map](maps/Loch.JPG).\n');
   assert.throws(()=>readBytes(f,'new.jpg'),{code:'ENOENT'});
   const current=await c.files.get(old.id);
-  await (await c.files.move(current,'new.jpg',{mutationId,ifRevision:current.digest})).confirmed;
+  await (await c.files.move(current,'new.jpg',{mutationId:sdk.uuidv7(),ifRevision:current.digest})).confirmed;
   assert.deepEqual(readBytes(f,'new.jpg'),changed);
   assert.equal(f.read('Log.md'),'See ![[/new.jpg|300]] and [map](new.jpg).\n');
   const moved=await c.get({path:'Log.md'},{include:{links:true}});

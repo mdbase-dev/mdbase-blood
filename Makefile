@@ -342,6 +342,12 @@ sdk-stdio-bench: data-cli
 	scripts/sdk-tests folder-bench $(BENCH_ARGS)
 sdk-stdio: data-cli wasm
 	scripts/sdk-tests stdio
+.PHONY: reference-stdio sdk-receipt-parity
+reference-stdio: build/reference-stdio
+build/reference-stdio: scripts/build-reference-stdio scripts/reference-stdio.rs | build
+	scripts/build-reference-stdio
+sdk-receipt-parity: data-cli reference-stdio
+	scripts/sdk-tests receipts
 .PHONY: sdk-stdio-interrupt
 build/data-probe: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood bindings/wire/cbor*.blood) bindings/host/test/data_probe.blood test/journal_probe.blood bindings/host/test/host_probe.h | build
 	BLOOD="$(BLOOD)" scripts/blood-host commands-probe
