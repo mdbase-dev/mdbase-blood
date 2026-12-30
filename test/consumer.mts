@@ -4,6 +4,7 @@ import { openReplica, openReplicaLog, loadEngine, loadTypePack, openDirectory, o
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import {openEmbedded,type Embedded} from 'mdbase-blood/embedded';
 import { openBackup,packBackup,zipBackup,type Backup } from 'mdbase-blood/backup';
 import { openBrowserReplicas, type ReplicaLibrary } from 'mdbase-blood/browser';
 import { ReplicaFolder } from 'mdbase-blood/replica-folder';
@@ -27,6 +28,18 @@ async function inWorker(bytes:ArrayBuffer) {
   }finally{library.close();}
 }
 void inWorker;
+
+if((globalThis as {process?:{argv?:string[]}}).process?.argv?.includes('embedded')){
+  const native:Embedded=openEmbedded();
+  await using db=await native.openSession({'A.md':'Read me\n'});
+  if((await db.query()).paths[0]!=='A.md')throw Error('embedded query');
+  await using peer=await native.openReplica({collection:'review',device:'laptop'});
+  await using service=await native.openReplicaLog({collection:'review'});
+  await peer.submit('save',{op:'create',id:'report',path:'Report.md',document:'Rain\n'});
+  await peer.sync(service);
+  const zip=native.zipBackup(await packBackup(native.engine,service));
+  if(zip[0]!==80||zip[1]!==75)throw Error('embedded ZIP');
+}
 
 {
   await using writer=await openReplica({device:'field',collection:'reports',backend:'wasm'});

@@ -6,6 +6,8 @@ Use `make bundle HOST_LIBRARY=1` or `make offline-kit HOST_LIBRARY=1` to include
 
 The archived `BUILD.json` names the source commit, package version, target machine, Blood version and whether tracked edits were present. `SHA256SUMS` covers individual files. Verify a downloaded archive against a digest received through a trusted channel. Checksums by themselves do not authenticate the author.
 
+On Linux, `make bundle NODE_BINDING=1` or `make offline-kit NODE_BINDING=1` adds the [in-process Node binding](embedding.md#nodejs) to the archive and its npm package. The switch is implicit after `make node-binding`. The offline rebuild also needs a C compiler and Node development headers when the archive includes this binding.
+
 ## Run a copy
 
 Examples for the Linux x86-64 offline kit follow. From the directory holding the archive, run these commands.

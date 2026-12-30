@@ -47,6 +47,10 @@
       "types": "./lib/sdk.d.mts",
       "import": "./lib/sdk.mjs"
     },
+    "./embedded": {
+      "types": "./lib/embedded.d.mts",
+      "import": "./lib/embedded.mjs"
+    },
     "./backup": {
       "types": "./lib/backup.d.mts",
       "import": "./lib/backup.mjs"
@@ -96,6 +100,8 @@
     "bin/mdbase-blood.mjs",
     "build/mdbase",
     "build/mdbase-local",
+    "build/mdbase-engine.node",
+    "build/libmdbase.so",
     "build/mdbase.wasm",
     "docs/*.md",
     "templates/mdbase/README.md",

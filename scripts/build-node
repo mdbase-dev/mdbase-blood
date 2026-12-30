@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Node-API v8 is stable across Node releases. Use the installed C headers,
+# without package downloads or an additional binding generator.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) != Linux ]]; then
+  echo 'The optional Node binding currently targets Linux.' >&2
+  exit 1
+fi
+headers=$(node -p "require('node:path').resolve(process.execPath, '../../include/node')")
+for dir in "${NODE_INCLUDE:-}" "$headers" /usr/include/node /usr/local/include/node; do
+  if [[ -n "$dir" && -f "$dir/node_api.h" ]]; then headers=$dir;break;fi
+done
+if [[ ! -f "$headers/node_api.h" ]]; then
+  echo 'Set NODE_INCLUDE to the directory with node_api.h' >&2
+  exit 1
+fi
+work=$(mktemp -d build/node-XXXXXX)
+trap 'rm -rf "$work"' EXIT
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -Ibuild -I"$headers" \
+  bindings/node/engine.c -Lbuild -lmdbase -Wl,-rpath,'$ORIGIN' -o "$work/engine.node"
+mv "$work/engine.node" build/mdbase-engine.node

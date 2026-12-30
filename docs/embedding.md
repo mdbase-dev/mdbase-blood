@@ -6,6 +6,26 @@ This uses the same Blood entry points as the import-free WebAssembly build. All 
 
 For persistent folders on Linux, [the SQLite-enabled library](library.md#c-and-python-in-the-same-process) exports this same interface plus the hosted API. Only that build can open your files.
 
+## Node.js
+
+On Linux, `make node-embedding` builds and tests a small Node-API 8 binding against the C header. It needs a C compiler and the Node headers. Set `NODE_INCLUDE` to the directory containing `node_api.h` if it lives outside the Node installation. `make package NODE_BINDING=1` includes the pair in the local tarball. No installer runs on the consumer machine.
+
+```js
+import {openEmbedded} from 'mdbase-blood/embedded';
+
+const host = openEmbedded();
+const db = await host.openSession({'A.md':'---\npriority: 2\n---\nWalk\n'});
+try {
+  console.log((await db.query({where:'priority == 2'})).paths);
+} finally {
+  await db.close();
+}
+```
+
+The module exposes the same `engine`, `openSession`, `openHistory`, `openReplica` and `openReplicaLog` interfaces as the other transports. `zipBackup(bytes)` reads a verified [backup](backup.md) and produces a ZIP synchronously. `openEmbedded()` loads `build/mdbase-engine.node`, which resolves the adjacent `libmdbase.so`. An absolute path or file URL can supply a different matching pair. This pair serves the in-memory engine. The [Connect collection addon](library.md) has a different API and uses the SQLite-enabled library.
+
+Each Node worker enters its own Blood thread and owns its handles. `close()` releases a handle immediately. An environment cleanup hook retires remaining handles before the worker exits. Every session command executes once, even for a large readback. Inputs are local, non-shared byte arrays. Requests have a 128 MiB limit plus the envelope for a binary backup. Replies have a 256 MiB limit. Treat a failed transport as terminal and reopen a known checkpoint. Although sessions have a promise API, the binding runs on the calling thread. Keep expensive operations in a dedicated worker, or use the native subprocess if isolation from native crashes matters.
+
 ## Rust
 
 The [Rust crate](../bindings/rust) wraps the generated ABI. Run `make rust-embedding` for the integration tests, Rustdoc examples, Clippy and a [task example](../bindings/rust/examples/tasks.rs). The example links the shared library, opens two tasks, previews an update, commits it, then checks a CEL query.

@@ -48,6 +48,9 @@ def check_clients(folder, env, stage, package=None):
     if (folder / "build/libmdbase_local.so").is_file():
         print(run("scripts/test-library-abi").strip())
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "test", "-p", "test_library.py")
+    if (folder / "build/mdbase-engine.node").is_file():
+        run("node", "--no-warnings", "--test", "--test-concurrency=1", "test/node-embedding.mjs")
+        print("Verified embedded Node sessions and worker cleanup")
     for backend in ["native", "wasm"]:
         run("node", "--no-warnings", "examples/local.mjs", backend)
         run("node", "--no-warnings", "examples/fieldwork.mjs", backend)
@@ -77,7 +80,13 @@ def check_clients(folder, env, stage, package=None):
           if ((await s.read('example.md')).body!=='Text'||typeof openBrowserLibrary!=='function')
             throw Error('Bad packaged session');
           await s.close();
-        """], cwd=client, env=env)
+          if (process.argv[1] === 'embedded') {
+            const {openEmbedded}=await import('mdbase-blood/embedded');
+            const other=await openEmbedded().openSession({'B.md':'from the installed library'});
+            if ((await other.read('B.md')).body!=='from the installed library') throw Error('Bad Node binding');
+            await other.close();
+          }
+        """, "embedded" if (folder / "build/mdbase-engine.node").is_file() else "wasm"], cwd=client, env=env)
         print("Verified offline package installation and WASM export", flush=True)
 
 
@@ -128,6 +137,8 @@ def check(rebuild):
         with tempfile.TemporaryDirectory(prefix="mdbase-blood-check-", dir=base.resolve()) as empty:
             env["BLOOD_CACHE_DIR"] = empty
             goals = ["all", "shared", "test", "playground", "models"]
+            if identity.get("node_binding"):
+                goals.append("node-binding")
             if identity.get("native_library"):
                 goals.extend(["native-library", "library-client"])
             if identity.get("folder_abi"):
@@ -135,6 +146,8 @@ def check(rebuild):
             subprocess.run(["make", *goals], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
         additional = ["mdbase-local"] if identity.get("native_library") else []
+        if identity.get("node_binding"):
+            additional.append("mdbase-engine.node")
         if identity.get("folder_abi"):
             additional.extend(["libmdbase_local.so", "mdbase_local.h"])
         for output in ["mdbase", "mdbase.wasm", *additional, "playground.html", "exchange.html", "mdbase.h",

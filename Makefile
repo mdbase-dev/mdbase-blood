@@ -199,6 +199,12 @@ shared: $(SHLIB)
 $(SHLIB): $(SOURCES) $(if $(wildcard build/mdbase.h),,missing-header) | build
 	$(BLOOD) build mdbase --emit cdylib --emit-header build/mdbase.h -o $(SHLIB)
 	touch $(SHLIB)
+.PHONY: node-binding node-embedding
+node-binding: build/mdbase-engine.node
+build/mdbase-engine.node: $(SHLIB) bindings/node/engine.c scripts/build-node
+	CC="$(CC)" scripts/build-node
+node-embedding: all node-binding
+	node --no-warnings --test --test-concurrency=1 test/node-embedding.mjs
 rust-embedding: shared
 	scripts/test-rust
 embedding: shared
@@ -314,7 +320,8 @@ local-parity: all
 	scripts/package-tests --native
 
 .PHONY: package
-package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library)
+package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library) \
+    $(if $(or $(wildcard build/mdbase-engine.node),$(filter 1,$(NODE_BINDING))),node-binding)
 	node scripts/check-package.mjs
 
 .PHONY: bundle offline-kit

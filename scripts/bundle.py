@@ -80,6 +80,8 @@ def build(frozen):
     for name in ["mdbase", "mdbase.wasm", "mdbase.h", "libmdbase." + extension,
                  "playground.html", "exchange.html", release + ".tgz"]:
         files["build/" + name] = BUILD / name
+    if (BUILD / "mdbase-engine.node").is_file():
+        files["build/mdbase-engine.node"] = BUILD / "mdbase-engine.node"
     if (BUILD / "mdbase-local").is_file():
         files["build/mdbase-local"] = BUILD / "mdbase-local"
     if (BUILD / "libmdbase_local.so").is_file():
@@ -93,6 +95,7 @@ def build(frozen):
         "blood_version": version, "offline_toolchain": frozen,
         "native_library": "build/mdbase-local" in files,
         "folder_abi": "build/libmdbase_local.so" in files,
+        "node_binding": "build/mdbase-engine.node" in files,
     }
     report = BUILD / "testbed.json"
     if report.is_file():
