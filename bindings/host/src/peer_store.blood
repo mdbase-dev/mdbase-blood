@@ -1,0 +1,159 @@
+namespace mdbase
+
+// One verified session per handle. A failed publication discards the
+// entire tentative session. External commits invalidate PRAGMA data_version
+// on this connection, even if another writer does not bump generation.
+pub linear struct ReplicaStore {
+    priv db: IdentityDb
+    priv file: StoreFile
+    priv reader: bool
+    priv row: Value = missing()
+    priv observed: i64 = -1
+    priv resident: Session = Session {}
+}
+pub fn close_replica_store(move store: ReplicaStore) needs { LocalSql } {
+    let ReplicaStore {db,..} = move store
+    close_identities(move db)
+}
+priv fn peer_stored_error(e: WriteError) -> CliError {
+    peer_fault(e.error.field("code"))
+}
+priv fn refresh_replica(mut store: ReplicaStore) needs { std.sys.Fs,LocalSql } fails { CliError } {
+    check_store(store.file)?
+    let rows = list()
+    let stamp = missing()
+    let observed = -1i64
+    {
+        store.db.execute("BEGIN")?
+        errdefer { let _ = try store.db.execute("ROLLBACK") }
+        observed = peer_counter(store.db)?
+        if store.resident.replica is .Some && observed == store.observed {
+            store.db.execute("COMMIT")?
+            return
+        }
+        if !peer_installed(store.db)? { fail peer_fault("wrong_store") }
+        stamp = peer_row(store.db)?
+        rows = store.db.rows("SELECT seq,entry FROM mdb_replica_entry ORDER BY seq",[])?
+        store.db.execute("COMMIT")?
+    }
+    // Parse and replay entirely outside the read transaction.
+    let peer = assemble_replica(stamp,move rows)?
+    if store.row.kind == .Object {
+        let generation = store.row.get("generation")
+        peer_validate(store.row.field("seed") == stamp.field("seed") &&
+                      generation.i() <= stamp.get("generation").i() &&
+                      (generation.i() != stamp.get("generation").i() || stamp.strict(store.row)) &&
+                      peer.includes(store.row.only(["seq","hash"])))?
+    }
+    store.resident = Session {version:stamp.get("generation").i(),replica:.Some(move peer)}
+    store.row = move stamp
+    store.observed = observed
+}
+pub fn ReplicaStore.open(path: str,options: Value) -> ReplicaStore needs { LibraryHost } fails { CliError } {
+    if options.kind != .Object { fail peer_fault("invalid_request") }
+    for key in options.keys {
+        if key != "state" && key != "collection" && key != "device" && key != "initial" && key != "read_only" {
+            fail peer_fault("invalid_request")
+        }
+    }
+    let reader = options.get("read_only").yes()
+    let restoring = options.has("state")
+    let create = options.has("collection") || restoring
+    if (options.has("read_only") && options.get("read_only").kind != .Bool) ||
+        (restoring && (options.has("collection") || options.has("device") || options.has("initial") || reader)) ||
+        (!create && (options.has("device") || options.has("initial"))) { fail peer_fault("invalid_request") }
+    let initial: Option<PeerUpdate> = .None
+    let expected = ""
+    if create {
+        let blank = match try session_replica(options) {
+            .Ok(p) => move p
+            .Err(e) => { fail peer_stored_error(e) }
+        }
+        expected = blank.genesis.clone()
+        if !reader { initial = .Some(peer_changes(blank,0)?) }
+    }
+    let file = peer_file(path,create && !reader)?
+    let db = sql_connection(file.path,reader)?
+    let store = ReplicaStore {db:move db,file:move file,reader}
+    errdefer close_replica_store(move store)
+    store.db.execute("PRAGMA busy_timeout=15000;PRAGMA synchronous=FULL;PRAGMA trusted_schema=OFF")?
+    if initial is .Some(update) { install_replica(store.file,store.db,update,restoring)? }
+    refresh_replica(mut store)?
+    if options.has("collection") && store.resident.replica is .Some(peer) {
+        if peer.collection != options.field("collection") || peer.device != options.field("device") {
+            fail peer_fault("wrong_endpoint")
+        }
+        if options.has("initial") && peer.genesis != expected { fail peer_fault("wrong_initial") }
+    }
+    move store
+}
+priv fn publish_replica(db: IdentityDb,file: StoreFile,previous: Value,observed: i64,update: PeerUpdate)
+    -> Value needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if previous.get("generation").i() >= 9007199254740991 { fail peer_fault("version_exhausted") }
+    check_store(file)?
+    db.execute("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.execute("ROLLBACK") }
+    if observed != peer_counter(db)? || !peer_row(db)?.strict(previous) {
+        db.execute("ROLLBACK")?
+        return missing()
+    }
+    insert_peer_entries(db,update)?
+    let sql = "UPDATE mdb_replica_state SET generation=generation+1,seq=?,hash=?,checksum=?,queue=? WHERE singleton=1"
+    let changed = db.write(sql,[integer(update.seq),string(update.hash),string(update.checksum),string(update.queue)])?
+    peer_validate(changed == 1)?
+    let stamp = peer_row(db)?
+    check_store(file)?
+    db.execute("COMMIT")?
+    move stamp
+}
+priv fn replica_store_edit(action: str) -> bool {
+    action == "submit" || action == "offer" || action == "receive" || action == "append" || action == "extend"
+}
+priv fn apply_extension(mut session: Session,request: Value) -> Value {
+    if request.has("if_version") && !request.get("if_version").strict(integer(session.version)) {
+        return reject("concurrent_modification")
+    }
+    let .Some(current) = session.replica else { return reject("collection_not_open") }
+    let other = match try open_replica(request.get("state")) {
+        .Ok(p) => move p
+        .Err(e) => return e.result()
+    }
+    if !current.device.is_empty() || !other.device.is_empty() { return reject("wrong_endpoint") }
+    if other.collection != current.collection { return reject("wrong_collection") }
+    if !other.includes(current.head()) { return reject("diverged") }
+    let added = other.entries.items.len() - current.entries.items.len()
+    let answer = other.reply(valid_result(true).with("added",integer(added.to_i64())),false)
+    if added != 0 { session = Session {version:session.version+1,replica:.Some(move other)} }
+    answer.with("version",integer(session.version))
+}
+pub fn ReplicaStore.command(mut store: ReplicaStore,request: Value) -> Value
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    let action = request.field("action")
+    let edit = replica_store_edit(action)
+    if edit && store.reader { fail peer_fault("read_only") }
+    if !edit && action != "checkpoint" && action != "receipt" && action != "plan" && action != "holder" &&
+        action != "verify" && action != "view" && action != "read" && action != "status" { return reject("invalid_request") }
+    for _ in 0..64 {
+        refresh_replica(mut store)?
+        let before = store.resident.version
+        if action == "status" && store.resident.replica is .Some(peer) {
+            let info = valid_result(true).with("collection",string(peer.collection)).with("version",integer(before))
+            if !peer.device.is_empty() { info.put("device",string(peer.device)) }
+            return peer.reply(move info,false)
+        }
+        let answer = if action == "extend" { apply_extension(mut store.resident,request) }
+                     else { store.resident.command(request) }
+        if store.resident.version == before { return move answer }
+        // No tentative state may survive a failed write or a lost race.
+        errdefer { store.resident = Session {} }
+        let .Some(peer) = store.resident.replica else { fail peer_fault("corrupt_store") }
+        let update = peer_changes(peer,store.row.get("seq").u())?
+        let saved = publish_replica(store.db,store.file,store.row,store.observed,update)?
+        if saved.kind != .Missing {
+            store.row = move saved
+            return move answer
+        }
+        store.resident = Session {}
+    }
+    fail peer_fault("store_busy")
+}

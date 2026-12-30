@@ -7,6 +7,12 @@
 #include <stdlib.h>
 
 static _Thread_local int transaction;
+static _Thread_local int replica;
+static _Thread_local int entries;
+static _Thread_local int publications;
+static int starts_with(const char *sql,const char *start) {
+    return sql && !strncmp(sql,start,strlen(start));
+}
 static void interrupt_after(const char *point) {
     const char *cut = getenv("MDBASE_TEST_KILL_AFTER");
     if (cut && !strcmp(cut,point)) raise(SIGKILL);
@@ -18,8 +24,25 @@ static int observed_step(sqlite3_stmt *statement) {
     int finish = sql && !strncmp(sql,"DELETE FROM pending ",20);
     if (prepare) interrupt_after("before-prepare");
     if (finish) interrupt_after("before-identity");
+    int seed = starts_with(sql,"INSERT INTO mdb_replica_seed ");
+    int entry = starts_with(sql,"INSERT INTO mdb_replica_entry ");
+    int state = starts_with(sql,"INSERT INTO mdb_replica_state ") ||
+                starts_with(sql,"UPDATE mdb_replica_state ");
+    if (seed) interrupt_after("peer-before-seed");
+    if (entry) interrupt_after("peer-before-entry");
+    if (state) interrupt_after("peer-before-state");
     int rc = sqlite3_step(statement);
     if (rc == SQLITE_DONE) {
+        if (seed) interrupt_after("peer-seed");
+        if (entry) {
+            ++entries;
+            interrupt_after("peer-entry");
+            if (entries==2) interrupt_after("peer-second-entry");
+        }
+        if (state) {
+            replica=1;
+            interrupt_after("peer-state");
+        }
         if (prepare) interrupt_after("prepared");
         if (finish) {
             transaction = 1;
@@ -30,9 +53,20 @@ static int observed_step(sqlite3_stmt *statement) {
 }
 
 static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void *arg, char **message) {
+    int peer = replica && !strcmp(sql,"COMMIT");
+    if (peer) {
+        interrupt_after("peer-before-commit");
+        if (publications==1) interrupt_after("peer-before-second");
+    }
     int finish = transaction && !strcmp(sql,"COMMIT");
     if (finish) interrupt_after("before-commit");
     int rc = sqlite3_exec(db,sql,f,arg,message);
+    if (peer && rc == SQLITE_OK) {
+        ++publications;
+        replica=0;
+        interrupt_after("peer-commit");
+        if (publications==2) interrupt_after("peer-second");
+    }
     if (finish && rc == SQLITE_OK) {
         transaction=0;
         interrupt_after("identity");

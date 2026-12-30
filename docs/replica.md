@@ -4,6 +4,8 @@ This is a local experiment with optimistic editing and a single ordered log. Two
 
 [Finite models](models.md#offline-exchange) check every reachable state for two concurrent offline creates, lost append replies and retried delivery, with a separate native and WASM client walk. Run `make models` to reproduce the checks.
 
+[Use the native Blood client](native-peers.md) to create, query and sync SQLite peers without Node. You can alternate clients on the same database and import or export the browser's portable archives.
+
 ## Two browser copies
 
 Open `build/exchange.html` after `make playground`. [Creek survey](../examples/browser/exchange/README.md) runs two independently persisted WebAssembly peers plus a log. Download a JSON archive for any endpoint. [The standalone exchange command](exchange.md) can synchronize these archives without a JavaScript host. The native peer and log APIs can open it with `{backend:'native',archive:text}`. The [browser library](browser.md#saved-offline-peers) also works independently of this example.

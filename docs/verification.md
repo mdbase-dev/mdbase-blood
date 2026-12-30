@@ -52,6 +52,8 @@ The native subprocess, embedded library and WASM each matched 20,663 typed decis
 
 Use `make replica-demo` for [two live Markdown folders](replica.md#two-markdown-folders), `make replica-interrupt` for process interruption, and `make replica-race` for four competing processes. `make replica-oracle` builds the pinned Rust reference used by `make replica-parity`. See [scope and measurement details](replica.md#evidence).
 
+The [native SQLite peer](native-peers.md) tests run standalone Blood, Node and WASM on the same stores. They check a rename with link maintenance, a late reply, a conflicting title, an atomic refusal, explicit dismissal, a 68-entry continuation and an alternate history. Textual IDs `11` and `2` reproduce a key ordering difference between JavaScript and Blood. The [interruption executable](../bindings/host/test/host_probe.h) delivered 26 SIGKILLs during archive installation, queueing, refusal, append and acknowledgement. Reopening after each cut preserved a complete prefix. Each of two proposed creates appeared exactly once after retry.
+
 ## Enforced uniqueness
 
 The [collection rules](https://github.com/mdbase-dev/mdbase-spec/blob/5b01afa9e0c720e9bf5c57b60c5fd803cf423924/07-collection-semantics.md#enforcement) require rejecting new duplicates at every validation level. Both of these checks exercise the portable and resident planners on native and WASM.

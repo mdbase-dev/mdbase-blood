@@ -36,9 +36,40 @@ priv fn create_demo(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fail
     move receipt
 }
 
+// The log and two devices have separate stores. Deliberately leave the
+// queue unconfirmed after the append and let sync recover the receipt.
+priv fn require_valid(move reply: mdbase.Value) -> mdbase.Value fails { mdbase.CliError } {
+    if !reply.get("valid").yes() { fail mdbase.CliError {message:reply.reply_json()} }
+    move reply
+}
+priv fn exchange(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { mdbase.CliError } {
+    let site = mdbase.single("collection",mdbase.string("Demo"))
+    let log = mdbase.ReplicaStore.open("$root/log.db",site)?
+    defer mdbase.close_replica_store(move log)
+    let camp = mdbase.ReplicaStore.open("$root/camp.db",site.with("device",mdbase.string("camp")))?
+    defer mdbase.close_replica_store(move camp)
+    let desk = mdbase.ReplicaStore.open("$root/desk.db",site.with("device",mdbase.string("desk")))?
+    defer mdbase.close_replica_store(move desk)
+    let change = mdbase.history_json(
+        "{\"action\":\"submit\",\"id\":\"walk\",\"mutation\":{\"ops\":[{\"op\":\"create\",\"id\":\"a\",\"path\":\"Walk.md\",\"body\":\"Cloudy\\n\"}]}}"
+    ) ?? { fail mdbase.CliError {message:"Invalid example request"} }
+    let saved = require_valid(camp.command(change)?)?
+    if !saved.get("replayed").yes() {
+        let page = require_valid(camp.command(mdbase.single("action",mdbase.string("offer")))?)?
+        let append = mdbase.single("action",mdbase.string("append")).with("packet",page.get("packet"))
+        let _ = require_valid(log.command(append)?)?
+    }
+    let confirmed = require_valid(camp.sync(mut log,mdbase.obj())?)?
+    let _ = require_valid(desk.sync(mut log,mdbase.obj())?)?
+    let result = require_valid(desk.command(mdbase.single("action",mdbase.string("view")))?)?
+    result.put("local",move confirmed)
+    move result
+}
+
 priv fn run(args: Vec<str>) -> mdbase.Value needs { mdbase.LibraryHost } fails { mdbase.CliError } {
+    if args.len() == 2 && args[1] == "--offline" { return exchange(args[0])? }
     if args.len() < 1 || args.len() > 2 || (args.len() == 2 && args[1] != "--demo") {
-        fail mdbase.CliError {message:"Usage: example FOLDER [--demo]"}
+        fail mdbase.CliError {message:"Usage: example FOLDER [--demo|--offline]"}
     }
     let result = if args.len() == 2 { create_demo(args[0])? } else { mdbase.obj() }
     // Open another connection to show the stored ID and old name survive.

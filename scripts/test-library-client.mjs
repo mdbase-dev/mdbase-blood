@@ -30,5 +30,19 @@ try {
     assert.equal(result.view.records[0].frontmatter.n,2);
     assert.deepEqual(result.problems,[]);
   }
+  // A separate tree for the offline example keeps private stores out of
+  // the collection. Reopen and resubmit the same idempotent request.
+  for(let i=0;i<2;i++) {
+    const demo=spawnSync('build/library/example',[join(home,'sync'),'--offline'],{encoding:'utf8',timeout:30000});
+    assert.ifError(demo.error);
+    assert.equal(demo.status,0,demo.stderr);
+    const result=JSON.parse(demo.stdout);
+    assert.equal(result.local.head.seq,1);
+    assert.equal(result.local.pending,0);
+    assert.equal(result.local.receipts.length,i?0:1);
+    assert.deepEqual(result.head,result.local.head);
+    assert.deepEqual(result.confirmed.files,{'Walk.md':'Cloudy\n'});
+  }
+  console.log('Blood client verified cross-store transmission, lost reply, restart and replay.');
   console.log('Blood library client verified create, batch, filter, old name and ID, stale guard, change feed, rename and backlink after restart.');
 } finally { rmSync(home,{recursive:true,force:true}); }

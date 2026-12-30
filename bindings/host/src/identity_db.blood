@@ -3,7 +3,7 @@ namespace mdbase
 // One bound statement per connection. SQL text is internal to the host.
 // Content crosses the boundary only as bound values with explicit lengths.
 extern service LocalSql {
-    fn open(path: [u8],mut key: u64) -> i32 = "mbdb_open"
+    fn open(path: [u8],readonly: i32,mut key: u64) -> i32 = "mbdb_open"
     fn close(key: u64) = "mbdb_close"
     fn execute(key: u64,sql: [u8]) -> i32 = "mbdb_execute"
     fn prepare(key: u64,sql: [u8]) -> i32 = "mbdb_prepare"
@@ -17,11 +17,14 @@ extern service LocalSql {
 
 pub linear struct IdentityDb { priv key: u64 }
 priv fn sql_check(code: i32) fails { CliError } {
-    if code != 0 { fail store_failure("SQLite error $code in the local identity store") }
+    if code != 0 { fail store_failure("SQLite error $code in the local database") }
 }
 priv fn identity_connection(path: str) -> IdentityDb needs { LocalSql } fails { CliError } {
+    sql_connection(path,false)?
+}
+priv fn sql_connection(path: str,readonly: bool) -> IdentityDb needs { LocalSql } fails { CliError } {
     let key = 0u64
-    sql_check(LocalSql.open(path,mut key))?
+    sql_check(LocalSql.open(path,if readonly { 1i32 } else { 0i32 },mut key))?
     IdentityDb { key }
 }
 priv fn close_identities(move db: IdentityDb) needs { LocalSql } { let IdentityDb {key} = move db; LocalSql.close(key) }

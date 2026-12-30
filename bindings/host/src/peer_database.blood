@@ -1,0 +1,128 @@
+namespace mdbase
+
+// Use the same database format as lib/replica-store.mjs. The collection
+// lease is deliberately absent. Different processes may extend the log,
+// with an optimistic check under SQLite's write lock before each publish.
+priv fn peer_fault(code: str) -> CliError { host_failure(code,"Replica store rejected the request ($code)") }
+priv fn peer_validate(ok: bool) fails { CliError } {
+    if !ok { fail peer_fault("corrupt_store") }
+}
+priv fn peer_file(input: str,create: bool) -> StoreFile needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    if input.is_empty() || input.contains("\u{0}") || input.ends_with("/") { fail unsafe_host_path(input) }
+    let name = std.path.file_name(input) ?? { fail unsafe_host_path(input) }
+    if name == "." || name == ".." || name.is_empty() { fail unsafe_host_path(input) }
+    let directory = std.path.parent(input) ?? "."
+    let dir = host_path(if directory.is_empty() { "." } else { directory },create)?
+    let parent = journal_stat(dir)? ?? { fail unsafe_host_path(dir) }
+    let path = "$dir/$name"
+    check_sidecars(path)?
+    if require_regular(path)? is .None {
+        if !create { fail peer_fault("missing_store") }
+        // Creation is exclusive. Another initializer can win this race.
+        // The first successful BEGIN IMMEDIATE installs the complete schema.
+        let made = try journal_file(path,"",384)
+        if made is .Err(e) && require_regular(path)? is .None { fail e }
+        journal_sync(dir)?
+    }
+    let inode = require_regular(path)? ?? { fail journal_conflict(path) }
+    StoreFile {path:move path,dir:move dir,parent:move parent,inode:move inode,origin:"replica"}
+}
+priv fn peer_tables() -> Vec<str> {
+    [
+        "CREATE TABLE mdb_replica_entry(seq INTEGER PRIMARY KEY CHECK(seq>0), entry TEXT NOT NULL) STRICT",
+        "CREATE TABLE mdb_replica_seed(singleton INTEGER PRIMARY KEY CHECK(singleton=1), seed TEXT NOT NULL) STRICT",
+        "CREATE TABLE mdb_replica_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL CHECK(generation>=0), seq INTEGER NOT NULL CHECK(seq>=0), hash TEXT NOT NULL, checksum TEXT NOT NULL, queue TEXT NOT NULL) STRICT"
+    ]
+}
+priv fn peer_installed(db: IdentityDb) -> bool needs { LocalSql } fails { CliError } {
+    let rows = db.rows("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",[])?
+    if rows.items.is_empty() { return false }
+    let expected = peer_tables()
+    if rows.items.len() != expected.len() { fail peer_fault("wrong_store") }
+    for i in 0..expected.len() {
+        if rows.items[i].field("sql") != expected[i] { fail peer_fault("wrong_store") }
+    }
+    true
+}
+priv fn peer_counter(db: IdentityDb) -> i64 needs { LocalSql } fails { CliError } {
+    let value = db.one("PRAGMA data_version",[])?.get("data_version")
+    peer_validate(value.kind == .Int)?
+    value.i()
+}
+priv fn peer_row(db: IdentityDb) -> Value needs { LocalSql } fails { CliError } {
+    let row = db.one("SELECT * FROM mdb_replica_state JOIN mdb_replica_seed USING(singleton) WHERE singleton=1",[])?
+    peer_validate(row.get("generation").kind == .Int && row.get("generation").i() >= 0 &&
+                  row.get("generation").i() <= 9007199254740991 && row.get("seq").kind == .Int &&
+                  row.get("seq").i() >= 0 && row.get("seq").i() <= 200000)?
+    row
+}
+priv fn peer_decode(text: str) -> Value fails { CliError } {
+    history_json(text) ?? { fail peer_fault("corrupt_store") }
+}
+priv fn assemble_replica(row: Value,move rows: Value) -> Replica fails { CliError } {
+    peer_validate(rows.items.len() == row.get("seq").u())?
+    let seed = peer_decode(row.field("seed"))?
+    let queue = peer_decode(row.field("queue"))?
+    peer_validate(seed.kind == .Object && seed.keys.len() == 3 + if seed.has("device") { 1u64 } else { 0u64 } &&
+                  seed.has("format") && seed.has("collection") && seed.has("initial") &&
+                  queue.kind == .Object && queue.keys.len() == 2 && queue.has("pending") && queue.has("rejected"))?
+    let entries = list()
+    for item in move rows.items {
+        peer_validate(item.get("seq").i() == entries.items.len().to_i64()+1)?
+        entries.items.push(peer_decode(item.field("entry"))?)
+    }
+    seed.put("entries",move entries)
+    seed.put("pending",queue.get("pending"))
+    seed.put("rejected",queue.get("rejected"))
+    seed.put("checksum",row.get("checksum"))
+    let peer = open_replica(seed) ?? { fail peer_fault("corrupt_store") }
+    peer_validate(row.field("hash") == peer.head().field("hash"))?
+    move peer
+}
+
+// Build the seed or suffix before taking a write lock, even on a retry.
+// Published entries are immutable. A refusal can change only the queue.
+priv struct PeerUpdate {
+    seed: str
+    queue: str
+    checksum: str
+    hash: str
+    seq: i64
+    suffix: Vec<str> = []
+}
+priv fn peer_changes(peer: Replica,start: u64) -> PeerUpdate fails { CliError } {
+    let state = peer.archive()
+    let n = peer.entries.items.len()
+    peer_validate(start <= n)?
+    if n > 200000 || state.reply_json().len() > 134217728 { fail peer_fault("too_large") }
+    let update = PeerUpdate {
+        seed:state.only(["format","collection","device","initial"]).reply_json(),
+        queue:state.only(["pending","rejected"]).reply_json(),
+        checksum:state.field("checksum"),hash:peer.head().field("hash"),seq:n.to_i64()
+    }
+    for i in start..n { update.suffix.push(peer.entries.items[i].reply_json()) }
+    move update
+}
+priv fn insert_peer_entries(db: IdentityDb,update: PeerUpdate) needs { LocalSql } fails { CliError } {
+    if update.suffix.is_empty() { return }
+    db.prepare("INSERT INTO mdb_replica_entry VALUES(?,?)")?
+    let seq = update.seq-update.suffix.len().to_i64()
+    for entry in update.suffix {
+        seq += 1
+        peer_validate(db.update([integer(seq),string(entry)])? == 1)?
+    }
+}
+priv fn install_replica(file: StoreFile,db: IdentityDb,update: PeerUpdate,exclusive: bool)
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    db.execute("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.execute("ROLLBACK") }
+    if !peer_installed(db)? {
+        for sql in peer_tables() { db.execute(sql)? }
+        peer_validate(db.write("INSERT INTO mdb_replica_seed VALUES(1,?)",[string(update.seed)])? == 1)?
+        insert_peer_entries(db,update)?
+        peer_validate(db.write("INSERT INTO mdb_replica_state VALUES(1,0,?,?,?,?)",
+           [integer(update.seq),string(update.hash),string(update.checksum),string(update.queue)])? == 1)?
+    } else if exclusive { fail peer_fault("store_exists") }
+    check_store(file)?
+    db.execute("COMMIT")?
+}

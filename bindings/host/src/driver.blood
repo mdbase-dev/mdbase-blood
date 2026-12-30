@@ -15,6 +15,7 @@ priv fn library_usage() -> str {
     out.push("Options: --state-dir DIRECTORY, --timezone ZONE, --name NAME (init).\n")
     out.push("         --write-check folder|targets, --constrained, --init JSON (serve).\n")
     out.push("         --take-over replaces a stale host announcement only if the OS lock is free.\n")
+    out.push("Run mdbase-local peer --help for the durable offline replica and log.\n")
     out
 }
 priv struct HostArgs {
@@ -58,12 +59,7 @@ priv fn parse_host_args(words: Vec<str>) -> HostArgs needs { std.sys.Stdio } fai
         else {
             if has_input { fail host_failure("invalid_input","Expected only one JSON argument") }
             has_input = true
-            let text = if word == "-" {
-                let bytes = std.sys.Stdio.read_all_bytes(134217728) ?? { fail cli_error("Cannot read input") }
-                bytes.to_str() ?? { fail host_failure("invalid_json","Expected UTF-8") }
-            } else { word.clone() }
-            command.input = history_json(text) ?? { fail host_failure("invalid_json","Expected a JSON object") }
-            if command.input.kind != .Object { fail host_failure("invalid_input","Expected a JSON object") }
+            command.input = host_json(word)?
         }
     }
     if command.name.is_empty() { fail host_failure("invalid_input","Expected a command") }
@@ -95,33 +91,140 @@ priv fn write_host_reply(answer: Value) needs { std.sys.Stdio } fails { CliError
     std.sys.Stdio.write_out(text) ?? { fail cli_error("Cannot write reply") }
     std.sys.Stdio.write_out("\n") ?? { fail cli_error("Cannot write newline") }
 }
+priv struct HostFrames {
+    chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    cursor: u64 = 0
+    ended: bool = false
+    oversized: bool = false
+}
+priv fn next_host_line(mut reader: HostFrames) -> Option<str> needs { std.sys.Stdio } fails { CliError } {
+    let line = std.bytes.Bytes.new()
+    reader.oversized = false
+    while !reader.ended {
+        if reader.cursor == reader.chunk.len() {
+            reader.chunk.clear()
+            reader.cursor = 0
+            let n = std.sys.Stdio.read_in(mut reader.chunk) ?? { fail cli_error("Cannot read request") }
+            if n == 0 {
+                reader.ended = true
+                if line.is_empty() && !reader.oversized { return .None }
+                break
+            }
+        }
+        let start = reader.cursor
+        while reader.cursor < reader.chunk.len() && reader.chunk.byte(reader.cursor) != 10 { reader.cursor += 1 }
+        if line.len() + (reader.cursor-start) > 134217728 { reader.oversized = true }
+        if !reader.oversized { line.push_bytes(reader.chunk.view_range(start,reader.cursor)) }
+        if reader.cursor < reader.chunk.len() { reader.cursor += 1;break }
+    }
+    if reader.ended && line.is_empty() && !reader.oversized { return .None }
+    .Some(line.to_str() ?? "")
+}
+priv fn host_json(word: str) -> Value needs { std.sys.Stdio } fails { CliError } {
+    let text = if word == "-" {
+        let bytes = std.sys.Stdio.read_all_bytes(134217728) ?? { fail cli_error("Cannot read input") }
+        bytes.to_str() ?? { fail host_failure("invalid_json","Expected UTF-8") }
+    } else { word.clone() }
+    let value = history_json(text) ?? { fail host_failure("invalid_json","Expected a JSON object") }
+    if value.kind != .Object { fail host_failure("invalid_input","Expected a JSON object") }
+    move value
+}
 priv fn serve_local(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
     write_host_reply(single("ok",string(folder.root())))?
-    let chunk = std.bytes.Bytes.new()
-    let line = std.bytes.Bytes.new()
-    let oversized = false
+    let reader = HostFrames {}
     loop {
-        chunk.clear()
-        let n = std.sys.Stdio.read_in(mut chunk) ?? { fail cli_error("Cannot read request") }
-        let start = 0u64
-        for i in 0..n+1 {
-            if i < n && chunk.byte(i) != 10 { continue }
-            if !oversized {
-                if line.len() + (i-start) > 134217728 { oversized = true }
-                else { line.push_bytes(chunk.view_range(start,i)) }
-            }
-            if i == n && (n != 0 || (line.is_empty() && !oversized)) { break }
-            let answer = if oversized { library_failure(host_failure("too_large","Request exceeds 128 MiB")) }
-                         else { host_frame(mut folder,line.to_str() ?? "",apply) }
-            write_host_reply(answer)?
-            start = i+1
-            line.clear()
-            oversized = false
-        }
-        if n == 0 { break }
+        let .Some(line) = next_host_line(mut reader)? else { break }
+        let answer = if reader.oversized { library_failure(host_failure("too_large","Request exceeds 128 MiB")) }
+                     else { host_frame(mut folder,line,apply) }
+        write_host_reply(answer)?
     }
 }
+
+priv fn peer_usage() -> str {
+    let text = "Usage: mdbase-local peer COMMAND DATABASE [JSON|-] [--apply]\n\n"
+    text.push("  init      {\"collection\":\"field\",\"device\":\"camp\"}   Omit device for a log\n")
+    text.push("  join      {\"log\":\"field.db\",\"device\":\"camp\"}      Start from a log\n")
+    text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}     Queue an offline edit\n")
+    text.push("  sync      {\"log\":\"field.db\",\"limit\":64}           Read, propose and confirm\n")
+    text.push("  status | view | verify | receipt | holder | plan | query\n")
+    text.push("  export | import | extend   Exchange a portable archive on stdout or stdin\n")
+    text.push("  offer | receive | read | append   Exchange one page\n")
+    text.push("  serve     Send one session command per line, with an action field\n\n")
+    text.push("Writes require --apply. Use - for a JSON object on stdin.\n")
+    text
+}
+priv fn peer_server(mut store: ReplicaStore) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    write_host_reply(sync_status(mut store)?)?
+    let reader = HostFrames {}
+    loop {
+        let .Some(line) = next_host_line(mut reader)? else { return }
+        let answer = if reader.oversized { reject("too_large") }
+                     else if (try history_json(line)) is .Ok(request) {
+                         match try store.command(request) {
+                             .Ok(result) => move result
+                             .Err(e) => library_failure(e)
+                         }
+                     } else { reject("invalid_json") }
+        write_host_reply(answer)?
+    }
+}
+pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if words.len() == 1 || words.contains("--help") || words.contains("-h") {
+        std.sys.Stdio.write_out(peer_usage()) ?? { fail cli_error("Cannot write help") }
+        return true
+    }
+    let apply = false
+    let args: Vec<str> = []
+    for i in 1..words.len() {
+        let word = words[i]
+        if word == "--apply" && !apply { apply = true }
+        else if word.starts_with("-") && word != "-" { fail peer_fault("invalid_input") }
+        else { args.push(word.clone()) }
+    }
+    if args.len() < 2 || args.len() > 3 { fail peer_fault("invalid_input") }
+    let name = args[0]
+    let path = args[1]
+    if path == "-" || (name == "serve" && args.len() != 2) { fail peer_fault("invalid_input") }
+    let create = name == "init" || name == "import" || name == "join"
+    let writes = create || replica_store_edit(name) || name == "sync"
+    if writes && !apply { fail host_failure("read_only","Pass --apply to change the database") }
+    let input = if args.len() == 3 { host_json(args[2])? } else { obj() }
+    let options = single("read_only",boolean(!apply))
+    if name == "init" {
+        if !input.has("collection") || input.has("state") || input.has("read_only") { fail peer_fault("invalid_request") }
+        options = input.clone()
+    } else if name == "import" { options.put("state",input.clone()) }
+    else if name == "join" {
+        let log = ReplicaStore.open(input.field("log"),single("read_only",boolean(true)))?
+        defer close_replica_store(move log)
+        let joined = log.fork(input)?
+        if !joined.get("valid").yes() { write_host_reply(joined)?;return false }
+        options.put("state",joined.get("state"))
+    }
+    let store = ReplicaStore.open(path,options)?
+    defer close_replica_store(move store)
+    if name == "serve" { peer_server(mut store)?;return true }
+    let answer = if create { sync_status(mut store)? }
+                 else if name == "sync" {
+                     let log = ReplicaStore.open(input.field("log"),obj())?
+                     defer close_replica_store(move log)
+                     store.sync(mut log,input)?
+                 } else if name == "extend" {
+                     store.command(single("action",string("extend")).with("state",input.clone()))?
+                 } else if name == "query" {
+                     let operations = list()
+                     operations.items.push(input.with("op",string("query")))
+                     store.command(single("action",string("plan")).with("operations",move operations))?
+                 } else {
+                     let action = if name == "export" { "checkpoint" } else { name.clone() }
+                     store.command(input.with("action",string(action)))?
+                 }
+    if name == "export" && answer.get("valid").yes() { write_host_reply(answer.get("state"))? }
+    else { write_host_reply(answer)? }
+    answer.get("valid").yes()
+}
 priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if !words.is_empty() && words[0] == "peer" { return peer_cli(words)? }
     if words.is_empty() || words.contains("--help") || words.contains("-h") {
         std.sys.Stdio.write_out(library_usage()) ?? { fail cli_error("Cannot write help") }
         return true

@@ -1,6 +1,6 @@
 // Real processes. Each writer has its own database, a connection to one
 // shared ordered log and a second connection to one shared offline queue.
-import {fork} from 'node:child_process';
+import {fork,spawnSync} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -18,9 +18,36 @@ const makeShared=(engine,dir)=>new StoredReplica(engine,join(dir,'shared.db'),sh
 const edit=key=>({op:'update',id:'log',add:{labels:[key]}});
 const create=n=>({op:'create',id:'claim-'+n,path:'Owner.md',body:'writer '+n+'\n'});
 
+// A fresh Blood process per operation intentionally throws the cache
+// away. Keep the other two writers on long-lived Node/WASM handles.
+class Standalone {
+  constructor(file,input) {
+    this.file=file;
+    this.run('init',input);
+  }
+  run(name,input={}) {
+    const result=spawnSync(process.env.MDBASE_PEER_BINARY||'build/mdbase-local',
+      ['peer',name,this.file,'-','--apply'],{encoding:'utf8',input:JSON.stringify(input),timeout:30000});
+    assert.ifError(result.error);
+    assert.equal(result.status,0,result.stderr+result.stdout);
+    return JSON.parse(result.stdout);
+  }
+  submit(id,op){return this.run('submit',{id,mutation:{ops:[op]}}).receipt;}
+  offer(options){return this.run('offer',options);}
+  append(packet){return this.run('append',{packet});}
+  sync(log,options){return this.run('sync',{log:log.file,...options});}
+  get pending(){return this.run('status').pending;}
+  get head(){return this.run('status').head;}
+  receipt(id){return this.run('receipt',{id}).receipt;}
+  close(){}
+}
+
 async function run(dir,n){
-  const engine=await loadEngine(n%2?'native':'wasm');
-  const client=makeClient(engine,dir,n),server=makeLog(engine,dir),queue=makeShared(engine,dir);
+  const standalone=process.argv.includes('--standalone') && n>=2;
+  const engine=standalone?null:await loadEngine(n%2?'native':'wasm');
+  const client=standalone?new Standalone(join(dir,'peer-'+n+'.db'),{...options,device:'writer-'+n}):makeClient(engine,dir,n);
+  const server=standalone?new Standalone(join(dir,'order.db'),options):makeLog(engine,dir);
+  const queue=standalone?new Standalone(join(dir,'shared.db'),shared):makeShared(engine,dir);
   async function barrier(message){
     const wait=once(process,'message');
     process.send(message);
@@ -57,7 +84,7 @@ async function race(){
   const waiting=new Map();
   try{
     const jobs=Array.from({length:count},(_,i)=>new Promise((resolve,reject)=>{
-      const child=fork(new URL(import.meta.url),[dir,String(i)],{execArgv:['--no-warnings'],timeout:180000});
+      const child=fork(new URL(import.meta.url),[dir,String(i),...process.argv.slice(2)],{execArgv:['--no-warnings'],timeout:180000});
       children.push(child);
       exits.push(once(child,'exit').catch(()=>{}));
       let report;
@@ -99,7 +126,7 @@ async function race(){
         }
       }finally{server.close();queue.close();}
     }
-    console.log({writers:count,commits:keys.length+1,claimWinner:winner,claimRejections:count-1,
+    console.log({writers:count,standalone:process.argv.includes('--standalone')?2:0,commits:keys.length+1,claimWinner:winner,claimRejections:count-1,
       replans:answers.reduce((n,x)=>n+x.raced,0),offlineQueue:keys.length+1,reopened:2*(count+2)});
   }finally{
     for(const child of children)if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');

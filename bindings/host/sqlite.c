@@ -32,7 +32,7 @@ static char *terminated(const uint8_t *text, size_t n) {
     return s;
 }
 
-int32_t mbdb_open(const uint8_t *name, size_t n, uint64_t *key) {
+int32_t mbdb_open(const uint8_t *name, size_t n, int32_t readonly, uint64_t *key) {
     *key = 0;
     Connection *c = NULL;
     for (int i=0; i<connection_limit; ++i) if (!local[i].key) { c=&local[i]; break; }
@@ -41,7 +41,8 @@ int32_t mbdb_open(const uint8_t *name, size_t n, uint64_t *key) {
     if (!path) return SQLITE_MISUSE;
     // The caller pre-creates the regular file with mode 0600. Never allow
     // sqlite3_open to create or redirect a missing path.
-    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_PRIVATECACHE;
+    int flags = (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
+                SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_PRIVATECACHE;
     int rc = sqlite3_open_v2(path,&c->db,flags,NULL);
     free(path);
     if (rc == SQLITE_OK) rc = sqlite3_db_config(c->db,SQLITE_DBCONFIG_DEFENSIVE,1,NULL);

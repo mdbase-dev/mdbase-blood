@@ -3,6 +3,7 @@ namespace mdbase.host_probe
 // Production LocalFolder and its real filesystem, with a layer which cuts
 // power at selected journal transitions. Built only by blood-host probe.
 priv fn issue(args: Vec<str>) needs { mdbase.LibraryHost,std.sys.Stdio } fails { mdbase.CliError } {
+    if !args.is_empty() && args[0] == "peer" { let _ = mdbase.peer_cli(args)?;return }
     if args.len() != 3 { std.sys.Process.exit(96) }
     let input = mdbase.strict_json(args[2]) ?? { std.sys.Process.exit(95);return }
     let folder = mdbase.LocalFolder.open(args[0],mdbase.obj())?
