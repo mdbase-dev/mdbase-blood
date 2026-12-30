@@ -1,0 +1,95 @@
+namespace mdbase
+
+priv fn checkout_usage() -> str {
+    let text = "Usage: mdbase-local checkout COMMAND DIRECTORY [JSON|-] [--apply]\n\n"
+    text.push("  init      {\"collection\":\"field\",\"device\":\"camp\"}  Use current files\n")
+    text.push("  join      {\"log\":\"field.db\",\"device\":\"desk\"}     Use an empty folder\n")
+    text.push("  capture   Queue changes from an external editor\n")
+    text.push("  sync      {\"log\":\"field.db\"}   To start a new log add \"create\":true\n")
+    text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}\n")
+    text.push("  accept    {\"ids\":[\"a\"]}   Install logged files for reviewed rejections\n")
+    text.push("  recover   Finish an interrupted capture or checkout\n")
+    text.push("  status | view | query | plan | receipt | holder | export | verify | serve\n\n")
+    text.push("Writes require --apply. Place the log outside every managed folder.\n")
+    text
+}
+priv fn checkout_log_path(directory: str,log: str) -> str needs { std.sys.Fs } fails { CliError } {
+    if log.is_empty() || log.contains("\u{0}") || log.ends_with("/") { fail peer_fault("invalid_input") }
+    let cwd = std.sys.Fs.resolve(".") ?? { fail cli_error("Cannot resolve working directory") }
+    let root = if directory.starts_with("/") { std.path.normalize(directory) } else { std.path.normalize("$cwd/$directory") }
+    let full = if log.starts_with("/") { std.path.normalize(log) } else { std.path.normalize("$cwd/$log") }
+    if full == root || full.starts_with("$root/") { fail peer_fault("log_inside_checkout") }
+    full
+}
+priv fn checkout_join(directory: str,input: Value) -> Value needs { LibraryHost } fails { CliError } {
+    let path = checkout_log_path(directory,input.field("log"))?
+    let log = ReplicaStore.open(path,obj())?
+    defer close_replica_store(move log)
+    let status = sync_status(mut log)?
+    if status.has("device") { fail peer_fault("wrong_endpoint") }
+    if (try replica_limit(input)) is .Err { fail peer_fault("invalid_request") }
+    let .Some(source) = log.resident.replica else { fail peer_fault("corrupt_store") }
+    checkout_valid(source.history.state())?
+    let options = single("device",input.get("device")).with("collection",status.get("collection"))
+    options.put("initial",source.initial.clone())
+    let folder = ReplicaFolder.open(directory,options)?
+    defer close_replica_folder(move folder)
+    folder.sync(mut log,input)?
+}
+priv fn checkout_sync_log(mut folder: ReplicaFolder,input: Value) -> Value needs { LibraryHost } fails { CliError } {
+    let path = checkout_log_path(folder.site.root,input.field("log"))?
+    let settings = obj()
+    if input.get("create").yes() {
+        if folder.store.row.get("seq").i() != 0 { fail peer_fault("existing_history") }
+        let blank = match try new_replica(folder.collection(),"",folder.initial()?) {
+            .Ok(peer) => move peer
+            .Err(e) => { fail peer_stored_error(e) }
+        }
+        settings.put("state",blank.archive())
+    }
+    let log = ReplicaStore.open(path,settings)?
+    defer close_replica_store(move log)
+    folder.sync(mut log,input)?
+}
+priv fn checkout_server(mut folder: ReplicaFolder) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    write_host_reply(checkout_details(mut folder,false)?)?
+    let reader = HostFrames {}
+    loop {
+        let .Some(line) = next_host_line(mut reader)? else { return }
+        let answer = if reader.oversized { reject("too_large") }
+                     else if (try history_json(line)) is .Ok(request) {
+                         match try folder.command(request) {
+                             .Ok(result) => move result
+                             .Err(e) => library_failure(e)
+                         }
+                     } else { reject("invalid_json") }
+        write_host_reply(answer)?
+    }
+}
+priv fn checkout_cli(args: Vec<str>,apply: bool) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let name = args[0]
+    let path = args[1]
+    let write = name == "init" || name == "join" || name == "sync" || name == "capture" ||
+                name == "accept" || name == "submit" || name == "recover"
+    if write && !apply { fail host_failure("read_only","Pass --apply to change a folder") }
+    let input = if args.len() == 3 { host_json(args[2])? } else { obj() }
+    if name == "join" {
+        let answer = checkout_join(path,input)?
+        write_host_reply(answer)?
+        return answer.get("valid").yes()
+    }
+    let settings = single("read_only",boolean(!write && !(name == "serve" && apply)))
+    if name == "init" {
+        if !input.has("device") || !input.has("collection") { fail peer_fault("invalid_request") }
+        settings = input.only(["device","collection","initial"])
+    }
+    let folder = ReplicaFolder.open(path,settings)?
+    defer close_replica_folder(move folder)
+    if name == "serve" { checkout_server(mut folder)?;return true }
+    let reply = if name == "sync" { checkout_sync_log(mut folder,input)? }
+                else if name == "init" { checkout_details(mut folder,false)? }
+                else { folder.command(peer_cli_request(name,input))? }
+    if name == "export" && reply.get("valid").yes() { write_host_reply(reply.get("state"))? }
+    else { write_host_reply(reply)? }
+    reply.get("valid").yes()
+}

@@ -1,0 +1,97 @@
+namespace mdbase
+
+priv fn checkout_reply(move answer: Value) -> Value fails { CliError } {
+    if !answer.get("valid").yes() { fail peer_fault(answer.get("error").field("code")) }
+    move answer
+}
+priv fn checkout_view(mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {
+    checkout_reply(store.command(single("action",string("view")))?)?
+}
+priv fn checkout_held(data: Value,view: Value) -> Value {
+    let held = list()
+    let accepted = data.get("accepted").strings()
+    let rejected = view.get("rejections")
+    for row in move rejected.items {
+        if row.has("request") && !accepted.contains(row.field("mutation")) { held.items.push(move row) }
+    }
+    move held
+}
+priv fn checkout_blocked(data: Value,view: Value) -> bool {
+    !view.get("deferred").items.is_empty() || !checkout_held(data,view).items.is_empty()
+}
+priv fn checkout_live(site: CheckoutData) -> Value needs { LibraryHost } fails { CliError } {
+    checkout_lease(site)?
+    checkout_observe(site.root)?
+}
+
+// Persist the actual base and one mutation ID before submission. Death
+// after SQLite commits is indistinguishable from a lost reply. Retrying
+// the saved key returns the receipt, even if the editor has moved on.
+priv fn finish_capture(mut site: CheckoutData,mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {
+    let capture = site.data.get("capturing")
+    let action = capture.get("options").with("ops",capture.get("ops"))
+    let request = single("action",string("submit")).with("id",capture.get("key")).with("mutation",move action)
+    let saved = checkout_reply(store.command(request)?)?
+    let receipt = saved.get("receipt")
+    let prior = site.data.without("capturing")
+    if receipt.field("state") == "rejected" {
+        remember_checkout(mut site,store,move prior)?
+        fail peer_fault("capture_rejected")
+    }
+    if receipt.field("state") != "confirmed" && receipt.field("state") != "pending" {
+        fail peer_fault("invalid_receipt")
+    }
+    prior.put("disk",capture.get("disk"))
+    remember_checkout(mut site,store,move prior)?
+    move receipt
+}
+priv fn capture_checkout(mut site: CheckoutData,mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {
+    let view = checkout_view(mut store)?
+    if checkout_blocked(site.data,view) { fail peer_fault("checkout_held") }
+    let live = checkout_live(site)?
+    let prior = site.data.get("disk")
+    let files = prior.get("files")
+    if checkout_equal(files,live.get("files")) {
+        if !checkout_equal(prior.get("file_ids"),live.get("file_ids")) {
+            live.put("ids",prior.get("ids"))
+            let payload = site.data.with("disk",move live)
+            remember_checkout(mut site,store,move payload)?
+        }
+        return missing()
+    }
+    confirm_missing(site.root,files,live.get("files"))?
+    let changes = checkout_scan(capture_input(live)?.with("before",move prior))?
+    let ops = changes.get("ops")
+    if ops.items.is_empty() { fail peer_fault("untracked_change") }
+    let settings = single("source",string("external")).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
+    let capture = single("key",string(journal_id()?)).with("ops",move ops).with("options",move settings)
+    live.put("ids",changes.get("ids"))
+    capture.put("disk",move live)
+    let payload = site.data.with("capturing",move capture)
+    remember_checkout(mut site,store,move payload)?
+    finish_capture(mut site,mut store)?
+}
+
+priv fn recover_checkout(mut site: CheckoutData,mut store: ReplicaStore) needs { LibraryHost } fails { CliError } {
+    checkout_check(site)?
+    check_store(store.file)?
+    let journal = journal_stat("${site.root}/.mdbase-blood-txn")?.is_some()
+    if site.data.has("writing") {
+        let plan = site.data.get("writing")
+        let id = plan.field("journal")
+        if id.is_empty() { fail peer_fault("invalid_checkout") }
+        let result = if journal { recover_owned(site.root,true,site.held,id,plan.field("digest"))? } else { obj() }
+        let disk = checkout_live(site)?
+        let next = plan.get("next")
+        let prior = site.data.get("disk")
+        let files = disk.get("files")
+        if checkout_equal(files,next.get("files")) && result.field("status") != "interrupted" {
+            disk.put("ids",next.get("ids"))
+        } else if checkout_equal(files,prior.get("files")) && result.field("status") != "committed" {
+            disk.put("ids",prior.get("ids"))
+        } else { fail peer_fault("ambiguous_checkout") }
+        let ready = site.data.without("writing").with("disk",move disk)
+        remember_checkout(mut site,store,move ready)?
+    } else if journal { fail peer_fault("foreign_journal") }
+    if site.data.has("capturing") { let _ = finish_capture(mut site,mut store)? }
+}

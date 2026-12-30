@@ -1,0 +1,129 @@
+namespace mdbase
+
+// One live checkout spans a host lease, the marker and the private peer.
+// Always release SQLite before advertising the folder as available.
+pub linear struct ReplicaFolder {
+    priv fd: std.os.Fd
+    priv site: CheckoutData
+    priv store: ReplicaStore
+}
+pub fn close_replica_folder(move folder: ReplicaFolder) needs { std.sys.Fs,LocalSql } {
+    let ReplicaFolder {fd,site,store} = move folder
+    close_replica_store(move store)
+    release_checkout(site)
+    unlock_writer(move fd)
+}
+priv fn begin_checkout(mut site: CheckoutData,options: Value) needs { LibraryHost } fails { CliError } {
+    if require_regular(site.marker)?.is_some() || require_regular("${site.dir}/peer.sqlite")?.is_some() {
+        fail peer_fault("checkout_exists")
+    }
+    let disk = checkout_live(site)?
+    if options.has("initial") && !disk.get("files").keys.is_empty() { fail peer_fault("nonempty_checkout") }
+    let scan = checkout_scan(capture_input(disk)?)?
+    disk.put("ids",scan.get("ids"))
+    let starting = if options.has("initial") { options.get("initial") } else { disk.only(["files","ids"]) }
+    checkout_valid(starting)?
+    let open = options.only(["collection","device"]).with("initial",starting.clone())
+    if (try create_replica(open)) is .Err(e) { fail peer_stored_error(e) }
+    let data = single("format",string("mdbase-blood/checkout/1")).with("root",string(site.root))
+    data.put("collection",options.get("collection"))
+    data.put("device",options.get("device"))
+    data.put("starting",move starting)
+    data.put("disk",move disk)
+    data.put("accepted",list())
+    publish_marker(mut site,move data)?
+}
+priv fn open_checkout_data(mut site: CheckoutData,reader: bool) needs { LibraryHost } fails { CliError } {
+    checkout_lease(site)?
+    let envelope = read_marker(site.marker)?
+    let payload = envelope.get("payload")
+    if payload.field("root") != site.root { fail peer_fault("wrong_directory") }
+    if !replica_name(payload.field("collection")) || !replica_name(payload.field("device")) ||
+       payload.get("accepted").kind != .List || (payload.has("capturing") && payload.has("writing")) {
+        fail peer_fault("invalid_checkout")
+    }
+    if reader && (payload.has("starting") || payload.has("capturing") || payload.has("writing")) {
+        fail peer_fault("recovery_required")
+    }
+    let disk = payload.get("disk")
+    checkout_limits(disk)?
+    if disk.get("ids").kind != .Object || disk.get("file_ids").kind != .Object { fail peer_fault("invalid_checkout") }
+    if !payload.has("starting") && require_regular("${site.dir}/peer.sqlite")? is .None {
+        fail peer_fault("missing_replica")
+    }
+    site.data = move payload
+    site.checksum = envelope.field("checksum")
+}
+priv fn open_checkout_store(mut site: CheckoutData,reader: bool) -> ReplicaStore needs { LibraryHost } fails { CliError } {
+    let starting = site.data.has("starting")
+    // Only initialize a missing or truncated database when the saved
+    // creation intent explicitly supplies its starting state.
+    let settings = if starting { site.data.only(["collection","device"]).with("initial",site.data.get("starting")) }
+                   else { single("read_only",boolean(reader)) }
+    let store = open_peer_store("${site.dir}/peer.sqlite",settings,true)?
+    errdefer close_replica_store(move store)
+    let .Some(peer) = store.resident.replica else { fail peer_fault("missing_replica") }
+    if peer.collection != site.data.field("collection") || peer.device != site.data.field("device") {
+        fail peer_fault("wrong_endpoint")
+    }
+    if starting {
+        let ready = site.data.without("starting").with("origin",string(peer.genesis))
+        remember_checkout(mut site,store,move ready)?
+    }
+    validate_position(site,store)?
+    if reader {
+        if journal_stat("${site.root}/.mdbase-blood-txn")? is .Some { fail peer_fault("foreign_journal") }
+        let view = checkout_view(mut store)?
+        if !checkout_blocked(site.data,view) &&
+            !checkout_equal(view.get("visible").get("files"),site.data.get("disk").get("files")) {
+            fail peer_fault("recovery_required")
+        }
+    } else {
+        recover_checkout(mut site,mut store)?
+        let view = checkout_view(mut store)?
+        if !checkout_blocked(site.data,view) &&
+            checkout_equal(checkout_live(site)?.get("files"),site.data.get("disk").get("files")) {
+            let _ = apply_projection(mut site,mut store)?
+        }
+    }
+    move store
+}
+priv fn checkout_directory(path: str,create: bool) -> std.sys.Stat needs { std.sys.Fs } fails { CliError } {
+    if create { return private_directory(path)? }
+    let st = journal_stat(path)? ?? { fail peer_fault("missing_checkout") }
+    if st.kind != .Dir { fail unsafe_host_path(path) }
+    st
+}
+priv fn checkout_lock(root: str,reader: bool) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    if !reader { return writer_fd(root)? }
+    let path = "$root/.mdbase/host.lock"
+    if require_regular(path)? is .None { fail peer_fault("missing_checkout") }
+    std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail host_error() }
+}
+pub fn ReplicaFolder.open(directory: str,options: Value) -> ReplicaFolder needs { LibraryHost } fails { CliError } {
+    if options.kind != .Object || (options.has("read_only") && options.get("read_only").kind != .Bool) {
+        fail peer_fault("invalid_request")
+    }
+    let reader = options.get("read_only").yes()
+    let create = options.has("device") || options.has("collection") || options.has("initial")
+    if create && (reader || !replica_name(options.field("device")) || !replica_name(options.field("collection"))) {
+        fail peer_fault("invalid_request")
+    }
+    let root = host_path(directory,create)?
+    let root_id = root_stat(root)?
+    let parent = checkout_directory("$root/.mdbase",create)?
+    let dir = "$root/.mdbase/blood-replica"
+    if !create { let _ = checkout_directory(dir,false)? }
+    let fd = checkout_lock(root,reader)?
+    errdefer unlock_writer(move fd)
+    let lease: Option<HostLease> = if reader { .None } else { .Some(announce_host(root,root_id,parent,fd,obj())?) }
+    errdefer { if lease is .Some(writer) { relinquish(writer) } }
+    let held = if lease is .Some(writer) { writer.held } else { lock_writer(root,fd)? }
+    let inode = checkout_directory(dir,create)?
+    let site = CheckoutData {root:root.clone(),root_id,parent,held,lease:lease.clone(),dir:dir.clone(),inode,marker:"$dir/checkout.json"}
+    check_sidecars("$dir/peer.sqlite")?
+    if create { begin_checkout(mut site,options)? }
+    else { open_checkout_data(mut site,reader)? }
+    let store = open_checkout_store(mut site,reader)?
+    ReplicaFolder {fd:move fd,site:move site,store:move store}
+}

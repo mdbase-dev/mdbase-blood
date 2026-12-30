@@ -1,0 +1,81 @@
+namespace mdbase
+
+// File commits use the same journal as the native CLI and the Node host.
+// Save the expected bytes and owner before publishing the journal, then
+// reopen and compare the selected sources before making a commit durable.
+priv fn write_projection(mut site: CheckoutData,store: ReplicaStore,mut tx: DirectoryWrite,
+                         prior: Value,next: Value,patch: Value,names: Vec<str>) needs { LibraryHost } fails { CliError } {
+    prepare_staged(mut tx,names,prior,patch)?
+    let intent = single("journal",string(tx.journal.id)).with("next",next.only(["files","ids"]))
+    intent.put("digest",string(journal_hash(tx.journal.encode())))
+    let writing = site.data.with("writing",move intent)
+    remember_checkout(mut site,store,move writing)?
+    publish_staged(mut tx)?
+    checkout_check(site)?
+    journal_recheck(site.root,prior,[])?
+    install_staged(mut tx)?
+    let installed = directory_snapshot(site.root,true,[])?
+    if !checkout_equal(installed,next.get("files")) { fail peer_fault("unexpected_files") }
+    checkout_check(site)?
+    check_store(store.file)?
+    mark_commit(mut tx)?
+}
+priv fn checkout_commit(mut site: CheckoutData,store: ReplicaStore,prior: Value,next: Value,delta: Value,names: Vec<str>)
+    needs { LibraryHost } fails { CliError } {
+    let tx = begin_staging(site.root,missing(),site.held)?
+    if (try write_projection(mut site,store,mut tx,prior,next,delta,names)) is .Err(e) {
+        if tx.journal.committed { fail e }
+        // Retain the writing marker whenever rollback cannot prove that
+        // we restored the prior files. Recovery will check both snapshots.
+        rollback_staged(tx)?
+        if site.data.get("writing").field("journal") == tx.journal.id {
+            let ready = site.data.without("writing")
+            remember_checkout(mut site,store,move ready)?
+        }
+        fail e
+    }
+    tx.journal.retire()?
+    let disk = checkout_live(site)?
+    if !checkout_equal(disk.get("files"),next.get("files")) { fail peer_fault("ambiguous_checkout") }
+    disk.put("ids",next.get("ids"))
+    let ready = site.data.without("writing").with("disk",move disk)
+    remember_checkout(mut site,store,move ready)?
+}
+priv fn apply_projection(mut site: CheckoutData,mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {
+    let view = checkout_view(mut store)?
+    if checkout_blocked(site.data,view) { fail peer_fault("checkout_held") }
+    let before = site.data.get("disk")
+    let live = checkout_live(site)?
+    let prior = live.get("files")
+    if !checkout_equal(prior,before.get("files")) { fail peer_fault("dirty_checkout") }
+    let next = view.get("visible")
+    checkout_limits(next)?
+    let delta = checkout_delta(prior,next.get("files"))
+    let names = changed_paths(prior,delta)?
+    if !names.is_empty() {
+        checkout_commit(mut site,store,prior,next,delta,names)?
+    } else if !checkout_equal(before.get("ids"),next.get("ids")) ||
+              !checkout_equal(live.get("file_ids"),before.get("file_ids")) ||
+              !saved_position(store).strict(site.data.get("at")) {
+        live.put("ids",next.get("ids"))
+        let ready = site.data.with("disk",move live)
+        remember_checkout(mut site,store,move ready)?
+    }
+    texts(names)
+}
+priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value) -> Value needs { LibraryHost } fails { CliError } {
+    let held = checkout_held(site.data,checkout_view(mut store)?)
+    let ids = keys.strings()
+    if keys.kind != .List || ids.is_empty() || ids.len() != keys.items.len() || ids.len() != held.items.len() {
+        fail peer_fault("wrong_rejections")
+    }
+    for entry in held.items {
+        if !ids.contains(entry.field("mutation")) { fail peer_fault("wrong_rejections") }
+    }
+    if !checkout_equal(checkout_live(site)?.get("files"),site.data.get("disk").get("files")) { fail peer_fault("dirty_checkout") }
+    let accepted = site.data.get("accepted")
+    for key in ids { accepted.items.push(string(key)) }
+    let reviewed = site.data.with("accepted",move accepted)
+    remember_checkout(mut site,store,move reviewed)?
+    apply_projection(mut site,mut store)?
+}

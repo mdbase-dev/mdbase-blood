@@ -23,6 +23,15 @@ priv fn probe_link(from: str,to: str) -> str {
     if dest.starts_with("recover-") { return "recovery-claimed" }
     ""
 }
+priv fn probe_checkout(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,201326592) ?? { return "" }
+    let value = mdbase.history_json(bytes.to_str() ?? "") ?? { return "" }
+    let data = value.get("payload")
+    if data.has("starting") { return "starting" }
+    if data.has("capturing") { return "capturing" }
+    if data.has("writing") { return "projecting" }
+    "checkpoint"
+}
 priv fn probe_pause(step: str,pause: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if step.is_empty() || pause != step { return }
     std.sys.Stdio.write_out("paused\n")?
@@ -39,12 +48,13 @@ pub layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.Fs
         let file = mdbase.basename(to)
         let index = mdbase.part(file,0,file.find(".") ?? file.len())
         let step = if file == ".mdbase-blood-txn" { "published" }
+            else if file == "checkout.json" && to.ends_with("/blood-replica/checkout.json") { probe_checkout(from) }
             else if file.ends_with(".old") { "backup-$index" }
             else if file.starts_with(".mdbase-blood-retired-") { "retired" }
             else { "" }
         probe_deny(step,to,deny)?
         std.sys.Fs.rename(from,to)?
-        if step == "published" { probe_pause("published",pause)? }
+        if step == "published" || step == "projecting" || step == "capturing" { probe_pause(step,pause)? }
         probe_stop(step,cut)
     }
     fn link_os(from: std.path.OsPath,to: std.path.OsPath) fails { std.sys.IoError } {

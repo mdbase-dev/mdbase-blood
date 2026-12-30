@@ -7,7 +7,7 @@ priv fn peer_fault(code: str) -> CliError { host_failure(code,"Replica store rej
 priv fn peer_validate(ok: bool) fails { CliError } {
     if !ok { fail peer_fault("corrupt_store") }
 }
-priv fn peer_file(input: str,create: bool) -> StoreFile needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+priv fn peer_file(input: str,create: bool,standalone: bool) -> StoreFile needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     if input.is_empty() || input.contains("\u{0}") || input.ends_with("/") { fail unsafe_host_path(input) }
     let name = std.path.file_name(input) ?? { fail unsafe_host_path(input) }
     if name == "." || name == ".." || name.is_empty() { fail unsafe_host_path(input) }
@@ -15,6 +15,7 @@ priv fn peer_file(input: str,create: bool) -> StoreFile needs { std.sys.Fs,std.o
     let dir = host_path(if directory.is_empty() { "." } else { directory },create)?
     let parent = journal_stat(dir)? ?? { fail unsafe_host_path(dir) }
     let path = "$dir/$name"
+    if standalone && path.ends_with("/.mdbase/blood-replica/peer.sqlite") { fail peer_fault("managed_checkout") }
     check_sidecars(path)?
     if require_regular(path)? is .None {
         if !create { fail peer_fault("missing_store") }
@@ -96,7 +97,7 @@ priv fn peer_changes(peer: Replica,start: u64) -> PeerUpdate fails { CliError } 
     peer_validate(start <= n)?
     if n > 200000 || state.reply_json().len() > 134217728 { fail peer_fault("too_large") }
     let update = PeerUpdate {
-        seed:state.only(["format","collection","device","initial"]).reply_json(),
+        seed:peer_text(state.only(["format","collection","device","initial"])),
         queue:state.only(["pending","rejected"]).reply_json(),
         checksum:state.field("checksum"),hash:peer.head().field("hash"),seq:n.to_i64()
     }

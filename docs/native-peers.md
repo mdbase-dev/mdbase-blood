@@ -2,6 +2,8 @@
 
 Keep a private queue on each device and one ordered log. `make native-library` builds the Linux program and `make library-package` prepares a Blood dependency. Both use system SQLite. The [Node store](../lib/replica-store.mjs) can open these files using the native or WebAssembly engine. Use small, trusted local copies. Each database contains plaintext documents, previous versions and possibly rejected edits.
 
+To work directly on Markdown files, [join or create a checkout](native-checkouts.md) on the same log.
+
 ## Run two devices
 
 Use a fresh directory outside any hosted collection. These commands simulate separate devices on one machine. Only the log has to be reachable at synchronization time.

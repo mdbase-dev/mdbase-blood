@@ -49,7 +49,7 @@ case "${1:-build}" in
     mkdir -p "$base/fieldnotes" "$dest/src" "$dest/bindings/wasm"
     rm -f "$dest/src"/*.blood
     cp src/*.blood "$dest/src/"
-    rm "$dest/src/driver.blood"
+    rm "$dest/src/driver.blood" "$dest/src/checkout_driver.blood"
     sed '/^    entry:/d' package.blood >"$dest/package.blood"
     cp sqlite.c .blood-version "$dest/"
     cp bindings/wasm/helpers.c "$dest/bindings/wasm/"

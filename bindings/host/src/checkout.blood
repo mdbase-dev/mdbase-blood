@@ -1,0 +1,96 @@
+namespace mdbase
+
+priv fn current_checkout(mut folder: ReplicaFolder) needs { LibraryHost } fails { CliError } {
+    checkout_check(folder.site)?
+    refresh_replica(mut folder.store)?
+    validate_position(folder.site,folder.store)?
+    if !folder.store.reader { recover_checkout(mut folder.site,mut folder.store)? }
+}
+priv fn checkout_details(mut folder: ReplicaFolder,full: bool) -> Value needs { LibraryHost } fails { CliError } {
+    let view = checkout_view(mut folder.store)?
+    let disk = folder.site.data.get("disk")
+    let live = checkout_live(folder.site)?
+    let changes = checkout_delta(disk.get("files"),live.get("files"))
+    let answer = if full { view.clone() } else { view.only(["valid","head","pending","version","deferred","conflicts"]) }
+    answer.put("collection",folder.site.data.get("collection"))
+    answer.put("device",folder.site.data.get("device"))
+    answer.put("dirty",texts(changes.keys))
+    answer.put("held",checkout_held(folder.site.data,view))
+    move answer
+}
+priv fn supported_folder_edit(input: Value) fails { CliError } {
+    let ops = input.get("mutation").get("ops")
+    if ops.kind != .List || ops.items.is_empty() { fail peer_fault("invalid_request") }
+    for item in ops.items {
+        if item.kind != .Object { fail peer_fault("unsupported_folder_op") }
+        match item.get("op").or_text("document") {
+            "create" | "update" | "delete" | "rename" | "document" | "conflict_dismiss" => {}
+            _ => fail peer_fault("unsupported_folder_op")
+        }
+    }
+}
+pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value needs { LibraryHost } fails { CliError } {
+    let action = request.field("action")
+    let writes = action == "submit" || action == "capture" || action == "accept" || action == "recover"
+    if folder.store.reader && writes { fail peer_fault("read_only") }
+    current_checkout(mut folder)?
+    if request.has("if_version") && !request.get("if_version").strict(integer(folder.store.resident.version)) {
+        return reject("concurrent_modification")
+    }
+    match action {
+        "status" | "recover" | "view" => checkout_details(mut folder,action == "view")?
+        "plan" | "receipt" | "holder" | "verify" => folder.store.command(request)?
+        "checkpoint" => {
+            let status = checkout_details(mut folder,false)?
+            if !status.get("dirty").items.is_empty() { fail peer_fault("dirty_checkout") }
+            folder.store.command(request)?
+        }
+        "capture" | "submit" => {
+            if action == "submit" { supported_folder_edit(request)? }
+            let outside = capture_checkout(mut folder.site,mut folder.store)?
+            let answer = if action == "submit" { folder.store.command(request)? } else { sync_status(mut folder.store)? }
+            if !answer.get("valid").yes() { return move answer }
+            if outside.kind != .Missing { answer.put("captured",move outside) }
+            answer.put("written",apply_projection(mut folder.site,mut folder.store)?)
+            move answer
+        }
+        "accept" => {
+            let written = accept_logged(mut folder.site,mut folder.store,request.get("ids"))?
+            checkout_details(mut folder,false)?.with("written",move written)
+        }
+        _ => reject("invalid_request")
+    }
+}
+pub fn ReplicaFolder.sync(mut folder: ReplicaFolder,mut log: ReplicaStore,options: Value) -> Value
+    needs { LibraryHost } fails { CliError } {
+    if folder.store.reader || log.reader { fail peer_fault("read_only") }
+    if log.file.path.starts_with("${folder.site.root}/") { fail peer_fault("log_inside_checkout") }
+    current_checkout(mut folder)?
+    let server = sync_status(mut log)?
+    if server.has("device") { fail peer_fault("wrong_endpoint") }
+    if server.field("collection") != folder.site.data.field("collection") { fail peer_fault("wrong_collection") }
+    let before = checkout_view(mut folder.store)?
+    let outside = missing()
+    if checkout_blocked(folder.site.data,before) {
+        let live = checkout_live(folder.site)?
+        if !checkout_equal(folder.site.data.get("disk").get("files"),live.get("files")) {
+            fail peer_fault("dirty_checkout")
+        }
+    } else { outside = capture_checkout(mut folder.site,mut folder.store)? }
+    let answer = folder.store.sync(mut log,options)?
+    if !answer.get("valid").yes() { return move answer }
+    let view = checkout_view(mut folder.store)?
+    let held = checkout_held(folder.site.data,view)
+    let written = if held.items.is_empty() { apply_projection(mut folder.site,mut folder.store)? } else { list() }
+    if outside.kind != .Missing { answer.put("captured",move outside) }
+    answer.put("held",move held)
+    answer.put("written",move written)
+    move answer
+}
+pub fn ReplicaFolder.initial(mut folder: ReplicaFolder) -> Value needs { LibraryHost } fails { CliError } {
+    current_checkout(mut folder)?
+    let .Some(peer) = folder.store.resident.replica else { fail peer_fault("missing_replica") }
+    peer.initial.clone()
+}
+pub fn ReplicaFolder.collection(folder: ReplicaFolder) -> str { folder.site.data.field("collection") }
+pub fn ReplicaFolder.device(folder: ReplicaFolder) -> str { folder.site.data.field("device") }

@@ -15,7 +15,7 @@ priv fn library_usage() -> str {
     out.push("Options: --state-dir DIRECTORY, --timezone ZONE, --name NAME (init).\n")
     out.push("         --write-check folder|targets, --constrained, --init JSON (serve).\n")
     out.push("         --take-over replaces a stale host announcement only if the OS lock is free.\n")
-    out.push("Run mdbase-local peer --help for the durable offline replica and log.\n")
+    out.push("Run mdbase-local peer --help or checkout --help for offline exchange.\n")
     out
 }
 priv struct HostArgs {
@@ -168,9 +168,18 @@ priv fn peer_server(mut store: ReplicaStore) needs { LibraryHost,std.sys.Stdio }
         write_host_reply(answer)?
     }
 }
+priv fn peer_cli_request(name: str,input: Value) -> Value {
+    if name == "query" {
+        let operations = list()
+        operations.items.push(input.with("op",string("query")))
+        return single("action",string("plan")).with("operations",move operations)
+    }
+    let action = if name == "export" { "checkpoint" } else { name.clone() }
+    input.with("action",string(action))
+}
 pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
     if words.len() == 1 || words.contains("--help") || words.contains("-h") {
-        std.sys.Stdio.write_out(peer_usage()) ?? { fail cli_error("Cannot write help") }
+        std.sys.Stdio.write_out(if words[0] == "checkout" { checkout_usage() } else { peer_usage() }) ?? { fail cli_error("Cannot write help") }
         return true
     }
     let apply = false
@@ -185,6 +194,7 @@ pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fai
     let name = args[0]
     let path = args[1]
     if path == "-" || (name == "serve" && args.len() != 2) { fail peer_fault("invalid_input") }
+    if words[0] == "checkout" { return checkout_cli(args,apply)? }
     let create = name == "init" || name == "import" || name == "join"
     let writes = create || replica_store_edit(name) || name == "sync"
     if writes && !apply { fail host_failure("read_only","Pass --apply to change the database") }
@@ -211,20 +221,13 @@ pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fai
                      store.sync(mut log,input)?
                  } else if name == "extend" {
                      store.command(single("action",string("extend")).with("state",input.clone()))?
-                 } else if name == "query" {
-                     let operations = list()
-                     operations.items.push(input.with("op",string("query")))
-                     store.command(single("action",string("plan")).with("operations",move operations))?
-                 } else {
-                     let action = if name == "export" { "checkpoint" } else { name.clone() }
-                     store.command(input.with("action",string(action)))?
-                 }
+                 } else { store.command(peer_cli_request(name,input))? }
     if name == "export" && answer.get("valid").yes() { write_host_reply(answer.get("state"))? }
     else { write_host_reply(answer)? }
     answer.get("valid").yes()
 }
 priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
-    if !words.is_empty() && words[0] == "peer" { return peer_cli(words)? }
+    if !words.is_empty() && (words[0] == "peer" || words[0] == "checkout") { return peer_cli(words)? }
     if words.is_empty() || words.contains("--help") || words.contains("-h") {
         std.sys.Stdio.write_out(library_usage()) ?? { fail cli_error("Cannot write help") }
         return true

@@ -8,6 +8,8 @@ import {loadEngine} from '../lib/node.mjs';
 import {ReplicaFolder} from 'mdbase-blood/replica-folder';
 import {ReplicaLog} from 'mdbase-blood/replica';
 
+import {checkout,write,killCheckout} from './standalone-checkout.mjs';
+
 const engines={native:await loadEngine('native'),wasm:await loadEngine()};
 const script=fileURLToPath(new URL('./journal-child.mjs',import.meta.url));
 const initial={'A.md':'start\n','B.md':'to [[A]]\n','D.md':'unneeded\n'};
@@ -19,6 +21,7 @@ const points={
   recover:['recovery-claimed','recovery-unlink','restore-1'],
 };
 const kill=(root,cut,action,backend)=>{
+  if(backend==='standalone')return killCheckout(root,cut,action,options);
   const proc=spawnSync(process.execPath,['--no-warnings',script,root,cut,'replica',backend,action],{encoding:'utf8',timeout:60000});
   assert.equal(proc.signal,'SIGKILL',[backend,action,cut,proc.error,proc.stderr].join(' '));
 };
@@ -35,6 +38,14 @@ function checkReader(engine,root){
       assert.equal(readFileSync(join(root,path),'utf8'),body);
   }catch(error){assert.equal(error.code,'recovery_required',error.stack);}
   assert.deepEqual(metadata(),before);
+  if(process.env.MDBASE_TEST_CHECKOUT) {
+    try {
+      const view=checkout(root,'view');
+      assert.deepEqual(view.dirty,[]);
+      for(const [path,body] of Object.entries(view.visible.files))assert.equal(readFileSync(join(root,path),'utf8'),body);
+    } catch(error) {assert.equal(error.code,'recovery_required',error.stack);}
+    assert.deepEqual(metadata(),before);
+  }
 }
 const folder=()=>{
   const root=mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','peer-folder-interrupt-'));
@@ -42,14 +53,18 @@ const folder=()=>{
   return root;
 };
 
-for(const [writer,reader] of [['native','wasm'],['wasm','native']]){
+const pairs=process.env.MDBASE_TEST_CHECKOUT
+  ? [['standalone','wasm'],['native','standalone'],['standalone','native'],['wasm','standalone']]
+  : [['native','wasm'],['wasm','native']];
+for(const [writer,reader] of pairs){
   for(const [action,cuts] of Object.entries(points))test(writer+' interrupted '+action+' recovers on '+reader,async t=>{
     for(const point of cuts){
       const root=folder();
       let opened;
       try{
         const file=path=>join(root,path);
-        const engine=engines[reader];
+        const engine=engines[reader]??engines[writer];
+        const other=engines[writer]??engines[reader];
         let records;
         if(action!=='init'){
           const start=ReplicaFolder.create(engine,root,options);
@@ -65,6 +80,12 @@ for(const [writer,reader] of [['native','wasm'],['wasm','native']]){
         if(action==='recover')kill(root,'install-2','save',writer);
         kill(root,point,action,writer);
         checkReader(engine,root);
+        if(reader==='standalone') {
+          const report=write(root,'recover');
+          assert.deepEqual(report.dirty,[]);
+          assert.equal(report.pending,action==='init'?0:1);
+          assert.equal(existsSync(file('.mdbase-blood-txn')),false);
+        }
         opened=ReplicaFolder.open(engine,root);
         const view=opened.view();
         assert.equal(existsSync(file('.mdbase-blood-txn')),false);
@@ -82,13 +103,13 @@ for(const [writer,reader] of [['native','wasm'],['wasm','native']]){
           assert.deepEqual(view.visible.files,expected);
           assert.equal(existsSync(file('A.md'))||existsSync(file('D.md')),false);
           for(const [name,text] of Object.entries(expected))assert.equal(readFileSync(file(name),'utf8'),text);
-          const log=new ReplicaLog(engines[writer],{collection:'test',initial:opened.initial});
+          const log=new ReplicaLog(other,{collection:'test',initial:opened.initial});
           await opened.sync(log);
           assert.equal(log.head.seq,1);
           assert.equal(opened.pending,0);
           assert.deepEqual(log.view().visible.files,expected);
           opened.close();
-          opened=ReplicaFolder.open(engines[writer],root);
+          opened=ReplicaFolder.open(other,root);
           assert.equal(opened.capture(),undefined);
           assert.deepEqual(opened.head,log.head);
         }
@@ -104,6 +125,7 @@ test('an ambiguous file after an interrupted projection is preserved for review'
     ReplicaFolder.create(engines.native,root,options).close();
     kill(root,'projecting','save','wasm');
     writeFileSync(file('B.md'),'later outside edit\n');
+    if(process.env.MDBASE_TEST_CHECKOUT) assert.throws(()=>write(root,'recover'),{code:'ambiguous_checkout'});
     assert.throws(()=>ReplicaFolder.open(engines.native,root),{code:'ambiguous_checkout'});
     assert.equal(readFileSync(file('B.md'),'utf8'),'later outside edit\n');
     assert.equal(readFileSync(file('A.md'),'utf8'),'start\n');

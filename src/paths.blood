@@ -145,6 +145,15 @@ test "collision, policy and path pattern" {
     assert derive_path("{day:YYYY}/{day:MM-DD}.md",single("day",string("2024-02-29"))).field("path") == "2024/02-29.md"
 }
 
+// An incoming checkout must still be visible to the next directory scan.
+priv fn directory_candidate(name: str,definitions: Vec<str>,extensions: Vec<str>) -> bool {
+    if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
+    for prefix in definitions { if name.starts_with(prefix) { return true } }
+    let dot = name.rfind(".") ?? { return false }
+    let ext = std.text.ascii_lower_str(tail(name,dot+1))
+    ext == "md" || ext == "json" || ext == "base" || extensions.contains(ext)
+}
+
 priv fn host_filename(name: str) -> bool {
     if name.is_empty() || name.contains("\\") || check_path(name) != "ok" { return false }
     for part in name.split("/") {

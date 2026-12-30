@@ -136,10 +136,7 @@ priv fn reread_installed(mut cut: DirectoryCut,root: str,name: str) needs { std.
 }
 
 priv fn discovered_path(cut: DirectoryCut,name: str) -> bool {
-    if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
-    for prefix in cut.definitions { if name.starts_with(prefix) { return true } }
-    let dot = name.rfind(".") ?? { return false }
-    cut.extensions.contains(std.text.ascii_lower_str(tail(name,dot+1)))
+    directory_candidate(name,cut.definitions,cut.extensions)
 }
 priv fn DirectoryCut.visit(mut cut: DirectoryCut,root: str,prefix: str,entries: Vec<std.sys.DirEntry>,
                            mut pending: Vec<str>,cache: Map<str,FileStamp>) needs { std.sys.Fs } fails { CliError } {

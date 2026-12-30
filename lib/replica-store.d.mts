@@ -10,6 +10,8 @@ interface Durable {
 
 export interface StoredReplica extends Replica,Durable {}
 export class StoredReplica {
+  /** Require a pre-existing database for this device and collection. */
+  static open(engine:Engine,path:string|URL,options:ReplicaOptions):StoredReplica;
   /** Called before a changed page commits. Throw to abort. May run again after a race. */
   receiveChecked(packet:Parameters<Replica['receive']>[0],validate:(view:View)=>undefined):ReturnType<Replica['receive']>;
   constructor(engine:Engine,path:string|URL,options:ReplicaOptions);

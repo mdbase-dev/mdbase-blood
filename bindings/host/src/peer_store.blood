@@ -7,6 +7,7 @@ pub linear struct ReplicaStore {
     priv db: IdentityDb
     priv file: StoreFile
     priv reader: bool
+    priv checkout: bool
     priv row: Value = missing()
     priv observed: i64 = -1
     priv resident: Session = Session {}
@@ -50,6 +51,9 @@ priv fn refresh_replica(mut store: ReplicaStore) needs { std.sys.Fs,LocalSql } f
     store.observed = observed
 }
 pub fn ReplicaStore.open(path: str,options: Value) -> ReplicaStore needs { LibraryHost } fails { CliError } {
+    open_peer_store(path,options,false)?
+}
+priv fn open_peer_store(path: str,options: Value,checkout: bool) -> ReplicaStore needs { LibraryHost } fails { CliError } {
     if options.kind != .Object { fail peer_fault("invalid_request") }
     for key in options.keys {
         if key != "state" && key != "collection" && key != "device" && key != "initial" && key != "read_only" {
@@ -72,9 +76,9 @@ pub fn ReplicaStore.open(path: str,options: Value) -> ReplicaStore needs { Libra
         expected = blank.genesis.clone()
         if !reader { initial = .Some(peer_changes(blank,0)?) }
     }
-    let file = peer_file(path,create && !reader)?
+    let file = peer_file(path,create && !reader,!checkout && !reader)?
     let db = sql_connection(file.path,reader)?
-    let store = ReplicaStore {db:move db,file:move file,reader}
+    let store = ReplicaStore {db:move db,file:move file,reader,checkout}
     errdefer close_replica_store(move store)
     store.db.execute("PRAGMA busy_timeout=15000;PRAGMA synchronous=FULL;PRAGMA trusted_schema=OFF")?
     if initial is .Some(update) { install_replica(store.file,store.db,update,restoring)? }
@@ -146,6 +150,7 @@ pub fn ReplicaStore.command(mut store: ReplicaStore,request: Value) -> Value
         if store.resident.version == before { return move answer }
         // No tentative state may survive a failed write or a lost race.
         errdefer { store.resident = Session {} }
+        if store.checkout { validate_projection(mut store.resident)? }
         let .Some(peer) = store.resident.replica else { fail peer_fault("corrupt_store") }
         let update = peer_changes(peer,store.row.get("seq").u())?
         let saved = publish_replica(store.db,store.file,store.row,store.observed,update)?

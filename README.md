@@ -35,6 +35,8 @@ Run `make replica-demo` for a [two-folder sync example](examples/replica.mjs). C
 
 Run `make native-library` for [offline editing with a persistent log](docs/native-peers.md). `build/mdbase-local peer --help` covers queuing, querying, retrying, and exchanging edits with the same SQLite stores as the Node clients.
 
+Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host.
+
 Open `build/exchange.html` for a [two-device experiment](examples/browser/exchange/README.md). Edit the same task offline, drop a reply after the log commits, reload and recover, or resolve conflicting titles and Markdown. Both copies and their log can move between the browser and native Blood as JSON files. Use [`build/mdbase exchange`](docs/exchange.md) to join from the terminal without Node.js. The [`peer` commands](docs/exchange.md#edit-the-same-notes-in-ordinary-folders) can also check out the downloaded log into a Markdown folder and return your edits to the browser.
 
 Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Use **Open → Browser copies** to save edits across reloads or export the changed files as JSON. Imports always leave the original folder untouched.

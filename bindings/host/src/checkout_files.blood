@@ -1,0 +1,112 @@
+namespace mdbase
+
+// An ordinary folder represents only the document profile. Reject states
+// we cannot faithfully scan again before advancing a durable cursor.
+priv fn checkout_limits(state: Value) fails { CliError } {
+    let .Some(files) = state.peek("files") else { fail peer_fault("unsupported_folder_seed") }
+    if files.kind != .Object || state.has("objects") || state.has("file_tombstones") ||
+       state.has("pinned_roles") || state.has("inclusion") { fail peer_fault("unsupported_folder_seed") }
+    if files.keys.len() > 50000 { fail peer_fault("folder_too_large") }
+    let remaining = 16777216u64
+    let all: Set<str> = Set.new()
+    for name in files.keys { let _ = all.insert(name.clone()) }
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        if !host_filename(path) { fail peer_fault("invalid_path") }
+        if path.ends_with("/mdbase.yaml") { fail peer_fault("nested_collection") }
+        for j in 0..path.len() {
+            if at(path,j) == 47 && all.contains(path[0..j]) { fail peer_fault("path_obstructed") }
+        }
+        if files.items[i].kind != .Text { fail peer_fault("unsupported_folder_seed") }
+        let size = files.items[i].text.len()
+        if size > remaining { fail peer_fault("folder_too_large") }
+        remaining -= size
+    }
+}
+priv fn checkout_scan(plan: Value) -> Value fails { CliError } {
+    let answer = replica_scan(plan)
+    if !answer.get("valid").yes() { fail peer_fault(answer.get("error").field("code")) }
+    move answer
+}
+priv fn checkout_valid(state: Value) fails { CliError } {
+    checkout_limits(state)?
+    let .Some(files) = state.peek("files") else { fail peer_fault("unsupported_folder_seed") }
+    let ids = Value {kind:.Object,keys:files.keys.clone()}
+    for _ in files.keys { ids.items.push(string("")) }
+    let after = single("files",state.get("files")).with("file_ids",move ids)
+    // The generated IDs are used only to check a prospective snapshot.
+    let check = single("after",move after).with("clock_ms",integer(0))
+    check.put("seed",string("0000000000000000000000000000000000000000000000000000000000000000"))
+    let _ = checkout_scan(check)?
+}
+priv fn validate_projection(mut session: Session) fails { CliError } {
+    let view = session.command(single("action",string("view")))
+    checkout_valid(view.get("confirmed"))?
+    if view.get("pending").i() != 0 { checkout_valid(view.get("visible"))? }
+}
+priv fn capture_input(live: Value) -> Value needs { std.sys.Clock,std.sys.Random } fails { CliError } {
+    single("after",live.clone()).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
+}
+priv fn checkout_observe(root: str) -> Value needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let cut = scan_snapshot(root,false,true,Map.new<str,FileStamp>(),[],.Admit)?
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail unsafe_host_path(root) }
+    defer dir.close_quiet()
+    let observed = Value {kind:.Object,keys:cut.files.keys.clone()}
+    for path in cut.files.keys {
+        let stamp = cut.stamps.get(path) ?? { fail journal_conflict(path) }
+        if !stamp.regular { fail peer_fault("nested_collection") }
+        let id = hosted_file_identity(dir,path,stamp)?
+        observed.items.push(string(id))
+    }
+    let live = single("files",move cut.files).with("file_ids",move observed)
+    checkout_limits(live)?
+    move live
+}
+priv fn confirm_missing(root: str,disk: Value,after: Value) needs { std.sys.Fs } fails { CliError } {
+    let present: Set<str> = Set.new()
+    for name in after.keys { let _ = present.insert(name.clone()) }
+    for name in disk.keys {
+        if present.contains(name) { continue }
+        let path = root.clone()
+        let absent = for part in name.split("/") {
+            path.push("/")
+            path.push(part)
+            let .Some(st) = journal_stat(path)? else { break true }
+            if !(st.kind is .Dir) { fail unsafe_host_path(path) }
+        } else { false }
+        if !absent { fail unsafe_host_path(path) }
+    }
+}
+
+// These are maps of strings. Neither object member order nor traversal
+// order identifies a file, even immediately after publication.
+priv fn checkout_delta(before: Value,after: Value) -> Value {
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..after.keys.len() { slots.insert(after.keys[i].clone(),i) }
+    let changes = obj()
+    for i in 0..before.keys.len() {
+        let key = before.keys[i]
+        if slots.remove(key) is .Some(index) {
+            if before.items[i].strict(after.items[index]) { continue }
+            changes.items.push(after.items[index].clone())
+        } else { changes.items.push(nil()) }
+        changes.keys.push(key.clone())
+    }
+    if slots.len() != 0 {
+        for i in 0..after.keys.len() {
+            if (try slots.get(after.keys[i])) is .Ok {
+                changes.keys.push(after.keys[i].clone())
+                changes.items.push(after.items[i].clone())
+            }
+        }
+    }
+    move changes
+}
+priv fn checkout_equal(before: Value,after: Value) -> bool {
+    if before.kind != .Object || after.kind != .Object || before.keys.len() != after.keys.len() { return false }
+    for i in 0..before.keys.len() {
+        if before.keys[i] != after.keys[i] { return checkout_delta(before,after).keys.is_empty() }
+        if !before.items[i].strict(after.items[i]) { return false }
+    }
+    true
+}
