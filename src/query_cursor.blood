@@ -117,7 +117,7 @@ pub fn Collection.page_identity(c: Collection,idx: RecordIndex,head: i64) -> Val
 }
 
 pub fn Collection.continuation_clock(c: Collection,args: Value) -> EvalClock fails { KeyError } {
-    let default = if c.timezone.is_empty() { "UTC" } else { c.timezone.clone() }
+    let default = c.clock_zone("")
     let resume = args.has("after") && !args.has("clock")
     let input = if resume { args.get("after").get("stamp").get("clock") } else { args.get("clock") }
     let at = if input.kind is .Text { input.clone() } else { input.get("instant") }

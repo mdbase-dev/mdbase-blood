@@ -34,7 +34,7 @@ The [JavaScript session adapter](../lib/session.mjs) also helps V8 avoid repeate
 
 [Temporal typing](../src/temporal.blood) follows schema properties, array items, local references and date-time-only unions. It intersects accepted formats across matched types. An untyped time or a union with a date branch remains a string. Dates sort using a separate date hint. A floating date-time resolves using the collection's `settings.timezone`, even when the query supplies a different clock zone. Ambiguous times use the earlier instant. Times in a gap advance by the gap length. CEL timestamps retain the first nine fractional digits. Direct field selection preserves the original spelling.
 
-Without a collection zone, the floating value remains text and validation reports `timezone_required` at warn or error level. Blood checks configured names against its embedded timezone table. An unknown but plausible name such as `Unknown/Missing` fails configuration here. The pinned Rust config parser checks the shape of a name before zone lookup.
+Without a collection zone, the floating value remains text and validation reports `timezone_required` at warn or error level. The catalog validates the spelling of a configured zone. This allows a device to retain names absent from its own timezone database. An unresolved zone leaves floating values untyped. For the query clock, the SDK host uses the collection zone when available and otherwise the session zone, with UTC as the final fallback. An explicit query zone still requires installed rules.
 
 ### Saved views
 

@@ -128,6 +128,9 @@ priv fn Collection.client_projection(c: Collection,args: Value,mut index: Record
     let input = args.get("query")
     if name == "query" && input.kind == .Object {
         let q = input.with("op",string("query_page"))
+        if !q.has("timezone") && args.has("session_timezone") {
+            q.put("timezone",string(c.clock_zone(args.field("session_timezone"))))
+        }
         let page = pages.next_page(c,q,mut index,version)
         return client_records(index,c,include,move page)
     }

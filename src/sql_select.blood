@@ -13,7 +13,7 @@ pub fn Collection.index_select(c: Collection,args: Value,idx: RecordIndex) -> Va
     }
     if !plan.sql_eligible(query) || names.items.len() > plan.limit { return reject("invalid_request") }
     if (try c.provider_profile(plan,query.get("types"),true)) is .Err { return reject("invalid_request") }
-    let clock = captured_clock(query,if c.timezone.is_empty() { "UTC" } else { c.timezone })
+    let clock = captured_clock(query,c.clock_zone(""))
     let diagnostics = list()
     let rows = list()
     let previous: Option<QueryRow> = .None

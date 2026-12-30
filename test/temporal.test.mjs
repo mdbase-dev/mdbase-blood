@@ -45,9 +45,13 @@ for(const backend of ['native','wasm']) test(backend+' resolves times in the col
   assert.equal(after.document,files[early]);
 
   const {version} = db;
-  assert.equal((await update('Unknown/Missing')).valid,false);
+  assert.equal((await update('Unknown/missing')).valid,false);
   assert.equal(db.version,version);
   assert.deepEqual((await db.query(query)).paths,[early,late]);
+  assert.equal((await update('Unknown/Missing')).valid,true);
+  assert.deepEqual((await db.query(query)).paths,[late,early]);
+  assert.equal((await db.read(early)).revision,before.revision);
+  assert.equal((await db.read(early)).document,files[early]);
   assert.equal((await update('')).valid,true);
   assert.deepEqual((await db.query(query)).paths,[late,early]);
   assert.deepEqual(await db.snapshot(),files);

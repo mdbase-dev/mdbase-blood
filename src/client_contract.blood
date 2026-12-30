@@ -87,6 +87,9 @@ pub fn Collection.client_contract_page(c: Collection,args: Value,mut index: Reco
         return answer.with("records",list()).with("meta",move meta).with("diagnostics",list())
     }
     let query = input.only(["clock","limit","after","timezone"]).with("types",texts(names))
+    if !query.has("timezone") && args.has("session_timezone") {
+        query.put("timezone",string(c.clock_zone(args.field("session_timezone"))))
+    }
     let order = client_order(input.get("order_by"),candidates) ?? { return client_error("invalid_request","contract_order_unsupported") }
     if !order.items.is_empty() { query.put("order_by",move order) }
     let page = pages.next_page(c,query,mut index,head)

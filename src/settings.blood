@@ -20,6 +20,11 @@ pub fn plausible_timezone(tz: str) -> bool {
     }
     true
 }
+pub fn Collection.clock_zone(c: Collection, session: str) -> str {
+    if !c.timezone.is_empty() && zone(c.timezone).is_some() { return c.timezone.clone() }
+    if !session.is_empty() && zone(session).is_some() { return session.clone() }
+    "UTC"
+}
 priv fn config_folder(s: str) -> Option<str> {
     let i = 0u64
     let j = s.len()
@@ -40,7 +45,9 @@ priv fn string_list_value(v: Value) -> bool {
 priv fn Collection.setting(mut c: Collection, key: str, v: Value) -> bool {
     match key {
         "timezone" => {
-            if !plausible_timezone(v.or_text("")) || zone(v.or_text("")).is_none() {
+            // Catalogs can be shared between devices with different zone
+            // databases. Only an explicit invocation needs local rules.
+            if !plausible_timezone(v.or_text("")) {
                 c.config_issue("invalid_timezone","settings.timezone is not an IANA zone")
                 return true
             }
@@ -132,7 +139,7 @@ pub fn Collection.configure(mut c: Collection, config: Value) {
 
 test "a bad config permits inspection but blocks edits, including batches" {
     for cfg in ["spec_version: '0.3'", "{}", "spec_version: 0.3.0\nsettings: 4",
-        "spec_version: 0.3.0\nsettings: {timezone: Unknown/Missing}",
+        "spec_version: 0.3.0\nsettings: {timezone: Unknown/missing}",
         "spec_version: 0.3.0\nsettings: {timezone: local}", "spec_version: 0.3.0\nsettings: {validation: yes}",
         "spec_version: 0.3.0\nsettings: {exclude: ['[z-a]']}", "spec_version: 0.3.0\nsettings: {record_extensions: []}",
         "spec_version: 0.3.0\nsettings: {types_folder: ../store}", "spec_version: 0.3.0\nsettings: {contracts_folder: _Types}"] {
@@ -152,4 +159,22 @@ test "normalized discovery settings, unknown keys and excluded paths" {
     assert c.diagnostics.items.len() == 1 && c.diagnostics.items[0].field("code") == "unknown_config_key"
     assert c.record_path("here.Md") && c.record_path("test.base")
     assert !c.record_path("hide/a.md") && !c.record_path("schemas/a.md")
+}
+
+test "a plausible catalog zone can outlive the rules on this device" {
+    let files = single("mdbase.yaml",string("spec_version: '0.3.0'\nsettings:\n  timezone: Australia/Melborne\n"))
+    files.put("today.md",string("---\ndue: 2026-12-02\n---\n"))
+    let c = open_collection(single("files",move files))
+    assert c.config_valid && c.timezone == "Australia/Melborne"
+    assert c.clock_zone("America/Los_Angeles") == "America/Los_Angeles"
+    assert c.clock_zone("Invalid/Unknown") == "UTC"
+    let query = single("where",string("due == today()")).with("clock",string("2026-12-03T00:30:00Z"))
+    let request = single("method",string("query")).with("query",query.clone()).with("session_timezone",string("America/Los_Angeles"))
+    let records = RecordIndex {}
+    let pages = QueryIndex {}
+    let ok = c.client_read(request,mut records,mut pages,1)
+    assert ok.get("valid").yes() && ok.get("records").items.len() == 1
+    query.put("timezone",string("Australia/Melborne"))
+    let bad = c.client_read(request.with("query",move query),mut records,mut pages,1)
+    assert bad.get("error").field("code") == "invalid_timezone"
 }

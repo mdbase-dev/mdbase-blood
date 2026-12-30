@@ -99,7 +99,7 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
         .Err(e) => return e.result()
     }
     idx.prepare_links(c,plan.link_needs())
-    let clock = captured_clock(args,if c.timezone.is_empty() { "UTC" } else { c.timezone })
+    let clock = captured_clock(args,c.clock_zone(""))
     let context = nil()
     if plan.context.kind is .Text {
         let path = plan.context.text

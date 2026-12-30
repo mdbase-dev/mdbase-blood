@@ -54,6 +54,12 @@ for(const path of ['',name,task,'mdbase.provisions.yaml','_contracts/bad.md','no
   add(defaults,[remove(path)]);
   add(defaults,[put(path,simple)]);
 }
+// Catalog admission checks the spelling. Query execution resolves the
+// installed time-zone rules independently.
+for(const zone of ['Australia/Melborne','Australia/Melbourne','America/Argentina/Cordoba',
+  'Invalid/Unknown','Etc/GMT+7','GMT','a/b','Zone/','Too//Many','Bad/$name']){
+  add(defaults,[put(name,config.replace('UTC',zone))]);
+}
 const renamed=config+'  types_folder: catalogue\n';
 for(const parts of [
   [put(name,renamed),put('catalogue/task.md',simple)],

@@ -62,7 +62,7 @@ pub fn Collection.list_bases(c: Collection,args: Value,idx: RecordIndex) -> Valu
     let output = valid_result(true).with("bases",move bases).with("diagnostics",move problems)
     if meter.app {
         let ctx = BaseEval {}
-        let clock = ctx.host_clock(args,c.timezone)?
+        let clock = ctx.host_clock(args,c.clock_zone(""))?
         output.put("timezone",string(clock.timezone))
         output.put("now_ms",integer(ctx.now))
         output.put("local_date",string(clock.today))
@@ -235,7 +235,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     for value in ctx.hints.items { if !(value.kind is .Text) { fail unsupported("property_type_shape") } }
     let bytes = check_base_types(ctx.hints)?
     ctx.meter.charge(ctx.hints.keys.len(),bytes+ctx.hints.keys.len()*128)?
-    let clock = ctx.host_clock(args,c.timezone)?
+    let clock = ctx.host_clock(args,c.clock_zone(""))?
     ctx.meter.end_item()
     let header = valid_result(true)
     header.put("path",string(path))

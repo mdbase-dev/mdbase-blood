@@ -26,7 +26,7 @@ pub fn operation_now(clock: EvalClock) -> Value {
     string("$prefix.${digits}Z")
 }
 pub fn Collection.operation_clock(c: Collection, args: Value) -> EvalClock fails { WriteError } {
-    let fallback = if c.timezone.is_empty() { "UTC" } else { c.timezone.clone() }
+    let fallback = c.clock_zone("")
     let ctx = if args.has("now") { args.with("clock",args.get("now")) } else { args.clone() }
     let clock = captured_clock(ctx,fallback)
     if zone(clock.timezone).is_none() { fail rejection("invalid_timezone") }

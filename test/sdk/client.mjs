@@ -24,12 +24,12 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const own=x=>{owned.push(x);return x;};
     t.after(async()=>{for(const resource of owned.reverse())await resource.close();});
     const collection=sdk.uuidv7();
-    async function open({data=initial(),device=sdk.uuidv7(),online=true,peer,log,resident=false}={}){
+    async function open({data=initial(),device=sdk.uuidv7(),online=true,peer,log,resident=false,timezone}={}){
       const options={collection,initial:data};
       peer??=resident?own(await openReplica({backend,...options,device})):new Replica(engine,{...options,device});
       log??=resident?own(await openReplicaLog({backend,...options})):new ReplicaLog(engine,options);
       const host=own(await openSdkHost(sdk,engine,peer,{log,online}));
-      const client=own(await sdk.connect({app:{name:'Test',version:'1'},connector:host,reconnect:false}));
+      const client=own(await sdk.connect({app:{name:'Test',version:'1'},connector:host,reconnect:false,timezone}));
       return {client,host,peer,log};
     }
     await work({open,own,collection});
@@ -149,6 +149,30 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     await assert.rejects(()=>client.typePacks.plan(pack(),{...opts,preserveSeedTargets:Array(257).fill(target)}),
       {code:'invalid_request',reason:'invalid_type_pack_request'});
     assert.equal(log.head.seq,2);
+  });
+
+  run('unknown catalog zone falls back to session while explicit zones stay strict',async({open})=>{
+    const data={files:{
+      'yesterday.md':'---\ndue: 2026-12-02\n---\n',
+      'today.md':'---\ndue: 2026-12-03\n---\n'
+    }};
+    const {client}=await open({data,timezone:'America/Los_Angeles'});
+    const config=name=>'spec_version: "0.3.0"\nsettings:\n  timezone: '+name+'\n';
+    await (await client.resources.put('mdbase.yaml',config('Australia/Melbourne'))).confirmed;
+    const real=Date.now;
+    try{
+      Date.now=()=>Date.parse('2026-12-03T00:30:00Z');
+      const query={where:'due == today()'};
+      const paths=async q=>(await client.query(q)).records.map(r=>r.path);
+      assert.deepEqual(await paths(query),['today.md']);
+      const base=await client.resources.get('mdbase.yaml');
+      await (await client.resources.put('mdbase.yaml',config('Australia/Melborne'),{baseRevision:base.revision})).confirmed;
+      assert.equal((await client.describe()).settings.timezone,'Australia/Melborne');
+      assert.deepEqual(await paths(query),['yesterday.md']);
+      assert.deepEqual(await paths({...query,timezone:'UTC'}),['today.md']);
+      await assert.rejects(()=>client.query({...query,timezone:'Australia/Melborne'}),
+        {code:'invalid_request',reason:'invalid_timezone'});
+    }finally{ Date.now=real; }
   });
 
   run('reads exact source, stable identities, projections and cursor pages',async({open})=>{
