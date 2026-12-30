@@ -2,102 +2,142 @@
 """Compare release builds with empty compiler caches in alternating order.
 
 Each argument is a source root with a pinned .tools/blood. One source root can
-be used twice to measure variability. Keep the original source tree unchanged.
+be used twice to measure variability. Optionally measure an incremental build
+from an edited, disposable copy of the same sources.
 """
 import argparse
+from contextlib import nullcontext
 import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import statistics
 import subprocess
 import tempfile
 import time
 
+ORIGINAL = b'unknown operation or bad arguments'
+EDIT = b'unknown operation or invalid arguments'
+
+
 def emit(**fields):
     print(json.dumps(fields, separators=(',', ':')), flush=True)
 
-def run(root, target, version, round_no, cache):
-    cc = root / 'scripts/clang-safe'
-    tool = root / '.tools/blood'
-    wasm = target == 'wasm'
-    # The checkout, compiler installation, source dependencies and OS page
-    # cache stay in place. The shipped std-store is a required sysroot.
-    # Each process gets a fresh output and empty compiler cache. Setup
-    # and compression both fall outside the timer.
-    with tempfile.TemporaryDirectory(prefix='compiler-', dir=cache) as empty:
-        scratch = Path(empty)
-        cmd = [str(tool),'build','mdbase' if wasm else 'mdbase.main']
-        if wasm:
-            cmd += ['--target','wasm32-unknown-unknown','--emit','cdylib']
-        output = scratch / ('mdbase.wasm' if wasm else 'mdbase')
-        cmd += ['-o',str(output)]
-        env = dict(os.environ, BLOOD_JOBS='1', BLOOD_TOOLCHAIN='local',
-                   BLOOD_CC=str(cc), BLOOD_CACHE_DIR=str(scratch/'objects'),
-                   BLOOD_STD_STORE=str(root/'.tools/std-store'))
-        load = os.getloadavg()
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        start = time.monotonic()
-        child = subprocess.run(cmd, cwd=root, env=env, capture_output=True)
-        wall = time.monotonic()-start
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
-        end_load = os.getloadavg()
-        if child.returncode:
-            raise SystemExit((child.stdout+child.stderr).decode(errors='replace')[-8192:])
-        if not any((scratch/'objects').iterdir()):
-            raise SystemExit('object cache path unused by compiler')
-        binary = output.read_bytes()
-        if wasm and not binary.startswith(b'\0asm'):
+
+def build(inputs, cmd, output, env, marker, **metadata):
+    # Source copies, compiler installation, compression and verification
+    # are outside the timer. Count the compiler and its children, including
+    # the linker, even if a tool ignores the requested worker limit.
+    load = os.getloadavg()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = time.monotonic()
+    child = subprocess.run(cmd, cwd=inputs, env=env, capture_output=True)
+    wall = time.monotonic() - start
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    end_load = os.getloadavg()
+    if child.returncode:
+        raise SystemExit((child.stdout + child.stderr).decode(errors='replace')[-8192:])
+    if not any(Path(env['BLOOD_CACHE_DIR']).iterdir()):
+        raise SystemExit('object cache path unused by compiler')
+    binary = output.read_bytes()
+    if metadata['target'] == 'wasm':
+        if not binary.startswith(b'\0asm'):
             raise SystemExit('missing Wasm header')
-        if not wasm and (not binary or not os.access(output, os.X_OK)):
-            raise SystemExit('missing native executable')
-        user = after.ru_utime-before.ru_utime
-        system = after.ru_stime-before.ru_stime
-        sample = dict(root=str(root),version=version,target=target,round=round_no,
-                      startLoad=load,endLoad=end_load,seconds=round(wall,3),
-                      cpuSeconds=round(user+system,3),bytes=len(binary),
-                      gzipBytes=len(gzip.compress(binary,compresslevel=9,mtime=0)),
-                      sha256=hashlib.sha256(binary).hexdigest())
-        emit(type='sample', **sample)
-        return sample
+    elif not binary or not os.access(output, os.X_OK):
+        raise SystemExit('missing native executable')
+    if marker and marker not in binary:
+        raise SystemExit('output missing expected replay diagnostic')
+    user = after.ru_utime - before.ru_utime
+    system = after.ru_stime - before.ru_stime
+    sample = dict(**metadata, startLoad=load, endLoad=end_load, seconds=round(wall, 3),
+                  cpuSeconds=round(user + system, 3), bytes=len(binary),
+                  gzipBytes=len(gzip.compress(binary, compresslevel=9, mtime=0)),
+                  sha256=hashlib.sha256(binary).hexdigest())
+    emit(type='sample', **sample)
+    return sample
+
+
+def run(root, target, version, round_no, cache, jobs, edit):
+    # Both releases require their shipped standard library sysroot.
+    # Keep it and the OS page cache. Give each clean build a fresh
+    # compiler cache, including its own ThinLTO partition.
+    if edit:
+        (root / 'build').mkdir(exist_ok=True)
+    source = (tempfile.TemporaryDirectory(prefix='edit-', dir=root / 'build')
+              if edit else nullcontext(root))
+    with source as work, tempfile.TemporaryDirectory(prefix='compiler-', dir=cache) as empty:
+        inputs, scratch = Path(work), Path(empty)
+        if edit:
+            for rel in ['.blood-version', 'package.blood', 'bindings/wasm/helpers.c']:
+                (inputs / rel).parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(root / rel, inputs / rel)
+            shutil.copytree(root / 'src', inputs / 'src')
+        wasm = target == 'wasm'
+        cmd = [str(root / '.tools/blood'), 'build', 'mdbase' if wasm else 'mdbase.main']
+        if wasm:
+            cmd += ['--target', 'wasm32-unknown-unknown', '--emit', 'cdylib']
+        output = scratch / ('mdbase.wasm' if wasm else 'mdbase')
+        cmd += ['-o', str(output)]
+        env = dict(os.environ, BLOOD_JOBS=str(jobs), BLOOD_TOOLCHAIN='local',
+                   BLOOD_CC=str(root / 'scripts/clang-safe'),
+                   BLOOD_CACHE_DIR=str(scratch / 'objects'),
+                   BLOOD_STD_STORE=str(root / '.tools/std-store'))
+        info = dict(root=str(root), version=version, target=target, round=round_no, jobs=jobs)
+        yield build(inputs, cmd, output, env, ORIGINAL if edit else None, mode='clean', **info)
+        if edit:
+            replay = inputs / 'src/replay.blood'
+            data = replay.read_bytes()
+            if data.count(ORIGINAL) != 1:
+                raise SystemExit('expected one editable diagnostic in replay.blood')
+            replay.write_bytes(data.replace(ORIGINAL, EDIT))
+            yield build(inputs, cmd, output, env, EDIT, mode='edit', **info)
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--rounds',default=2,type=int)
-    p.add_argument('--target',choices=['native','wasm','both'],default='both')
-    p.add_argument('roots',nargs='+',type=Path)
+    p.add_argument('--rounds', default=2, type=int)
+    p.add_argument('--jobs', default=1, type=int, help='BLOOD_JOBS value for both compilers')
+    p.add_argument('--edit', action='store_true', help='also rebuild after changing one diagnostic')
+    p.add_argument('--target', choices=['native', 'wasm', 'both'], default='both')
+    p.add_argument('roots', nargs='+', type=Path)
     a = p.parse_args()
-    if a.rounds < 1:
-        p.error('at least one round is required')
-    cache = Path(os.environ.get('BLOOD_CACHE_DIR','build')).resolve()
+    if a.jobs < 1 or a.rounds < 1:
+        p.error('rounds and jobs must be positive')
+    cache = Path(os.environ.get('BLOOD_CACHE_DIR', 'build')).resolve()
     cache.mkdir(exist_ok=True, parents=True)
-    targets = ['native','wasm'] if a.target=='both' else [a.target]
+    targets = ['native', 'wasm'] if a.target == 'both' else [a.target]
     arms = []
     for candidate in a.roots:
         root = candidate.resolve()
-        tool = root/'.tools/blood'
-        version = (root/'.blood-version').read_text().strip()
-        info = subprocess.check_output([str(tool),'--version'],cwd=root,
-            env=dict(os.environ,BLOOD_TOOLCHAIN='local'),text=True).strip()
+        tool = root / '.tools/blood'
+        version = (root / '.blood-version').read_text().strip()
+        info = subprocess.check_output(
+            [str(tool), '--version'], cwd=root,
+            env=dict(os.environ, BLOOD_TOOLCHAIN='local'), text=True).strip()
         if version not in info.split():
-            raise SystemExit('compiler mismatch: '+version+' vs '+info)
-        if not (root/'scripts/clang-safe').is_file():
-            raise SystemExit('missing compiler wrapper for '+str(root))
+            raise SystemExit('compiler mismatch: ' + version + ' vs ' + info)
+        if not (root / 'scripts/clang-safe').is_file():
+            raise SystemExit('missing compiler wrapper for ' + str(root))
         arms.append((root, version))
     samples = []
     for i in range(a.rounds):
         for target in targets:
-            for root,version in arms[::1 if i%2==0 else -1]:
-                samples.append(run(root,target,version,i+1,cache))
+            for root, version in arms[::1 if i % 2 == 0 else -1]:
+                samples.extend(run(root, target, version, i + 1, cache, a.jobs, a.edit))
     for target in targets:
-        for root,version in dict.fromkeys(arms):
-            rows = [s for s in samples if s['root']==str(root) and s['target']==target]
-            median = {k:statistics.median(s[k] for s in rows)
-                      for k in ('seconds','cpuSeconds','bytes','gzipBytes')}
-            emit(type='median',root=str(root),target=target,version=version,
-                 differentOutputs=len({s['sha256'] for s in rows}), **median)
+        for root, version in dict.fromkeys(arms):
+            for mode in ['clean', 'edit'] if a.edit else ['clean']:
+                rows = [s for s in samples if s['root'] == str(root)
+                        and s['target'] == target and s['mode'] == mode]
+                median = {k: statistics.median(s[k] for s in rows)
+                          for k in ('seconds', 'cpuSeconds', 'bytes', 'gzipBytes')}
+                emit(type='median', mode=mode, jobs=a.jobs, root=str(root),
+                     target=target, version=version,
+                     differentOutputs=len({s['sha256'] for s in rows}), **median)
+
 
 if __name__ == '__main__':
     main()
