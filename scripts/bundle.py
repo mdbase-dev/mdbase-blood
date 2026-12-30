@@ -24,6 +24,18 @@ def output(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
+def compiler_version():
+    # BLOOD_TOOLCHAIN=local prevents the launcher from fetching another version.
+    # A checkout can retain .tools/blood from before a change of the pin.
+    version = (ROOT / ".blood-version").read_text().strip()
+    local = ROOT / ".tools/blood"
+    tool = os.environ.get("BLOOD") or (str(local) if local.is_file() else "blood")
+    actual = output(tool, "--version")
+    if actual.split()[:2] != ["blood", version]:
+        raise SystemExit(f"Cannot label this archive Blood {version} with {actual}. Run make setup or set BLOOD.")
+    return version
+
+
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -71,6 +83,7 @@ def assemble(dest, prefix, files, details, epoch):
 
 
 def build(frozen):
+    version = compiler_version()
     package = json.loads((ROOT / "package.json").read_text())
     release = package["name"] + "-" + package["version"]
     host = platform.system().lower() + "-" + platform.machine()
@@ -89,7 +102,6 @@ def build(frozen):
     if (BUILD / "libmdbase_local.so").is_file():
         for name in ("libmdbase_local.so", "mdbase_local.h"):
             files["build/" + name] = BUILD / name
-    version = (ROOT / ".blood-version").read_text().strip()
     details = {
         "name": package["name"], "version": package["version"], "platform": host,
         "source_commit": output("git", "rev-parse", "HEAD"),

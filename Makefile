@@ -403,6 +403,6 @@ package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY)
 bundle offline-kit: $(if $(or $(wildcard build/mdbase-data),$(filter 1,$(HOST_LIBRARY))),data-cli)
 bundle offline-kit: $(if $(or $(wildcard build/libmdbase_local.so),$(filter 1,$(HOST_LIBRARY))),library-shared)
 bundle: package shared playground
-	python3 scripts/bundle.py
+	BLOOD="$(BLOOD)" python3 scripts/bundle.py
 offline-kit: package shared playground models
-	python3 scripts/bundle.py --offline
+	BLOOD="$(BLOOD)" python3 scripts/bundle.py --offline
