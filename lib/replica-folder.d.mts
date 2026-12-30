@@ -1,5 +1,5 @@
 import type {Collection,DocumentObservation,Engine,HistoryState,PlanRecord} from './index.mjs';
-import type {CaptureOptions,Head,Receipt,ReplicaOptions,Request,SyncOptions,SyncResult,Transport,View} from './replica.mjs';
+import type {CaptureOptions,Head,Receipt,Witness,ReplicaOptions,Request,SyncOptions,SyncResult,Transport,View} from './replica.mjs';
 
 export interface HeldEdit extends Receipt {request:Request}
 export interface FolderView extends View {
@@ -23,6 +23,7 @@ export class ReplicaFolder {
   readonly initial:HistoryState;
   readonly head:Head;
   readonly pending:number;
+  witness(key:string):Witness;
   receipt(key:string):Receipt|undefined;
   view():FolderView;
   /** Return the durable archive. Call capture first to include unobserved files. */

@@ -1,7 +1,12 @@
 namespace mdbase
 
-priv fn Replica.refuse(mut s: Replica,id: str,error: Value) -> Value {
+priv fn Replica.refuse(mut s: Replica,id: str,error: Value,member: str = "") -> Value {
     let receipt = replica_rejected(id,error)
+    if !member.is_empty() && receipt.get("problem").field("reason") == "renamed" {
+        let detail = single("path",string(member))
+        let problem = receipt.get("problem").with("details",move detail)
+        receipt.put("problem",move problem)
+    }
     s.decide(id,receipt.clone())
     s.rejected.put(id,receipt.clone())
     receipt
@@ -54,7 +59,7 @@ pub fn Replica.capture(mut s: Replica,input: Value) -> Value fails { WriteError 
     request.put("mutation",change.clone())
     s.identity(request)?
     let result = match try s.test_capture(change) {
-        .Err(e) => s.refuse(id,e.error)
+        .Err(e) => s.refuse(id,e.error,e.member)
         .Ok(_) => {
             s.pending.items.push(move request)
             let receipt = replica_receipt(id,"pending")
@@ -229,6 +234,7 @@ pub fn Replica.exchange(mut s: Replica,input: Value) -> Value fails { WriteError
     match action {
         "verify" => valid_result(true)
         "view" => s.view()
+        "witness" => s.witness(input.field("id"))?
         "submit" if !service => s.capture(input)?
         "offer" if !service => s.prepare(input)?
         "receive" if !service => s.receive(input.get("packet"),false)?

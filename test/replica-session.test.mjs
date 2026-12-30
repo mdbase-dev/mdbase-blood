@@ -55,6 +55,12 @@ for(const [label,local,remote] of [['native',native,wasm],['WASM',wasm,native]])
     assert.equal((await a.record('B.md')).body,'See [[Moved]].\n');
     assert.equal((await a.record('Moved.md')).frontmatter.count,1);
     assert.deepEqual((await a.query({where:'count == 1'})).paths,['Moved.md']);
+    const observed=await a.witness('observed');
+    assert.equal(observed.receipt.state,'pending');
+    assert.equal(observed.records[0].path,'A.md');
+    assert.equal(observed.records[0].frontmatter.count,1);
+    assert.equal(observed.records[0].confirmed_seq,0);
+    await unchanged(a,()=>a.witness('not-there'),'not_found');
     const archive=await a.serialize();
     const b=await remote.openReplica({archive});
     t.after(()=>b.close());
@@ -68,6 +74,12 @@ for(const [label,local,remote] of [['native',native,wasm],['WASM',wasm,native]])
     assert.equal(await b.serialize(),await a.serialize());
     assert.equal((await log.record('B.md')).body,'See [[Moved]].\n');
     assert.equal((await a.receipt('move')).seq,2);
+    const earlier=await a.witness('observed');
+    assert.equal(earlier.receipt.seq,1);
+    assert.deepEqual(earlier.records,[{...observed.records[0],confirmed_seq:1}]);
+    assert.deepEqual(earlier.records,(await b.witness('observed')).records);
+    assert.deepEqual(earlier.records,(await log.witness('observed')).records);
+    assert.equal((await a.witness('move')).records[0].path,'Moved.md');
     await a.sync(log);
     assert.equal(a.version,3);
     assert.equal(log.version,2);

@@ -53,7 +53,7 @@ field_peer import field/backup.db - --apply < field/log.json
 
 `import` verifies an archive and initializes a new store. Never run two independent writers under a copied device identity. Use `join` for another writer. To publish a verified continuation of a log, use `field_peer extend field/log.db - --apply < new-log.json`. This checks the old history as a prefix and publishes the entire suffix in one SQLite transaction. It refuses a fork even when the other history is longer. See [exchange](exchange.md) for the browser and offline files.
 
-`peer serve FILE` reads one JSON session command per line. Its first line is the current status. Send `{"action":"view"}` or `{"action":"plan","operations":[{"op":"query"}]}`. Other actions include `status`, `receipt`, `holder`, `checkpoint`, `verify` and `read`. Add `--apply` at process startup to enable `submit`, `offer`, `receive`, `append` and `extend`. In this mode `extend` takes the archive in `state`. No session command opens a second path. For a custom transport, use [exchange pages](replica.md) and confirm every append by reading it back.
+`peer serve FILE` reads one JSON session command per line. Its first line is the current status. Send `{"action":"view"}` or `{"action":"plan","operations":[{"op":"query"}]}`. Other actions include `status`, `receipt`, `witness`, `holder`, `checkpoint`, `verify` and `read`. Add `--apply` at process startup to enable `submit`, `offer`, `receive`, `append` and `extend`. In this mode `extend` takes the archive in `state`. No session command opens a second path. For a custom transport, use [exchange pages](replica.md) and confirm every append by reading it back.
 
 ## Embed in Blood
 

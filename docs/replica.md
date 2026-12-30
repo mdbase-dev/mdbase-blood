@@ -129,6 +129,12 @@ try {
 - `receipt(id)` uses an index. `view()` materializes both complete collections. `serialize()` exports the same archive as the synchronous client. The synchronous and resident endpoints can read each other's packets and archives. Keep original mutation keys for retries and a separate copy of the archive for restart. A session by itself provides no durability.
 - The engine keeps one verified history and, when needed, one working copy. It lazily evaluates new queue entries at the current head. A successful delivery drops the speculative cache. Receipts and conflict dismissals become visible after the entire page verifies. A damaged page restores every changed record, path and retained body, and leaves the previous pending view available. Long queues and large collections can require substantial memory. For a disk-backed peer use the SQLite adapter below.
 
+### Recovering an interrupted write
+
+`await peer.receipt(id)` returns the decision. Use `await peer.witness(id)` when you also need to know which version was written. Its `records` hold identity, path, revision, fields, types and confirmed sequence for the explicitly targeted records that were live after this write. Deletions have no surviving record. A refusal or a deferred pending edit has no `records`. An unknown mutation fails with `not_found`.
+
+For a confirmed write, Blood replays the prefix ending with that mutation if it has since been superseded. This can take time proportional to the length of that prefix. The archive stores no extra document copies. For a pending write the projection uses the current confirmed base and the queue through the requested edit. This projection can still change. A client fetching source with a separate read must compare the revision before displaying it as the saved document.
+
 ## Keeping the queue on disk
 
 On Node, replace the constructors with these equivalents in a private directory outside your collection.

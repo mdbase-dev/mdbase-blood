@@ -9,7 +9,7 @@ priv fn checkout_usage() -> str {
     text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}\n")
     text.push("  accept    {\"ids\":[\"a\"]}   Install logged files for reviewed rejections\n")
     text.push("  recover   Finish an interrupted capture or checkout\n")
-    text.push("  status | view | query | plan | receipt | holder | export | verify | serve\n\n")
+    text.push("  status | view | query | plan | receipt | witness | holder | export | verify | serve\n\n")
     text.push("Writes require --apply. Place the log outside every managed folder.\n")
     text
 }

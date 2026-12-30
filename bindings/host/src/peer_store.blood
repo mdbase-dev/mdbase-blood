@@ -135,7 +135,7 @@ pub fn ReplicaStore.command(mut store: ReplicaStore,request: Value) -> Value
     let action = request.field("action")
     let edit = replica_store_edit(action)
     if edit && store.reader { fail peer_fault("read_only") }
-    if !edit && action != "checkpoint" && action != "receipt" && action != "plan" && action != "holder" &&
+    if !edit && action != "checkpoint" && action != "receipt" && action != "witness" && action != "plan" && action != "holder" &&
         action != "verify" && action != "view" && action != "read" && action != "status" { return reject("invalid_request") }
     for _ in 0..64 {
         refresh_replica(mut store)?

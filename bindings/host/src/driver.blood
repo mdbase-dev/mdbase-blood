@@ -146,7 +146,7 @@ priv fn peer_usage() -> str {
     text.push("  join      {\"log\":\"field.db\",\"device\":\"camp\"}      Start from a log\n")
     text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}     Queue an offline edit\n")
     text.push("  sync      {\"log\":\"field.db\",\"limit\":64}           Read, propose and confirm\n")
-    text.push("  status | view | verify | receipt | holder | plan | query\n")
+    text.push("  status | view | verify | receipt | witness | holder | plan | query\n")
     text.push("  export | import | extend   Exchange a portable archive on stdout or stdin\n")
     text.push("  offer | receive | read | append   Exchange one page\n")
     text.push("  serve     Send one session command per line, with an action field\n\n")

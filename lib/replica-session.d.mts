@@ -1,5 +1,5 @@
 import type {CheckVersion,HistoryEdits,ObservedFile,ObservedRecord,Options,Session,SessionFactory,Source} from './index.mjs';
-import type {Accepted,CaptureOptions,Delivery,Head,LogOptions,Offer,Packet,Page,PageOptions,Receipt,
+import type {Accepted,CaptureOptions,Delivery,Head,LogOptions,Offer,Packet,Page,PageOptions,Receipt,Witness,
   ReplicaOptions,SyncOptions,SyncResult,Transport,View} from './replica.mjs';
 
 type Restore = {archive:string;initial?:never;collection?:never;device?:never};
@@ -11,6 +11,7 @@ interface Resident extends Pick<Session,'version'|'plan'|'query'|'page'|'pages'|
   readonly head:Head;
   readonly pending:number;
   readonly collection:string;
+  witness(id:string):Promise<Witness>;
   receipt(id:string):Promise<Receipt|undefined>;
   view():Promise<View>;
   record:Session['read'];

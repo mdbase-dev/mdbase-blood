@@ -39,7 +39,7 @@ pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value 
     }
     match action {
         "status" | "recover" | "view" => checkout_details(mut folder,action == "view")?
-        "plan" | "receipt" | "holder" | "verify" => folder.store.command(request)?
+        "plan" | "receipt" | "witness" | "holder" | "verify" => folder.store.command(request)?
         "checkpoint" => {
             let status = checkout_details(mut folder,false)?
             if !status.get("dirty").items.is_empty() { fail peer_fault("dirty_checkout") }

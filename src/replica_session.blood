@@ -34,7 +34,7 @@ priv fn Session.handle_peer(mut s: Session,mut p: Replica,request: Value) -> Val
     let before = p.entries.items.len()
     let queued = p.pending.items.len()
     let refused = p.rejected.keys.len()
-    if s.version == std.i64.MAX && action != "view" && action != "read" && action != "verify" {
+    if s.version == std.i64.MAX && action != "view" && action != "read" && action != "verify" && action != "witness" {
         return reject("version_exhausted")
     }
     let out = match try p.exchange(request) {

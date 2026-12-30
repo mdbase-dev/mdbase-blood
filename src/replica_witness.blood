@@ -1,0 +1,80 @@
+namespace mdbase
+
+// Recover the document identities and revisions at the point of a write.
+// Never substitute a later version from the current head. The journal stays
+// compact: older confirmed states are reconstructed by verified replay.
+priv fn receipt_records(history: RecordHistory,request: Value,latest: Value) -> Value {
+    let rows = list()
+    let seen: Set<str> = Set.new()
+    for op in request.get("mutation").get("ops").items {
+        let id = op.field("id")
+        if id.is_empty() || !seen.insert(id.clone()) { continue }
+        let i = history.by_id.get(id) ?? { continue }
+        let item = history.records[i]
+        if !item.live || !item.file_kind.is_empty() { continue }
+        let record = history.catalog.record(item.path,item.document)
+        let row = single("id",string(id)).with("path",string(item.path))
+        row.put("revision",string(revision(item.document)))
+        row.put("frontmatter",record.doc.fields.clone())
+        row.put("types",texts(record.names))
+        row.put("confirmed_seq",integer(latest.get(id).i()))
+        if item.mtime is .Some(ms) { row.put("mtime",integer(ms)) }
+        rows.items.push(move row)
+    }
+    move rows
+}
+
+pub fn Replica.witness(s: Replica,key: str) -> Value fails { WriteError } {
+    let receipt = s.receipt(key)
+    if receipt.kind != .Object { fail rejection("not_found") }
+    let out = valid_result(true).with("receipt",receipt.clone())
+    if receipt.field("state") == "rejected" { return move out }
+    if (try s.positions.get(key)) is .Ok(n) {
+        let request = s.entries.items[n-1].get("request")
+        if n == s.entries.items.len() {
+            out.put("records",receipt_records(s.history,request,s.latest))
+        } else {
+            let prior = new_replica(s.collection,s.device,s.initial)?
+            for i in 0..n {
+                let plan = prior.stage_row(s.entries.items[i])?
+                prior.publish(i+1,plan)
+            }
+            out.put("records",receipt_records(prior.history,request,prior.latest))
+        }
+        return move out
+    }
+    // A pending projection can move as the remote prefix changes. A deferred
+    // request has no visible result at this prefix and must not claim one.
+    for i in 0..s.pending.items.len() {
+        let request = s.pending.items[i]
+        if request.field("id") != key { continue }
+        let draft = ReplicaDraft {current:s.history.clone()}
+        draft.extend(s.pending,i+1)
+        if draft.outcomes[i].error.kind == .Missing {
+            out.put("records",receipt_records(draft.current,request,s.latest))
+        }
+        return move out
+    }
+    fail rejection("not_found")
+}
+
+test "receipt metadata stays at the witnessed commit across rename and deletion" {
+    let origin = single("files",single("old.md",string("Original\n"))).with("ids",single("x",string("old.md")))
+    let device = new_replica("test","a",origin)?
+    let log = new_replica("test","",origin)?
+    let updates = flow("[{id:one,mutation:{ops:[{op:update,id:x,body:First}]}},{id:two,mutation:{ops:[{op:rename,id:x,from:old.md,to:new.md}]}},{id:three,mutation:{ops:[{op:delete,id:x}]}}]")?
+    for item in updates.items { assert device.capture(item)?.get("receipt").field("state") == "pending" }
+    let early = device.witness("one")?.get("records")
+    assert early.items[0].field("path") == "old.md"
+    assert early.items[0].field("revision") == revision("First")
+    let offered = device.prepare(obj())?.get("packet")
+    let _ = log.receive(offered,true)?
+    let _ = device.receive(log.read_page(single("after",device.head()))?.get("packet"),false)?
+    let restart = open_replica(device.archive())?
+    let edited = restart.witness("one")?.get("records")
+    assert edited.items[0].field("revision") == early.items[0].field("revision")
+    assert edited.items[0].get("confirmed_seq").i() == 1
+    assert restart.witness("two")?.get("records").items[0].field("path") == "new.md"
+    assert restart.witness("three")?.get("records").items.is_empty()
+    assert (try restart.witness("unknown")) is .Err
+}

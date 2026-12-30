@@ -23,7 +23,13 @@ export interface Receipt {
   /** Only on the originating device. */
   status?:HistoryReceipt['status'];
   conflicts?:RecordConflict[];
-  problem?:{code:string;reason?:string};
+  problem?:{code:string;reason?:string;details?:{path:string}};
+}
+export interface Witness extends ViewHeader {
+  receipt:Receipt;
+  /** Metadata at this position. Absent on a rejection or a deferred pending edit. */
+  records?:{id:string;path:string;revision:string;types:string[];frontmatter:Record<string,unknown>;
+    confirmed_seq:number;mtime?:number}[];
 }
 export interface OpenConflict {mutation:string;seq:number;conflict:RecordConflict}
 export interface View extends ViewHeader {
@@ -63,6 +69,7 @@ declare abstract class Endpoint {
   readonly pending:number;
   serialize():string;
   view():View;
+  witness(id:string):Witness;
   receipt(id:string):Receipt|undefined;
   asCollection():Collection;
 }
