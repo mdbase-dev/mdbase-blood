@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {loadEngine,openDirectory} from 'mdbase-blood/node';
 import {Collection} from 'mdbase-blood/local';
 import {observeDirectory} from '../lib/directory.mjs';
-import {fingerprint,verified,initialView,LocalInputs,sameInputs} from '../lib/local-input.mjs';
+import {fingerprint,verified,initialView,warmView,LocalInputs,sameInputs} from '../lib/local-input.mjs';
 
 const engine=await loadEngine();
 
@@ -84,7 +84,95 @@ test('cold native observation agrees with the per-file scan on permissions, time
   assert.equal(initialView(root,limits),undefined);
 });
 
+test('warm native observation reuses only identical sources and rereads every change',{skip:process.platform!=='linux'},t=>{
+  const root=fixture(t);
+  const write=(name,v)=>fs.writeFileSync(join(root,name),v);
+  const ordinary=prev=>observeDirectory(engine,root,limits,prev,new LocalInputs());
+  write('💡.md','\ufeffyes 🗺️\r\n');
+  write('old.md','');
+  fs.utimesSync(join(root,'old.md'),new Date(-12345),new Date(-12345));
+  const first=ordinary();
+  assert.equal(warmView(root,first,limits),first);
+  assert.equal(warmView(root,first,{...limits,maxFiles:first.count-1}),undefined);
+  assert.equal(warmView(root,first,{...limits,maxBytes:first.bytes-1}),undefined);
+  write('child/nested.md','does not belong to this collection');
+  assert.equal(warmView(root,first,limits),first);
+  const before=fs.statSync(join(root,'notes/139.md'));
+  write('notes/139.md','note 999\n');
+  fs.utimesSync(join(root,'notes/139.md'),before.atime,before.mtime);
+  write('💡.md','\0☀️\r\n');
+  write('old.md','old');
+  write('swap','note 0\n');
+  fs.renameSync(join(root,'swap'),join(root,'notes/0.md'));
+  for(let i=1;i<139;i+=7)write('notes/'+i+'.md','change '+i+'\n');
+  const second=warmView(root,first,limits);
+  assert.ok(second);
+  assert.deepEqual(second,ordinary(first));
+  assert.notEqual(second.sources.get('notes/0.md'),first.sources.get('notes/0.md'));
+  assert.equal(second.sources.get('notes/2.md'),first.sources.get('notes/2.md'));
+  assert.equal(first.files['notes/139.md'],'note 139\n');
+  assert.equal(second.files['notes/139.md'],'note 999\n');
+  assert.equal(warmView(root,second,limits),second);
+  assert.equal(warmView(root,first,{...limits,maxBytes:second.bytes-1}),undefined);
+});
+
+test('warm comparison defers new names, refused inputs, layout edits and transactions to admission',{skip:process.platform!=='linux'},t=>{
+  const root=fixture(t),file=name=>join(root,name);
+  const first=observeDirectory(engine,root,limits,undefined,new LocalInputs());
+  const defer=()=>assert.equal(warmView(root,first,limits),undefined);
+  fs.mkdirSync(file('.mdbase-blood-txn'));
+  defer();
+  fs.rmdirSync(file('.mdbase-blood-txn'));
+  fs.renameSync(file('notes/14.md'),file('notes/nul.md'));
+  defer();
+  assert.equal(verified(root,first),false);
+  fs.renameSync(file('notes/nul.md'),file('notes/14.md'));
+  fs.renameSync(file('child'),file('other'));
+  defer();
+  fs.renameSync(file('other'),file('child'));
+  const name=file('notes/12.md');
+  fs.unlinkSync(name);
+  fs.symlinkSync('13.md',name);
+  defer();
+  fs.unlinkSync(name);
+  for(const bytes of [Buffer.of(254,255),'é'.repeat(524289)]) {
+    fs.writeFileSync(name,bytes);
+    defer();
+  }
+  fs.writeFileSync(name,'ok');
+  assert.ok(warmView(root,first,limits));
+  fs.appendFileSync(file('mdbase.yaml'),'# touched\n');
+  defer();
+});
+
 for(const backend of ['native','wasm']){
+  test(backend+' rescan reports changed records exactly once, then rechecks the catalog',async t=>{
+    const root=fixture(t),db=await Collection.open(root,{backend});
+    t.after(()=>db.close());
+    const prior=await db.get('notes/125.md');
+    const start=await db.changes();
+    const put=(path,text)=>fs.writeFileSync(join(root,path),text);
+    put('notes/125.md','one\n');
+    put('notes/4.md','two\n');
+    put('child/nested.md','ignore');
+    await db.rescan();
+    assert.equal((await db.get(prior)).body,'one\n');
+    const page=await db.changes(start.cursor);
+    assert.deepEqual(page.changes.map(c=>c.path).sort(),['notes/125.md','notes/4.md']);
+    await db.rescan();
+    assert.deepEqual((await db.changes(page.cursor)).changes,[]);
+    fs.mkdirSync(join(root,'_types'));
+    put('_types/bad.md','---\nfields: [\n---\n');
+    put('notes/125.md','held until repair\n');
+    await db.rescan();
+    assert.equal((await db.scanReport()).accepted,false);
+    assert.equal((await db.get(prior)).body,'one\n');
+    fs.unlinkSync(join(root,'_types/bad.md'));
+    await db.rescan();
+    assert.equal((await db.scanReport()).accepted,true);
+    assert.equal((await db.get(prior)).body,'held until repair\n');
+    assert.equal((await db.get(prior)).id,prior.id);
+  });
   test(backend+' whole-folder commit still detects same-size outside edits and newly discovered files',async t=>{
     const root=fixture(t),c=await Collection.open(root,{backend});
     t.after(()=>c.close());
