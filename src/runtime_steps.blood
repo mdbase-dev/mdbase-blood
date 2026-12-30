@@ -103,11 +103,35 @@ priv fn Runtime.retry_action(mut rt: Runtime, mut run: Value, prior: Value) -> V
     rt.bridge.invocations.put(id,inv.clone())
     inv
 }
+// Redelivery asks a request-idempotent binding for the retained outcome
+// of this concrete attempt. The default 'next' instead authorizes a fresh
+// handler attempt and allocates a new attempt ID. Both require a new lease.
+priv fn Runtime.redeliver(rt: Runtime, mut run: Value, old: Value, token: str) -> Value fails { WriteError } {
+    let inv = rt.bridge.invocations.get(old.field("invocation_id"))
+    if inv.field("status") != "running" || !inv.strict(old) || inv.field("idempotency_key").is_empty() {
+        fail rejection("stale_attempt")
+    }
+    let provider = rt.bridge.providers.get(inv.field("provider_id"))
+    let name = inv.get("contract").field("id")
+    let client = run.get("plan").field("client")
+    let who = inv.field("provider_client")
+    if inv.field("caller_client") != client || !inv.get("caller").equal(rt.bridge.identity(client)?) {
+        fail rejection("unauthorized")
+    }
+    if provider.field("digest") != inv.field("declaration_digest") || provider.field("idempotency") != "request" ||
+        !rt.bridge.allows(who,"register_provider",name) || !inv.get("provider").equal(rt.bridge.identity(who)?) {
+        fail rejection("provider_unavailable")
+    }
+    run.put("dispatch_token",string(token))
+    valid_result(true).with("dispatch",move inv).with("redelivery",boolean(true)).with("status",string("running"))
+}
 priv fn Runtime.next_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Value fails { WriteError } {
     let plan = run.get("plan")
     let client = plan.field("client")
     let old = run.get("pending")
     let recovering = old.kind is .Object
+    let redelivery = cmd.field("op") == "redeliver"
+    if redelivery && !recovering { fail rejection("no_pending_attempt") }
     if recovering && run.field("dispatch_token") == cmd.field("token") { fail rejection("attempt_pending") }
     if recovering && (!old.get("deduplicate").yes() || run.get("cancel_requested").yes() || !before_deadline(run.get("deadline"),rt.bridge.now)) {
         let outcome = single("status",string("outcome_indeterminate")).with("error",issue("outcome_indeterminate"))
@@ -128,6 +152,7 @@ priv fn Runtime.next_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Valu
             }
             return end_run(mut run,"failed","capability_denied")?
         }
+        if redelivery { return rt.redeliver(mut run,old,cmd.field("token"))? }
         let inv = if recovering { rt.retry_action(mut run,old)? } else {
             let input = match try step_input(mut run,step) {
                 .Ok(v) => v
@@ -153,6 +178,7 @@ priv fn Runtime.next_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Valu
 priv fn Runtime.complete_action(mut rt: Runtime, mut run: Value, cmd: Value) -> Value fails { WriteError } {
     let pending = run.get("pending")
     if pending.kind != .Object { fail rejection("no_pending_attempt") }
+    if run.field("dispatch_token") != cmd.field("token") { fail rejection("recovery_required") }
     let outcome = cmd.get("outcome")
     for key in ["request_id","attempt_id","invocation_id","contract","provider","declaration_digest","handler_id"] {
         if !pending.get(key).strict(outcome.get(key)) { fail rejection("outcome_evidence_mismatch") }
@@ -181,7 +207,7 @@ pub fn Runtime.advance(mut rt: Runtime, cmd: Value) -> Value fails { WriteError 
     if run.kind is .Missing { fail rejection("unknown_run") }
     rt.lease(run,cmd)?
     if run.field("status") != "running" { fail rejection("invalid_run_transition") }
-    let answer = if cmd.field("op") == "next" { rt.next_action(mut run,cmd)? } else { rt.complete_action(mut run,cmd)? }
+    let answer = if cmd.field("op") != "complete" { rt.next_action(mut run,cmd)? } else { rt.complete_action(mut run,cmd)? }
     run.put("updated_at",string(rt.bridge.now))
     rt.runs.put(id,move run)
     answer

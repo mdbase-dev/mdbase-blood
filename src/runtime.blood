@@ -12,7 +12,7 @@ pub fn Runtime.command(mut rt: Runtime, input: Value, cmd: Value) -> Value fails
         "read_journal" => rt.read_journal(cmd.get("after").i())
         "prune" => rt.prune(cmd.get("through").i())?
         "claim" => rt.claim(cmd)?
-        "next" | "complete" => rt.advance(cmd)?
+        "next" | "redeliver" | "complete" => rt.advance(cmd)?
         "checkpoint" | "resume" | "renew" | "cancel" => rt.control(cmd)?
         "schedule" => rt.schedule(cmd)?
         "tick" => rt.tick(cmd)?
