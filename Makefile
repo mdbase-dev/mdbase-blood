@@ -283,6 +283,9 @@ planner-host-tests: shared
 	scripts/build-planner-tests hosts
 host-planner: all shared
 	node scripts/test-host-planner.mjs $(HOST_PLANNER_ARGS)
+.PHONY: ingest-replay
+ingest-replay: native shared
+	python3 -B scripts/ingest-replay.py
 connect-wasm: wasm
 	scripts/build-connect-wasm
 	scripts/link-runtime-wasm
