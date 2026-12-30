@@ -2,7 +2,8 @@
 // tests exercise reloads and removal of the Creek survey example itself.
 import {createRequire} from 'node:module';
 import {strict as assert} from 'node:assert';
-import {mkdirSync,readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {mkdirSync,readFileSync,rmSync,writeFileSync,mkdtempSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {openReplica,openReplicaLog} from 'mdbase-blood/node';
 
@@ -24,6 +25,7 @@ function watch(page){
   return page;
 }
 const page=watch(await context.newPage());
+const temp=mkdtempSync(join(process.env.MDBASE_TEST_DIR||root,'transfer-'));
 const idle=(p=page)=>p.waitForSelector('body[aria-busy="false"]');
 const click=async(sel,p=page)=>{await p.locator(sel).click();await idle(p);};
 const read=(sel,p=page)=>p.locator(sel).textContent();
@@ -166,17 +168,28 @@ try {
     return text;
   }
   const initial=await download('log'),portable=await download('field');
+  const run=(command,args,input)=>execFileSync(command,args,{encoding:'utf8',input,timeout:45000,maxBuffer:16*1024*1024});
+  const cli=(args,input)=>run('build/mdbase',['exchange',...args],input);
+  const save=(name,text)=>{
+    const file=join(temp,name);writeFileSync(file,text,{flag:'wx'});return file;
+  };
+  const logFile=save('creek-log.json',initial),fieldFile=save('creek-field.json',portable);
+  const terminal=save('terminal.json',cli(['fork',logFile,'terminal']));
+  const task=JSON.stringify({op:'update',id:'maps',patch:{status:'done'}});
+  const done=save('done.json',cli(['edit',terminal,'complete-survey','-'],task));
+  const report=save('report.json',cli(['sync',logFile,fieldFile,done]));
+  const extension=cli(['select',report,'--only','log']);
+  const client=JSON.parse(cli(['inspect','-'],cli(['select',report,'--only','peer:terminal'])));
+  check('terminal queued and confirmed a second edit',client.head.seq===2&&client.pending===0&&
+    client.receipts['complete-survey'].state==='confirmed'&&client.receipts['complete-survey'].seq===2);
   const backend='native';
   const field=await openReplica({backend,archive:portable});
-  const log=await openReplicaLog({backend,archive:initial});
-  let extension;
+  const log=await openReplicaLog({backend,archive:extension});
   try{
-    check('native reopened Chrome download',field.pending===1&&log.head.seq===0);
+    check('native reopened Chrome download and terminal response',field.pending===1&&log.head.seq===2);
     await field.sync(log);
-    await field.submit('native-client',{op:'update',id:'maps',patch:{status:'done'}},{clock_ms:1711111111111});
-    await field.sync(log);
-    extension=await log.serialize();
-    check('native log has both edits',log.head.seq===2&&field.pending===0);
+    const again=await field.sync(log);
+    check('native retry added no entries',log.head.seq===2&&field.pending===0&&again.receipts.length===0);
   }finally{await field.close();await log.close();}
   async function upload(text,valid=true){
     await page.locator('#load').setInputFiles({name:'return.json',mimeType:'application/json',buffer:Buffer.from(text)});
@@ -184,7 +197,7 @@ try {
       (success?document.getElementById('notice').textContent.includes('added'):document.getElementById('warning').textContent),valid);
     await idle();
   }
-  await upload(extension.replace('native-client','broken-client'),false);
+  await upload(extension.replace('complete-survey','broken-client'),false);
   check('corrupt upload refused without losing queued drafts',await read('#depth')==='0 entries'&&
     await read('#network')==='2 queued'&&/integrity/.test(await read('#warning')));
   await click('#files');
@@ -200,9 +213,37 @@ try {
   const synced=await openReplica({backend,archive:await download('desk')});
   try{
     check('return download has confirmed device and native edit',synced.head.seq===3&&synced.pending===0&&
-      (await synced.receipt('native-client')).seq===2&&(await synced.record('Tasks/Ridge map.md')).frontmatter.status==='done');
+      (await synced.receipt('complete-survey')).seq===2&&(await synced.record('Tasks/Ridge map.md')).frontmatter.status==='done');
   }finally{await synced.close();}
-  await click('#dismiss');
+  const shared=join(temp,'creek.sqlite'),editor=join(temp,'folder');
+  const peer=(args,input,dir)=>run(process.execPath,['--no-warnings','bin/mdbase-blood.mjs',...(dir?['-C',dir]:[]),'peer',...args],input);
+  mkdirSync(editor);
+  const resumed=await download('log');
+  const imported=JSON.parse(peer(['import',shared,'-','--apply','--create-only'],resumed));
+  const joined=JSON.parse(peer(['join',shared,'editor','--native','--apply'],undefined,editor));
+  const path=join(editor,'Tasks','Ridge map.md'),note=readFileSync(path,'utf8');
+  check('folder joined the real three-entry log',imported.added===3&&joined.head.seq===3&&
+    joined.ids.maps==='Tasks/Ridge map.md'&&note.includes('Print creek map')&&
+    readFileSync(join(editor,'Itinerary.md'),'utf8').includes('[[Tasks/Ridge map|the paper maps]]'));
+  const line='Trailhead checked on paper.';
+  writeFileSync(path,note+'\n'+line+'\n');
+  const result=JSON.parse(peer(['sync',shared,'--apply'],undefined,editor));
+  check('folder captured one outside edit',result.pending===0&&result.head.seq===4);
+  const extended=peer(['log',shared]);
+  await upload(extended);
+  check('Chrome received the folder log',await read('#depth')==='4 entries');
+  await click('#both');await page.reload();await idle();
+  check('outside edit reached both browser copies and survived reload',
+    (await val('#desk .body')).includes(line)&&(await val('#field .body')).includes(line)&&
+    await read('#network')==='Both up to date'&&await val('#field .title')==='Print creek map'&&
+    await page.isChecked('#field .done input')&&await read('#depth')==='4 entries');
+  await click('#files');
+  const final=JSON.parse(cli(['inspect','-'],await download('field')));
+  check('final browser export reopens in native Blood with byte-identical files',
+    final.visible.files['Tasks/Ridge map.md']===readFileSync(path,'utf8')&&
+    final.visible.files['Itinerary.md']===readFileSync(join(editor,'Itinerary.md'),'utf8')&&
+    final.head.seq===4&&final.pending===0);
+  await click('#dismiss');await snap('editor');
   await clean();
   check('no page or console errors',errors.length===0);
   check('no HTTP requests',requests.length===0);
@@ -211,6 +252,7 @@ try {
   console.error('Page',await page.evaluate(()=>document.body.innerText.slice(0,1000)).catch(()=>''),errors,requests);
   throw e;
 } finally {
+  rmSync(temp,{recursive:true,force:true});
   await page.close().catch(()=>{});
   await browser.close();
 }
