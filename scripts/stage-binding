@@ -4,7 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$PWD" in
-  "$root"/.reference/replica/runtime|"$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime|"$root"/.reference/commands/runtime) ;;
+  "$root"/.reference/replica/runtime|"$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime|"$root"/.reference/commands/runtime|"$root"/.reference/hybrid/runtime) ;;
   *) echo "Expected temporary replica or upstream workspace" >&2; exit 2 ;;
 esac
 lib=libmdbase.so

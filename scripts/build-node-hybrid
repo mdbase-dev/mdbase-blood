@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Same facade, Node package and local store as the pinned reference.
+# Only the dispatch in Core differs. The embedded planner fails closed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ref=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+root=$PWD
+work="$root/.reference/hybrid"
+mkdir -p "$work"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"; flock 8
+fi
+git -C "${CONNECT:-$root/../mdbase-connect}" archive "$ref" runtime/crates runtime/xtask runtime/Cargo.toml \
+    runtime/Cargo.lock runtime/conformance/spec runtime/packages/mdbase templates/mdbase | tar -xf - -C "$work"
+git -C "$work" init -q
+cd "$work/runtime"
+"$root/scripts/stage-binding" crates/core
+"$root/scripts/stage-planner"
+case "$(uname -s)" in
+  Darwin) lib=libmdbase_node.dylib; origin=@loader_path ;;
+  *) lib=libmdbase_node.so; origin='$ORIGIN' ;;
+esac
+sed -i '/napi_build::setup();/a\    println!("cargo:rustc-link-arg=-Wl,-rpath,'"$origin"'");' crates/mdbase-node/build.rs
+# One append at thread teardown, outside the planner. Include all conversion,
+# storage callbacks and transport work inside each measured interval.
+python3 - <<'PY'
+from pathlib import Path
+p = Path("crates/core/src/experiment.rs")
+s = p.read_text()
+for a, b in [
+  ("calls: [usize; 3],", "calls: [usize; 3], nanos: [u128; 3], updates: [usize; 3], elapsed: [u128; 3],"),
+  ("calls: [0; 3],", "calls: [0; 3], nanos: [0; 3], updates: [0; 3], elapsed: [0; 3],"),
+  ("let line = format!", "let [a,b,c]=self.nanos; let [d,e,u]=self.updates; let [g,i,j]=self.elapsed; let line = format!"),
+  (r"{h}\t{r}\n", r"{h}\t{r}\t{a}\t{b}\t{c}\t{d}\t{e}\t{u}\t{g}\t{i}\t{j}\n"),
+  ("driver.calls[slot] += 1;", """
+        driver.calls[slot] += 1;
+        let edit = m.source==crate::intent::Source::Api && matches!(&m.ops[..], [crate::intent::Op::Update(_)]);
+        if edit { driver.updates[slot]+=1; }
+  """),
+  ("let result = planner.try_plan", "let began=std::time::Instant::now(); let result = planner.try_plan"),
+  ("Some(result)", "let ns=began.elapsed().as_nanos(); driver.nanos[slot]+=ns; if edit { driver.elapsed[slot]+=ns; } Some(result)"),
+]:
+    assert s.count(a)==1,a
+    s=s.replace(a,b)
+p.write_text(s)
+PY
+# The extracted workspace gains one local crate, mdbase-blood.
+if command -v rcargo >/dev/null; then
+    rcargo --pull "node-release/$lib" build --profile node-release -p mdbase-node
+else
+    cargo build --profile node-release -p mdbase-node
+fi
+cp "target/node-release/$lib" "$root/build/hybrid.node"
+node -e 'console.log("Loaded hybrid",Object.keys(require(process.argv[1])))' "$root/build/hybrid.node"

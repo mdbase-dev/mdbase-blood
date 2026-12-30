@@ -5,16 +5,20 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
+import {loadavg} from 'node:os';
 import {parseArgs} from 'node:util';
 import {Collection} from 'mdbase-blood/local';
 import {nativeEngine,openDirectory,migrationPlan,nextFiles} from 'mdbase-blood/node';
 
 const {values}=parseArgs({options:{
   vault:{type:'boolean'},targets:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
+  reopens:{type:'string',default:'1'},samples:{type:'boolean'},
   size:{type:'string',default:'1000'},runs:{type:'string',default:'5'},
 }});
 const privateFolder=process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build';
-const runs=Number(values.runs);
+const runs=Number(values.runs),reopens=Number(values.reopens);
+assert.ok(Number.isSafeInteger(reopens)&&reopens>0&&reopens<=100);
+const load=()=>loadavg().map(n=>+n.toFixed(2));
 assert.ok(Number.isSafeInteger(runs)&&runs>0&&runs<=100);
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const path='tasks/tsk-000001.md',second='tasks/tsk-000002.md';
@@ -55,19 +59,40 @@ const common=new Map();
 const median=xs=>xs.toSorted((a,b)=>a-b)[Math.floor(xs.length/2)];
 console.log('Fixture',values.vault?'migrated':'synthetic',Object.keys(files).length,'files,',tasks,'tasks,',runs,'samples');
 for(const backend of targets) {
-  assert.ok(['native','wasm','standalone','rust'].includes(backend));
+  assert.ok(['native','wasm','standalone','rust','hybrid','hybrid-control'].includes(backend));
   let api=Collection,options={backend,writeCheck:values.targets?'targets':'folder'};
-  if(backend==='rust') {
-    process.env.MDBASE_NATIVE=resolve('.reference/node/rust.node');
+  const hybrid=backend.startsWith('hybrid');
+  let trace;
+  if(hybrid){
+    trace=resolve(mkdtempSync(join(privateFolder,'folder-plan-')));
+    process.env.MDBASE_PLANNER_TARGET=backend==='hybrid'?'embedded':'rust';
+    process.env.MDBASE_PLANNER_LOG=join(trace,'calls.tsv');
+    writeFileSync(process.env.MDBASE_PLANNER_LOG,'');
+  }
+  if(backend==='rust'||hybrid) {
+    process.env.MDBASE_NATIVE=resolve(hybrid?'build/hybrid.node':'.reference/node/rust.node');
     api=(await import('../.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js')).Collection;
     options={};
   }
   const root=resolve(mkdtempSync(join(privateFolder,'folder-bench-')));
-  const output={};
+  const output={},measurements={};
+  const loads=[load()];
+  const proofs=[];
+  function calls(){
+    const rows=readFileSync(process.env.MDBASE_PLANNER_LOG,'utf8').trim().split('\n').filter(Boolean);
+    const totals=Array(12).fill(0);
+    for(const row of rows){
+      const cells=row.split('\t').slice(-12).map(Number);
+      assert.equal(cells.length,totals.length);
+      cells.forEach((n,i)=>totals[i]+=n);
+    }
+    return totals;
+  }
   const write=(name,source)=>writeFileSync(join(root,name),source);
   const read=name=>readFileSync(join(root,name),'utf8');
   function compare(key,value){
     const repr=JSON.stringify(value);
+    proofs.push([key,digest(repr)]);
     if(common.has(key))assert.equal(digest(repr),digest(common.get(key)),backend+' '+key+' '+repr.slice(0,152));
     else common.set(key,repr);
   }
@@ -79,6 +104,8 @@ for(const backend of targets) {
       result=await f(i);
       samples.push(performance.now()-start);
     }
+    measurements[key]=samples.map(n=>+n.toFixed(3));
+    loads.push(load());
     output[key]=Number(median(samples).toFixed(3));
     console.log(backend,key,output[key],'ms');
     return result;
@@ -130,12 +157,51 @@ for(const backend of targets) {
       assert.match(record.body,/External edit/);
       prior=record;
     }
+    measurements.changed=output.samples.map(n=>+n.toFixed(3));
     output.changed=Number(median(output.samples).toFixed(3));
     delete output.samples;
     console.log(backend,'changed',output.changed,'ms');
     compare('outside',prior.revision);
     await db.close();
-    db=await time('reopen',open);
+    if(hybrid){
+      // The Node addon acknowledges close just before dropping thread-local
+      // state. Wait for its single append outside all timed intervals.
+      const until=performance.now()+5000;
+      let counted=calls();
+      while(counted[7]<runs&&performance.now()<until){
+        await new Promise(resolve=>setTimeout(resolve,10));
+        counted=calls();
+      }
+      const [submit,head,recovery,submitNs,headNs,recoveryNs,saveSubmit,saveHead,saveRecovery,
+        saveSubmitNs,saveHeadNs,saveRecoveryNs]=counted;
+      assert.deepEqual([saveSubmit,saveHead,saveRecovery],[runs,runs,0],'each title edit must be planned at both stages');
+      assert.ok(submit>=runs && head>=runs,'missing hybrid calls '+JSON.stringify(calls()));
+      if(backend==='hybrid')assert.ok(saveSubmitNs>0&&saveHeadNs>0,'Blood was never called');
+      else assert.equal(submitNs+headNs+recoveryNs,0);
+      output.planner={submit,head,recovery,submitNs,headNs,recoveryNs,saveSubmit,saveHead,saveRecovery,
+        saveSubmitNs,saveHeadNs,saveRecoveryNs};
+    }
+    const reopen=[],firstRead=[],firstQuery=[];
+    for(let i=0;i<reopens;i++){
+      const started=performance.now();
+      db=await open();
+      reopen.push(performance.now()-started);
+      const justRead=await db.get(path);
+      firstRead.push(performance.now()-started);
+      assert.equal(justRead.revision,updated.revision);
+      const justQueried=await db.query(one);
+      firstQuery.push(performance.now()-started);
+      assert.equal(justQueried.records[0].revision,updated.revision);
+      assert.equal((await db.get(second)).revision,prior.revision);
+      if(i+1<reopens)await db.close();
+    }
+    output.reopen=+median(reopen).toFixed(3);
+    measurements.reopen=reopen.map(n=>+n.toFixed(3));
+    for(const [k,times] of Object.entries({reopenToRead:firstRead,reopenToQuery:firstQuery})){
+      output[k]=+median(times).toFixed(3);
+      measurements[k]=times.map(n=>+n.toFixed(3));
+    }
+    console.log(backend,'reopen',output.reopen,'ms');
     assert.equal((await db.get(path)).id,first.id);
     assert.equal((await db.get(second)).id,prior.id);
     const reopened=await db.query(one);
@@ -144,9 +210,13 @@ for(const backend of targets) {
     const count=await db.query({...query,limit:2,offset:tasks-1});
     assert.equal(count.records.length,1,backend+' task count differs');
     compare('last',shape(count));
+    if(values.samples)Object.assign(output,{loads:[...loads,load()],measurements,proof:digest(JSON.stringify(proofs))});
     console.log(JSON.stringify({backend,writeCheck:options.writeCheck,...output}));
   } finally {
     try { await db?.close(); }
-    finally { rmSync(root,{recursive:true,force:true}); }
+    finally {
+      rmSync(root,{recursive:true,force:true});
+      if(trace)rmSync(trace,{recursive:true,force:true});
+    }
   }
 }

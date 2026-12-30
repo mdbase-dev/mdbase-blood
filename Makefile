@@ -379,8 +379,14 @@ fieldwork: all
 local-demo: all
 	node --no-warnings examples/local.mjs native
 	node --no-warnings examples/local.mjs wasm
+.PHONY: node-hybrid bench-hybrid
 node-oracle:
 	scripts/build-node-oracle
+node-hybrid: shared
+	scripts/build-node-hybrid
+bench-hybrid: all shared
+	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
+	node scripts/bench-pair.mjs rust:rust storage:hybrid $(BENCH_ARGS)
 local-parity: all
 	@test -f .reference/node/rust.node || { echo 'Build the Connect reference with make node-oracle first.' >&2; exit 1; }
 	scripts/package-tests --compare --steps 1536 $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
