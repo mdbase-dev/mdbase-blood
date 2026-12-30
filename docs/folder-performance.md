@@ -29,6 +29,40 @@ MDBASE_TEST_DIR=/dev/shm node --no-warnings scripts/bench-pair.mjs \
   wasm:wasm storage:hybrid rust:rust
 ```
 
+## One SDK client across four processes
+
+The [thin-client benchmark](../test/sdk/bench-storage.mjs) uses the same released SDK and request flow for all four processes. Stock Connect and the hybrid take turns writing **the same SQLite history and files**. Blood's own one- and four-reader hosts share a second folder and its persistent state. The four-reader configuration is optional. Blood uses whole-folder guards. Connect uses its own local ingest and publication rules. No network service, watches or remote acknowledgements are involved.
+
+[Eight rounds](measurements/sdk-storage.jsonl) on 30 December 2026 used Connect `ee2e6890`, SDK 0.9.138, Node 22.22, Blood 0.0.28 and the migrated 10,000 notes including 4,200 tasks. Data and state lived on tmpfs. Load ranged from 22.02 to 23.23 on 16 logical CPUs. Each number is a median in ms across visits.
+
+| Host | Reopen | Through first page | Warm page | First save | Next four | All five |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock Connect | 426 | 441 | 12.66 | 9.26 | 7.44 | 7.62 |
+| Connect with Blood planning | 435 | 450 | 13.91 | 16.27 | 9.37 | 9.63 |
+| Standalone Blood | 306 | 491 | 8.65 | 86.52 | 85.91 | 85.26 |
+| Standalone Blood, four readers | 296 | 416 | 8.79 | 70.10 | 70.94 | 70.41 |
+
+Stock Connect won all eight paired saves against the hybrid. The hybrid won all eight against standalone Blood. A [second run](measurements/sdk-storage-repeat.jsonl) under load 24.00–25.52 repeated both results. Median saves were 8.03, 9.54, 86.34 and 73.78 ms in table order. The two Connect builds share the entire read path. Their relative order on reopen changed frequently. The standalone host opens quickly and computes more on the first query.
+
+Each run had one warm-up cycle, 32 measured visits in rotating order, and four read-only verification visits. The 40 opens include process startup and client handshake. Time through the first page includes a get by path followed by 25 open tasks ordered by title and path. A warm page is the median of five more requests. A save times a guarded title change through local publication. Confirmation can arrive separately. The repeat run checks both promises independently. Each visit checks the previous receipt, stable identities and original revisions, including after switches. The benchmark checks every sorted page against a full scan and all 180 saves against the returned record, the next get and the file on disk. For comparing identical titles across hosts only, it checks the generated `dateModified` against the clock and substitutes a constant for that line. All guards and revision checks still cover the original bytes.
+
+### Why the first hybrid edit costs more
+
+[Planner traces](measurements/sdk-planning.jsonl) alternate a single update in a fresh process with nine updates in another process on the same history. The submit and head decisions together took 6.84 ms for the first update, 34.55 ms for nine. Subtracting within each pair and dividing by eight gives an estimated 3.43 ms per subsequent update. The first edit sent 46,003 request bytes over the embedded planner boundary. The next eight added 78,864 bytes in total. The first exchange supplies type definitions. Once the catalog is resident, later calls can reference it. No catalog lookup missed. The timings include the adapter, exclude process startup and storage, and come from a separate run under load 23.28–23.98. A second [independent trace](measurements/sdk-planning.csv) under load 25.38–25.92 gave 8.65 and 4.01 ms respectively for first and subsequent edits.
+
+### Running the comparison
+
+```sh
+make sdk-hybrid
+make sdk-storage-bench BENCH_ARGS='100 4 3'
+make sdk-storage-bench BENCH_ARGS='vault 8 5'
+make sdk-storage-bench BENCH_ARGS='vault 8 9 --profile'
+```
+
+The first number can be a synthetic note count. `vault` uses the sibling test vault, with import outside the measured rounds. The remaining numbers set rounds and writes. Set `MDBASE_TEST_DIR` to select the filesystem. Profiling uses only the two Connect hosts and emits per-process counts and nanoseconds in the result. Use the commit containing this benchmark for the original dependency versions.
+
+`make sdk-hybrid` stages two isolated builds of Connect's local replica with the [same transport](../scripts/reference-stdio.rs). The hybrid hooks the Core planner and loads the Blood library in process. With SDK 0.9.138, 13 receipt and outside-edit tests passed. The [production clients](clients.md) using SDK 0.9.153 passed eight app tests and 20 vault tests, including the comparisons which expect different attachment support. These suites also exercise the standalone host. Their hybrid logs recorded 68, 14 and 38 submissions respectively, with 31, 13 and 37 head checks. The runner fails on missing or malformed evidence. Neither test process ships in the ordinary npm package.
+
 ## A task edit with Blood planning and Connect storage
 
 This earlier comparison uses the same Connect reader, indexes, SQLite history and serialization for all four clients. They differ in how they plan changes. A title save on a 10,000-note vault took **10.20 ms with Blood and 6.48 ms with the original Rust planner**. The new Blood path saved 2.94 ms over the previous hybrid in the same run. The gap is small enough to try in an application. Stock Rust remains faster here.

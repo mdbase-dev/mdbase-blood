@@ -1,5 +1,5 @@
-//! Staged into Core only for the Node hybrid. Each collection has a
-//! dedicated thread and one embedded Blood session for that thread.
+//! Staged into Core for the Node and stdio hybrids. Each worker thread
+//! owns one embedded Blood session.
 //! Disable the diagnostics by leaving MDBASE_PLANNER_LOG unset.
 use super::blood::{BloodPlanner, Decision};
 use crate::{

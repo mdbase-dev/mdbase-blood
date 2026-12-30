@@ -241,6 +241,8 @@ make sdk-stdio-bench BENCH_ARGS="vault 10 4"
 make sdk-stdio-bench BENCH_ARGS="10000 10 4"
 ```
 
+For a side-by-side test of the folder host and both Connect planners, see [SDK performance and correctness checks](folder-performance.md#one-sdk-client-across-four-processes). Each pair of hosts takes turns editing the same persistent folder.
+
 ## Checks
 
 [Reader, Writer and Obsidian](clients.md) use production SDK 0.9.153 against the folder process. The tests include two vaults, offline conflicts, attachment recovery and a reproducible client-side retry bug.

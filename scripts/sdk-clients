@@ -84,11 +84,11 @@ case "$mode" in
       exit 0
     fi
     unset MDBASE_UPLOAD_CASE
-    if [[ "$mode" == vault-compare ]]; then export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio"; fi
+    if [[ "$mode" == vault-compare ]]; then export MDBASE_REFERENCE_STDIO="${MDBASE_REFERENCE_STDIO:-$root/build/reference-stdio}"; fi
     exec node --no-warnings --test --test-concurrency=1 ../vault.test.mjs ;;
   setup) exit 0 ;;
   test) ;;
-  compare) export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio" ;;
+  compare) export MDBASE_REFERENCE_STDIO="${MDBASE_REFERENCE_STDIO:-$root/build/reference-stdio}" ;;
   *) echo 'usage: scripts/sdk-clients [stage|setup|test|compare|vault-setup|vault|vault-compare|vault-replay]' >&2; exit 2 ;;
 esac
 exec node --no-warnings --test --test-concurrency=1 clients.test.mjs

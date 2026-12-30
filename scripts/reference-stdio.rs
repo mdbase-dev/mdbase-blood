@@ -1,4 +1,5 @@
-//! Test adapter for the unmodified Connect local host and Frames dispatcher.
+//! Test adapter for the Connect local host and Frames dispatcher. Used
+//! with stock Core and with the embedded Blood planner.
 //! One trusted SDK connection per process. No listener or daemon.
 use mdbn_local_host::{FolderOptions, open_folder};
 use mdbn_replica::{api::SessionAuth, frames::Frames};

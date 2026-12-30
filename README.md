@@ -25,6 +25,8 @@ The [SDK folder server](docs/stdio.md) lets the stock Connect thin client read a
 
 [Reader, Writer and Obsidian tests](docs/clients.md) run production SDK clients against a folder and pass edits between two vaults. They also reproduce an interrupted attachment retry and test a client-side fix in isolation.
 
+[Blood planning with Connect storage](docs/folder-performance.md#one-sdk-client-across-four-processes) is also available for comparison. `make sdk-hybrid` runs receipt and app tests through the embedded planner. `make sdk-storage-bench BENCH_ARGS='100 4 3'` compares real SDK edits and reopens on a small generated folder.
+
 With sibling TaskNotes and Connect checkouts, `make tasknotes-folder` exercises the production TaskNotes repository on disk. [Eight direct tests passed](docs/workspace.md#native-folder-tests). On the original storage suites Blood and Connect each passed 35 of 39, with the same four differences from the in-memory fixture.
 
 With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.

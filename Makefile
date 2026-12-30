@@ -363,6 +363,18 @@ sdk-clients-compare: data-cli reference-stdio
 reference-stdio: build/reference-stdio
 build/reference-stdio: scripts/build-reference-stdio scripts/reference-stdio.rs | build
 	scripts/build-reference-stdio
+# Keep this experiment out of the ordinary SDK, CLI and npm builds.
+.PHONY: hybrid-stdio sdk-hybrid sdk-storage-bench
+hybrid-stdio: build/hybrid-stdio
+build/hybrid-stdio: $(SHLIB) scripts/build-reference-stdio scripts/reference-stdio.rs \
+        scripts/stage-binding scripts/stage-planner scripts/node-planner.rs \
+        $(wildcard bindings/connect-planner/src/*.rs bindings/rust/src/*.rs) \
+        bindings/rust/Cargo.toml bindings/rust/build.rs | build
+	scripts/build-reference-stdio hybrid
+sdk-storage-bench: native data-cli hybrid-stdio reference-stdio
+	scripts/sdk-tests storage-bench $(BENCH_ARGS)
+sdk-hybrid: data-cli hybrid-stdio
+	scripts/sdk-hybrid
 sdk-receipt-parity: data-cli reference-stdio
 	scripts/sdk-tests receipts
 .PHONY: sdk-stdio-interrupt

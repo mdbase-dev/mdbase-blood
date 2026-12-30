@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run the same SDK assertions against Blood alone and the embedded
+# planner in Connect's local replica. Require evidence of real planning.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export MDBASE_REFERENCE_STDIO="$PWD/build/hybrid-stdio"
+unset MDBASE_PLANNER_TARGET
+work=$(mktemp -d "$PWD/build/hybrid-sdk.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+run() {
+  local suite=$1
+  shift
+  export MDBASE_PLANNER_LOG="$work/$suite.tsv"
+  "$@"
+  awk -F '\t' -v suite="$suite" '
+    NF != 16 { bad++; next }
+    { requests += $2; heads += $3; submit_ns += $5; head_ns += $6; edits += $8 }
+    END {
+      if (bad || !requests || !heads || !submit_ns || !head_ns) {
+        print "No complete embedded planner trace for " suite > "/dev/stderr"
+        exit 1
+      }
+      printf "%s used Blood for %d submissions (%d updates) and %d head checks\n", suite, requests, edits, heads
+    }' "$MDBASE_PLANNER_LOG"
+}
+run receipts scripts/sdk-tests receipts
+run clients scripts/sdk-clients compare
+run vaults scripts/sdk-clients vault-compare

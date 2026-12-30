@@ -43,7 +43,7 @@ case "$mode" in
     node --no-warnings --test --test-concurrency=1 stdio.mjs receipts.mjs partial.mjs external.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   receipts)
-    export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio"
+    export MDBASE_REFERENCE_STDIO="${MDBASE_REFERENCE_STDIO:-$root/build/reference-stdio}"
     if [[ $(uname -s) == Linux ]]; then
       "${CC:-cc}" -O2 -Wall -Wextra -Werror -fPIC -shared "$root/test/fixture-clock.c" -o folder-clock.so
       install -m 755 "$root/test/clock-host" clock-host
@@ -51,13 +51,18 @@ case "$mode" in
     fi
     exec node --no-warnings --test --test-concurrency=1 receipts.mjs partial.mjs external.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
+  storage-bench)
+    shift
+    unset MDBASE_PLANNER_LOG MDBASE_PLANNER_TARGET
+    export MDBASE_TEST_VAULT=${MDBASE_TEST_VAULT:-"$root/../mdbase-test-vault"}
+    exec node --no-warnings bench-storage.mjs "$@" ;;
   folder-bench)
     shift
     export MDBASE_TEST_VAULT=${MDBASE_TEST_VAULT:-"$root/../mdbase-test-vault"}
     exec node --no-warnings bench-folder.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|installed|stdio|receipts|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|installed|stdio|receipts|client|editor|demo|bench|folder-bench|storage-bench|views]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json

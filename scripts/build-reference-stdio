@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# Test-only SDK transport for Connect's own local replica. No planner hook.
+# Test-only SDK transport for Connect's own local replica. The stock
+# and embedded-planner builds use separate trees and the same driver.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
-work="$root/.reference/stdio"
+case "${1:-stock}" in
+  stock) work="$root/.reference/stdio"; bin=reference-stdio; lock=(--locked) ;;
+  hybrid) work="$root/.reference/stdio-hybrid"; bin=hybrid-stdio; lock=() ;;
+  *) echo 'Usage: scripts/build-reference-stdio [stock|hybrid]' >&2; exit 2 ;;
+esac
 mkdir -p "$work" "$root/build"
 if command -v flock >/dev/null; then
   exec 8>"$work/.build-lock"; flock 8
@@ -13,9 +18,12 @@ git -C "${CONNECT:-$root/../mdbase-connect}" archive "$rev" runtime/crates runti
     runtime/Cargo.lock runtime/conformance/spec runtime/packages/mdbase templates/mdbase | tar -xf - -C "$work"
 git -C "$work" init -q
 cd "$work/runtime"
-bin=reference-stdio
-cp "$root/scripts/$bin.rs" "crates/local-host/src/bin/$bin.rs"
-args=(build --locked --profile node-release -p mdbn-local-host --bin "$bin")
+if [[ $bin == hybrid-stdio ]]; then
+  "$root/scripts/stage-binding" crates/core crates/local-host
+  "$root/scripts/stage-planner"
+fi
+cp "$root/scripts/reference-stdio.rs" "crates/local-host/src/bin/$bin.rs"
+args=(build "${lock[@]}" --profile node-release -p mdbn-local-host --bin "$bin")
 if command -v rcargo >/dev/null; then
   rcargo --pull "node-release/$bin" "${args[@]}"
 else
