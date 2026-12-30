@@ -1,6 +1,7 @@
 // Independently enumerate the exchange graph through the packaged clients.
 // State identity includes all three serialized archives. Compare every
 // original decision and both kinds of read with a two-item reference log.
+import {residentWalk} from './model-resident.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {loadEngine} from 'mdbase-blood/node';
@@ -11,7 +12,7 @@ const devices=['a','b'];
 const steps=[...actions.flatMap(action=>devices.map(id=>[action,id])),['restart','a']];
 const archive=group=>[group.log,group.a,group.b].map(x=>x.serialize());
 
-function walk(engine,shared) {
+async function walk(backend,engine,shared) {
   const path=id=>shared?'Note.md':id==='a'?'Alice.md':'Bob.md';
   const item=id=>({op:'create',id,path:path(id),document:id});
   const options={collection:'field'};
@@ -30,6 +31,9 @@ function walk(engine,shared) {
   const seen=new Map([[serialize(first),archive(group)]]);
   const full=new Set([serialize(archive(group))]);
   const queue=[[first,archive(group),0]];
+  const node=(clients,bytes,prefix)=>({bytes,prefix,edges:[],views:[clients.log,clients.a,clients.b].map(p=>p.view())});
+  const root=serialize(first);
+  const nodes=new Map([[root,node(group,seen.get(root),[])]]);
   const digest=createHash('sha256');
   let edges=0,depth=0;
   function check(endpoints,state) {
@@ -114,24 +118,34 @@ function walk(engine,shared) {
       edges++;
       const key=serialize(next),saved=archive(peers);
       digest.update(serialize([action,id,response,key,saved]));
+      const from=serialize(previous),stage=nodes.get(from);
+      const edge={action,id,response,from,to:key};
+      stage.edges.push(edge);
       if(seen.has(key)) assert.deepEqual(saved,seen.get(key));
       else {
         assert(!full.has(serialize(saved)));
         full.add(serialize(saved));
         seen.set(key,saved);
+        nodes.set(key,node(peers,saved,[...stage.prefix,edge]));
         queue.push([next,saved,n+1]);
       }
     }
   }
   const result={shared,states:seen.size,edges,depth};
   assert.deepEqual(result,shared?{shared,states:13,edges:169,depth:4}:{shared,states:21,edges:273,depth:6});
-  return {...result,digest:digest.digest('hex')};
+  const reference=digest.digest('hex');
+  const live=await residentWalk(backend,{nodes,root,genesis,frozen,item});
+  assert.equal(live.digest,reference);
+  assert.equal(live.edges,edges);
+  console.log(backend+' resident shared='+shared+' restarts='+live.restarts+' prefix='+live.prefix+' checks='+live.checks);
+  return {...result,digest:reference};
 }
 
 let previous;
 for(const backend of ['wasm','native']) {
   const engine=await loadEngine(backend);
-  const results=[false,true].map(shared=>walk(engine,shared));
+  const results=[];
+  for(const shared of [false,true])results.push(await walk(backend,engine,shared));
   if(previous) assert.deepEqual(results,previous);
   previous=results;
   for(const r of results) console.log(backend+' exchange shared='+r.shared+' states='+r.states+

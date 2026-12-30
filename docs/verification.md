@@ -36,7 +36,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 ## Finite refinement checks
 
-[Blood verification](models.md) compares five finite graphs with the production runtime, editor and offline exchange code. The checks reached 805 implementation states across the five configurations and replayed 4,825 transitions. Independent client runs exercised all 180 complete editor orders and 442 exchange edges on each backend.
+[Blood verification](models.md) compares five finite graphs with the production runtime, editor and offline exchange code. The checks reached 805 implementation states across the five configurations and replayed 4,825 transitions. Independent client runs exercised all 180 complete editor orders and 442 exchange edges on each backend. The resident clients also replayed each edge after warming their read caches, including 34 restarts per target.
 
 ## Offline peers
 
@@ -305,3 +305,5 @@ Blood's default save checks the folder for outside edits. A separate run with `-
 ## Offline browser
 
 [The browser suite](../scripts/test-browser.mjs) ran 49 named checks on the generated HTML over a local file URL in desktop Chrome, including 390 and 320 pixel layouts. It covered folder import, JSON export, input escaping, typed filters, renames, merges, saved Bases views, 10,000 generated records, saved collections across reloads, stale drafts and deletion followed by name reuse. A second tab injected a synchronous exception after requesting both IndexedDB puts. The pending file and metadata changes were absent on reload. The run recorded no page errors or HTTP requests. The separate [storage adapter tests](../test/browser-library.test.mjs) exercise queued operations, time-only changes, rollback, reordering, collection identity and restoration with real WASM. See [browser setup](../examples/browser/README.md).
+
+The [two-peer suite](../scripts/test-exchange.mjs) ran 53 checks in Chrome at widths from 320 to 1,440 pixels. It exercised a lost reply, independent offline queues, stale writers, conflict review and per-field resolution. The native CLI opened a browser download, confirmed its queued edit and synchronized a third device. The page rejected an altered log, accepted the valid extension and merged a pending rename. An ordinary editor change in a checked-out Linux folder returned as the fourth entry. Both browser copies retained it across reload. Native Blood reopened the final browser download and compared the note and backlink byte for byte against disk. The run saw no HTTP requests or page errors.
