@@ -8,13 +8,7 @@ priv fn checkout_view(mut store: ReplicaStore) -> Value needs { LibraryHost } fa
     checkout_reply(store.command(single("action",string("view")))?)?
 }
 priv fn checkout_held(data: Value,view: Value) -> Value {
-    let held = list()
-    let accepted = data.get("accepted").strings()
-    let rejected = view.get("rejections")
-    for row in move rejected.items {
-        if row.has("request") && !accepted.contains(row.field("mutation")) { held.items.push(move row) }
-    }
-    move held
+    retained_rejections(data,view.get("rejections"))
 }
 priv fn checkout_blocked(data: Value,view: Value) -> bool {
     !view.get("deferred").items.is_empty() || !checkout_held(data,view).items.is_empty()
@@ -33,21 +27,10 @@ priv fn finish_capture(mut site: CheckoutData,mut store: ReplicaStore) -> Value 
     let request = single("action",string("submit")).with("id",capture.get("key")).with("mutation",move action)
     let saved = checkout_reply(store.command(request)?)?
     let receipt = saved.get("receipt")
-    let prior = site.data.without("capturing")
-    if receipt.field("state") == "rejected" {
-        remember_checkout(mut site,store,move prior)?
-        fail peer_fault("capture_rejected")
-    }
-    if receipt.field("state") != "confirmed" && receipt.field("state") != "pending" {
-        fail peer_fault("invalid_receipt")
-    }
-    if capture.peek("release") is .Some(keys) {
-        let accepted = prior.get("accepted")
-        for key in keys.items { accepted.items.push(key.clone()) }
-        prior.put("accepted",move accepted)
-    }
-    prior.put("disk",capture.get("disk"))
-    remember_checkout(mut site,store,move prior)?
+    let next = checkout_after_capture(site.data,receipt)
+    if next.kind != .Object { fail peer_fault("invalid_receipt") }
+    remember_checkout(mut site,store,move next)?
+    if receipt.field("state") == "rejected" { fail peer_fault("capture_rejected") }
     move receipt
 }
 priv fn capture_checkout(mut site: CheckoutData,mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {

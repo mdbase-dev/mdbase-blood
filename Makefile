@@ -392,7 +392,7 @@ sdk-demo: all
 sdk-client: all
 	scripts/sdk-tests client
 
-.PHONY: testbed standalone models models-sqlite interop workflow workflow-demo cel-host
+.PHONY: testbed standalone models models-sqlite models-review interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs
 	node scripts/cel-compare.mjs
@@ -411,6 +411,9 @@ models: all
 	node scripts/model-sessions.mjs
 	node scripts/model-replicas.mjs
 	node scripts/model-loans.mjs
+models-review: all native-library build/host-probe
+	python3 scripts/models.py --filter 'edges: offline' >build/review-edges.log
+	node --no-warnings scripts/model-review.mjs build/review-edges.log
 models-sqlite: all native-library
 	node --no-warnings scripts/model-loans-sqlite.mjs
 testbed: all

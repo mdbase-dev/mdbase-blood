@@ -1,5 +1,33 @@
 namespace mdbase
 
+// These are also the two manifest transitions exercised by the review
+// model. A request is only retired with a durable receipt for its own key.
+pub fn retained_rejections(data: Value,rejected: Value) -> Value {
+    let held = list()
+    let accepted = data.get("accepted").strings()
+    for row in rejected.items {
+        if row.has("request") && !accepted.contains(row.field("mutation")) { held.items.push(row.clone()) }
+    }
+    move held
+}
+
+pub fn checkout_after_capture(data: Value,receipt: Value) -> Value {
+    let capture = data.get("capturing")
+    let key = capture.field("key")
+    if key.is_empty() || receipt.field("mutation") != key { return missing() }
+    let prior = data.without("capturing")
+    let state = receipt.field("state")
+    if state == "rejected" { return move prior }
+    if state != "confirmed" && state != "pending" { return missing() }
+    if capture.peek("release") is .Some(keys) {
+        let accepted = prior.get("accepted")
+        for item in keys.items { accepted.items.push(item.clone()) }
+        prior.put("accepted",move accepted)
+    }
+    prior.put("disk",capture.get("disk"))
+    move prior
+}
+
 // A rejected local request may cover several notes. The checkout still
 // owns their last captured bytes. Build one choice per path and require
 // the caller to account for every path before retiring any rejection.

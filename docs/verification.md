@@ -4,7 +4,7 @@ The [published helper comparison](helpers.md) also runs the original 0.5.0 JavaS
 
 ## Offline review
 
-[The SDK tests](../test/sdk/offline-choices.mjs) exercise all five choices, outside edits, stale requests, a second rejection after local submission, live hold notifications and refusal to settle several notes with one answer. The same eight cases passed with both engines. [The checkout tests](../test/native-checkout.mjs) interrupt decisions at 11 boundaries in standalone Blood and 12 in the Node hosts, switching hosts on recovery. All 46 process deaths preserved a single replacement request. The second peer receives the two changed files together in the batch cases. These are process interruptions on a local filesystem.
+[The SDK tests](../test/sdk/offline-choices.mjs) exercise all five choices, outside edits, stale requests, a second rejection after local submission, live hold notifications and refusal to settle several notes with one answer. The same eight cases passed with both engines. [The checkout tests](../test/native-checkout.mjs) interrupt decisions at 11 boundaries in standalone Blood and 12 in the Node hosts, switching hosts on recovery. All 46 process deaths preserved a single replacement request. The second peer receives the two changed files together in the batch cases. A [separate model replay](models.md#review-of-two-rejected-drafts) checks the 152 review edges on both hosts with 258 process interruptions. These are process interruptions on a local filesystem.
 
 ## Nested links and Core 1.4
 
@@ -70,7 +70,7 @@ The [runtime harness](connect-planner.md#upstream-runtime-tests) passed 610 upst
 
 ## Finite refinement checks
 
-[Blood verification](models.md) compares six finite graphs with the production runtime, editor and offline exchange code. The checks reached 1,054 implementation states and replayed 6,568 transitions. Independent client runs exercised all 180 complete editor orders, 442 exchange edges and 1,743 scanner lending edges on each backend. The resident clients also replayed each exchange edge after warming their read caches, including 34 restarts per target. The [SQLite scanner test](models.md#atomic-checkout-and-return) passed all 3,486 transitions across both write and reopen directions.
+[Blood verification](models.md) compares seven finite graphs with the production runtime, editor and offline exchange code. The checks reached 1,073 implementation states and replayed 6,720 transitions. Independent client runs exercised all 180 complete editor orders, 442 exchange edges and 1,743 scanner lending edges on each backend. The resident clients also replayed each exchange edge after warming their read caches, including 34 restarts per target. The [SQLite scanner test](models.md#atomic-checkout-and-return) passed all 3,486 transitions across both write and reopen directions.
 
 ## Offline peers
 

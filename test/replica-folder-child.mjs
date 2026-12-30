@@ -18,6 +18,8 @@ export async function interruptReplica(root,backend,action,stop){
       const at=path=>Object.keys(ids).find(key=>ids[key]===path);
       host.submit('rename',[{op:'rename',id:at('A.md'),from:'A.md',to:'C.md',update_refs:true},
         {op:'delete',id:at('D.md')}]);
+    }else if(action==='review'){
+      host.resolveHolds('choice',JSON.parse(process.argv[7]));
     }else if(action==='resolve'){
       const rows=host.view().record_holds;
       host.resolveHolds('answer',rows.map(({id,revision,path})=>({id,revision,how:'use',text:'fixed '+path+'\n'})));

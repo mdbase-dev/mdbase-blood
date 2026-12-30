@@ -1,0 +1,350 @@
+namespace mdbase
+
+// Two offline creates have both lost their names. Reading a newer log
+// entry before an answer invalidates the screen. Reading one after the
+// answer was saved must instead keep that replacement up for review.
+@derive(Copy,Eq,Hash)
+priv enum ReviewPhase { Held, Prepared, Saved, Queued, Confirmed, Again }
+@derive(Copy,Eq,Hash)
+priv enum ReviewStep { See, Partial, Duplicate, Answer, Save, Recover, Change, Sync }
+@derive(Copy,Eq,Hash)
+priv struct ReviewWorld {
+    remote: bool = false
+    local: bool = false
+    shown: i64 = -1
+    phase: ReviewPhase = .Held
+    safe: bool = true
+}
+@derive(Copy)
+priv struct ReviewRules {}
+
+priv fn review_transition(before: ReviewWorld,op: ReviewStep) -> (ReviewWorld,str) {
+    let s = before
+    let generation = if s.local { 1i64 } else { 0i64 }
+    match op {
+        .Change => {
+            if s.remote || s.phase is .Confirmed { return (s,"idle") }
+            s.remote = true
+            (s,"changed")
+        }
+        .Sync => {
+            if s.phase is .Prepared | .Saved { return (s,"busy") }
+            s.local = s.remote
+            if s.phase is .Queued {
+                s.phase = if s.shown == 0 && s.remote { .Again } else { .Confirmed }
+            }
+            (s,"sync")
+        }
+        .Save => {
+            if s.phase != .Prepared && s.phase != .Saved { return (s,"idle") }
+            s.phase = .Saved
+            (s,"pending")
+        }
+        .Recover => {
+            if s.phase is .Prepared | .Saved { s.phase = .Queued }
+            (s,"restore")
+        }
+        _ => {
+            if s.phase != .Held { return (s,"busy") }
+            if op is .See { s.shown = generation; return (s,"seen") }
+            if s.shown == -1 { return (s,"idle") }
+            if op is .Partial | .Duplicate { return (s,"incomplete_review") }
+            if s.shown != generation { return (s,"hold_changed") }
+            s.phase = .Prepared
+            (s,"prepared")
+        }
+    }
+}
+priv fn review_steps() -> Vec<ReviewStep> {
+    [ReviewStep.See,.Partial,.Duplicate,.Answer,.Save,.Recover,.Change,.Sync]
+}
+impl verify.Model<ReviewWorld,ReviewStep> for ReviewRules {
+    fn init(_m: Self,mut out: Vec<ReviewWorld>) { out.push(ReviewWorld {}) }
+    fn actions(_m: Self,_s: ReviewWorld,mut out: Vec<ReviewStep>) {
+        for op in review_steps() { out.push(op) }
+    }
+    fn step(_m: Self,s: ReviewWorld,op: ReviewStep) -> Option<ReviewWorld> {
+        let (next,_) = review_transition(s,op)
+        .Some(next)
+    }
+    fn check(_m: Self,s: ReviewWorld,mut failures: Vec<verify.FailureId>) {
+        if !s.safe || s.local && !s.remote || s.phase is .Confirmed && (s.remote != (s.shown == 1)) {
+            failures.push(verify.FailureId.invariant("review",.Custom("unreviewed-or-lost-bytes")))
+        }
+    }
+}
+impl verify.Named<ReviewStep> for ReviewRules {
+    fn action_name(_m: Self,op: ReviewStep) -> str {
+        match op {
+            .See => "review", .Partial => "omit", .Duplicate => "repeat", .Answer => "choose",
+            .Save => "save", .Recover => "restart", .Change => "remote-edit", .Sync => "exchange"
+        }
+    }
+}
+
+@derive(Eq)
+priv struct ReviewSnap { site: str, log: str, client: str, shown: str }
+@derive(Copy,Eq)
+priv enum ReviewFault { None, Refresh, Skip, NoGuard, Early, Split, Rekey }
+priv struct ReviewHost {
+    site: Value = obj()
+    log: Value = obj()
+    client: Value = obj()
+    shown: Value = list()
+    fault: ReviewFault = .None
+    reply: str = ""
+}
+
+priv fn review_exchange(mut log: Replica,peer: Replica) -> Value fails { WriteError } {
+    let copies = list()
+    copies.items.push(peer.archive())
+    let result = log.sync_archives(single("peers",move copies))?
+    result.get("peers").items[0].clone()
+}
+
+// The peer edits the first line and the answer edits the last. Ordinary
+// document merging can succeed here, so a missing revision guard really
+// does publish bytes nobody approved.
+priv fn review_setup(mut h: ReviewHost) fails { WriteError } {
+    let log = new_replica("reviews","",single("files",obj()))?
+    let author = new_replica("reviews","author",log.initial)?
+    let client = new_replica("reviews","field",log.initial)?
+    let batch = list()
+    for name in ["A","B"] {
+        let path = "$name.md"
+        let logged = single("op",string("create")).with("id",string(name)).with("path",string(path))
+        let local = logged.with("id",string("mine$name")).with("document",string("draft$name"))
+        batch.items.push(logged.with("document",string("top\nmiddle\nlog$name\n")))
+        let edits = list()
+        edits.items.push(move local)
+        let _ = client.capture(single("id",string("claim$name")).with("mutation",single("ops",move edits)))?
+    }
+    let _ = author.capture(single("id",string("win")).with("mutation",single("ops",move batch)))?
+    let _ = review_exchange(mut log,author)?
+    let disk = client.view().get("visible")
+    h.site = single("collection",string("reviews")).with("device",string("field")).with("accepted",list()).with("disk",move disk)
+    h.client = review_exchange(mut log,client)?
+    h.log = log.archive()
+    h.shown = list()
+    h.reply = ""
+}
+
+priv fn review_waiting(client: Replica,site: Value) -> Value {
+    retained_rejections(site,client.rejected)
+}
+priv fn review_answers(shown: Value,op: ReviewStep) -> Value {
+    let choices = list()
+    // Deliberately present answers in the opposite order to the requests.
+    for i in 0..shown.items.len() {
+        if i == 1 && op is .Partial { continue }
+        let index = if op is .Duplicate { 0u64 } else { shown.items.len()-1-i }
+        let row = shown.items[index]
+        let name = row.field("record")
+        let choice = row.only(["id","revision"]).with("how",string("use")).with("text",string("top\nmiddle\nchosen$name\n"))
+        choices.items.push(move choice)
+    }
+    move choices
+}
+
+priv fn review_run(mut h: ReviewHost,op: ReviewStep) -> str fails { WriteError } {
+    let client = open_replica(h.client)?
+    let log = open_replica(h.log)?
+    let capture = h.site.get("capturing")
+    if op is .Change {
+        if log.entries.items.len() != 1 { return "idle" }
+        let author = open_replica(log.fork_peer(single("device",string("author")))?.get("state"))?
+        let before = single("path",string("B.md")).with("document",string("top\nmiddle\nlogB\n"))
+        let change = single("op",string("document")).with("id",string("B"))
+        change.put("base",before.clone())
+        change.put("new",before.with("document",string("new\nmiddle\nlogB\n")))
+        let ops = list()
+        ops.items.push(move change)
+        let _ = author.capture(single("id",string("amend")).with("mutation",single("ops",move ops)))?
+        let _ = review_exchange(mut log,author)?
+        h.log = log.archive()
+        return "changed"
+    }
+    if op is .Sync {
+        if capture.kind is .Object { return "busy" }
+        h.client = review_exchange(mut log,client)?
+        h.log = log.archive()
+        return "sync"
+    }
+    if op is .Save | .Recover {
+        if capture.kind != .Object { return if op is .Save { "idle" } else { "restore" } }
+        let key = capture.field("key")
+        if h.fault is .Rekey && client.receipt(key).kind == .Object { key = "retry" }
+        let mutation = capture.get("options").with("ops",capture.get("ops"))
+        let reply = client.capture(single("id",string(key)).with("mutation",move mutation))?
+        let receipt = reply.get("receipt")
+        h.client = client.archive()
+        if op is .Save { return receipt.field("state") }
+        h.site = checkout_after_capture(h.site,receipt)
+        return "restore"
+    }
+    if capture.kind is .Object || !h.site.get("accepted").items.is_empty() { return "busy" }
+    let held = review_waiting(client,h.site)
+    let visible = client.view().get("visible")
+    let rows = checkout_review(h.site,visible,held,obj()).get("record_holds")
+    if op is .See { h.shown = move rows; return "seen" }
+    if h.shown.items.is_empty() { return "idle" }
+    let input = single("source",string("api")).with("clock_ms",integer(999))
+    let shown = if h.fault is .Refresh { rows.clone() } else { h.shown.clone() }
+    let choices = review_answers(shown,op)
+    if h.fault is .Skip && op is .Partial { choices = review_answers(shown,.Answer) }
+    let plan = checkout_review(h.site,visible,held,input.with("choices",move choices))
+    if !plan.get("valid").yes() { return plan.get("error").field("code") }
+    let ops = plan.get("ops")
+    if h.fault is .NoGuard {
+        for i in 0..ops.items.len() { ops.items[i] = ops.items[i].without("if_revision") }
+    }
+    if h.fault is .Split { let _ = try ops.items.pop() }
+    let pending = single("key",string("choice")).with("options",move input).with("ops",move ops)
+    pending.put("disk",h.site.get("disk"))
+    pending.put("release",plan.get("release"))
+    if h.fault is .Early { h.site.put("accepted",plan.get("release")) }
+    h.site.put("capturing",move pending)
+    "prepared"
+}
+
+priv fn review_observe(h: ReviewHost) -> ReviewWorld fails { WriteError } {
+    let client = open_replica(h.client)?
+    let log = open_replica(h.log)?
+    let s = ReviewWorld {}
+    let state = client.view()
+    let copies = state.get("visible").get("files")
+    let logged = log.history.state().get("files")
+    let queued = client.pending.items.len()
+    let receipt = client.receipt("choice")
+    let held = review_waiting(client,h.site)
+    let accepted = h.site.get("accepted").items.len()
+    let captures = h.site.has("capturing")
+    if captures { s.phase = if queued == 0 { .Prepared } else { .Saved } }
+    else if receipt.field("state") == "pending" { s.phase = .Queued }
+    else if receipt.field("state") == "confirmed" { s.phase = .Confirmed }
+    else if receipt.field("state") == "rejected" { s.phase = .Again }
+    for row in h.shown.items {
+        if row.field("record") == "B" { s.shown = if row.field("theirs") == "new\nmiddle\nlogB\n" { 1i64 } else { 0i64 } }
+    }
+    s.remote = log.receipt("amend").field("state") == "confirmed"
+    s.local = client.receipt("amend").field("state") == "confirmed"
+    let pending = s.phase is .Saved | .Queued
+    let released = s.phase is .Queued | .Again | .Confirmed
+    let published = s.phase is .Confirmed
+    let n = if s.remote { 2u64 } else { 1u64 }
+    let good = queued == (if pending { 1u64 } else { 0u64 }) && accepted == (if released { 2u64 } else { 0u64 })
+    if copies.keys.len() != 2 || logged.keys.len() != 2 || log.entries.items.len() != (if published { n+1 } else { n }) {
+        good = false
+    }
+    if held.items.len() != (if s.phase is .Again { 1u64 } else if released { 0u64 } else { 2u64 }) { good = false }
+    let disk = h.site.get("disk").get("files")
+    for name in ["A","B"] {
+        let path = "$name.md"
+        let original = "top\nmiddle\nlog$name\n"
+        let current = if name == "B" && s.remote { "new\nmiddle\nlogB\n" } else { original.clone() }
+        let local = if s.local { current.clone() } else { original.clone() }
+        let answer = "top\nmiddle\nchosen$name\n"
+        if client.receipt("claim$name").field("state") != "rejected" || disk.field(path) != "draft$name" { good = false }
+        if logged.field(path) != (if published { answer.clone() } else { current.clone() }) { good = false }
+        if copies.field(path) != (if pending || published { answer.clone() } else { local.clone() }) { good = false }
+    }
+    s.safe = good
+    s
+}
+
+impl verify.Sut<ReviewWorld,ReviewStep> for ReviewHost {
+    fn reset(mut h: Self) {
+        if (try review_setup(mut h)) is .Err { h.reply = "setup-error" }
+    }
+    fn observe(h: Self) -> ReviewWorld {
+        review_observe(h) ?? ReviewWorld {safe:false}
+    }
+    fn apply(mut h: Self,op: ReviewStep) fails { verify.Refused } {
+        let reply = review_run(mut h,op) ?? "unexpected-error"
+        h.reply = move reply
+    }
+}
+
+impl verify.Snapshot<ReviewSnap> for ReviewHost {
+    fn save(h: Self) -> ReviewSnap {
+        ReviewSnap {site:h.site.json(),log:h.log.json(),client:h.client.json(),shown:h.shown.json()}
+    }
+    fn restore(mut h: Self,move snap: ReviewSnap) {
+        h.site = strict_json(snap.site) ?? missing()
+        h.log = strict_json(snap.log) ?? missing()
+        h.client = strict_json(snap.client) ?? missing()
+        h.shown = strict_json(snap.shown) ?? missing()
+        h.reply = ""
+    }
+}
+
+test "model: two held edits are reviewed, retried and published as a unit" {
+    let rules = ReviewRules {}
+    let spec = verify.spec<ReviewRules,ReviewWorld,ReviewStep>(rules)
+    let graph = spec.explore(.{name:"review",max_states:.Some(1024u64)})
+    for fault in [ReviewFault.None,.Refresh,.Skip,.Early,.Split,.Rekey,.NoGuard] {
+        let h = ReviewHost {fault}
+        let verdict = spec.try_refine_out(graph,mut h,.{name:"reviewed edits"},
+            |s:ReviewWorld| -> ReviewWorld { s },
+            |s:ReviewWorld,op:ReviewStep,host:ReviewHost| -> bool {
+                let (_,expected) = review_transition(s,op)
+                expected == host.reply
+            })
+        if fault is .None {
+            verdict.assert_proved()
+            if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+                let abstract = graph.states_len()
+                let transitions = graph.generated_edges()
+                assert abstract == 19 && states == 19 && transitions == 152 && edges == 152 && depth == 6
+                provide { std.sys.SystemStdio } {
+                    std.sys.Stdio.write_out("review model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+                }
+            } else { assert false }
+            continue
+        }
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            let ops: Vec<str> = []
+            for action in steps { ops.push(verify.Named.action_name(rules,action)) }
+            let path = join_text(ops," -> ")
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("review counterexample: $path\n")? }
+            match fault {
+                .Early | .Refresh => assert id.op == "choose"
+                .Skip => assert id.op == "omit"
+                .Split => assert id.op == "save" || id.op == "restart"
+                .Rekey => assert steps.len() >= 4
+                .NoGuard => assert id.op == "exchange"
+                .None => assert false
+            }
+        } else { assert false }
+    }
+}
+
+priv fn review_label(s: ReviewWorld) -> str {
+    let state = match s.phase {
+        .Held => "held", .Prepared => "prepared", .Saved => "saved", .Queued => "queued",
+        .Confirmed => "confirmed", .Again => "again"
+    }
+    let remote = if s.remote { 1i64 } else { 0i64 }
+    let local = if s.local { 1i64 } else { 0i64 }
+    "$remote/$local/${s.shown}/$state"
+}
+
+// Export transitions only when the SQLite replay requests them. The
+// driver finds a shortest path to each source state and tries every edge.
+test "edges: offline reviews in the checkout hosts" {
+    let rules = ReviewRules {}
+    let graph = verify.spec<ReviewRules,ReviewWorld,ReviewStep>(rules).explore(.{name:"review"})
+    assert graph.is_exhausted() && graph.states_len() == 19 && graph.generated_edges() == 152
+    for i in 0..graph.states_len() {
+        let .Some(s) = graph.get_cloned(i) else { assert false; return }
+        let from = review_label(s)
+        for step in review_steps() {
+            let name = verify.Named.action_name(rules,step)
+            let (next,reply) = review_transition(s,step)
+            let to = review_label(next)
+            provide { std.sys.SystemStdio } {
+                std.sys.Stdio.write_out("review-edge $from $name $reply $to\n")?
+            }
+        }
+    }
+}

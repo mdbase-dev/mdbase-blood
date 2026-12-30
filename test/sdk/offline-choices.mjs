@@ -12,7 +12,7 @@ const changed={code:'conflict',reason:'hold_changed'};
 const path='Claim.md';
 const create=(id,body,pathName=path)=>({op:'create',id,path:pathName,body});
 
-async function fixture(t,engine,batch=false){
+async function fixture(t,engine,batch=false,first='First'){
   const dir=mkdtempSync(join(process.env.MDBASE_TEST_DIR??'../../build','sdk-choice-'));
   const file=join(dir,path);
   const options={collection:sdk.uuidv7(),initial:{files:{}}};
@@ -27,7 +27,7 @@ async function fixture(t,engine,batch=false){
       folder.close();
     }finally{rmSync(dir,{recursive:true,force:true})}
   });
-  winner.submit('first',create('book','First'));
+  winner.submit('first',create('book',first));
   const ops=[create('draft','Local')];
   if(batch)ops.push(create('second','Other local','Other.md'));
   folder.submit('second',ops,{clock_ms:12345});
@@ -37,7 +37,7 @@ async function fixture(t,engine,batch=false){
   client=await host.client();
   const [row]=await client.listHolds();
   assert.equal(row.mine,'Local');
-  assert.equal(row.theirs,'First');
+  assert.equal(row.theirs,first);
   assert.equal(row.since,12345);
   return {client,winner,dir,log,host,folder,row,file};
 }
@@ -91,23 +91,28 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
   });
 
   test(backend+' checks the reviewed revision at the log even after a second offline save',{timeout:60000},async t=>{
-    const {client:c,winner,host,folder,log,file,row}=await fixture(t,engine);
+    // A normal three-way merge would succeed. For a review the user
+    // chose an exact version, so require a fresh decision here.
+    const first='top\nmiddle\nlast\n';
+    const mine='top\nmiddle\nMy revised draft\n';
+    const theirs='Remote update\nmiddle\nlast\n';
+    const {client:c,winner,host,folder,log,file,row}=await fixture(t,engine,false,first);
     const updates=[];
     const stop=c.onHolds(holds=>updates.push(holds));
     t.after(stop);
-    const retry=await c.resolveHold(row,'use','My revised draft');
+    const retry=await c.resolveHold(row,'use',mine);
     const rejected=assert.rejects(retry.confirmed,{code:'conflict',reason:'revision'});
     assert.equal(retry.receipt.state,'pending');
-    assert.equal(readFileSync(file,'utf8'),'My revised draft');
-    winner.submit('remote-save',{op:'document',id:'book',base:{path,document:'First'},new:{path,document:'Remote update'}});
+    assert.equal(readFileSync(file,'utf8'),mine);
+    winner.submit('remote-save',{op:'document',id:'book',base:{path,document:first},new:{path,document:theirs}});
     await winner.sync(log);
     await host.sync();
     await rejected;
     const [next]=await c.listHolds();
     assert.notEqual(next.id,row.id);
-    assert.equal(next.base,'First');
-    assert.equal(next.mine,'My revised draft');
-    assert.equal(next.theirs,'Remote update');
+    assert.equal(next.base,first);
+    assert.equal(next.mine,mine);
+    assert.equal(next.theirs,theirs);
     assert.equal(readFileSync(file,'utf8'),next.mine);
     assert.deepEqual(updates.at(-1),[next]);
     assert.ok(updates.some(list=>!list.length));
@@ -118,7 +123,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.deepEqual(updates.at(-1),[]);
     await winner.sync(log);
     assert.equal(log.head.seq,3);
-    assert.deepEqual(Object.values(winner.view().visible.files).sort(),[next.mine,next.theirs]);
+    assert.deepEqual(Object.values(winner.view().visible.files).sort(),[next.mine,next.theirs].sort());
   });
 
   test(backend+' refuses to release another file from a single SDK choice',{timeout:60000},async t=>{

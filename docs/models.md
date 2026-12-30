@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds four small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds five small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -14,8 +14,9 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Disjoint offline creates | 21 | 273 | 21 | 273 |
 | Competing offline creates | 13 | 169 | 13 | 169 |
 | Atomic loans with lost acknowledgements | 120 | 840 | 249 | 1,743 |
+| Review of two rejected drafts | 19 | 152 | 19 | 152 |
 
-Together these six configurations reach 1,054 implementation states and 6,568 transitions.
+Together these seven configurations reach 1,073 implementation states and 6,720 transitions.
 
 ## Workers
 
@@ -66,6 +67,23 @@ With repeated opportunities to send and read, the reference model eventually sta
 [The JavaScript walk](../scripts/model-loans.mjs) uses an independent reference journal. It compares native and Wasm transcripts including all serialized archives, replies and paths through the graph. It checks that a retry or restart leaves the archives byte-identical and that the first receipt still describes a held scanner after a return.
 
 On Linux, `make models-sqlite` also runs [the SQLite walk](../scripts/model-loans-sqlite.mjs). Every edge starts from a fresh copy of a closed pair of databases. First the Blood CLI performs the operation and Node with the Wasm engine reopens it. Then a Wasm-backed writer performs it and the native CLI reopens it. Both hosts must recover the same log and device, with the generation increasing once for each changed database. The test covers 3,486 transitions with orderly restarts. Exactly 776 transitions change a database generation. It is separate from the interruption tests.
+
+## Review of two rejected drafts
+
+[The review model](../models/src/choice_tests.blood) starts two peers offline. An author claims two paths before the field device can publish either of its own files. The reviewer chooses a revised copy of each. An edit to the first line of the second file can reach the log at any point before confirmation. The proposed answer touches the last line. An ordinary three-way merge could combine both edits, so this tests whether a conditional answer really requires the version shown on screen.
+
+The model distinguishes a saved intent, a durable receipt, release of the old requests, and the eventual decision at the log. It checks request IDs, pending and confirmed bytes, the old rejections and the authority to release them. It also checks the response to each action. Changing the reviewed bytes before submission must leave both drafts alone. A change reaching the log after submission must leave the replacement up for review. All six injected errors produce short traces.
+
+| Fault | One failing sequence |
+| --- | --- |
+| Refresh the user's review silently | Read, remote edit, exchange, choose |
+| Infer a missing answer | Read, omit one file |
+| Release the originals early | Read, choose |
+| Write only half the replacement | Read, choose, save |
+| Retry with a new request ID | Read, choose, save twice |
+| Drop the revision guard | Read, choose, restart, remote edit, exchange |
+
+`make models-review` exports every transition and [replays the graph](../scripts/model-review.mjs) with real SQLite files. The driver computes a shortest path to each source state, then starts from a fresh directory for every edge. For each of standalone Blood and Wasm, 62 edges issue a command and 90 check the state when the controller cannot act. The two runs killed 258 processes including path setup. Both inspect the manifest, note bytes, local database and log. Retrying after an existing SQLite receipt can skip the native commit callback, so the driver uses the Wasm host’s return hook for that cut in both runs. The test covers process interruption. It does not simulate power loss.
 
 ## Interpretation
 
