@@ -119,7 +119,7 @@ priv fn finish_upload(mut folder: LocalFolder,mut peer: WirePeer,u: LocalUpload,
     if !u.digest.is_empty() && u.digest != "sha256:$hash" { fail upload_problem("invalid_request","digest_mismatch") }
     let write = upload_request(u,hash,now,cli_seed()?)
     check_upload_receipt(folder.db,write)?
-    client_execute(mut folder,mut peer,write,u.replace,u.bytes)?
+    client_execute(mut folder,mut peer,move write,u.replace,u.bytes)?
 }
 priv fn wire_upload(mut folder: LocalFolder,mut peer: WirePeer,method: str,p: Cbor)
     -> Cbor needs { LibraryHost } fails { CliError } {

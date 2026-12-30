@@ -229,6 +229,8 @@ test('an accepted ID is retry-safe even when the next call comes from a fresh pr
   const mutationId=sdk.uuidv7();
   const ops=[{kind:'update',id:a.id,patch:new Map([['title','First']]),ifRevision:a.revision}];
   const preview=await c.submit(ops,{mutationId,dryRun:true,include});
+  assert.equal(preview.receipt.state,'pending');
+  for(const k of ['seq','status','published'])assert.equal(preview.receipt[k],undefined);
   assert.equal(preview.receipt.records[0].frontmatter.title,'First');
   assert.equal(f.read('a.md'),source);
   await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
@@ -370,10 +372,14 @@ if(probe)for(const recovery of ['stdio','wasm']){
       });
       assert.equal(child.signal,'SIGKILL',point+': '+child.stderr);
       const db=new DatabaseSync(join(f.folder,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
+      let captured;
       try{
         const pending=db.prepare('SELECT payload FROM pending').get();
         if(!['before-prepare','identity'].includes(point)){
-          assert.equal(JSON.parse(pending.payload).delta.client_receipt.mutation,params.mutationId,point);
+          const receipt=JSON.parse(pending.payload).delta.client_receipt;
+          assert.equal(receipt.mutation,params.mutationId,point);
+          captured=receipt.clock_ms;
+          assert(Number.isSafeInteger(captured)&&captured>0,point);
           assert.doesNotMatch(pending.payload,/Line 1|To delete|See \[\[a/);
         }
         assert.equal(db.prepare('SELECT COUNT(*) AS n FROM client_receipts').get().n,point==='identity'?1:0,point);
@@ -384,6 +390,16 @@ if(probe)for(const recovery of ['stdio','wasm']){
       }
       const next=await f.open({apply:true});
       const c=next.client;
+      const recovered=new DatabaseSync(join(f.folder,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
+      try{
+        const hasClock=recovered.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='client_clock'").get();
+        if(before.includes(point))assert.equal(hasClock,undefined,point);
+        else{
+          const {time}=recovered.prepare('SELECT captured AS time FROM client_clock WHERE slot=1').get();
+          assert(Number.isSafeInteger(time)&&time>0,point);
+          if(captured!==undefined)assert.equal(time,captured,point);
+        }
+      }finally{recovered.close()}
       if(before.includes(point)){
         assert.equal((await c.get(a.id)).path,'a.md',point);
         assert.equal((await c.get(d.id)).path,'d.md',point);

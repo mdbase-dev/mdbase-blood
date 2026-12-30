@@ -16,11 +16,13 @@ priv fn remember_client(mut peer: WirePeer,id: str,move raw: Vec<u8>) {
 priv fn client_result(id: str,status: str,dry: bool,move records: Cbor) -> Cbor fails { CliError } {
     let out = cb_map()
     out.add(0,wire_id(id)?)
-    out.add(1,cb_uint(1))
-    out.add(2,cb_uint(0))
-    out.add(3,cb_uint(if status == "merged" { 1 } else { 0 }))
+    out.add(1,cb_uint(if dry { 0 } else { 1 }))
+    if !dry {
+        out.add(2,cb_uint(0))
+        out.add(3,cb_uint(if status == "merged" { 1 } else { 0 }))
+    }
     if records.kind != .Missing { out.add(5,move records) }
-    out.add(7,cb_uint(if dry { 2 } else { 1 }))
+    if !dry { out.add(7,cb_uint(1)) }
     move out
 }
 priv fn prior_result(peer: WirePeer,stored: Value) -> Cbor fails { CliError } {

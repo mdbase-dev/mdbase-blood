@@ -43,6 +43,11 @@ case "$mode" in
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   receipts)
     export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio"
+    if [[ $(uname -s) == Linux ]]; then
+      "${CC:-cc}" -O2 -Wall -Wextra -Werror -fPIC -shared "$root/test/fixture-clock.c" -o folder-clock.so
+      install -m 755 "$root/test/clock-host" clock-host
+      exec node --no-warnings --test --test-concurrency=1 receipts.mjs clock.mjs
+    fi
     exec node --no-warnings --test receipts.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
   folder-bench) shift;exec node --no-warnings bench-folder.mjs "$@" ;;

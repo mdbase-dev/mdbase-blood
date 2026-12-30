@@ -10,9 +10,26 @@ priv fn enable_receipts(db: IdentityDb) needs { LocalSql } fails { CliError } {
     db.execute("CREATE TABLE client_receipts(mutation TEXT PRIMARY KEY,digest TEXT NOT NULL,outcome TEXT NOT NULL) STRICT;PRAGMA user_version=4")?
     db.execute("COMMIT")?
 }
+// An absent counter means this folder predates the SDK clock. Reading or
+// previewing must not install a new table. Save it in the same transaction
+// as the accepted receipt, including when replaying a committed journal.
+priv fn check_capture_time(value: Value) fails { CliError } {
+    if value.kind != .Int || value.i() <= 0 || value.i() > 253402300799999 {
+        fail store_failure("Damaged SDK capture clock")
+    }
+}
+priv fn load_capture_time(db: IdentityDb) -> i64 needs { LocalSql } fails { CliError } {
+    let known = db.one("SELECT name FROM sqlite_schema WHERE type='table' AND name='client_clock'",[])?
+    if known.kind == .Missing { return 0 }
+    let value = db.one("SELECT captured FROM client_clock WHERE slot=1",[])?.get("captured")
+    check_capture_time(value)?
+    value.i()
+}
+
 // A recovery delta is always a completed write. Rejections are written
 // directly to the table in one SQLite statement and never enter a journal.
 priv fn check_client_row(row: Value,stored: bool = false) fails { CliError } {
+    if row.has("clock_ms") { check_capture_time(row.get("clock_ms"))? }
     let token = row.field("digest")
     let status = row.field("outcome")
     if !uuid_text(row.field("mutation")) || !hash_string("sha256:$token") ||
@@ -30,5 +47,9 @@ priv fn client_row(db: IdentityDb,id: str) -> Value needs { LocalSql } fails { C
 }
 priv fn store_client_row(db: IdentityDb,row: Value) needs { LocalSql } fails { CliError } {
     check_client_row(row)?
+    if row.has("clock_ms") {
+        db.execute("CREATE TABLE IF NOT EXISTS client_clock(slot INTEGER PRIMARY KEY CHECK(slot=1),captured INTEGER NOT NULL) STRICT")?
+        let _ = db.write("INSERT INTO client_clock VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET captured=max(captured,excluded.captured)",[row.get("clock_ms")])?
+    }
     let _ = db.write("INSERT INTO client_receipts VALUES(?,?,?)",[row.get("mutation"),row.get("digest"),row.get("outcome")])?
 }

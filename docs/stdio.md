@@ -136,6 +136,24 @@ for an unknown outcome. A failed dry run returns the same problem without
 reserving the ID. A retry of a rejected mutation returns the same rejection,
 even when the supplied operations have changed.
 
+Read the records and effects of a successful `dryRun` from `write.receipt`.
+The SDK labels this preview `pending` and omits the sequence, decision and
+publication fields. Awaiting `write.confirmed` would wait for a commit
+that the preview never makes.
+
+The folder host gives each new plan a time at least one millisecond
+after the previous one. An accepted write stores that time alongside the
+receipt in the identity transaction. A restart or crash during publication
+therefore preserves the last committed time even when the system clock has
+gone backwards. Previews and rejections advance only the running process's
+clock. Reading or retrying a receipt leaves the clock alone. A folder from
+an older host starts with no saved time.
+
+On Linux, `make sdk-receipt-parity` freezes only the test child process's
+wall clock, compares lifecycle timestamps against Connect through rollback
+and restart, and checks how a damaged clock is handled. The interrupt tests
+check the durable counter after recovery by both native and Wasm hosts.
+
 Malformed requests, permissions, unresolved holds, attachment inventory
 checks and outside edits detected during publication are separate from
 the planner's decision. Those can fail the call directly. Disk and

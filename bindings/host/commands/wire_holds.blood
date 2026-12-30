@@ -52,9 +52,11 @@ priv fn client_resolve(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor)
     }
     enable_receipts(folder.db)?
     let ids = id_stream(single("seed",string(cli_seed()?)))
-    let mutation = ids.uuid_v7(hosted_now())
+    let instant = capture_instant(mut peer,hosted_now())?
+    let mutation = ids.uuid_v7(instant)
     let marker = single("mutation",string(mutation)).with("outcome",string("applied"))
     marker.put("digest",string(journal_hash(input.json())))
+    marker.put("clock_ms",integer(instant))
     let result = try hosted_call(mut folder,"resolve_hold",input,marker)
     peer.version += 1
     match result {

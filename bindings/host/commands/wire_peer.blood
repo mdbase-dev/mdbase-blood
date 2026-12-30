@@ -10,6 +10,7 @@ priv struct WirePeer {
     apply: bool = false
     timezone: str = ""
     version: u64 = 0
+    clock_floor: i64 = 0
     witnesses: Vec<ClientWitness> = []
     bytes: u64 = 0
     serial: u64 = 0

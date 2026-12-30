@@ -64,7 +64,7 @@ priv fn client_send(bytes: Vec<u8>) needs { std.sys.Stdio } fails { CliError } {
 }
 priv fn wire_serve(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
     let input = ClientReader {}
-    let peer = WirePeer {apply:apply}
+    let peer = WirePeer {apply:apply,clock_floor:load_capture_time(folder.db)?}
     while true {
         wait_for_client(mut folder,mut peer,input.at < input.chunk.len())?
         let .Some(frame) = read_client(mut input)? else { break }

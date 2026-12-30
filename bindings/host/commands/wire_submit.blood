@@ -53,6 +53,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     } else {
         let info = single("mutation",string(write.mutation)).with("digest",string(digest))
         info.put("outcome",planned.get("status"))
+        info.put("clock_ms",write.change.get("clock_ms"))
         reply.put("client_receipt",move info)
         if files.expected.kind != .Missing { detach_files(mut h)? }
         s.accept_local(mut h)
@@ -78,14 +79,23 @@ priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> 
     needs { LibraryHost } fails { CliError } {
     assert_ownership(folder)?
     let write = client_write(peer,params,hosted_now())?
-    let receipt = client_execute(mut folder,mut peer,write,false,std.bytes.Bytes.new())?
+    let receipt = client_execute(mut folder,mut peer,move write,false,std.bytes.Bytes.new())?
     Cbor {kind:.Array,items:[move receipt]}
 }
 priv fn request_digest(write: ClientWrite) -> str {
     let fingerprint = write.change.only(["ops","timezone","validation","source","conflict_mode"])
     journal_hash(fingerprint.json())
 }
-priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientWrite,replace: bool,data: std.bytes.Bytes)
+// Align with Replica::capture_instant on a local-only collection. A preview
+// or rejection advances the live clock. Only committed captures persist.
+priv fn capture_instant(mut peer: WirePeer,wall: i64) -> i64 fails { CliError } {
+    if peer.clock_floor >= 253402300799999 || wall > 253402300799999 {
+        fail store_failure("SDK capture clock exhausted")
+    }
+    peer.clock_floor = if wall > peer.clock_floor { wall } else { peer.clock_floor+1 }
+    peer.clock_floor
+}
+priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,move write: ClientWrite,replace: bool,data: std.bytes.Bytes)
     -> Cbor needs { LibraryHost } fails { CliError } {
     let digest = request_digest(write)
     if !write.dry {
@@ -107,6 +117,8 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
     if write.include.get("links").yes() && peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer)? }
     let files = file_intent(folder,write,replace)?
     if !write.dry && files.expected.kind != .Missing { enable_assets(folder.db)? }
+    let instant = capture_instant(mut peer,write.change.get("clock_ms").i())?
+    write.change.put("clock_ms",integer(instant))
     let draft = match try client_plan(mut folder.state.engine,write,digest,mut files,peer.assets) {
         .Ok(decision) => move decision
         .Err(e) => {

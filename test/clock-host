@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# One process in an isolated SDK test. The fixture supplies --state-dir last.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+export MDBASE_FIXTURE_DATE="$(dirname "${!#}")/fixture-date"
+export LD_PRELOAD="$here/folder-clock.so"
+exec "${MDBASE_TEST_RUNTIME:-$here/folder-runtime}" "$@"
