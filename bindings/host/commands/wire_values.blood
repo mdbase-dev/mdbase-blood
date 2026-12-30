@@ -99,5 +99,8 @@ priv fn wire_problem(e: CliError) -> Cbor {
     out.add(1,cb_uint(recovery))
     out.add(2,cb_text(e.message))
     if !e.reason.is_empty() { out.add(3,cb_text(e.reason)) }
+    if !e.issues.items.is_empty() {
+        if (try wire_issues(e.issues)) is .Ok(issues) { out.add(6,move issues) }
+    }
     move out
 }

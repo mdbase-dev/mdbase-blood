@@ -529,3 +529,144 @@ test('the change cursor can split a rename batch and resets on a different host 
   const next=(await f.open()).client;
   assert.equal((await next.changes({cursor:second.cursor})).reset,true);
 });
+
+const taskDoc=readFileSync(new URL('../../examples/tasks/_types/task.md',import.meta.url),'utf8');
+test('reads schema, hints, typed resources and validation diagnostics through the SDK',async t=>{
+  const f=fixture(t,{
+    '_types/task.md':taskDoc,
+    '_types/other.md':taskDoc.replace('name: task','name: other').replace('type: task','type: other'),
+    'Broken.md':'---\ntype: task\ntitle: Errand\nstatus: invalid\n---\n',
+  });
+  const {client:c}=await f.open({apply:true});
+  assert.ok(c.hello.features.includes('validate-page-v1'));
+  const compact=await c.describe();
+  assert.equal(compact.types.length,2);
+  assert.equal(compact.types[0].definition,undefined);
+  const info=await c.describe({definitions:true});
+  const task=info.types.find(t=>t.name==='task');
+  assert.equal(task.revision,sdk.revisionOf(taskDoc));
+  assert.equal(task.definition.kind,'mdbase.type');
+  assert.equal(task.schema.properties.due.format,'date');
+  const typing=await c.describeTyping(['task'],['due','created','title','sub.due']);
+  assert.deepEqual(typing.fields.map(f=>f.hint),['date','date_time','none','none']);
+  const a=await c.get(byPath);
+  const bad=await c.get({path:'Broken.md'});
+  const results=await c.validate({refs:[bad,a.id,{path:'Broken.md'}]});
+  assert.deepEqual(results.map(r=>r.id),[bad.id,a.id,bad.id]);
+  assert.equal(results[0].revision,bad.revision);
+  assert.equal(results[0].issues[0].tier,'single_record');
+  assert.equal(results[0].issues[0].code,'schema_enum');
+  assert.equal((await c.validate()).length,3);
+  const first=await c.resources.list({folder:'_types',text:true,limit:1});
+  assert.equal(first.complete,false);
+  assert.equal(first.resources[0].state,'confirmed');
+  const end=await c.resources.list({folder:'_types',text:true,cursor:first.cursor});
+  assert.equal(end.complete,true);
+  assert.equal(end.resources[0].path,'_types/task.md');
+  assert.equal(end.resources[0].text,taskDoc);
+  await assert.rejects(()=>c.resources.list({text:true,cursor:first.cursor}),{reason:'cursor_stale'});
+  await (await c.update(a,{patch:{title:'New'}})).confirmed;
+  await assert.rejects(()=>c.validate({refs:[a]}),{reason:'record_validation_stale'});
+  await assert.rejects(()=>c.resources.list({folder:'_types',text:true,cursor:first.cursor}),{reason:'cursor_stale'});
+});
+
+test('whole collection validation crosses the 1000-record page boundary without repeats or gaps',async t=>{
+  const more=Object.fromEntries(Array.from({length:1001},(_,i)=>['docs/'+i+'.md','Note '+i]));
+  const f=fixture(t,more);
+  const {client:c}=await f.open();
+  const rows=await c.validate();
+  assert.equal(rows.length,1003);
+  assert.equal(new Set(rows.map(row=>row.id)).size,rows.length);
+  assert.equal(new Set(rows.map(row=>row.path)).size,rows.length);
+  assert.ok(rows.every((row,i)=>!i||row.id>rows[i-1].id));
+});
+
+test('definition creation, replacement and deletion honor revision guards and recompile the catalog',async t=>{
+  const f=fixture(t);
+  const h=await f.open({apply:true});
+  const c=h.client;
+  const created=await c.createType(taskDoc);
+  assert.equal((await created.write.published).state,'confirmed');
+  assert.equal(created.path,'_types/task.md');
+  assert.equal(f.read(created.path),taskDoc);
+  const initial=await c.resources.get(created.path);
+  assert.equal(initial.size,Buffer.byteLength(taskDoc));
+  assert.equal(initial.text,taskDoc);
+  await assert.rejects(()=>c.createType(taskDoc),{code:'conflict',reason:'type_conflict'});
+  await assert.rejects(()=>c.resources.put(created.path,taskDoc,{mustNotExist:true}),{code:'conflict',reason:'path_taken'});
+  await assert.rejects(()=>c.resources.put(created.path,'---\nbad: true\n---\n',{baseRevision:initial.revision}),{code:'invalid_record'});
+  assert.equal(f.read(created.path),taskDoc);
+  const edited=taskDoc+'\nExtra documentation.\n';
+  await (await c.resources.put(created.path,edited,{baseRevision:initial.revision})).published;
+  assert.equal((await c.describe()).types[0].revision,sdk.revisionOf(edited));
+  await assert.rejects(()=>c.resources.delete(created.path,{baseRevision:initial.revision}),{code:'conflict',reason:'revision'});
+  await assert.rejects(()=>c.resources.delete('mdbase.yaml'),{code:'invalid_request'});
+  await h.close();
+  const next=(await f.open({apply:true})).client;
+  const type=await next.resources.get(created.path);
+  assert.equal(type.text,edited);
+  await (await next.resources.delete(created.path,{baseRevision:type.revision})).published;
+  assert.deepEqual((await next.describe()).types,[]);
+  assert.throws(()=>f.read(created.path),{code:'ENOENT'});
+  await assert.rejects(()=>next.resources.get(created.path),{code:'not_found'});
+});
+
+function typedSubmission(value){
+  return [
+    {kind:'resource_put',path:'_types/task.md',doc:taskDoc,mustNotExist:true},
+    {kind:'create',id:sdk.uuidv7(),path:'Tasks/Try.md',body:'Test',
+      frontmatter:new Map([['type','task'],['title','Try'],['status',value]])},
+  ];
+}
+
+test('a batch can define a type and use it immediately, including lifecycle defaults and rollback',async t=>{
+  const f=fixture(t);
+  const h=await f.open({apply:true});
+  const c=h.client;
+  await assert.rejects(()=>c.submit(typedSubmission('invalid')),error=>
+    error.code==='invalid_record'&&error.issues?.some(issue=>issue.code==='schema_enum'));
+  assert.deepEqual((await c.describe()).types,[]);
+  assert.throws(()=>f.read('_types/task.md'),{code:'ENOENT'});
+  assert.throws(()=>f.read('Tasks/Try.md'),{code:'ENOENT'});
+  const ops=typedSubmission('open');
+  const w=await c.submit(ops,{include});
+  const receipt=await w.published;
+  const [note]=receipt.records;
+  assert.equal(note.id,ops[1].id);
+  assert.deepEqual(note.types,['task']);
+  assert.ok(note.frontmatter.created);
+  assert.equal(note.document,f.read('Tasks/Try.md'));
+  assert.equal((await c.describe()).types[0].name,'task');
+  await h.close();
+  const next=(await f.open({apply:true})).client;
+  assert.equal((await next.get(note.id)).revision,note.revision);
+  const retry=await next.submit(ops,{mutationId:w.mutationId});
+  assert.equal((await retry.published).status,'applied');
+});
+
+if(probe)test('a definition and its first typed note recover together in either host',async t=>{
+  const {LocalFolder}=await import('../../lib/local-folder.mjs');
+  for(const backend of ['wasm','stdio'])for(const point of ['prepared','install-0','install-1','committed','during-identity','identity']){
+    const f=fixture(t);
+    const params={mutationId:sdk.uuidv7(),ops:typedSubmission('open')};
+    const input=Buffer.concat([hello([{major:1,minor:3}]),request(1,'submit',sdk.wire.submitParams.enc(params))]);
+    const child=spawnSync(probe,[...f.args,'--apply'],{input,timeout:15000,env:{...process.env,MDBASE_TEST_KILL_AFTER:point}});
+    assert.equal(child.signal,'SIGKILL',point+': '+child.stderr);
+    if(backend==='wasm'){
+      const other=await LocalFolder.open(f.folder,null,{backend});
+      await other.close();
+    }
+    const next=await f.open({apply:true});
+    const c=next.client;
+    const committed=['committed','during-identity','identity'].includes(point);
+    assert.equal((await c.describe()).types.length,committed?1:0,point);
+    assert.equal(!!await c.find(params.ops[1].id),committed,point);
+    if(committed)assert.equal((await c.receipt(params.mutationId)).state,'confirmed');
+    else await assert.rejects(()=>c.receipt(params.mutationId),{code:'not_found'});
+    const w=await c.submit(params.ops,{mutationId:params.mutationId});
+    assert.equal((await w.published).state,'confirmed');
+    assert.equal(f.read('_types/task.md'),taskDoc);
+    assert.deepEqual((await c.get(params.ops[1].id)).types,['task']);
+    await next.close();
+  }
+});

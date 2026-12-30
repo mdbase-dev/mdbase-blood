@@ -1,5 +1,14 @@
 namespace mdbase
 
+pub fn RecordHistory.local_resources(h: RecordHistory) -> Vec<str> {
+    let resources: Vec<str> = []
+    for path in h.catalog.resources.keys {
+        if !h.catalog.resource_kind(path,h.schemas).is_empty() { resources.push(path.clone()) }
+    }
+    resources.sort()
+    move resources
+}
+
 // A file observation is one engine mutation. Admit the whole batch only
 // after its resource changes have compiled into an acceptable catalog.
 pub fn RecordHistory.admit_local(mut h: RecordHistory,args: Value) -> Value {
@@ -9,13 +18,8 @@ pub fn RecordHistory.admit_local(mut h: RecordHistory,args: Value) -> Value {
         for d in h.catalog.diagnostics.items { diagnostics.items.push(local_diagnostic(d,false)) }
         return result.with("diagnostics",move diagnostics)
     }
-    // Do not cache arbitrary JSON, attachments or responses from a nested
-    // collection. Retain just the resources that contribute to this view.
-    let resources: Vec<str> = []
-    for path in h.catalog.resources.keys {
-        if !h.catalog.resource_kind(path,h.schemas).is_empty() { resources.push(path.clone()) }
-    }
-    resources.sort()
+    // Count just the resources that contribute to this view.
+    let resources = h.local_resources()
     let problem = h.local_budget(resources,args)
     if problem.kind is .Object { return move problem }
     let result = if args.peek("paths") is .Some(ids) { h.bind_exact(ids,args.get("aliases")) } else { h.attach_local(args) }

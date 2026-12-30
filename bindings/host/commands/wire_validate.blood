@@ -1,0 +1,58 @@
+namespace mdbase
+
+// A targeted call preserves order and repeated IDs. Whole-collection
+// validation resumes strictly after the last UUID returned to the SDK.
+priv fn validation_ids(h: RecordHistory,selected: Cbor,page: Cbor) -> Vec<str> fails { CliError } {
+    let ids: Vec<str> = []
+    if selected.kind != .Missing {
+        if selected.kind != .Array || selected.items.len() > 1000 || page.kind != .Missing {
+            fail bad_argument("Expected at most 1000 validation targets or a page")
+        }
+        for ref in selected.items { ids.push(h.local_id(client_path(h,ref)?)) }
+        return move ids
+    }
+    if page.kind != .Missing { client_fields(page,0)? }
+    let after = if page.field(0).kind != .Missing { client_id(page.field(0))? } else { "" }
+    for row in h.records {
+        if row.live && !row.file() && row.id > after { ids.push(row.id.clone()) }
+    }
+    if ids.len() > 1000 && page.kind == .Missing {
+        fail CliError {code:"too_large",reason:"validation_bounds",message:"Use paged validation"}
+    }
+    ids.sort()
+    move ids
+}
+priv fn wire_validation(s: Session,params: Cbor) -> Cbor fails { CliError } {
+    let .Some(h) = s.history else { fail cli_error("No open history") }
+    let page = params.field(1)
+    let ids = validation_ids(h,params.field(0),page)?
+    let out = cb_array()
+    let budget = 1048568u64
+    let count = 0u64
+    let include = single("diagnostics",boolean(true)).with("tiers",boolean(true))
+    for id in ids {
+        if out.items.len() == 1000 { break }
+        let pos = h.by_id.get(id) ?? { fail host_failure("not_found","No such record") }
+        let path = h.records[pos].path
+        let slot = s.index.refs.paths.get(path) ?? { fail cli_error("Missing validation target") }
+        let result = client_record(s.index,s.current,s.index.records[slot],include)
+        if result.has("error") { client_check(result)? }
+        let issues = result.get("diagnostics")
+        count += issues.items.len()
+        let row = cb_map()
+        row.add(0,wire_id(id)?)
+        row.add(1,wire_issues(issues,true)?)
+        row.add(2,cb_text(path))
+        row.add(3,wire_hash(result.field("revision"))?)
+        let bytes = client_wire_bytes(row)?.len()
+        if count > 4096 || bytes > budget {
+            if page.kind == .Missing || out.items.is_empty() {
+                fail CliError {code:"too_large",reason:"validation_budget_exceeded",message:"Validation page exceeds its issue budget"}
+            }
+            break
+        }
+        budget -= bytes
+        out.items.push(move row)
+    }
+    move out
+}

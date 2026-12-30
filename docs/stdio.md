@@ -28,6 +28,8 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 ## Supported operations
 
 - API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.
+- Catalog discovery with optional definitions, contract summaries, temporal typing, paged resources and validation. Whole-collection validation walks UUIDs in pages of at most 1,000 records, 4,096 issues and 1 MiB. A targeted call preserves order and repeated references.
+- Type creation and guarded resource replacement or deletion. Definitions and ordinary record edits can share one atomic batch. The host rejects removal of `mdbase.yaml`, changes that would reclassify existing files, invalid catalogs, unsafe paths and a set of definitions outside the folder's reopening limits.
 - Atomic create, update, live update, document replacement, delete and rename operations, including body edit triples, revision guards, list edits and link repair. Raw `submit` uses SDK wire values, including `Map` for frontmatter. High-level methods take ordinary JS objects.
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
 - An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The normal folder library can inspect and resolve holds.
@@ -50,6 +52,6 @@ The first enabled submit upgrades the side database to format 4 before staging f
 
 ## Checks
 
-`make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. No crash controls are compiled into the release command.
+`make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 12 interruptions cover creating a definition and the first typed note together. No crash controls are compiled into the release command.
 
 The local server rejects unsupported operations, partial batches and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).

@@ -2,8 +2,8 @@ namespace mdbase
 
 // Compute the final replacement set from the planner's complete effects,
 // including repaired references. Vacate old names before reusing any.
-priv fn hosted_changes(state: FolderState,effects: Value,resolution: Value) -> Value fails { CliError } {
-    let changes = obj()
+priv fn hosted_changes(state: FolderState,effects: Value,resolution: Value,resources: Value) -> Value fails { CliError } {
+    let changes = resources.or_empty()
     for effect in effects.items {
         let id = effect.field("id")
         let .Some(old) = state.records.get_view(id) else { continue }
@@ -206,7 +206,7 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     let resolving = resolution.kind is .Object
     let delta = identity_delta(effects,reply.get("aliases"))
     if reply.has("client_receipt") { delta.put("client_receipt",reply.get("client_receipt")) }
-    if effects.items.is_empty() && !resolving {
+    if effects.items.is_empty() && !resolving && !reply.has("resource_changes") {
         if delta.has("client_receipt") {
             assert_ownership(folder)?
             let checked = observe_host(folder.lease,folder.db,missing(),false)?
@@ -217,7 +217,10 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
         append_feed(mut folder.state.feed,folder.state.records,delta,reply.get("ok"))
         return
     }
-    let changes = hosted_changes(folder.state,effects,resolution)?
+    if reply.has("resource_changes") && folder.state.issues.kind is .List {
+        fail CliError {code:"conflict",reason:"catalog_rejected",message:"Repair the external definitions before updating them"}
+    }
+    let changes = hosted_changes(folder.state,effects,resolution,reply.get("resource_changes"))?
     verify_budget(folder.state.live.disk,changes)?
     verify_budget(folder.state.accepted,changes)?
     if resolving { delta.put("release",resolution.get("id")) }
@@ -229,6 +232,7 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     assert_ownership(folder)?
     finish_bindings(folder.db,id,delta,folder.state.live.disk,changes.keys)?
     publish_identities(mut folder.state,delta,times,reply.get("ok"))?
+    if reply.has("resource_paths") { folder.state.resources = reply.get("resource_paths").strings() }
 }
 
 // Only a single conflicting update can retain two unambiguous versions.

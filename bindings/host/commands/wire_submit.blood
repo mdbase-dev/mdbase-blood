@@ -6,7 +6,7 @@ priv fn client_batch(h: RecordHistory,change: Value) -> LocalBatch {
     let batch = LocalBatch {change:change.clone()}
     for op in change.get("ops").items {
         let path = match op.field("op") {
-            "create" => op.field("path")
+            "create" | "resource_put" | "resource_delete" => op.field("path")
             "document" => op.get("new").field("path")
             "rename" => op.field("to")
             _ => h.holder(op.field("id")).path.clone()
@@ -26,7 +26,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
         .Ok(done) => move done
         .Err(e) => {
             let error = batch.failure(h.undo.position,e,true)
-            fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason")}
+            fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason"),issues:move e.issues}
         }
     }
     if !planned.get("conflicts").items.is_empty() {
@@ -34,7 +34,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
         // losing side we could not show or resolve after a restart.
         fail CliError {code:"conflict",message:"Resolve conflicting edits before submitting",reason:"field"}
     }
-    let reply = h.local_result(batch,planned)
+    let reply = client_local_result(h,batch,planned)?
     client_check(reply)?
     let applied = client_witness(h,write,planned)?
     // Validate the full response envelope before crossing the commit point.

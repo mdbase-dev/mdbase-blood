@@ -11,7 +11,7 @@ priv fn client_include(fields: Cbor) -> Value fails { CliError } {
     move out
 }
 
-priv fn wire_issues(items: Value) -> Cbor fails { CliError } {
+priv fn wire_issues(items: Value,tiers: bool = false) -> Cbor fails { CliError } {
     let out = cb_array()
     for item in items.items {
         let issue = cb_map()
@@ -23,9 +23,15 @@ priv fn wire_issues(items: Value) -> Cbor fails { CliError } {
         for k in 0..item.keys.len() {
             let key = item.keys[k]
             if key == "code" || key == "severity" || key == "message" || key == "details" { continue }
+            if tiers && (key == "tier" || key == "location" || key == "type") { continue }
             extra.put(key,item.items[k].clone())
         }
         if !extra.keys.is_empty() { issue.add(3,wire_value(extra)?) }
+        if tiers {
+            if item.get("location").kind == .Text { issue.add(4,cb_text(item.field("location"))) }
+            if item.get("type").kind == .Text { issue.add(5,cb_text(item.field("type"))) }
+            issue.add(6,cb_text(item.get("tier").or_text("single_record")))
+        }
         out.items.push(move issue)
     }
     move out

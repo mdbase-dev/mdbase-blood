@@ -1,0 +1,108 @@
+namespace mdbase
+
+priv fn resource_reply(c: Collection,item: Value,text: bool) -> Cbor fails { CliError } {
+    let path = item.field("path")
+    let size = item.get("bytes").i().to_u64()
+    if size > 1048576 {
+        fail CliError {code:"too_large",reason:"resource_budget_exceeded",message:"Resource exceeds 1 MiB"}
+    }
+    let out = cb_map()
+    out.add(0,cb_text(path))
+    out.add(1,wire_hash(item.field("revision"))?)
+    out.add(2,cb_uint(size))
+    out.add(3,cb_uint(0))
+    if text { out.add(4,cb_text(c.resources.field(path))) }
+    move out
+}
+priv fn wire_resource(c: Collection,params: Cbor) -> Cbor fails { CliError } {
+    let args = single("op",string("read_resource")).with("path",string(client_string(params.field(0))?))
+    let item = c.inspect_resources(args)
+    client_check(item)?
+    resource_reply(c,item,true)?
+}
+priv fn wire_resources(c: Collection,params: Cbor,version: u64) -> Cbor fails { CliError } {
+    let folder = if params.field(0).kind == .Missing { "" } else { client_string(params.field(0))? }
+    let text = client_flag(params.field(1))?
+    let cursor = params.field(2)
+    let count = params.field(3)
+    let limit = if count.kind == .Missing { 128u64 } else {
+        if count.kind != .Uint || count.arg < 1 { fail bad_argument("Expected a positive page size") }
+        if count.arg > 128 { fail host_failure("too_large","At most 128 resources per page") }
+        count.arg
+    }
+    let binding = revision("resource/$version/$text/$folder")
+    let start = 0u64
+    if cursor.kind != .Missing {
+        let token = client_cursor(cursor,binding)?
+        if token.kind != .Int || token.i() <= 0 { fail bad_data_query("cursor_invalid","Invalid resource offset") }
+        start = token.i().to_u64()
+    }
+    let info = c.inspect_resources(single("op",string("list_resources")))
+    client_check(info)?
+    let rows = cb_array()
+    let offset = 0u64
+    let more = false
+    let budget = 2097024u64
+    for row in info.get("resources").items {
+        if !folder.is_empty() && !row.field("path").starts_with("$folder/") { continue }
+        if offset < start { offset += 1;continue }
+        let bytes = 128+row.field("path").len()+if text { row.get("bytes").i().to_u64() } else { 0u64 }
+        if rows.items.len() == limit || bytes > budget { more = true;break }
+        rows.items.push(resource_reply(c,row,text)?)
+        budget -= bytes
+        offset += 1
+    }
+    if start > 0 && rows.items.is_empty() { fail bad_data_query("cursor_stale","Resource page is unavailable") }
+    if more && rows.items.is_empty() { fail host_failure("too_large","Resource page exceeds 2 MiB") }
+    let out = cb_map()
+    out.add(0,move rows)
+    out.add(1,cb_bool(!more))
+    if more { out.add(2,wire_cursor(integer(offset.to_i64()),binding)) }
+    move out
+}
+
+priv fn client_resource_op(raw: Cbor,put: bool) -> Value fails { CliError } {
+    client_fields(raw,if put { 4 } else { 2 })?
+    let path = client_string(raw.field(1))?
+    if !put && path == "mdbase.yaml" {
+        fail bad_argument("A folder requires mdbase.yaml to reopen")
+    }
+    if !host_filename(path) || resource_path_issue(path) != "" {
+        fail CliError {code:"invalid_request",reason:"unsafe_path",message:"Expected a portable resource path"}
+    }
+    let op = single("op",string(if put { "resource_put" } else { "resource_delete" })).with("path",string(path))
+    if put {
+        op.put("document",string(client_string(raw.field(2))?))
+        if raw.field(4).kind != .Missing { op.put("must_not_exist",boolean(client_flag(raw.field(4))?)) }
+    }
+    let token = raw.field(if put { 3 } else { 2 })
+    if token.kind != .Missing { op.put("base_revision",string(client_hash(token)?)) }
+    move op
+}
+
+// Resource effects are local files without record identities. Stage the
+// same physical transaction, but do not create bogus UUIDs for definitions.
+priv fn client_local_result(h: RecordHistory,batch: LocalBatch,planned: Value) -> Value fails { CliError } {
+    if h.undo.assets.kind != .Object { return h.local_result(batch,planned) }
+    if h.reclassified() {
+        fail CliError {code:"conflict",reason:"role_change",message:"This definition would reclassify existing files"}
+    }
+    let resources = h.local_resources()
+    let problem = h.local_budget(resources,obj())
+    if problem.kind == .Object {
+        fail CliError {code:"too_large",reason:"resource_budget_exceeded",message:"The folder cannot reopen these definitions within its ingestion limits"}
+    }
+    let changes = obj()
+    let records = list()
+    for entry in planned.get("effects").items {
+        match entry.field("kind") {
+            "put_resource" => changes.put(entry.field("path"),entry.get("document"))
+            "remove_resource" => changes.put(entry.field("path"),nil())
+            _ => records.items.push(entry.clone())
+        }
+    }
+    let result = h.local_result(batch,planned.with("effects",move records))
+    result.put("resource_changes",move changes)
+    result.put("resource_paths",texts(resources))
+    move result
+}

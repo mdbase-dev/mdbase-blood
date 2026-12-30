@@ -57,7 +57,7 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,holds: u64) -> Cb
     let caps = cb_array()
     caps.items.push(cb_text("collection.read"))
     if peer.apply {
-        for key in ["records.create","records.edit","records.delete"] { caps.items.push(cb_text(key)) }
+        for key in ["records.create","records.edit","records.delete","definitions.manage"] { caps.items.push(cb_text(key)) }
     }
     let grant = cb_map()
     grant.add(1,move caps)
@@ -69,7 +69,14 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,holds: u64) -> Cb
     hello.add(3,client_collection(root))
     hello.add(4,move grant)
     hello.add(5,client_status(holds))
-    hello.add(6,cb_array())
+    let features = cb_array()
+    for feature in params.field(3).items {
+        if feature.text == "validate-page-v1" {
+            features.items.push(cb_text(feature.text))
+            break
+        }
+    }
+    hello.add(6,move features)
     peer.ready = true
     move hello
 }
@@ -88,6 +95,19 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         "get" | "query" | "backlinks" | "resolve_links" => {
             let _ = data_ok(folder.types())?
             wire_read(mut folder.state.engine,peer,method,params,hosted_now())?
+        }
+        "describe" | "describe_typing" | "validate" | "new_type_file" | "list_resources" | "get_resource" => {
+            let _ = data_ok(folder.types())?
+            let s = folder.state.engine
+            let version = peer.version+s.version.to_u64()
+            match method {
+                "describe" => wire_describe(s.current,client_flag(params.field(0))?)?
+                "describe_typing" => wire_typing(s.current,params,version)?
+                "new_type_file" => wire_type_path(s.current,params)?
+                "list_resources" => wire_resources(s.current,params,version)?
+                "get_resource" => wire_resource(s.current,params)?
+                _ => wire_validation(s,params)?
+            }
         }
         "subscribe" => {
             observe_client(mut folder,mut peer)?

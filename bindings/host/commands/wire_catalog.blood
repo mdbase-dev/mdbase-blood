@@ -1,0 +1,86 @@
+namespace mdbase
+
+priv fn wire_implementations(items: Value) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for info in items.items {
+        let entry = cb_map()
+        entry.add(0,cb_text(info.field("contract")))
+        entry.add(1,cb_text(info.field("version")))
+        entry.add(2,wire_value(info.get("fields"))?)
+        if info.has("binding") { entry.add(3,wire_value(info.get("binding"))?) }
+        if info.has("digest") { entry.add(4,wire_hash(info.field("digest"))?) }
+        out.items.push(move entry)
+    }
+    move out
+}
+priv fn wire_describe(c: Collection,definitions: bool) -> Cbor fails { CliError } {
+    let info = c.client_catalog(definitions)
+    client_check(info)?
+    let out = cb_map()
+    out.add(0,cb_text(info.field("specVersion")))
+    let types = cb_array()
+    for item in info.get("types").items {
+        let row = cb_map()
+        row.add(0,cb_text(item.field("name")))
+        row.add(1,cb_text(item.field("path")))
+        row.add(2,wire_implementations(item.get("implements"))?)
+        if item.has("version") { row.add(3,wire_value(item.get("version"))?) }
+        row.add(4,wire_hash(item.field("revision"))?)
+        if definitions {
+            row.add(5,wire_value(item.get("definition"))?)
+            row.add(6,wire_value(item.get("schema"))?)
+        }
+        types.items.push(move row)
+    }
+    out.add(1,move types)
+    out.add(2,wire_value(info.get("settings"))?)
+    let inclusion = cb_map()
+    let classes = cb_array()
+    for i in 0..5u64 { classes.items.push(cb_uint(i)) }
+    inclusion.add(0,move classes)
+    out.add(3,move inclusion)
+    out.add(4,wire_issues(info.get("issues"))?)
+    let contracts = cb_array()
+    for item in info.get("contracts").items {
+        let row = cb_map()
+        row.add(0,cb_text(item.field("id")))
+        row.add(1,cb_text(item.field("version")))
+        row.add(2,cb_text(item.field("path")))
+        row.add(3,wire_hash(item.field("digest"))?)
+        row.add(4,cb_text(item.field("contractType")))
+        row.add(5,wire_value(item.get("implementedBy"))?)
+        if definitions { row.add(6,wire_value(item.get("schemas"))?) }
+        contracts.items.push(move row)
+    }
+    out.add(5,move contracts)
+    if definitions && client_wire_bytes(out)?.len() > 8388608 {
+        fail CliError {code:"too_large",reason:"definitions_budget_exceeded",message:"Definitions exceed 8 MiB"}
+    }
+    move out
+}
+
+priv fn wire_typing(c: Collection,params: Cbor,version: u64) -> Cbor fails { CliError } {
+    let args = single("types",client_value(params.field(0))?).with("paths",client_value(params.field(1))?)
+    let info = c.client_typing(args)
+    client_check(info)?
+    let fields = cb_array()
+    for entry in info.get("fields").items {
+        let row = cb_map()
+        row.add(0,cb_text(entry.field("path")))
+        let hint = match entry.field("hint") { "date" => 1u64, "date_time" => 2u64, _ => 0u64 }
+        row.add(1,cb_uint(hint))
+        fields.items.push(move row)
+    }
+    let out = cb_map()
+    out.add(0,cb_uint(version))
+    out.add(1,move fields)
+    move out
+}
+priv fn wire_type_path(c: Collection,params: Cbor) -> Cbor fails { CliError } {
+    let info = c.new_type_file(single("doc",string(client_string(params.field(0))?)))
+    client_check(info)?
+    let out = cb_map()
+    out.add(0,cb_text(info.field("name")))
+    out.add(1,cb_text(info.field("path")))
+    move out
+}
