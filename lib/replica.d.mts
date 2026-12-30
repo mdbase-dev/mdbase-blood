@@ -50,8 +50,8 @@ export interface Transport {
   append(packet:Packet):Accepted|Promise<Accepted>;
 }
 export interface Peer extends ViewHeader {
-  receive(packet:Packet):Delivery;
-  offer(options?:PageOptions):Offer;
+  receive(packet:Packet):Delivery|Promise<Delivery>;
+  offer(options?:PageOptions):Offer|Promise<Offer>;
 }
 export class ReplicaError extends Error {
   code:string;

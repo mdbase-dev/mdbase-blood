@@ -1,0 +1,76 @@
+namespace mdbase
+
+// A working copy is derived exclusively from the confirmed prefix and the
+// queue. Each layer is replayed at the head once, on demand. Store a digest
+// and the touched IDs instead of keeping all intermediate document bytes.
+// This cache is never trusted on restore or exported to another device.
+pub struct Tentative {
+    result: str = ""
+    touched: Vec<str> = []
+    error: Value = missing()
+}
+pub struct ReplicaDraft {
+    current: RecordHistory
+    outcomes: Vec<Tentative> = []
+}
+pub fn ReplicaDraft.extend(mut draft: ReplicaDraft,queue: Value,n: u64) {
+    while draft.outcomes.len() < n {
+        let request = queue.items[draft.outcomes.len()]
+        match try draft.current.replica_plan(request.get("mutation"),false) {
+            .Ok(plan) => {
+                let changes: Vec<str> = []
+                for effect in plan.get("effects").items {
+                    if effect.has("id") { changes.push(effect.field("id")) }
+                }
+                draft.outcomes.push(Tentative {result:digest(plan),touched:move changes})
+            }
+            .Err(e) => draft.outcomes.push(Tentative {error:e.error.clone()})
+        }
+    }
+}
+pub fn Replica.work(mut s: Replica) -> ReplicaDraft {
+    if s.draft.take() is .Some(draft) { return draft }
+    ReplicaDraft {current:s.history.clone()}
+}
+pub fn Replica.project(mut s: Replica) {
+    if s.pending.items.is_empty() { return }
+    let draft = s.work()
+    draft.extend(s.pending,s.pending.items.len())
+    s.draft = .Some(move draft)
+}
+pub fn Replica.view(mut s: Replica) -> Value {
+    let result = valid_result(true).with("confirmed",s.history.state())
+    let pending = obj()
+    let deferred = list()
+    s.project()
+    if s.draft is .Some(draft) {
+        for i in 0..draft.outcomes.len() {
+            let step = draft.outcomes[i]
+            let request = s.pending.items[i]
+            if step.error.kind is .Object {
+                deferred.items.push(replica_rejected(request.field("id"),step.error))
+            } else {
+                for id in step.touched { pending.put(id,request.get("id")) }
+            }
+        }
+        result.put("visible",draft.current.state())
+    } else { result.put("visible",s.history.state()) }
+    result.put("latest",s.latest.clone())
+    result.put("pending_records",move pending)
+    result.put("deferred",move deferred)
+    result.put("receipts",s.receipts.clone())
+    result.put("rejections",s.rejected.clone())
+    result.put("conflicts",s.conflicts.clone())
+    result
+}
+
+// Admission can differ from planning at a later head. A submit runs
+// only as a preview. Undo even successful writes, then lazily plan the
+// new request through exactly the same path as restored queue layers.
+pub fn RecordHistory.test_submission(mut h: RecordHistory,change: Value) fails { WriteError } {
+    let command = change.with("stage",string("submit"))
+    h.begin_change()
+    let answer = try h.apply(command,"replica")
+    h.restore()
+    if answer is .Err(error) { fail error }
+}

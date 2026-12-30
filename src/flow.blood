@@ -368,8 +368,11 @@ priv fn parse_request(s: str,session: bool) -> Value fails { YamlError } {
     let request = inline_value(s,mut a)?
     if a.saw_unsigned {
         let op = request.field("op")
-        let history = if session { request.field("action").starts_with("history_") }
-            else { op == "record_history" || op == "record_writes" || op == "history_log" }
+        let action = request.field("action")
+        let history = if session {
+            action.starts_with("history_") || action == "replica_open" || action == "submit" ||
+                action == "receive" || action == "append"
+        } else { op == "replica" || op == "record_history" || op == "record_writes" || op == "history_log" }
         if !history { return flow(s)? }
     }
     request

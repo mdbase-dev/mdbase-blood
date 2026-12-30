@@ -84,6 +84,37 @@ Use a stable device name and a fresh mutation ID per logical request, unique acr
 
 Peers start with the same `collection` and the same optional `initial` [history seed](history.md). An empty seed is the default. Supply stable record IDs if files arrive in the seed. `submit(id,ops,options)` takes one [history operation](../lib/index.d.mts) or a batch. If generators need a clock and randomness, supply `clock_ms`, `timezone` and a 32-byte hex `seed`. These inputs travel with the edit. For rename link maintenance pass `update_refs:true`. Use `if_revision` for an exact compare-and-set, `require_live:true` to reject an update after a deletion, and `body_base` to merge against the SHA-256 revision of a Markdown body. The submitting peer captures known base text, including text it would otherwise evict before reconnecting.
 
+## Resident peers
+
+For a longer editing session, use a live Blood instance. Node uses a child process for `backend:'native'` and a WebAssembly instance for `backend:'wasm'`. A browser worker can obtain the same pair of functions from `await wasmReplicas(bytes)` in `mdbase-blood/replica-session`. That factory shares one module instance, with independent handles for each peer and log.
+
+```js
+import {openReplica,openReplicaLog} from 'mdbase-blood/node';
+const source={collection:'reports',initial:{files:{'Trip.md':'Hike\n'}}};
+const log=await openReplicaLog({...source,backend:'native'});
+let peer,restored;
+try {
+  peer=await openReplica({...source,device:'field',backend:'wasm'});
+  await peer.submit('review-1',{op:'update',id:'Trip.md',patch:{reviewed:true}},
+    {ifVersion:peer.version});
+  console.log((await peer.query({where:'reviewed == true'})).paths);
+  const archive=await peer.serialize();
+  await peer.close();
+  restored=await openReplica({archive,backend:'native'});
+  await restored.sync(log);
+  console.log(await restored.receipt('review-1'));
+} finally {
+  await restored?.close();
+  await peer?.close();
+  await log.close();
+}
+```
+
+- Methods are asynchronous. `collection`, `device`, `head`, `pending` and `version` are local getters. Serialize commands for each peer or pass `ifVersion` to reject stale writes. Each changing command increments the session version exactly once. Reopening sets the session version to zero. The ordered log position `head.seq` survives reopens. Only reading back a verified log entry confirms an edit.
+- `record(path)` returns a parsed note. `holder(id)`, `deleted(id)` and `lookup(path)` read original bytes or descriptors. Pass `{confirmed:true}` to these three methods for the confirmed prefix. `query`, `page`, `pages`, `executeBase` and `plan` see the pending overlay. Preview edits with `plan`. Apply changes through `submit`.
+- `receipt(id)` uses an index. `view()` materializes both complete collections. `serialize()` exports the same archive as the synchronous client. The synchronous and resident endpoints can read each other's packets and archives. Keep original mutation keys for retries and a separate copy of the archive for restart. A session by itself provides no durability.
+- The engine keeps one verified history and, when needed, one working copy. It lazily evaluates new queue entries at the current head. A successful delivery drops the speculative cache. Receipts and conflict dismissals become visible after the entire page verifies. A damaged page restores every changed record, path and retained body, and leaves the previous pending view available. Long queues and large collections can require substantial memory. For a disk-backed peer use the SQLite adapter below.
+
 ## Keeping the queue on disk
 
 On Node, replace the constructors with these equivalents in a private directory outside your collection.
@@ -119,7 +150,15 @@ The log's acknowledgment alone never removes a pending request. Only reading bac
 
 Use this exchange among trusted local processes with small histories. The JSON format belongs to this experiment. It is independent of Connect's network protocol, production stores and identity system. Checksums identify inconsistent bytes or different planning results. They cannot establish who wrote an edit or prevent an authoritative log from serving different histories to disconnected participants. Store the files and archives as sensitive plaintext. Ordinary file descriptors carry metadata only. No attachment transport runs here.
 
-The self-contained archive stores the seed, ordered requests, pending queue and local rejection receipts. Opening it rebuilds confirmed state from the start and verifies each entry. The simple host repeats that step on every call. Use the indexed or resident collection APIs for large query workloads. There is no history pruning, cross-device authentication, background retry service or client for a hosted collection.
+The self-contained archive stores the seed, ordered requests, pending queue and local rejection receipts. Opening it rebuilds confirmed state from the start and verifies each entry. The synchronous archive client and SQLite host repeat that step for planner calls. A resident session reuses its verified prefix between calls. Use the indexed or resident collection APIs for large query workloads. There is no history pruning, cross-device authentication, background retry service or client for a hosted collection.
+
+## Measurements
+
+Run `node scripts/bench-replicas.mjs --edits 64 --files 32 --batch 16 --backend wasm`. Both peers and the log start with the same note set. The benchmark checks resulting Markdown, receipt sequences, the exact exported archives and successful verification through the portable engine. It measures elapsed milliseconds and excludes cold open, final snapshot and independent verification from the edit loop. The first mode replays the archive on every call. The second keeps a live session. Each mode receives the same 64 updates and syncs every 16 writes.
+
+One Linux run under load on 30 December 2026 took 1,612 ms for the portable WASM loop and 134 ms with a resident session. Median submit was 17.66 ms and 0.22 ms respectively. The last receipt lookup took 15.24 ms and 0.12 ms. Opening the resident endpoints took 101 ms and exporting both archives took 11 ms.
+
+A separate `--resident --edits 1024 --files 100 --batch 32` run took 737 ms in native Blood and 889 ms in WASM. The last lookup took 0.57 and 0.10 ms. Both peers exported the same 519,342-byte archive. These are single runs on a shared machine. They exclude SQLite, browser storage and the filesystem.
 
 ## Evidence
 
@@ -129,6 +168,6 @@ The self-contained archive stores the seed, ordered requests, pending queue and 
 
 `make replica-interrupt` kills actual SQLite writers at 50 transaction boundaries spanning database creation, submission, append, readback and rejection. It reopens the interrupted files using the other backend, retries the request and checks for missing or duplicated effects. `make replica-race` races four separate processes on one log and another shared offline queue.
 
-`make replica-oracle` builds [a reference driver](../scripts/oracle-replica.rs) against the pinned Connect checkout. It uses the real Rust replica and core planner with in-memory storage, a simulated ordered service and a plaintext test sealer. `make replica-reference` checks convergence and the upstream deletion fixture. `make replica-parity` compares both builds against that driver. The [cases](../scripts/replica-cases.mjs) include all pairs of 16 edit types, the six arrival orders of three writers, disconnection, restarts, duplicate IDs and rejected batches. All 275 scenarios and 2,012 observations per target agreed in the recorded run.
+`make replica-oracle` builds [a reference driver](../scripts/oracle-replica.rs) against the pinned Connect checkout. It uses the real Rust replica and core planner with in-memory storage, a simulated ordered service and a plaintext test sealer. `make replica-reference` checks convergence and the upstream deletion fixture. `make replica-parity` compares the synchronous and resident clients on both builds against that driver. The [cases](../scripts/replica-cases.mjs) include all pairs of 16 edit types, the six arrival orders of three writers, disconnection, restarts, duplicate IDs and rejected batches. All 275 scenarios and 2,012 observations per client and target agreed in the recorded run.
 
 The comparison translates fixture IDs and removes the Rust bootstrap sequence offset. It compares bytes, confirmation sequence, pending state, rejection codes and reasons, planner status, receipt conflict counts and open conflict counts at scripted reads. The fixture has no local disk holds and leaves per-record unresolved counts unset. The separate cross-build tests inspect actual conflict sides. This is a behavioral comparison, with no assertion that the envelopes or the real network interoperate.

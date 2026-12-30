@@ -35,6 +35,10 @@
       "types": "./lib/replica-folder.d.mts",
       "import": "./lib/replica-folder.mjs"
     },
+    "./replica-session": {
+      "types": "./lib/replica-session.d.mts",
+      "import": "./lib/replica-session.mjs"
+    },
     "./replica-store": {
       "types": "./lib/replica-store.d.mts",
       "import": "./lib/replica-store.mjs"

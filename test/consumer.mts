@@ -1,6 +1,6 @@
 // Compiled in a clean project with only the local .tgz installed.
 import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, type Files } from 'mdbase-blood';
-import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
+import { openReplica, openReplicaLog, loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
@@ -8,6 +8,16 @@ import { ReplicaFolder } from 'mdbase-blood/replica-folder';
 import { StoredReplica, StoredReplicaLog } from 'mdbase-blood/replica-store';
 import { Replica, ReplicaLog, type Transport } from 'mdbase-blood/replica';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
+
+{
+  await using writer=await openReplica({device:'field',collection:'reports',backend:'wasm'});
+  await using log=await openReplicaLog({collection:'reports',backend:'native'});
+  const receipt=await writer.submit('trip',{op:'create',id:'trip',path:'Trip.md',document:'Field notes\n'},
+    {ifVersion:writer.version});
+  if(receipt.state!=='pending'||(await writer.sync(log)).head.seq!==1)throw Error('resident exchange');
+  await using copy=await openReplica({archive:await writer.serialize(),backend:'native'});
+  if((await copy.receipt('trip'))?.seq!==1||(await copy.record('Trip.md')).body!=='Field notes\n')throw Error('resident reopen');
+}
 
 const store=await openHistoryStore('durable.sqlite',{initial:{files:{'A.md':'entry\n'},body_cache:{max_entries:8,max_bytes:4096}}});
 const op={op:'update' as const,id:'A.md',body:'changed\n'};

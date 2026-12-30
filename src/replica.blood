@@ -12,10 +12,13 @@ pub struct Replica {
     entries: Value = list()
     positions: Map<str,u64> = Map.new()
     latest: Value = obj()
+    touched: Map<str,u64> = Map.new()
+    decisions: Map<str,u64> = Map.new()
     receipts: Value = obj()
     conflicts: Value = list()
     pending: Value = list()
     rejected: Value = obj()
+    draft: Option<ReplicaDraft> = .None
 }
 
 pub fn replica_name(name: str) -> bool {
@@ -73,32 +76,59 @@ pub fn RecordHistory.replica_plan(mut h: RecordHistory,m: Value,submit: bool) ->
     plan
 }
 pub fn replica_entry(previous: Value,request: Value,plan: Value) -> Value {
+    replica_proposal(previous,request,digest(plan))
+}
+pub fn replica_proposal(previous: Value,request: Value,result: str) -> Value {
     let row = single("previous",previous.clone()).with("request",request.clone())
-    row.put("result",string(digest(plan)))
+    row.put("result",string(result))
     let key = digest(row)
     row.put("hash",string(key))
     row
 }
-pub fn Replica.accept(mut s: Replica,row: Value) fails { WriteError } {
+// Both indexes point into insertion-ordered objects exposed by view().
+priv fn put_indexed(mut object: Value,mut slots: Map<str,u64>,key: str,move value: Value) {
+    if (try slots.get(key)) is .Ok(i) { object.items[i] = move value; return }
+    slots.insert(key.clone(),object.keys.len())
+    object.keys.push(key.clone())
+    object.items.push(move value)
+}
+pub fn Replica.decide(mut s: Replica,id: str,move receipt: Value) {
+    put_indexed(mut s.receipts,mut s.decisions,id,move receipt)
+}
+pub fn Replica.receipt(s: Replica,id: str) -> Value {
+    if (try s.decisions.get(id)) is .Ok(i) { return s.receipts.items[i].clone() }
+    missing()
+}
+
+// Staging advances the tentative prefix so the next row may build on it.
+// Index publication and conflict dismissals wait until the entire page
+// has passed replay. The history journal covers all rows in the page.
+pub fn Replica.stage_row(mut s: Replica,row: Value) -> Value fails { WriteError } {
     if !s.head().strict(row.get("previous")) { fail rejection("wrong_predecessor") }
     let request = row.get("request")
     s.identity(request)?
     let id = request.field("id")
     if (try s.positions.get(id)) is .Ok { fail rejection("duplicate_mutation") }
     if s.rejected.has(id) { fail rejection("mutation_collision") }
-    let planned = s.history.replica_plan(request.get("mutation"),false)?
+    let change = request.get("mutation").with("stage",string("head"))
+    let planned = s.history.apply(change,"replica")?
     if !row.strict(replica_entry(s.head(),request,planned)) { fail rejection("replay_mismatch") }
     let n = s.entries.items.len()+1
     s.positions.insert(id.clone(),n)
     s.entries.items.push(row.clone())
+    planned
+}
+pub fn Replica.publish(mut s: Replica,n: u64,planned: Value) {
+    let request = s.entries.items[n-1].get("request")
+    let id = request.field("id")
     let receipt = replica_receipt(id,"confirmed").with("seq",integer(n.to_i64()))
     if request.field("origin") == s.device {
         receipt.put("status",planned.get("status"))
         receipt.put("conflicts",planned.get("conflicts"))
     }
-    s.receipts.put(id,move receipt)
+    s.decide(id,move receipt)
     for effect in planned.get("effects").items {
-        if effect.has("id") { s.latest.put(effect.field("id"),integer(n.to_i64())) }
+        if effect.has("id") { put_indexed(mut s.latest,mut s.touched,effect.field("id"),integer(n.to_i64())) }
     }
     for op in request.get("mutation").get("ops").items {
         if op.field("op") == "conflict_dismiss" {
@@ -136,7 +166,11 @@ pub fn open_replica(state: Value) -> Replica fails { WriteError } {
     if state.has("device") && s.device.is_empty() { fail rejection("invalid_archive") }
     let .Some(entries) = state.peek("entries") else { fail rejection("invalid_archive") }
     if entries.kind != .List { fail rejection("invalid_archive") }
-    for row in entries.items { s.accept(row)? }
+    for row in entries.items {
+        // A failed open discards the entire unpublished history.
+        let plan = s.stage_row(row)?
+        s.publish(s.entries.items.len(),plan)
+    }
     s.pending = state.get("pending")
     s.rejected = state.get("rejected")
     if s.pending.kind != .List || s.rejected.kind != .Object ||
@@ -146,7 +180,7 @@ pub fn open_replica(state: Value) -> Replica fails { WriteError } {
     for i in 0..s.rejected.keys.len() {
         let id = s.rejected.keys[i]
         let row = s.rejected.items[i]
-        if !replica_name(id) || s.receipts.has(id) || row.field("mutation") != id ||
+        if !replica_name(id) || (try s.decisions.get(id)) is .Ok || row.field("mutation") != id ||
             row.field("state") != "rejected" || row.get("problem").field("code").is_empty() {
             fail rejection("invalid_archive")
         }
@@ -155,13 +189,13 @@ pub fn open_replica(state: Value) -> Replica fails { WriteError } {
             s.identity(refused)?
             if refused.field("origin") != s.device || refused.field("id") != id { fail rejection("invalid_archive") }
         }
-        s.receipts.put(id,row.without("request"))
+        s.decide(id,row.without("request"))
     }
     for request in s.pending.items {
         s.identity(request)?
         let id = request.field("id")
-        if request.field("origin") != s.device || s.receipts.has(id) { fail rejection("invalid_archive") }
-        s.receipts.put(id,replica_receipt(id,"pending"))
+        if request.field("origin") != s.device || (try s.decisions.get(id)) is .Ok { fail rejection("invalid_archive") }
+        s.decide(id,replica_receipt(id,"pending"))
     }
     s
 }

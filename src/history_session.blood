@@ -61,7 +61,7 @@ pub fn RecordHistory.restore(mut h: RecordHistory) {
     h.inclusion = undo.inclusion
 }
 
-priv fn RecordHistory.at_holder(h: RecordHistory,request: Value) -> Value {
+pub fn RecordHistory.at_holder(h: RecordHistory,request: Value) -> Value {
     let id = request.field("id")
     if request.has("path") {
         let key = path_key(request.field("path"))
@@ -85,7 +85,7 @@ priv fn RecordHistory.at_holder(h: RecordHistory,request: Value) -> Value {
 
 // The read cache is disposable. Keep the exact planner snapshot even for
 // rejected catalogs, tombstones and file roles that discovery would change.
-priv fn Session.refresh_plan_reads(mut s: Session,h: RecordHistory) {
+pub fn Session.refresh_plan_reads(mut s: Session,h: RecordHistory) {
     if s.index.refs.active { return }
     s.current = h.text_snapshot()
     s.index = s.current.record_index()
@@ -93,7 +93,7 @@ priv fn Session.refresh_plan_reads(mut s: Session,h: RecordHistory) {
         if row.file() { s.index.refs.objects.insert(path_key(row.path),row.path.clone()) }
     }
 }
-priv fn Session.invalidate_plan_reads(mut s: Session) {
+pub fn Session.invalidate_plan_reads(mut s: Session) {
     s.current = Collection {}
     s.index = RecordIndex {}
     s.pages = QueryIndex {}

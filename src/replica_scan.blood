@@ -28,9 +28,12 @@ priv fn capture_folder(input: Value) -> Value fails { WriteError } {
     if !init && !old.assets.strict(next.assets) { fail rejection("outside_catalog_edit") }
     let prior = list()
     let evidence = previous.get("file_ids")
+    let positions: Map<str,u64> = Map.new()
+    for i in 0..evidence.keys.len() { positions.insert(evidence.keys[i].clone(),i) }
     for record in old.records {
         let item = single("path",string(record.path)).with("id",string(record.id))
-        item.put("file_id",string(evidence.field(record.path)))
+        let file = positions.get(record.path) ?? { fail rejection("invalid_identity") }
+        item.put("file_id",string(evidence.items[file].text))
         item.put("revision",string(revision(record.document)))
         prior.items.push(move item)
     }
@@ -43,7 +46,9 @@ priv fn capture_folder(input: Value) -> Value fails { WriteError } {
     let ids = obj()
     let ops = list()
     for record in next.records {
-        ids.put(record.id,string(record.path))
+        // bind_folder already established a unique identity for each record.
+        ids.keys.push(record.id.clone())
+        ids.items.push(string(record.path))
         if init { continue }
         let op = single("op",string("document")).with("id",string(record.id))
         if (try old.by_id.get(record.id)) is .Ok(i) {

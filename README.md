@@ -69,6 +69,7 @@ Run `make package` with npm and TypeScript 6 available. This builds a private, m
 - Import `mdbase-blood/browser` for [persistent browser collections](docs/browser.md) backed by WASM and IndexedDB, including guards against stale edits from another tab.
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
 - Import `mdbase-blood/replica` to [edit offline on multiple devices](docs/replica.md). Peers replay edits, merge concurrent changes and keep a record of competing versions. This experimental exchange uses a trusted local log.
+- Use `openReplica` and `openReplicaLog` from `mdbase-blood/node` or `wasmReplicas(bytes)` from `mdbase-blood/replica-session` for [resident peers](docs/replica.md#resident-peers). These can exchange the same packets and archives while keeping the active collections in memory.
 - Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
 - Import `mdbase-blood/indexed` for [indexed queries](docs/indexed.md) and `mdbase-blood/store` for [durable ordered history](docs/store.md).
 - Import `mdbase-blood/interop` for [events and actions](docs/interop.md). `createInteropProfile(engine)` provides a v0.1 `InteropClient` for existing applications. Run `make fieldwork` to complete a task, publish an event and create a linked review task.

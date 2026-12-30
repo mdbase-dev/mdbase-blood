@@ -5,6 +5,8 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {nativeEngine} from '../lib/native.mjs';
 import {wasmEngine} from '../lib/engine.mjs';
 import {Replica, ReplicaLog} from '../lib/replica.mjs';
+import {openReplica,openReplicaLog} from 'mdbase-blood/node';
+import {wasmReplicas} from 'mdbase-blood/replica-session';
 import cases from './replica-cases.mjs';
 import reference, {checkConvergence} from './replica-reference.mjs';
 
@@ -27,8 +29,8 @@ function receipt(value) {
 function records({ids,files}) {
   return Object.fromEntries(Object.entries(ids).map(([id,path])=>[id,{path,document:files[path]}]));
 }
-function view(peer,{keys,read}) {
-  const v=peer.view();
+async function view(peer,{keys,read}) {
+  const v=await peer.view();
   const visible=records(v.visible);
   for(const [id,record] of Object.entries(visible)){
     if(!read.includes(Number(id))){delete visible[id];continue;}
@@ -39,51 +41,75 @@ function view(peer,{keys,read}) {
   return {confirmed:records(v.confirmed),visible,through:v.head.seq,pending:v.pending,holds:v.deferred.length,
     unresolved:v.conflicts.length,receipts:Object.fromEntries(keys.map(id=>[id,receipt(v.receipts[id])]))};
 }
-async function trace({name,devices,steps},engine) {
+async function trace({name,devices,steps},factory) {
   const collection='trail';
-  const log=new ReplicaLog(engine,{collection});
+  const log=await factory.openReplicaLog({collection});
   const peers=[],time=[];
-  for (let i=1;i<=devices;i++) {
-    peers[i]=new Replica(engine,{collection,device:String(i)});
-    time[i]=1700000000000;
-  }
-  const out=[];
-  for(const [index,x] of steps.entries()) {
-    const d=x.device,peer=peers[d];
-    try {
-      if(x.restart) peers[d]=Replica.restore(engine,peer.serialize());
-      else if(x.ops) {
-        out.push(receipt(peer.submit(String(x.key),x.ops.map(op),{clock_ms:time[d],timezone:'UTC',
-          conflict_mode:x.reject?'reject':'record',source:x.external?'external':'api'})));
-      } else if(x.read) out.push(view(peer,x));
-      else if(x.sync) {
-        time[d]+=x.advance??0;
-        if(x.lose_replies){
-          const {packet}=peer.offer();
-          const {status}=log.append(packet);
-          assert.equal(status,'applied');
-          assert(peer.pending>0);
-          // Simulate disconnect with no delivery of the append reply.
-        } else await peer.sync(log,{rounds:x.sync});
-      } else assert.fail('unknown trace step');
-    } catch(e) {
-      throw Error(name+' step '+index+' '+JSON.stringify(x),{cause:e});
+  try {
+    for (let i=1;i<=devices;i++) {
+      peers[i]=await factory.openReplica({collection,device:String(i)});
+      time[i]=1700000000000;
     }
+    const out=[];
+    for(const [index,x] of steps.entries()) {
+      const d=x.device,peer=peers[d];
+      try {
+        if(x.restart) {
+          const archive=await peer.serialize();
+          await peer.close?.();
+          peers[d]=await factory.openReplica({archive});
+        }
+        else if(x.ops) {
+          out.push(receipt(await peer.submit(String(x.key),x.ops.map(op),{clock_ms:time[d],timezone:'UTC',
+            conflict_mode:x.reject?'reject':'record',source:x.external?'external':'api'})));
+        } else if(x.read) out.push(await view(peer,x));
+        else if(x.sync) {
+          time[d]+=x.advance??0;
+          if(x.lose_replies){
+            const {packet}=await peer.offer();
+            const {status}=await log.append(packet);
+            assert.equal(status,'applied');
+            assert(peer.pending>0);
+            // Simulate disconnect with no delivery of the append reply.
+          } else await peer.sync(log,{rounds:x.sync});
+        } else assert.fail('unknown trace step');
+      } catch(e) {
+        throw Error(name+' step '+index+' '+JSON.stringify(x),{cause:e});
+      }
+    }
+    return out;
+  } finally {
+    for(const endpoint of [log,...peers])await endpoint?.close?.();
   }
-  return out;
+}
+function portable(engine) {
+  return {
+    openReplica:options=>options.archive?Replica.restore(engine,options.archive):new Replica(engine,options),
+    openReplicaLog:options=>new ReplicaLog(engine,options)
+  };
 }
 const dev=process.argv.includes('--dev');
 const which=dev?'dev':'mdbase';
 const runNative=!process.argv.includes('--wasm');
 const runWasm=!process.argv.includes('--native');
 const engines={};
-if (runNative) engines.native=nativeEngine('build/'+which);
-if (runWasm) engines.wasm=await wasmEngine(readFileSync('build/'+which+'.wasm'));
-for(const [kind,engine] of Object.entries(engines)){
+const native={backend:'native',executable:'build/'+which};
+const wasm=runWasm?readFileSync('build/'+which+'.wasm'):null;
+if(!process.argv.includes('--resident')){
+  if(runNative)engines.native=portable(nativeEngine(native.executable));
+  if(runWasm)engines.wasm=portable(await wasmEngine(wasm));
+}
+if(!process.argv.includes('--portable')){
+  if(runNative)engines['native-session']={
+    openReplica:o=>openReplica({...o,...native}),openReplicaLog:o=>openReplicaLog({...o,...native}),
+  };
+  if(runWasm)engines['wasm-session']=await wasmReplicas(wasm);
+}
+for(const [kind,factory] of Object.entries(engines)){
   const started=performance.now(),diffs=[],result=[];
   let total=0, bad=0;
   for(const [i,c] of cases.entries()){
-    const rows=await trace(c,engine);
+    const rows=await trace(c,factory);
     const exp=reference[i];
     result.push(rows);
     total+=rows.length;

@@ -1,0 +1,109 @@
+namespace mdbase
+
+// The session owns one verified prefix. It never accepts a replacement
+// state after open. A version counts state-changing commands, including a
+// local refusal, independently of the shared log sequence.
+priv fn session_replica(args: Value) -> Replica fails { WriteError } {
+    if args.has("state") {
+        checked_arg(!args.has("device") && !args.has("initial") && !args.has("collection"))?
+        return open_replica(args.get("state"))?
+    }
+    create_replica(args)?
+}
+priv fn Session.read_peer(mut s: Session,p: Replica,h: RecordHistory,request: Value) -> Value {
+    if request.field("action") == "holder" { return p.reply(h.at_holder(request),false) }
+    s.refresh_plan_reads(h)
+    p.reply(s.execute(request.get("operations"),false),false)
+}
+priv fn Session.handle_peer(mut s: Session,mut p: Replica,request: Value) -> Value {
+    let action = request.field("action")
+    if request.has("state") || action == "replica_open" { return reject("invalid_request") }
+    if action == "checkpoint" { return p.reply(valid_result(true),true) }
+    if action == "receipt" {
+        let receipt = p.receipt(request.field("id"))
+        let out = valid_result(true)
+        if receipt.kind is .Object { out.put("receipt",move receipt) }
+        return p.reply(move out,false)
+    }
+    if action == "holder" || action == "plan" {
+        if action == "holder" && request.get("confirmed").yes() { return p.reply(p.history.at_holder(request),false) }
+        p.project()
+        if p.draft is .Some(draft) { return s.read_peer(p,draft.current,request) }
+        return s.read_peer(p,p.history,request)
+    }
+    let before = p.entries.items.len()
+    let queued = p.pending.items.len()
+    let refused = p.rejected.keys.len()
+    if s.version == std.i64.MAX && action != "view" && action != "read" && action != "verify" {
+        return reject("version_exhausted")
+    }
+    let out = match try p.exchange(request) {
+        .Ok(reply) => reply
+        .Err(e) => return e.result()
+    }
+    if p.entries.items.len() != before || p.pending.items.len() != queued || p.rejected.keys.len() != refused {
+        s.version += 1
+        if s.index.refs.active { s.invalidate_plan_reads() }
+    }
+    p.reply(move out,false)
+}
+pub fn Session.replica_request(mut s: Session,args: Value) -> Value {
+    if args.field("action") == "replica_open" {
+        if s.replica is .Some || s.history is .Some || s.version != 0 { return reject("invalid_request") }
+        let peer = match try session_replica(args) {
+            .Ok(result) => result
+            .Err(e) => return e.result()
+        }
+        let out = valid_result(true).with("collection",string(peer.collection))
+        if !peer.device.is_empty() { out.put("device",string(peer.device)) }
+        let reply = peer.reply(move out,false)
+        s.replica = .Some(move peer)
+        return reply
+    }
+    let .Some(peer) = s.replica.take() else { return reject("collection_not_open") }
+    let reply = s.handle_peer(mut peer,args)
+    s.replica = .Some(move peer)
+    reply
+}
+
+test "a resident replica rolls back a damaged second entry and keeps the pending view" {
+    let peer = Session {}
+    let log = Session {}
+    let open = flow("{action:replica_open,collection:field,initial:{files:{a.md:one,b.md:'See [[a]]'},body_cache:{max_entries:1,max_bytes:512}}}")?
+    assert log.command(open).get("valid").yes()
+    assert peer.command(open.with("device",string("field"))).get("valid").yes()
+    let rename = flow("{action:submit,id:move,mutation:{ops:[{op:rename,id:a.md,from:a.md,to:c.md,update_refs:true}]}}")?
+    let write = flow("{action:submit,id:write,mutation:{ops:[{op:document,id:a.md,base:{path:c.md,document:one},new:{path:c.md,document:two}}]}}")?
+    assert peer.command(rename).get("receipt").field("state") == "pending"
+    assert peer.command(write).get("receipt").field("state") == "pending"
+    assert peer.command(write).get("replayed").yes() && peer.version == 2
+    let checkpoint = single("action",string("checkpoint"))
+    let view = single("action",string("view"))
+    let prior = peer.command(view)
+    let proposed = peer.command(single("action",string("offer"))).get("packet")
+    let rows = proposed.get("entries")
+    assert rows.items.len() == 2
+    rows.items[1].put("result",string("bad"))
+    let broken = proposed.with("entries",move rows)
+    let receive = single("action",string("receive"))
+    let append = single("action",string("append"))
+    let baseline = log.command(checkpoint)
+    let initial = peer.command(checkpoint)
+    assert log.command(append.with("packet",broken.clone())).get("error").field("code") == "replay_mismatch"
+    assert peer.command(receive.with("packet",move broken)).get("error").field("code") == "replay_mismatch"
+    assert peer.command(view).strict(prior) && log.command(checkpoint).strict(baseline)
+    assert peer.command(checkpoint).strict(initial)
+    assert log.command(append.with("packet",proposed.clone())).field("status") == "applied"
+    assert peer.command(receive.with("packet",proposed.clone())).field("status") == "applied"
+    assert peer.command(receive.with("packet",move proposed)).field("status") == "unchanged"
+    assert peer.version == 3 && log.version == 1
+    let final = peer.command(view)
+    assert final.get("pending").i() == 0 && final.get("visible").strict(log.command(view).get("confirmed"))
+    assert final.get("visible").get("files").field("c.md") == "two"
+    let disk = peer.command(checkpoint)
+    let opened = Session {}
+    let restore = single("action",string("replica_open")).with("state",disk.get("state"))
+    assert opened.command(restore).get("valid").yes() && opened.version == 0
+    assert opened.command(checkpoint).get("state").strict(disk.get("state"))
+    assert !peer.command(restore).get("valid").yes() && !peer.command(write.with("if_version",integer(1))).get("valid").yes()
+}

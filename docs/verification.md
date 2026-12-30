@@ -36,7 +36,11 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 ## Finite refinement checks
 
-[Blood verification](models.md) compares three finite model graphs with the production runtime and session code. The checks reached 771 distinct implementation states across the three configurations and replayed 4,383 transitions. The independent public session runner exercised all 180 complete editor orders through both transports.
+[Blood verification](models.md) compares five finite graphs with the production runtime, editor and offline exchange code. The checks reached 805 implementation states across the five configurations and replayed 4,825 transitions. Independent client runs exercised all 180 complete editor orders and 442 exchange edges on each backend.
+
+## Offline peers
+
+Use `make replica-demo` for [two live Markdown folders](replica.md#two-markdown-folders), `make replica-interrupt` for process interruption, and `make replica-race` for four competing processes. `make replica-oracle` builds the pinned Rust reference used by `make replica-parity`. See [scope and measurement details](replica.md#evidence).
 
 ## Official black-box testbed
 

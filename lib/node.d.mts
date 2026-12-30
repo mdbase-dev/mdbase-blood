@@ -13,6 +13,9 @@ export interface NativeOptions extends Options {
   executable?: string | URL;
 }
 export type SessionOptions = (Options & { backend?: 'wasm' }) | (NativeOptions & { backend: 'native' });
+import type {PeerStart,LogStart,ReplicaSession,LogSession} from './replica-session.mjs';
+export function openReplica(options:PeerStart & SessionOptions):Promise<ReplicaSession>;
+export function openReplicaLog(options:LogStart & SessionOptions):Promise<LogSession>;
 export interface Directory {
   readonly root: string;
   readonly files: Readonly<Files>;
