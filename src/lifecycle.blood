@@ -55,7 +55,9 @@ priv fn Collection.actions(c: Collection, event: str, names: Vec<str>) -> Value 
     let owners = obj()
     let assignments = obj()
     for name in names {
-        for action in c.type_named(name).get("lifecycle").get(event).array().items {
+        let .Some(t) = c.types.peek(type_key(name)) else { continue }
+        let .Some(events) = t.peek("lifecycle") else { continue }
+        for action in events.get(event).array().items {
             let targets = action.get("set")
             if targets.kind != .Object { fail rejection("invalid_lifecycle") }
             for k in targets.keys {

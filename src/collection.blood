@@ -136,6 +136,12 @@ pub fn catalog_files(input: Value,files: Value,keep_records: bool = true) -> Col
 pub fn Collection.type_named(c: Collection, name: str) -> Value {
     c.types.get(type_key(name))
 }
+// Read one compiled policy without copying the type's schema and actions.
+pub fn Collection.policy_section(c: Collection,name: str,key: str) -> Option<view Value> {
+    let .Some(t) = c.types.peek(type_key(name)) else { return .None }
+    let .Some(section) = t.peek("collection") else { return .None }
+    section.peek(key)
+}
 pub fn Collection.type_names(c: Collection) -> Vec<str> {
     let names: Vec<str> = []
     for t in c.types.items { names.push(t.field("name")) }

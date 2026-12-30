@@ -21,18 +21,22 @@ pub fn Collection.names_for(c: Collection, path: str, fields: Value) -> Vec<str>
     let (names,_) = c.match_types(path,fields,mut diagnostics)
     names
 }
+priv fn Collection.policy_for(c: Collection,name: str) -> Option<PathPolicy> {
+    let .Some(t) = c.types.peek(type_key(name)) else { return .None }
+    path_policy(t)
+}
 pub fn Collection.stored_fields(c: Collection, types: Vec<str>) -> Vec<str> {
     let keys: Vec<str> = []
     for name in types {
-        let policy = path_policy(c.type_named(name)) ?? { continue }
+        let policy = c.policy_for(name) ?? { continue }
         for key in policy.fields { add_unique(mut keys,key) }
     }
     keys
 }
 pub fn Collection.type_pattern(c: Collection, selected: str, types: Vec<str>) -> Option<PathPolicy> {
-    if path_policy(c.type_named(selected)) is .Some(p) { return .Some(p.clone()) }
+    if c.policy_for(selected) is .Some(p) { return .Some(p.clone()) }
     for name in types {
-        if path_policy(c.type_named(name)) is .Some(p) { return .Some(p.clone()) }
+        if c.policy_for(name) is .Some(p) { return .Some(p.clone()) }
     }
     .None
 }
@@ -44,7 +48,7 @@ pub fn Collection.path_draft(c: Collection, path: str, types: Vec<str>, fields: 
 pub fn Collection.normalize_assigned(c: Collection, names: Vec<str>, fields: Value, assigned: Value, mut warnings: Value) -> Value fails { WriteError } {
     let normalized = fields.clone()
     for name in names {
-        let policy = path_policy(c.type_named(name)) ?? { continue }
+        let policy = c.policy_for(name) ?? { continue }
         let keys: Vec<str> = []
         for k in policy.fields { if assigned.has(k) { keys.push(k.clone()) } }
         if keys.is_empty() { continue }
@@ -66,7 +70,7 @@ pub fn Collection.normalize_assigned(c: Collection, names: Vec<str>, fields: Val
 pub fn Collection.stored_target(c: Collection, names: Vec<str>, path: str, fields: Value) -> str fails { WriteError } {
     let target = ""
     for name in names {
-        let policy = path_policy(c.type_named(name)) ?? { continue }
+        let policy = c.policy_for(name) ?? { continue }
         if policy.fields.is_empty() { continue }
         let result = policy.render(fields,path)
         if result.has("error") { fail WriteError {error:result.get("error")} }
@@ -79,7 +83,7 @@ pub fn Collection.stored_target(c: Collection, names: Vec<str>, path: str, field
 pub fn Collection.check_stored(c: Collection, names: Vec<str>, path: str, assigned: Value) fails { WriteError } {
     let seen = obj()
     for name in names {
-        let policy = path_policy(c.type_named(name)) ?? { continue }
+        let policy = c.policy_for(name) ?? { continue }
         if policy.fields.is_empty() { continue }
         let decoded = policy.decode(path)
         for key in policy.fields {

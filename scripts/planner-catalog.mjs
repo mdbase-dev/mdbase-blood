@@ -27,10 +27,12 @@ async function serve(mode) {
       }
       // Each focused call is followed by a full audit with separate
       // counters. Drop the session on the next focused call.
-      const inject=request.catalog_ref && ++refs===2;
+      const retry=mode==='midview';
+      const inject=request.catalog_ref && (retry ? request.coverage!=null : ++refs===2);
       if(inject){
-        assert.deepEqual(Object.keys(request.state.files),['Tasks/a.md']);
-        if(mode==='restart'){
+        const names=Object.keys(request.state.files).sort();
+        assert.deepEqual(names,retry ? ['Tasks/a.md','Tasks/b.md'] : ['Tasks/a.md']);
+        if(mode==='restart'||retry){
           session.close();
           session=await start();
         }
@@ -62,11 +64,31 @@ function requests(limit=12){
   return rows.slice(0,limit).join('\n')+'\n';
 }
 
-function replay(label,target,command,mode) {
+function retryCases(){
+  const rows=[];
+  const large='spec_version: 0.3.0\n# '+'frozen view '.repeat(110)+'\n';
+  // Changing the enforcement rule changes admission. Changing the unrelated
+  // record a second time must remove the conflict with the identical edit.
+  for(const enforce of ['report','write','report']){
+    const type='---\nkind: mdbase.type\nname: task\nversion: 1\nmatch: {path_glob: "Tasks/**"}\n'+
+      'schema: {dialect: json-schema-2020-12, value: {type: object}}\n'+
+      'collection:\n  unique:\n    - {field: title, enforce: '+enforce+'}\n---\n';
+    for(const title of ['shared','other','shared']){
+      const files={'mdbase.yaml':large,'_types/task.md':type,
+        'Tasks/a.md':'---\ntitle: old\n---\n[[b]]\n','Tasks/b.md':'---\ntitle: '+title+'\n---\n'};
+      const state={files,ids:{a:'Tasks/a.md',b:'Tasks/b.md'}};
+      const op={op:'update',id:'a',patch:{title:'shared'}};
+      rows.push(JSON.stringify({request:{state,mutations:[{source:'api',stage:'submit',ops:[op]}]}}));
+    }
+  }
+  return rows.join('\n')+'\n';
+}
+
+function runReplay(target,command,mode,input) {
   const args=[target,'--probe'];
   if(command)args.push(command);
   const run=spawnSync('build/history-bridge',args,{
-    input:requests(mode==='wrong'?2:12),encoding:'utf8',
+    input,encoding:'utf8',
     env:{...process.env,MDBASE_CATALOG_TEST:mode || ''},
   });
   if(run.error)throw run.error;
@@ -77,7 +99,23 @@ function replay(label,target,command,mode) {
   }
   assert.equal(run.status,0,run.stderr+' '+run.stdout.slice(0,1024));
   assert.equal(run.stdout,'');
-  const stats=JSON.parse(run.stderr);
+  return JSON.parse(run.stderr);
+}
+
+function retryReplay(target,command) {
+  const mode=command?'midview':'';
+  const stats=runReplay(target,command,mode,retryCases());
+  assert.equal(stats.exact,9);
+  assert.equal(stats.rejected,2);
+  assert.equal(stats.indexed,9);
+  assert.equal(stats.expanded,0);
+  assert.equal(stats.catalog_misses,command?9:0);
+  console.log(target,stats.indexed,'candidate retries,',stats.catalog_misses,'mid-decision restarts');
+}
+
+function replay(label,target,command,mode) {
+  const stats=runReplay(target,command,mode,requests(mode==='wrong'?2:12));
+  if(mode==='wrong')return;
   assert.equal(stats.exact,12);
   assert.equal(stats.rejected,4);
   assert.equal(stats.catalog_misses,mode==='restart'?1:0);
@@ -94,6 +132,8 @@ if(process.argv[2]==='--session'){
   if(!process.argv.includes('--native-only')){
     replay('embedded','embedded');
     replay('wasm','wasm',process.env.MDBASE_CATALOG_WASM);
+    for(const target of ['embedded','native','wasm'])retryReplay(target);
+    retryReplay('native',proxy);
     const full=replay('no acknowledgement','native',proxy,'legacy');
     const restarted=replay('lost session','native',proxy,'restart');
     assert.ok(native.sent_bytes*3<full.sent_bytes);

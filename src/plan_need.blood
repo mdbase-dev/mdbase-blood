@@ -32,22 +32,18 @@ priv fn ReadSet.target(mut q: ReadSet,c: Collection,l: Link,path: str) fails { W
     }
     if q.links.items.len()+q.paths.items.len() > 1024 { fail rejection("need_collection") }
 }
-pub fn RecordHistory.require_candidates(h: RecordHistory,id: str,r: Record,mode: HistoryMode) fails { WriteError } {
+pub fn RecordHistory.require_candidates(h: RecordHistory,r: Record,mode: HistoryMode,claims: Vec<UniqueClaim>) fails { WriteError } {
     let reads = ReadSet {}
     let c = h.catalog
-    if !c.types.items.is_empty() {
-        let old = h.holder(id)
-        let before = if old.live && !old.file() { c.previous_values(old.path,old.document) }
-            else { PreviousValues {} }
-        for q in c.write_claims(r,before) {
-            for value in q.added.items { reads.match_value(q.rule.selector,value)? }
-            for value in q.promoted.items { reads.match_value(q.rule.selector,value)? }
-        }
+    for q in claims {
+        for value in q.added.items { reads.match_value(q.rule.selector,value)? }
+        for value in q.promoted.items { reads.match_value(q.rule.selector,value)? }
     }
     if mode.submit && !mode.off {
         for l in c.record_links(r) { reads.target(c,l,r.path)? }
         for name in r.names {
-            for rule in c.type_named(name).get("collection").get("unique").items {
+            let .Some(unique) = c.policy_section(name,"unique") else { continue }
+            for rule in unique.items {
                 if rule.get("enforce").or_text("report") != "report" { continue }
                 let field = rule.field("field")
                 for value in select_fields(r.persisted(),field).items { reads.match_value(field,value)? }

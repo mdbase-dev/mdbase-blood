@@ -13,7 +13,8 @@ pub fn level_issues(issues: Value, level: str, explicit: bool) -> Value {
 pub fn Collection.unique_issues(c: Collection, r: Record, enforce: str) -> Value {
     let result = list()
     for name in r.names {
-        for rule in c.type_named(name).get("collection").get("unique").items {
+        let .Some(unique) = c.policy_section(name,"unique") else { continue }
+        for rule in unique.items {
             let mode = rule.get("enforce").or_text("report")
             if !enforce.is_empty() && enforce != mode { continue }
             let field = rule.field("field")

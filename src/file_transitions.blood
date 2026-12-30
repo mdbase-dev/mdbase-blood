@@ -77,14 +77,17 @@ pub fn RecordHistory.unindex(mut h: RecordHistory,old: ObservedRecord,op: Value,
     h.emit_file(old.id,path,"unindexed_markdown",incoming,nil(),mut r)?
 }
 
-pub fn RecordHistory.text_snapshot(h: RecordHistory) -> Collection {
-    let c = h.catalog.clone()
-    for row in h.records {
+priv fn add_history_sources(mut c: Collection,records: Vec<ObservedRecord>) {
+    for row in records {
         if !row.live || row.file() { continue }
         c.files.keys.push(row.path.clone())
         c.files.items.push(string(row.document))
         if row.mtime is .Some(ms) { c.mtimes.insert(row.path.clone(),ms) }
     }
+}
+pub fn RecordHistory.text_snapshot(h: RecordHistory) -> Collection {
+    let c = h.catalog.clone()
+    add_history_sources(mut c,h.records)
     c
 }
 pub fn RecordHistory.promote(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)

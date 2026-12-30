@@ -26,10 +26,8 @@ pub struct UniqueClaim {
     // A match with another governed note was already a duplicate.
     promoted: Value = list()
 }
-pub fn Collection.write_claims(c: Collection,r: Record,before: PreviousValues) -> Vec<UniqueClaim> {
+priv fn UniqueIndex.write_claims(rules: UniqueIndex,r: Record,before: PreviousValues) -> Vec<UniqueClaim> {
     let out: Vec<UniqueClaim> = []
-    if c.types.items.is_empty() { return out }
-    let rules = c.unique_index()
     for i in 0..rules.rules.len() {
         let rule = rules.rules[i]
         if rule.enforce != "write" || !rule.applies(r) { continue }
@@ -85,7 +83,7 @@ priv fn UniqueClaim.indexed(q: UniqueClaim,path: str,index: RecordIndex,mut out:
 }
 pub fn Collection.write_conflicts(c: Collection,r: Record,before: PreviousValues,index: RecordIndex) -> Value {
     let out = list()
-    for q in c.write_claims(r,before) {
+    for q in c.unique_index().write_claims(r,before) {
         if index.refs.active { q.indexed(r.path,index,mut out); continue }
         let paths: Vec<str> = []
         for i in 0..c.files.keys.len() {
@@ -96,14 +94,25 @@ pub fn Collection.write_conflicts(c: Collection,r: Record,before: PreviousValues
     }
     out
 }
-pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: HistoryMode,mut receipt: Receipt)
-    fails { WriteError } {
-    if !mode.api || h.catalog.types.items.is_empty() { return }
-    let old = h.holder(id)
-    let before = if old.live && !old.file() { h.catalog.previous_values(old.path,old.document) }
-        else { PreviousValues {} }
+// Compute changed values once. Focused planning needs these same claims
+// both to ask the store for candidates and to check the returned rows.
+// Report-only rules do not require parsing the previous document.
+pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: HistoryMode,mut receipt: Receipt,
+                                  request_candidates: bool = false) fails { WriteError } {
+    if !mode.api { return }
+    let rules = h.catalog.unique_index()
+    let before = PreviousValues {}
+    let claims: Vec<UniqueClaim> = []
+    for rule in rules.rules {
+        if rule.enforce != "write" || !rule.applies(r) { continue }
+        let old = h.holder(id)
+        if old.live && !old.file() { before = h.catalog.previous_values(old.path,old.document) }
+        claims = rules.write_claims(r,before)
+        break
+    }
+    if request_candidates { h.require_candidates(r,mode,claims)? }
     let out = list()
-    for q in h.catalog.write_claims(r,before) {
+    for q in claims {
         if h.referencing { fail rejection("need_collection") }
         if h.index.refs.active && before.path == r.path { q.indexed(r.path,h.index,mut out); continue }
         let paths: Vec<str> = []

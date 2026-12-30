@@ -25,6 +25,7 @@ struct View {
     targets: BTreeMap<LinkKey, Vec<Uuid>>,
     incoming: BTreeMap<LinkKey, Vec<Uuid>>,
     reads: Cell<usize>,
+    definitions: Cell<usize>,
     bytes: Cell<usize>,
     walks: Cell<usize>,
 }
@@ -94,6 +95,7 @@ impl StateView for View {
         self.state.alias(k)
     }
     fn resource(&self, p: &str) -> Option<Arc<str>> {
+        self.definitions.set(self.definitions.get() + 1);
         self.state.resource(p)
     }
     fn resource_paths(&self) -> Vec<String> {
@@ -140,6 +142,7 @@ fn measure(view: &View, rounds: usize, expected: &Decision, mut f: impl FnMut() 
     let mut times = vec![];
     for i in 0..=rounds {
         view.reads.set(0);
+        view.definitions.set(0);
         view.bytes.set(0);
         view.walks.set(0);
         let began = Instant::now();
@@ -147,7 +150,12 @@ fn measure(view: &View, rounds: usize, expected: &Decision, mut f: impl FnMut() 
         let elapsed = began.elapsed().as_nanos() as u64;
         without_messages(&mut actual);
         assert_eq!(&actual, expected);
-        let now = (view.reads.get(), view.bytes.get(), view.walks.get());
+        let now = (
+            view.reads.get(),
+            view.bytes.get(),
+            view.walks.get(),
+            view.definitions.get(),
+        );
         if i == 0 {
             stats = Some(now);
             continue;
@@ -156,8 +164,8 @@ fn measure(view: &View, rounds: usize, expected: &Decision, mut f: impl FnMut() 
         times.push(elapsed);
     }
     times.sort();
-    let (reads, bytes, walks) = stats.unwrap();
-    json!({"us":times[rounds/2]/1000,"record_calls":reads,"source_bytes":bytes,"enumerations":walks})
+    let (reads, bytes, walks, definitions) = stats.unwrap();
+    json!({"us":times[rounds/2]/1000,"record_calls":reads,"source_bytes":bytes,"enumerations":walks,"resource_calls":definitions})
 }
 
 pub fn run(worker: &BloodPlanner, settings: J) {
@@ -227,6 +235,9 @@ pub fn run(worker: &BloodPlanner, settings: J) {
         let full = measure(&view, rounds, &expected, || {
             worker.try_full_plan(&edit, &view, &opts).unwrap()
         });
+        // A candidate/referrer retry shares this decision's immutable view.
+        // Each successive independent decision must reread both definitions.
+        assert_eq!(focused["resource_calls"], 2, "{name} {focused}");
         assert_eq!(focused["enumerations"], 0);
         let limit = if patch.is_null() { 22 } else { 10 };
         assert!(

@@ -16,7 +16,9 @@ pub struct UniqueIndex {
 pub fn Collection.unique_index(c: Collection) -> UniqueIndex {
     let result = UniqueIndex {}
     for t in c.types.items {
-        for rule in t.get("collection").get("unique").items {
+        let .Some(section) = t.peek("collection") else { continue }
+        let .Some(unique) = section.peek("unique") else { continue }
+        for rule in unique.items {
             result.rules.push(UniqueRule {owner:t.field("name"),selector:rule.field("field"),
                 scope:rule.get("scope").or_text("type"),enforce:rule.get("enforce").or_text("report"),
                 pattern:rule.field("path_glob")})

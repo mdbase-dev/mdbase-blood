@@ -18,7 +18,7 @@ pub fn Collection.as_link(c: Collection, path: str) -> str {
 pub fn Collection.link_rules(c: Collection, names: Vec<str>) -> Value {
     let rules = obj()
     for name in names {
-        let links = c.type_named(name).get("collection").get("links")
+        let .Some(links) = c.policy_section(name,"links") else { continue }
         for i in 0..links.keys.len() {
             let field = links.keys[i].clone()
             if field.starts_with("/") { field = pointer_key(tail(field,1)) }

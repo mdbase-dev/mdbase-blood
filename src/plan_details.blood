@@ -171,7 +171,7 @@ priv fn RecordHistory.can_use_index(h: RecordHistory,id: str,record: Record) -> 
 // Validation is stage dependent. Submit can block on single-record errors.
 // A head replay reports them. Write-enforced uniqueness is checked at both
 // stages and becomes an issue on recovery of an acknowledged edit.
-pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str,mode: HistoryMode,mut r: Receipt)
+pub fn RecordHistory.admit_record(mut h: RecordHistory,id: str,path: str,source: str,mode: HistoryMode,mut r: Receipt)
     fails { WriteError } {
     if !mode.api { return }
     let c = h.catalog
@@ -185,8 +185,7 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
         }
         for item in issues.items { r.report_issue(id,item) }
     }
-    if h.focused { h.require_candidates(id,record,mode)? }
-    h.check_claims(id,record,mode,mut r)?
+    h.check_claims(id,record,mode,mut r,h.focused)?
     if !r.details || !mode.submit || mode.off { return }
     if h.can_use_index(id,record) {
         let remaining = std.u64.MAX
@@ -197,12 +196,23 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
         for item in reports.items { r.cross_warning(id,item) }
         return
     }
-    let cut = h.text_snapshot()
+    h.draft_reports(id,path,source,record,mut r)
+}
+
+// Only the files and modification times differ for this observation.
+// Install those temporarily instead of copying all schemas and rules. Keep
+// this step infallible and restore both fields before applying any effects.
+priv fn RecordHistory.draft_reports(mut h: RecordHistory,id: str,path: str,source: str,record: Record,mut r: Receipt) {
     let prior = h.holder(id)
-    if prior.live && !prior.file() && prior.path != path { cut.files = cut.files.without(prior.path) }
-    cut.files.put(path,string(source))
+    let files = h.catalog.files.clone()
+    let times = h.catalog.mtimes.clone()
+    add_history_sources(mut h.catalog,h.records)
+    if prior.live && !prior.file() && prior.path != path { h.catalog.files = h.catalog.files.without(prior.path) }
+    h.catalog.files.put(path,string(source))
     let resolved = obj()
-    let index = h.history_index(cut)
-    for item in cut.link_issues_in(record,mut resolved,index).items { r.cross_warning(id,item) }
-    for item in cut.unique_issues(record,"report").items { r.cross_warning(id,item) }
+    let index = h.history_index(h.catalog)
+    for item in h.catalog.link_issues_in(record,mut resolved,index).items { r.cross_warning(id,item) }
+    for item in h.catalog.unique_issues(record,"report").items { r.cross_warning(id,item) }
+    h.catalog.files = move files
+    h.catalog.mtimes = move times
 }

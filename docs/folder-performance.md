@@ -1,8 +1,39 @@
 # Saving and reopening 10,000 notes
 
+## A task edit with Blood planning and Connect storage
+
+The most recent comparison uses the same Connect reader, indexes, SQLite history and serialization for all four clients. They differ in how they plan changes. A title save on a 10,000-note vault took **10.20 ms with Blood and 6.48 ms with the original Rust planner**. The new Blood path saved 2.94 ms over the previous hybrid in the same run. The gap is small enough to try in an application. Stock Rust remains faster here.
+
+[Eight rounds](measurements/draft-rounds.csv) alternate forward and reverse order. Every visit uses a separate copy on tmpfs with 10,000 notes, 17 definitions and the configuration. Each cell is a median across visits, in ms. Each visit measures 19 saves, three reopens and 101 samples per warm query. Planning is the mean time inside both planner calls per save, including requests for additional evidence. Setup and import are excluded. All 32 result digests matched.
+
+| Planner | Save | Planning within save | Reopen | Reopen through sorted page | ID filter | Sorted page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous hybrid | 13.13 | 8.54 | 391.91 | 410.01 | 4.34 | 11.31 |
+| Reuse definitions within one Rust decision | 11.77 | 6.51 | 403.31 | 420.63 | 4.06 | 11.98 |
+| Same adapter plus Blood changes | 10.20 | 4.42 | 407.25 | 424.47 | 4.54 | 13.01 |
+| Stock Rust | 6.48 | — | 433.42 | 452.33 | 4.40 | 13.33 |
+
+Load ranged from 11.32 to 33.71 on 16 logical CPUs. The previous hybrid ran under the heaviest load in the final round. The new version won six of eight paired saves, seven of eight planning comparisons and three of eight reopens. None of these changes speed up Connect's read path. Treat reopen and query differences as noise.
+
+**Where the time went.** A real edit on this fixture requires three Blood commands. The submit step first determines which records could affect the result. The adapter supplies five matching records and asks again. The head check decides whether the pending edit can be committed. The previous engine spent most of its CPU time on the middle command. It copied the type catalog to inspect the draft, copied schema details to read policy fields, and parsed the prior document twice to check uniqueness. The new path borrows those definitions, limits the draft view to this decision and uses the same uniqueness claims to request and check candidates. The adapter rereads definitions at every new decision, including the head check. [Planning checks](connect-planner.md#passing-definitions-to-a-resident-session) exercise this boundary even if the planner restarts mid-decision.
+
+A [repeatable CPU test](measurements/draft-cpu.csv) builds the packets from the migrated fixture with deterministic IDs, warms the catalog and times 170 edits per visit through the shared library. Across 12 alternating pairs, the median total CPU time for the three requests dropped from **3.82 to 1.53 ms**. The middle command fell from 2.49 to 0.72 ms. All pairs were faster and all replies matched byte for byte. Load was 31.51–32.58. This excludes Rust, storage and generating the requests. The full-save table above includes them.
+
+The [shared history test](measurements/draft-visits.csv) alternates clients on one SQLite database. Every process checks the previous edit, identity, revision and sorted page. At load 32.52–37.38, the first save went from 19.57 to 15.83 ms (17/24 pairs faster). The next 14 saves per visit went from **12.54 to 9.07 ms** (20/24), with CPU time down from 11.91 to 8.67 ms (24/24). Reopen went from 634 to 566 ms. In view of the independent-copy results and the shared storage code, I would budget for similar reopen times with either planner.
+
+To reproduce, stage the previous adapter and library at `e08f21a` and the current pair with `make shared node-hybrid`. For the middle client load the new adapter alongside the old library. See [artifact hashes](measurements/draft-artifacts.csv). All four clients use the same reference helper checkout and vault as below.
+
+```sh
+node scripts/bench-pair.mjs --rounds 8 --runs 19 --reopens 3 --query-runs 101 --warmups 16 \
+  original:hybrid:OLD cached:hybrid:ADAPTER current:hybrid:NEW rust:rust
+node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
+  --rounds 24 --writes 15 --queries 11 OLD NEW
+python3 -B scripts/bench-plan.py OLD/build/libmdbase.so NEW/build/libmdbase.so
+```
+
 ## Corrected hybrid on Blood 0.0.28
 
-For the decision about keeping Connect storage, use this comparison. Earlier hybrid builds below and in the upgrade report included the adapter's ordered JSON feature in the Node facade. This could change key order in documents it created. Both versions here preserve the original facade's serialization. [The corrected adapter](connect-planner.md#connects-node-package-with-blood-planning) matched the Rust client on all 2,303 operations, including the files on disk. Only the planning code differs. Both use Connect's reader, index, change detection and SQLite history.
+Earlier hybrid builds below and in the upgrade report included the adapter's ordered JSON feature in the Node facade. This could change key order in documents it created. Both versions here preserve the original facade's serialization. [The corrected adapter](connect-planner.md#connects-node-package-with-blood-planning) matched the Rust client on all 2,303 operations, including the files on disk. Only the planning code differs. Both use Connect's reader, index, change detection and SQLite history.
 
 [Six alternating rounds](measurements/catalog-rounds.csv) used independent copies of the same 10,018-file vault with 4,200 tasks. Each row below shows median times in ms. Per copy we measured 19 title saves, three reopens and 101 runs of each warm query. After the benchmark process was terminated in the last round, I retained only the first five complete rounds and repeated round six in full. All 18 result digests agree. Load ranged from 13.77 to 16.78 on 16 logical CPUs.
 

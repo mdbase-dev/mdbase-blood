@@ -13,7 +13,7 @@ use mdbn_core::{
     value::{Map, Value},
 };
 use serde_json::json;
-use std::{collections::BTreeSet, io};
+use std::{collections::BTreeSet, io, sync::Arc};
 
 fn map(m: &Map) -> Json {
     Json::Object(
@@ -225,6 +225,7 @@ pub(super) struct Paths {
     holders: BTreeSet<Uuid>,
     coverage: Option<Json>,
     inbound: Option<Json>,
+    definitions: Option<Definitions>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -429,31 +430,38 @@ pub(super) fn targeted(m: &Mutation, view: &dyn StateView, opts: &PlanOptions) -
         })
 }
 
-fn resources(state: &dyn StateView, targeted: bool) -> io::Result<Json> {
-    let mut files = json!({});
-    let c = state.catalog();
-    if targeted
-        && c.types().is_empty()
-        && c.contracts().is_empty()
-        && c.implementations().is_empty()
-        && c.issues().is_empty()
-    {
-        // In an untyped collection the settings and locks are the only
-        // definitions. The lock also owns managed schema paths.
-        for path in [CONFIG_PATH, LOCK_PATH, PROVISION_LOCK_PATH] {
-            if let Some(s) = state.resource(path) {
-                files[path] = json!(&*s);
+// A single decision can require multiple observations of one immutable
+// StateView. Share only its definition sources across those attempts. A new
+// submit or head gets a new Paths, even for the same collection and edit.
+struct Definitions {
+    targeted: bool,
+    sources: Vec<(String, Arc<str>)>,
+}
+impl Definitions {
+    fn read(state: &dyn StateView, targeted: bool) -> io::Result<Self> {
+        let mut sources = Vec::new();
+        let c = state.catalog();
+        if targeted
+            && c.types().is_empty()
+            && c.contracts().is_empty()
+            && c.implementations().is_empty()
+            && c.issues().is_empty()
+        {
+            for path in [CONFIG_PATH, LOCK_PATH, PROVISION_LOCK_PATH] {
+                if let Some(s) = state.resource(path) {
+                    sources.push((path.to_owned(), s));
+                }
+            }
+        } else {
+            for path in state.resource_paths() {
+                let s = state
+                    .resource(&path)
+                    .ok_or_else(|| invalid("resource missing in StateView"))?;
+                sources.push((path, s));
             }
         }
-    } else {
-        for path in state.resource_paths() {
-            let s = state
-                .resource(&path)
-                .ok_or_else(|| invalid("resource missing in StateView"))?;
-            files[&path] = json!(&*s);
-        }
+        Ok(Self { targeted, sources })
     }
-    Ok(files)
 }
 
 // One slot belongs to a worker, never to a folder or a request. Read
@@ -465,25 +473,33 @@ pub(super) struct Catalog {
     pub(super) tag: Option<String>,
 }
 impl Catalog {
-    fn observe(&mut self, files: &mut Json, edits: bool) {
-        let current = files.as_object().unwrap();
-        let size = current
+    fn observe(&mut self, read: &Definitions, edits: bool) -> Json {
+        let sources = &read.sources;
+        let size = sources
             .iter()
-            .map(|(k, v)| k.len() + v.as_str().unwrap().len())
+            .map(|(k, v)| k.len() + v.len())
             .sum::<usize>();
-        if edits || current.len() > 2048 || !(1024..=4 * 1024 * 1024).contains(&size) {
-            *self = Self::default();
-        } else if self.tag.is_some()
-            && self
-                .files
-                .as_object()
-                .is_some_and(|old| old.iter().eq(current.iter()))
+        let eligible = !edits && sources.len() <= 2048 && (1024..=4 * 1024 * 1024).contains(&size);
+        if eligible
+            && self.tag.is_some()
+            && self.files.as_object().is_some_and(|old| {
+                old.len() == sources.len()
+                    && old.iter().zip(sources).all(|((k, v), (name, body))| {
+                        k == name && v.as_str() == Some(body.as_ref())
+                    })
+            })
         {
-            *files = json!({});
-        } else {
-            self.files = files.clone();
-            self.tag = None;
+            return json!({});
         }
+        let files = Json::Object(
+            sources
+                .iter()
+                .map(|(k, v)| (k.clone(), Json::String(v.to_string())))
+                .collect(),
+        );
+        self.tag = None;
+        self.files = if eligible { files.clone() } else { Json::Null };
+        files
     }
 
     pub(super) fn acknowledge(&mut self, response: Option<String>, miss: bool) -> io::Result<()> {
@@ -628,8 +644,15 @@ pub(super) fn encode(
         .ops
         .iter()
         .any(|op| matches!(op, Op::ResourcePut(_) | Op::ResourceDelete(_)));
-    let mut files = resources(state, targeted && !catalog_edits)?;
-    catalog.observe(&mut files, catalog_edits);
+    let narrow = targeted && !catalog_edits;
+    if paths
+        .definitions
+        .as_ref()
+        .is_none_or(|d| d.targeted != narrow)
+    {
+        paths.definitions = Some(Definitions::read(state, narrow)?);
+    }
+    let mut files = catalog.observe(paths.definitions.as_ref().unwrap(), catalog_edits);
     let mut ids = json!({});
     let mut holders = paths.holders.clone();
     holders.extend(&touched);
