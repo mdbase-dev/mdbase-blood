@@ -80,6 +80,24 @@ priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value
 }
 
 pub fn Collection.client_read(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64) -> Value {
+    if args.field("method") == "file_page" { return client_file_page(args) }
+    // A caller serving an immutable snapshot can supply out-of-band
+    // attachments. Keep the alternate target set out of the resident
+    // session and its cached graph. Replica sessions already carry it.
+    if args.has("file_paths") {
+        let paths = args.get("file_paths")
+        if paths.kind != .List { return reject("invalid_request") }
+        let separate = c.record_index()
+        let fresh = QueryIndex {}
+        for path in paths.items {
+            if path.kind != .Text { return reject("invalid_request") }
+            separate.refs.objects.insert(path_key(path.text),path.text.clone())
+        }
+        return c.client_projection(args,mut separate,mut fresh,version)
+    }
+    c.client_projection(args,mut index,mut pages,version)
+}
+priv fn Collection.client_projection(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64) -> Value {
     let name = args.field("method")
     if name == "describe" { return c.client_catalog(args.get("definitions").yes()) }
     if name == "describe_typing" { return c.client_typing(args) }
@@ -145,4 +163,15 @@ test "wire reads use real links and ordered keyset pages with optional projectio
     assert matches.items[0].field("path") == "b.md"
     assert matches.items[1].field("kind") == "not_found"
     assert matches.items[2].field("kind") == "invalid"
+}
+
+test "file links see immutable extra targets and leave no stale targets in the resident index" {
+    let c = open_collection(single("files",single("todo.md",string("![Map](img/Map.png)"))))
+    let index = RecordIndex {}
+    let pages = QueryIndex {}
+    let request = flow("{method:get,path:todo.md,include:{links:true}}")?
+    let page = c.client_read(request.with("file_paths",texts(["img/Map.png"])),mut index,mut pages,1)
+    assert page.get("record").get("links").items[0].get("resolution").field("path") == "img/Map.png"
+    let later = c.client_read(request,mut index,mut pages,2)
+    assert later.get("record").get("links").items[0].get("resolution").field("kind") == "not_found"
 }

@@ -1,5 +1,13 @@
 import type {Files, Options, Session, Source} from './index.mjs';
 
+/** A dedicated content-addressed attachment store shared across tabs. */
+export function openBrowserFiles(options?:{database?:string}):Promise<{
+  has(revision:string):Promise<boolean>;
+  get(revision:string):Promise<Uint8Array|undefined>;
+  put(revision:string,bytes:Uint8Array):Promise<void>;
+  close():void;
+}>;
+
 export interface SavedCollection {
   readonly name: string;
   /** Stable across edits and unique across delete/recreate. */

@@ -3,7 +3,21 @@ import type {Replica,Transport,SyncResult,SyncOptions} from './replica.mjs';
 import type {ReplicaSession} from './replica-session.mjs';
 import type {ReplicaFolder} from './replica-folder.mjs';
 
+/** Immutable plaintext bytes keyed by the full SHA-256 content revision.
+ * Methods may be synchronous or asynchronous. Owners manage retention. */
+export interface FileStore {
+  has(revision:string):boolean|Promise<boolean>;
+  get(revision:string):Uint8Array|undefined|Promise<Uint8Array|undefined>;
+  put(revision:string,bytes:Uint8Array):void|Promise<void>;
+}
+export class MemoryFileStore implements FileStore {
+  has(revision:string):boolean;
+  get(revision:string):Uint8Array|undefined;
+  put(revision:string,bytes:Uint8Array):void;
+}
 export interface LocalOptions {
+  /** A file store is required for uploads. Omit for remote-only metadata. */
+  files?:FileStore;
   /** Caller-owned local log. Without one all writes stay pending. */
   log?:Transport;
   online?:boolean;

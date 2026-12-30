@@ -55,8 +55,30 @@ For a browser, replace the Node loader with `await wasmEngine(bytes)` from `mdba
 - A contract write is mapped by Blood into ordinary edits. A nested replacement retains unmapped siblings and carries the observed base. A contract page filters projected fields and can return an empty page with a continuation. Continue until the cursor is absent.
 - Local data operations include get, query, validation, links, rename and deletion previews, contract selection and write mapping, type creation, definition resources, atomic record edits, subscriptions, pending write recovery and conflict resolution. Type and field hints come from the accepted catalog.
 
+## Files and offline bytes
+
+Provide a separate content store to `openSdkHost` for attachments. All three options have the same three methods, `put`, `get` and `has`.
+
+- `new MemoryFileStore()` from `mdbase-blood/sdk` keeps bytes until the store is discarded.
+- `new SQLiteFileStore('attachments.sqlite')` from `mdbase-blood/replica-store` opens a dedicated SQLite database. Use a different file from the peer and log.
+- `await openBrowserFiles({database:'notes'})` from `mdbase-blood/browser` opens a dedicated IndexedDB namespace. Close persistent stores after the host.
+
+```js
+const host = await openSdkHost(sdk, engine, peer, {log, files});
+const client = await host.client();
+const upload = await client.files.upload('maps/legend.txt', new TextEncoder().encode('Red = closed'));
+await upload.confirmed;
+const map = await client.files.get(upload.fileId);
+const bytes = await client.files.download(map);
+await (await client.files.move(map, 'maps/key.txt', {updateRefs:true})).confirmed;
+```
+
+The connector stores and verifies bytes before admitting a file descriptor. Blood validates the path, inclusion policy, namespace, replacement revision, link rewrites and deletion. It also derives media classes, extension types and sorted pages. A move preserves identity across replicas. The transport accepts uploads and downloads up to 64 MiB, handles chunk retries, checks the full digest before returning ranges, and bounds unacknowledged data. A retry with the original mutation ID, file, path and bytes recovers the same identity.
+
+The log contains descriptors. Each collection owner chooses where to keep the **plaintext** bytes. Peers can share a trusted store. A peer with only the metadata reports `remote` and refuses downloads until the object is copied into its store. Retain the database with the collection and its backups. Stores are append-only, including old versions and objects left by failed submissions. There is no garbage collector, access control, encrypted transfer, Internet fetch or directory mirroring of attachment content. The ordinary Markdown checkout API still refuses file operations. Use standalone, stored or browser replicas for mixed content.
+
 ## Evidence and limits
 
 `make sdk-client` checks TypeScript declarations against the actual SDK and runs tests with in-memory, process and Wasm devices. `make sdk-editor` runs the original Editor `next-editor-records` and `native-note-observation` suites with the production SDK 0.9.138 from Connect `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. Only the testing helper import is redirected. The [fixture](../test/sdk/editor-fixture.mjs) seeds and edits a real Blood replica. One held-record condition is simulated at the SDK read boundary. These are application module tests. They cover neither the complete UI nor a deployed service.
 
-This is a local connector with a fixed editor grant. Do not expose it to other users, untrusted frames or a network. It provides no identity, grant enforcement, private collection protocol, remote publication, attachment service, collaborative rooms or hold resolution. Unsupported methods fail. The local exchange archive and the production Connect store have different formats. Keep the original collection and a backup when experimenting.
+This is a local connector with a fixed editor grant. Do not expose it to other users, untrusted frames or a network. It provides no identity, grant enforcement, private collection protocol, remote publication, hosted attachment service, collaborative rooms or hold resolution. Unsupported methods fail. The local exchange archive and the production Connect store have different formats. Keep the original collection and a backup when experimenting.

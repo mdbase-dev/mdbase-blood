@@ -69,7 +69,7 @@ The [host tests](../test/unique-write.test.mjs) also include two offline clients
 
 ## Production SDK against local Blood peers
 
-`make sdk-tests` runs the [local connector](sdk.md) across both targets against Editor’s pinned SDK 0.9.138. The initial run passed 11 direct client cases, 35 Editor record cases and 8 observation cases per target. Two cross-engine runs closed and reopened ordinary folder devices while a write was unconfirmed. The client and the two Editor modules are unchanged. The testing fixture drives Blood replicas and supplies one simulated hold. No Connect gateway or account participates.
+`make sdk-tests` runs the [local connector](sdk.md) across both targets against Editor’s pinned SDK 0.9.138. The initial run passed 11 direct client cases, 35 Editor record cases and 8 observation cases per target. Five file tests per engine additionally cover revision replacement, ranges and pagination, interrupted uploads, storage corruption and retry across a restart. Two cross-engine runs closed and reopened ordinary folder devices while a write was unconfirmed. The client and the two Editor modules are unchanged. The testing fixture drives Blood replicas and supplies one simulated hold. No Connect gateway or account participates.
 
 ## Local application rehearsal
 

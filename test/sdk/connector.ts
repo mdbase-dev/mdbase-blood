@@ -2,10 +2,10 @@ import * as sdk from '@mdbase-dev/sdk/thin-client';
 import type {Engine} from '../../lib/index.mjs';
 import type {Replica,Transport} from '../../lib/replica.mjs';
 import type {ReplicaSession} from '../../lib/replica-session.mjs';
-import {openSdkHost} from '../../lib/sdk.mjs';
+import {MemoryFileStore,openSdkHost} from '../../lib/sdk.mjs';
 
 export async function typecheck(engine:Engine,peer:Replica|ReplicaSession,log:Transport) {
-  const host=await openSdkHost(sdk,engine,peer,{log,online:false});
+  const host=await openSdkHost(sdk,engine,peer,{log,online:false,files:new MemoryFileStore()});
   const connector:sdk.Connector=host;
   const client=await sdk.connect({connector,app:{name:'studio',version:'1'}});
   const other:typeof client=await host.client({reconnect:false});

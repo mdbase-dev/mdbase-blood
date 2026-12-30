@@ -8,6 +8,16 @@ interface Durable {
   [Symbol.dispose]():void;
 }
 
+/** A separate immutable SQLite attachment database. */
+export class SQLiteFileStore {
+  constructor(filename:string|URL);
+  has(revision:string):boolean;
+  get(revision:string):Uint8Array|undefined;
+  put(revision:string,bytes:Uint8Array):void;
+  close():void;
+  [Symbol.dispose]():void;
+}
+
 export interface StoredReplica extends Replica,Durable {}
 export class StoredReplica {
   /** Require a pre-existing database for this device and collection. */

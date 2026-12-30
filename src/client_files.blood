@@ -1,0 +1,114 @@
+namespace mdbase
+
+// Keep the coarse inclusion class separate from the media type. For
+// example, an .ico is an image MIME type but belongs to the "other" class.
+// Never interpret bytes to infer a type, including HTML in a text file.
+pub fn file_media_type(path: str) -> str {
+    let dot = path.rfind(".") ?? { return "" }
+    match std.text.ascii_lower_str(tail(path,dot+1)) {
+        "png" => "image/png"
+        "jpg" | "jpeg" => "image/jpeg"
+        "gif" => "image/gif"
+        "webp" => "image/webp"
+        "svg" => "image/svg+xml"
+        "bmp" => "image/bmp"
+        "avif" => "image/avif"
+        "heic" => "image/heic"
+        "tif" | "tiff" => "image/tiff"
+        "ico" => "image/vnd.microsoft.icon"
+        "mp3" => "audio/mpeg"
+        "wav" => "audio/wav"
+        "m4a" => "audio/mp4"
+        "ogg" | "oga" => "audio/ogg"
+        "opus" => "audio/opus"
+        "flac" => "audio/flac"
+        "aac" => "audio/aac"
+        "mp4" | "m4v" => "video/mp4"
+        "mov" => "video/quicktime"
+        "webm" => "video/webm"
+        "mkv" => "video/x-matroska"
+        "avi" => "video/x-msvideo"
+        "ogv" => "video/ogg"
+        "pdf" => "application/pdf"
+        "epub" => "application/epub+zip"
+        "zip" => "application/zip"
+        "json" => "application/json"
+        "csv" => "text/csv"
+        "txt" => "text/plain"
+        "md" | "markdown" => "text/markdown"
+        "html" | "htm" => "text/html"
+        "css" => "text/css"
+        "js" | "mjs" => "text/javascript"
+        "xml" => "application/xml"
+        "yaml" | "yml" => "application/yaml"
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "woff2" => "font/woff2"
+        "woff" => "font/woff"
+        "ttf" => "font/ttf"
+        "otf" => "font/otf"
+        _ => ""
+    }
+}
+
+// The caller supplies live file paths from an accepted replica state.
+// This projection never copies attachment contents into the Markdown index.
+pub fn client_file_page(args: Value) -> Value {
+    let paths = args.get("paths")
+    let classes = args.get("media")
+    let folder = args.field("folder")
+    let prefix = if folder.is_empty() || folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    let after = args.field("after")
+    let limit = if args.has("limit") { args.get("limit").i() } else { 128i64 }
+    if paths.kind != .List || !matches_classes(classes) || limit < 1 || limit > 1000 { return reject("invalid_request") }
+    let eligible: Vec<str> = []
+    for path in paths.items {
+        if path.kind != .Text { return reject("invalid_request") }
+        if !path.text.starts_with(prefix) || path.text <= after { continue }
+        if classes.kind == .List && !classes.includes(string(media_class(path.text))) { continue }
+        eligible.push(path.text.clone())
+    }
+    eligible.sort()
+    let rows = list()
+    let result = valid_result(true)
+    for i in 0..eligible.len() {
+        if i >= limit.to_u64() {
+            result.put("after",string(eligible[i-1]))
+            break
+        }
+        let path = eligible[i]
+        let row = single("path",string(path)).with("media",string(media_class(path)))
+        let mime = file_media_type(path)
+        if !mime.is_empty() { row.put("mediaType",string(mime)) }
+        rows.items.push(move row)
+    }
+    result.with("files",move rows)
+}
+
+priv fn matches_classes(classes: Value) -> bool {
+    if classes.kind is .Missing { return true }
+    if classes.kind != .List { return false }
+    for name in classes.items {
+        match name.text {
+            "image" | "audio" | "video" | "pdf" | "other" => {}
+            _ => return false
+        }
+    }
+    true
+}
+
+test "attachment pages use path order, exact folders, extensions and a strict continuation" {
+    let query = flow("{paths:['img/Photo.JPG','img/sub/Tile.ico','img/fig.pdf','imgs/a.svg','read.me/NAME'],folder:img,limit:1}")?
+    let first = client_file_page(query)
+    assert first.get("files").items[0].field("mediaType") == "image/jpeg"
+    assert first.field("after") == "img/Photo.JPG"
+    let images = client_file_page(query.with("media",texts(["image"])))
+    assert images.get("files").items.len() == 1 && !images.has("after")
+    let second = client_file_page(query.with("after",first.get("after")))
+    assert second.get("files").items[0].field("media") == "pdf"
+    let third = client_file_page(query.with("after",second.get("after")))
+    assert third.get("files").items[0].field("mediaType") == "image/vnd.microsoft.icon"
+    assert third.get("files").items[0].field("media") == "other"
+    assert !third.has("after") && file_media_type("read.me/NAME").is_empty()
+}

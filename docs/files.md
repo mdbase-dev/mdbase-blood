@@ -8,6 +8,8 @@ build/mdbase history examples/files.json --archive | build/mdbase history -
 
 Check the second effect of entry 2. Its rewritten note now refers to `maps/Ridge.png`. Entry 3 records a conflict with `lost.deleted`. The newer map survives. Entry 4 switches the walk to unindexed Markdown. Entry 5 restores the shorter source at the same ID. The original archive and earlier versions may include private data.
 
+The [SDK connector](sdk.md#files-and-offline-bytes) can use these descriptors with real local bytes in memory, SQLite or IndexedDB. It checks content on storage and download. The planner handles the same operations with only metadata.
+
 ## What the engine knows
 
 Blood tracks an ordered local [record history](history.md). Records, files and deleted holders share one ID namespace. Live holders share one case-folded, normalized path namespace. A file has a path, a kind (`ordinary` or `unindexed_markdown`) and one immutable descriptor. The engine works on the descriptor only. A host supplies trusted metadata, stores the actual bytes, and handles capture, authentication, authorization, network transfers and storage transactions. These operations never read, move or delete a physical attachment.
