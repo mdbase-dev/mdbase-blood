@@ -16,7 +16,7 @@ For deterministic writes, inject a `clock` (ISO 8601 instant or an object with `
 
 ### WebAssembly
 
-`build/mdbase.wasm` targets `wasm32-unknown-unknown`. It exports its own memory. [lib/wasm.mjs](../lib/wasm.mjs) verifies that the module has no imports, calls initializers, allocates aligned buffers and frees them even on errors. A caller using `mdbase_replay(inputPtr, inputLen, outputPtr, capacity)` gets the required output length. Reissue the deterministic call with a larger buffer if necessary. A zero length signals invalid UTF-8. Memory growth invalidates any previously acquired JavaScript views.
+`build/mdbase.wasm` targets `wasm32-unknown-unknown`. It exports its own memory. [lib/wasm.mjs](../lib/wasm.mjs) verifies that the module has no imports, calls initializers, allocates aligned buffers and frees them on success or a rejected request. If an export traps, the host propagates the original trap, skips further calls including cleanup and retires every session on that instance. To recover, instantiate the compiled module again and open fresh sessions. A caller using `mdbase_replay(inputPtr, inputLen, outputPtr, capacity)` gets the required output length. Reissue the deterministic call with a larger buffer if necessary. A zero length signals invalid UTF-8. Memory growth invalidates any previously acquired JavaScript views.
 
 In a session, [records](../src/record.blood) own their original bytes and a parsed mapping. Path-derived values and read defaults borrow that mapping until a rule needs an overlay. An edit reparses only its target to recover exact YAML formatting. A saved view borrows indexed frontmatter as it evaluates each row.
 
