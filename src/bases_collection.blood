@@ -109,7 +109,7 @@ pub fn Collection.base_observations(c: Collection,observations: Value,path: str)
     facts.or_empty().with("modified_ms",integer(ms))
 }
 priv fn Collection.base_sources(c: Collection,idx: RecordIndex,observations: Value,inventory: Value,mut caps: BaseCapabilities,mut meter: BaseMeter) -> Vec<BaseSource> fails { BaseError } {
-    if meter.windowed && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
+    if meter.per_source && c.files.keys.len() > meter.max_rows() { fail exhausted("incremental_source") }
     meter.charge(c.files.keys.len(),c.files.keys.len()*128)?
     let sources = Vec.with_capacity<BaseSource>(c.files.keys.len())
     let captures = 0u64
@@ -173,10 +173,10 @@ pub fn Collection.base_key(c: Collection,source: BaseSource,fields: Value,slot: 
     } else {
         c.bind_source(source,fields,BaseRead {},index,mut ctx)?
     }
-    let projected = ctx.project(plan,source.path,!ctx.meter.windowed)?
+    let projected = ctx.project(plan,source.path,!ctx.meter.per_source)?
     ctx.meter.end_item()
     let .Some(row) = projected else { return .None }
-    if ctx.meter.windowed {
+    if ctx.meter.per_source {
         ctx.meter.charge(1,source.path.len()+256)?
         for value in row.sort.items { ctx.meter.cost(value,1,false)? }
         if row.group.kind != .Missing { ctx.meter.cost(row.group,1,false)? }
@@ -294,7 +294,7 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
         return header.overlay(plan.explain(sources,idx,clock,mut ctx,args.get("candidate_paths").yes())?)
     }
     if args.get("candidate_scan").yes() && !args.has("max_steps") && !args.has("max_allocation") {
-        plan.enable_scan(ctx.hints,clock,ctx.meter.windowed)
+        plan.enable_scan(ctx.hints,clock,ctx.meter.per_source)
     }
     if group_order.text == "first_seen" && plan.group != "" { plan.group = "first_seen" }
     let links = if indexed { LinkIndex {} } else { c.link_index() }

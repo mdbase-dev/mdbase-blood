@@ -214,6 +214,32 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.equal(success(await client.executeAppBases(query(updated))).view.sourceRevision,sdk.revisionOf(edited));
   });
 
+  test(backend+' replaces a 200-row task prefix with one complete execution',async t=>{
+    const count=401;
+    const add={'Views/Tasks.base':[
+      'filters: file.hasTag("outside")','views:','  - type: table','    name: Archive',
+      '    order: [file.name, title]','    sort:','      - property: title','        direction: ASC','',
+    ].join('\n')};
+    const extra=Array.from({length:16},(_,i)=>'field'+i);
+    for(let i=0;i<count;i++){
+      const key=String(i).padStart(3,'0');
+      add['Project/'+key+'.md']=['---','tags: [outside]','title: Task '+key,
+        ...extra.map(f=>f+': Capture '+key),'---',''].join('\n');
+    }
+    const {client}=await open(t,add);
+    const v=success(await client.listAppBasesViews(discover)).views.find(v=>v.name==='Archive');
+    const request={...select(v),hints:new Map(),rowProperties:['title',...extra]};
+    const preview=success(await client.executeAppBases({...request,window:{offset:0,limit:200}}));
+    assert.equal(preview.rows.length,200);
+    assert.equal(preview.window.totalMatchedRows,count);
+    const full=success(await client.executeAppBases(request));
+    assert.equal(full.window,undefined);
+    assert.equal(full.rows.length,count);
+    assert.deepEqual(full.rows.slice(0,200),preview.rows);
+    assert.equal(full.rows.at(-1).path,'Project/400.md');
+    assert.equal(full.rows.at(-1).cells[1].value,'Task 400');
+  });
+
   if(backend==='stdio')test(backend+' warm pages reflect a rename, outside edits and a reopen in UUID order',async t=>{
     const f=folderFixture(t,{...files,'Views/Ties.base':[
       'filters: file.hasTag("tie")','views:','  - type: table','    name: Ties',

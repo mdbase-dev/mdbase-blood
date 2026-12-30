@@ -93,7 +93,7 @@ pub struct BaseMeter {
     work: u64 = 2000000
     allocation: u64 = 1048576
     cancelled: bool = false
-    windowed: bool = false
+    per_source: bool = false
     app: bool = false
     step_floor: u64 = 0
     byte_floor: u64 = 0
@@ -108,23 +108,26 @@ pub fn base_meter(args: Value) -> BaseMeter {
     BaseMeter {work:constrained_int(args.get("max_steps"),2000000),
         allocation:constrained_int(args.get("max_allocation"),1048576),cancelled:args.get("cancelled").yes()}
 }
-// Windowed directory requests have a cumulative budget and the ordinary
+// App collection requests and explicit windows use the ordinary
 // per-source work and allocation bounds. Temporary semantic bindings die
 // with the row. All work and retained output are charged across the scan.
 pub fn base_collection_meter(args: Value) -> BaseMeter {
-    let discovery = args.field("op") == "list_bases" && args.get("x-blood-app").yes()
-    if !args.has("window") && args.field("op") != "explain_base" && !discovery { return base_meter(args) }
+    // An app can replace its first window with the complete view.
+    // Keep the same accounting whether or not it requests a prefix.
+    if !args.has("window") && args.field("op") != "explain_base" && !args.get("x-blood-app").yes() {
+        return base_meter(args)
+    }
     BaseMeter {work:constrained_int(args.get("max_steps"),64000000),
-        allocation:constrained_int(args.get("max_allocation"),134217728),cancelled:args.get("cancelled").yes(),windowed:true}
+        allocation:constrained_int(args.get("max_allocation"),134217728),cancelled:args.get("cancelled").yes(),per_source:true}
 }
 pub fn BaseMeter.begin_item(mut m: BaseMeter) {
-    if !m.windowed { return }
+    if !m.per_source { return }
     m.step_floor = if m.work > 2000000 { m.work-2000000 } else { 0u64 }
     m.byte_floor = if m.allocation > 1048576 { m.allocation-1048576 } else { 0u64 }
 }
 pub fn BaseMeter.begin_projection(mut m: BaseMeter) {
     m.begin_item()
-    if m.windowed {
+    if m.per_source {
         m.scratch = true
         m.remaining = m.allocation-m.byte_floor
     }
@@ -135,7 +138,7 @@ pub fn BaseMeter.end_item(mut m: BaseMeter) {
     m.step_floor = 0
     m.byte_floor = 0
 }
-pub fn BaseMeter.max_rows(m: BaseMeter) -> u64 { if m.windowed { 65536 } else { 10000 } }
+pub fn BaseMeter.max_rows(m: BaseMeter) -> u64 { if m.per_source { 65536 } else { 10000 } }
 pub fn BaseMeter.check(m: BaseMeter) fails { BaseError } {
     if m.cancelled { fail BaseError {code:"query_cancelled",detail:"cancelled"} }
 }

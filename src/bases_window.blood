@@ -137,3 +137,32 @@ test "projection scratch is bounded per row, retained data and work stay cumulat
     unwindowed.end_item()
     assert (try unwindowed.charge(1,1)) is .Err
 }
+
+test "full app views enforce per-source limits and any tighter request cap" {
+    let request = flow("{op: execute_base, x-blood-app: true}")?
+    let full = base_collection_meter(request)
+    let page = base_collection_meter(request.with("window",obj()))
+    assert full.per_source && full.allocation == page.allocation && full.work == page.work
+    full.begin_item()
+    assert (try full.charge(2000001,0)) is .Err
+    assert (try full.charge(0,1048577)) is .Err
+    full.charge(2000000,1048576)?
+    full.end_item()
+    full.begin_projection()
+    full.charge(2000000,1048576)?
+    assert (try full.charge(0,1)) is .Err
+    full.end_item()
+    assert full.work == 60000000 && full.allocation == 133169152
+    let limited = base_collection_meter(flow("{x-blood-app: true, max_allocation: 8192, max_steps: 50}")?)
+    limited.begin_item()
+    limited.charge(40,8180)?
+    limited.end_item()
+    limited.begin_projection()
+    assert (try limited.charge(10,13)) is .Err
+    assert (try limited.charge(11,12)) is .Err
+    limited.charge(10,12)?
+    limited.end_item()
+    assert limited.allocation == 12 && limited.work == 0
+    let plain = base_collection_meter(flow("{op: execute_base}")?)
+    assert !plain.per_source && plain.allocation == 1048576 && plain.work == 2000000
+}

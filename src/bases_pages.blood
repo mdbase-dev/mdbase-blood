@@ -52,7 +52,9 @@ pub fn BaseOutput.append(mut out: BaseOutput,c: Collection,source: BaseSource,fi
     ctx.meter.charge(path.len()+text.len(),path.len()+192)?
     let item = single("path",string(path)).with("revision",string(revision(text)))
     ctx.meter.begin_item()
-    if window.enabled {
+    // A full app view also postpones rendering until after selection.
+    // Its wire response still has no window or placement metadata.
+    if ctx.meter.per_source {
         c.bind_source(source,fields,plan.scan.display,links,mut ctx)?
         item.put("cells",ctx.display_columns(plan)?)
     } else { item.put("cells",cells.clone()) }

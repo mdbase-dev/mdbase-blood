@@ -28,9 +28,9 @@ priv fn BaseView.read_set(plan: BaseView,display: bool) -> BaseRead {
     let fields = plan.requirements(display) ?? { return BaseRead {} }
     BaseRead {narrow:true,fields:fields.get("fields").strings()}
 }
-pub fn BaseView.enable_scan(mut plan: BaseView,hints: Value,clock: EvalClock,windowed: bool) {
+pub fn BaseView.enable_scan(mut plan: BaseView,hints: Value,clock: EvalClock,per_source: bool) {
     let full = plan.read_set(true)
-    let semantic = if windowed { plan.read_set(false) } else { full.clone() }
+    let semantic = if per_source { plan.read_set(false) } else { full.clone() }
     let filter = plan.raw_candidate(hints,clock)
     plan.scan = BaseScan {active:true,filter:move filter,semantic:move semantic,display:move full}
 }

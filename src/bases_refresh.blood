@@ -33,7 +33,7 @@ pub fn BaseEdits.note(mut edits: BaseEdits,source: BaseSource,cost: BaseContribu
     edits.costs.push(BaseContribution {steps:cost.steps+source.cost.steps,bytes:cost.bytes+source.cost.bytes,used_link})
 }
 priv fn edit_capacity(meter: BaseMeter) -> bool {
-    meter.windowed && meter.work >= 2000000 && meter.allocation >= 67108864
+    meter.per_source && meter.work >= 2000000 && meter.allocation >= 67108864
 }
 pub fn BaseEdits.finish(mut edits: BaseEdits,move rows: Vec<BaseRow>,meter: BaseMeter) {
     edits.enabled = edits.enabled && edit_capacity(meter)
