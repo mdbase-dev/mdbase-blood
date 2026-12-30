@@ -85,9 +85,34 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
   --rounds 24 --writes 15 --queries 11 ../full .
 ```
 
+## First sorted page
+
+A CPU profile of the standalone Blood process found 1,156 of the 1,989 samples in the first index build under the YAML parser. Those samples came from 11 runs on the migrated fixture. In particular, resizing field arrays and finding field separators cost more than converting scalar values. The parser now sizes the root object from unindented lines. It can skip the state machine for a simple separator and uses the same scalar resolver. The index uses its normalized path map to detect when it can skip a separate sort for collisions.
+
+[These 72 measured visits](measurements/index-visits.csv) compare `002459c` with the revised reader, then use the same revised executable with one, two and four workers. All use Blood 0.0.28 with native symbols, cached files on tmpfs and 16 logical CPUs. The order switches in each of twelve pairs after a warmup pair. Each visit opens the same 10,018-file collection as the previous writer, reads one task, checks the first 25 open tasks sorted by title and path, then makes three protected title edits. The driver checks file bytes against the revision, stable IDs and identical ordered page results. Each pair uses the same history, so the previous edit determines the title on the next visit.
+
+Numbers are medians in milliseconds. “After open” includes the point read, its revision check and the sorted page. “From start” also includes process launch and reopening. CPU is process-wide, including workers. Each win count is out of twelve pairs.
+
+| Comparison | Load | After open | CPU after open | From start | Faster after open / from start |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Previous → revised, serial | 18.75–20.59 | 180.2 → 145.4 | 179.0 → 143.7 | 439.3 → 397.5 | 11 / 8 |
+| One → two workers | 18.38–18.94 | 152.1 → 101.6 | 147.3 → 161.6 | 428.1 → 379.7 | 9 / 8 |
+| One → four workers | 17.71–19.21 | 140.0 → 86.6 | 138.3 → 176.5 | 394.1 → 363.8 | 12 / 9 |
+
+The serial change saved 12.4 MiB of peak resident memory. Four workers added 4.2 MiB over the revised serial process and cost 38 ms of extra CPU after opening. Different rows ran under different load. Compare within each row.
+
+On Linux, `BLOOD_THREADS=2` or `4` opts into parsing independent ranges when the host first needs the full read index. At least 1,024 records are needed for two ranges and 2,048 for four. The first range also owns the path index. After joining, the host adds identities and uniqueness entries in the original order. A direct point read or selective cold equality lookup can still avoid constructing the index. SDK calls that first load type information use the same index builder. All read paths use the admitted snapshot. No parsed state is trusted across opens.
+
+```sh
+python3 -B scripts/bench-guard.py "$old" "$new" --threads 1 --rounds 12 --writes 3
+for width in 2 4; do
+  python3 -B scripts/bench-guard.py "$new" "$new" --threads "$width" --rounds 12 --writes 3
+done
+```
+
 ## Concurrent checks before a save
 
-The standalone Linux folder host checks files one at a time by default. Set `BLOOD_THREADS=2` or `BLOOD_THREADS=4` before starting it to give the check more readers. This setting affects the final full-folder check after journal publication. It keeps the outside-edit protection in place. The `targets` option skips some checks and has different semantics.
+The standalone Linux folder host checks files one at a time by default. Set `BLOOD_THREADS=2` or `BLOOD_THREADS=4` before starting it to give the check more readers. This setting affects the final full-folder check after journal publication and [building the read index](#first-sorted-page). It keeps the outside-edit protection in place. The `targets` option skips some checks and has different semantics.
 
 [Three runs on the same 10,018-file fixture](measurements/guard-visits.csv) used Blood 0.0.28. Each run alternated configurations on one history for twelve pairs after a warmup pair. The control run compares `f5c1a26` with the revised build at one reader. The other two runs compare the **same executable** at different reader counts. Each visit starts a process, reopens the folder, reads a task, checks a sorted page, then makes seven guarded title edits. The driver verifies identity, revision against the saved Markdown and title across process boundaries. Times below are medians in milliseconds. Each repeat sample is the median of writes two through seven.
 

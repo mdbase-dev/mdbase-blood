@@ -128,6 +128,7 @@ native-checkout-tests: all native-library build/host-probe
 library-read-races: native-library
 	python3 -B test/test_host_read.py
 	python3 -B test/test_parallel_reads.py
+	python3 -B test/test_parallel_index.py
 library-tests: all native-library library-check library-client library-interrupt native-peer-tests native-checkout-tests library-read-races
 	MDBASE_BLOOD_BACKEND=standalone MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local.test.mjs test/local-budget.test.mjs test/local-protection.test.mjs test/native-library.mjs
 	node --no-warnings examples/local.mjs standalone

@@ -1,0 +1,63 @@
+namespace mdbase
+
+// The first range owns the index. Other workers only parse immutable
+// slices. Append their results in folder order to keep duplicate names,
+// uniqueness postings and ties independent of worker scheduling.
+priv fn Collection.read_range(c: Collection,lo: u64,hi: u64) -> Vec<Record> {
+    let records = Vec.with_capacity<Record>(hi-lo)
+    for i in lo..hi { records.push(c.record(c.files.keys[i],c.files.items[i].text)) }
+    records
+}
+priv fn RecordIndex.include_range(mut idx: RecordIndex,move records: Vec<Record>) {
+    for r in move records { push_indexed_record(mut idx,move r) }
+}
+priv fn Collection.read_pair(c: Collection) -> RecordIndex needs { std.tasks.Tasks } {
+    let n = c.files.keys.len()
+    let (idx,right) = all { index_prefix(c,n/3),c.read_range(n/3,n) }
+    idx.include_range(move right)
+    idx
+}
+priv fn Collection.read_groups(c: Collection,workers: u64) -> RecordIndex needs { std.tasks.Tasks } {
+    let n = c.files.keys.len()
+    if n < 1024 { return c.record_index() }
+    if workers < 4 || n < 2048 { return c.read_pair() }
+    // Give the first range less parsing because it also indexes all
+    // paths. Every job owns its output until the join.
+    let first = n/6
+    let span = (n-first)/3
+    let (idx,second,third,last) = all {
+        index_prefix(c,first),c.read_range(first,first+span),
+        c.read_range(first+span,first+2*span),c.read_range(first+2*span,n)
+    }
+    idx.include_range(move second)
+    idx.include_range(move third)
+    idx.include_range(move last)
+    idx
+}
+
+priv fn fill_host_index(mut s: Session,h: RecordHistory,workers: u64) needs { std.tasks.Tasks } {
+    s.current = h.text_snapshot()
+    s.index = s.current.read_groups(workers)
+    index_plan_files(mut s,h)
+}
+
+// Only a cold local read needs this path. Perform the ordinary query
+// validation and selective lookup before scheduling a full parse.
+priv fn first_host_read(mut s: Session,args: Value,workers: u64) -> Value needs { std.tasks.Tasks } {
+    if workers < 2 { return s.command(args) }
+    let .Some(history) = s.history.take() else { return s.command(args) }
+    if args.field("name") != "query" {
+        fill_host_index(mut s,history,workers)
+        s.history = .Some(move history)
+        return s.command(args)
+    }
+    let result = match prepare_local_page(s,history,helper_order(args.get("input"),true),args) {
+        .Answer(early) => early
+        .Scan(query) => {
+            fill_host_index(mut s,history,workers)
+            read_local_page(mut s,history,query)
+        }
+    }
+    s.history = .Some(move history)
+    result.with("version",integer(s.version))
+}

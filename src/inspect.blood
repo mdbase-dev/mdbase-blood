@@ -26,20 +26,38 @@ pub struct RecordIndex {
     duplicates: Value = list()
 }
 
-pub fn Collection.record_index(c: Collection) -> RecordIndex {
-    let result = RecordIndex {records:Vec.with_capacity<Record>(c.files.keys.len()),unique:c.unique_index(),duplicates:groups(c.files.keys),
+// Record all paths once. The folded table detects collisions as a side
+// effect of indexing. Only the uncommon ambiguous case needs sorted
+// groups and the reverse mapping from original spelling to diagnostic.
+// Only use the index after all remaining records have joined it.
+priv fn index_prefix(c: Collection,end: u64) -> RecordIndex {
+    let n = c.files.keys.len()
+    let result = RecordIndex {records:Vec.with_capacity<Record>(n),unique:c.unique_index(),
         refs:LinkIndex {id:c.settings.field("id_field"),active:true}}
-    for i in 0..result.duplicates.items.len() {
-        for name in result.duplicates.items[i].items { result.collisions.insert(name.text.clone(),i) }
+    result.refs.paths.reserve(n)
+    result.refs.folded.reserve(n)
+    result.refs.stems.slots.reserve(n)
+    result.refs.stems.entries.reserve(n)
+    for i in 0..n { result.refs.add_path(c,i) }
+    if result.refs.folded.len() < n {
+        result.duplicates = groups(c.files.keys)
+        for i in 0..result.duplicates.items.len() {
+            for name in result.duplicates.items[i].items { result.collisions.insert(name.text.clone(),i) }
+        }
     }
-    for i in 0..c.files.keys.len() {
-        let r = c.record(c.files.keys[i],c.files.items[i].text)
-        result.refs.add_path(c,i)
-        result.refs.add_identity(r.persisted(),i)
-        result.unique.add(r,i)
-        result.records.push(move r)
+    for i in 0..end {
+        push_indexed_record(mut result,c.record(c.files.keys[i],c.files.items[i].text))
     }
     result
+}
+priv fn push_indexed_record(mut idx: RecordIndex,move r: Record) {
+    let i = idx.records.len()
+    idx.refs.add_identity(r.persisted(),i)
+    idx.unique.add(r,i)
+    idx.records.push(move r)
+}
+pub fn Collection.record_index(c: Collection) -> RecordIndex {
+    index_prefix(c,c.files.keys.len())
 }
 
 pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) {
@@ -117,3 +135,35 @@ test "bulk validation reports the file and excludes resources and hidden paths" 
     assert summary.get("diagnostics").items[0].field("path") == "one.md"
 }
 
+
+test "every index split preserves path winners and sorted collision diagnostics" {
+    let c = Collection {files:obj()}
+    for path in ["z.md","Straße.md","a/Note.md","Cafe\u{0301}.md","other.md","Café.md",
+                 "STRASSE.md","Z.MD","b/Note.md"] {
+        c.files.put(path,string("Document at $path"))
+    }
+    let n = c.files.keys.len()
+    let expected = groups(c.files.keys)
+    assert expected.items.len() == 3
+    for split in 0..(n+1) {
+        let idx = index_prefix(c,split)
+        for i in split..n {
+            push_indexed_record(mut idx,c.record(c.files.keys[i],c.files.items[i].text))
+        }
+        assert idx.records.len() == n && idx.duplicates.json() == expected.json()
+        assert idx.collisions.len() == 6
+        for i in 0..n {
+            let path = c.files.keys[i]
+            assert idx.records[i].path == path
+            assert (idx.refs.paths.get(path) ?? n) == i
+        }
+        for i in 0..expected.items.len() {
+            let pair = expected.items[i].items
+            for name in pair {
+                let first = idx.refs.folded.get(path_key(name.text)) ?? n
+                assert first < n && c.files.keys[first] == pair[0].text
+                assert (idx.collisions.get(name.text) ?? n) == i
+            }
+        }
+    }
+}

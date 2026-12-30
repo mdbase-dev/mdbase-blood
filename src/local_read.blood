@@ -88,16 +88,28 @@ priv fn Collection.local_validation(c: Collection,r: Record) -> Value {
 }
 priv fn local_path_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
 
-priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: Value) -> Value {
+// A cold, selective lookup can answer directly. Otherwise the caller
+// must populate the complete index before evaluating the prepared query.
+priv enum LocalPage { Answer(Value), Scan(Value) }
+priv fn prepare_local_page(s: Session,h: RecordHistory,input: Value,args: Value) -> LocalPage {
     let query = if input.has("query") { input.get("query") } else { obj() }
-    if (try query_shape(query,false)) is .Err(e) { return invalid(local_query_error(e.result().get("error"))) }
+    if (try query_shape(query,false)) is .Err(e) { return .Answer(invalid(local_query_error(e.result().get("error")))) }
     if !query.has("timezone") && args.has("timezone") { query.put("timezone",args.get("timezone")) }
     query.put("clock",args.get("clock"))
     if !s.index.refs.active {
-        if cold_lookup(h,query) is .Some(result) { return move result }
-        s.refresh_plan_reads(h)
+        if cold_lookup(h,query) is .Some(result) { return .Answer(move result) }
     }
+    .Scan(move query)
+}
+priv fn read_local_page(mut s: Session,h: RecordHistory,query: Value) -> Value {
+    s.refresh_plan_reads(h)
     local_rows(s.current,mut s.index,mut s.pages,h,query)
+}
+priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: Value) -> Value {
+    match prepare_local_page(s,h,input,args) {
+        .Answer(result) => result
+        .Scan(query) => read_local_page(mut s,h,query)
+    }
 }
 
 // On a cold folder an equality lookup need not parse every document.

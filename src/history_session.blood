@@ -89,6 +89,9 @@ pub fn Session.refresh_plan_reads(mut s: Session,h: RecordHistory) {
     if s.index.refs.active { return }
     s.current = h.text_snapshot()
     s.index = s.current.record_index()
+    index_plan_files(mut s,h)
+}
+priv fn index_plan_files(mut s: Session,h: RecordHistory) {
     for row in h.records {
         if row.file() { s.index.refs.objects.insert(path_key(row.path),row.path.clone()) }
     }

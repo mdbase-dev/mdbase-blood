@@ -61,7 +61,9 @@ priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value,receipt: Valu
         args.put("action",string("local_resolve"))
         if resolution.kind is .Object { args.put("held",resolution.clone()) }
     }
-    let reply = folder.state.engine.command(args)
+    let reply = if !folder.state.engine.index.refs.active && name != "get" && name != "document" && !library_writes(name) {
+        first_host_read(mut folder.state.engine,args,check_workers())
+    } else { folder.state.engine.command(args) }
     if reply.has("error") { return single("error",reply.get("error")) }
     if !reply.get("valid").yes() || !reply.has("ok") { fail observation_error(reply) }
     if receipt.kind == .Object { reply.put("client_receipt",receipt.clone()) }
