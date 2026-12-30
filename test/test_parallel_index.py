@@ -79,6 +79,34 @@ class ColdPage(unittest.TestCase):
             with self.subTest(workers=workers):
                 self.assertEqual(expected, self.visit(workers, requests))
 
+    def test_mixed_opening_groups(self):
+        # Include both sides of the buffer limit, the ordinary 1 MiB
+        # admission limit and invalid sources in the same directory.
+        notes = self.root / "notes"
+        (notes / "0005.md").write_bytes(b"letter" * 682 + b"1234")
+        (notes / "0115.md").write_bytes(b"letter" * 682 + b"12345")
+        (notes / "0154.md").write_bytes(b"x" * 1048577)
+        (notes / "0310.md").write_bytes(b"\xff\x01")
+        (notes / "0461.md").write_bytes(b"large" * 5000 + b"\xff")
+        (notes / "bad?.md").write_bytes(b"not portable")
+        (notes / "0450.md").write_bytes(b"")
+        (notes / "outside.md").symlink_to(self.root / "mdbase.yaml")
+        requests = [request("scan_report"), request("document", target="notes/0005.md"),
+                    request("document", target="notes/0115.md"), request("document", target="notes/0450.md"),
+                    request("query", query=PAGE)]
+        expected = self.visit(1, requests)
+        self.assertEqual(expected[0]["ok"]["skipped"], [
+            {"path": "notes/0154.md", "reason": "oversized"},
+            {"path": "notes/0310.md", "reason": "invalid_utf8"},
+            {"path": "notes/0461.md", "reason": "invalid_utf8"},
+            {"path": "notes/bad?.md", "reason": "forbidden_character"},
+        ])
+        for answer in expected[1:]:
+            self.assertIn("ok", answer)
+        for workers in (2, 4):
+            with self.subTest(workers=workers):
+                self.assertEqual(expected, self.visit(workers, requests))
+
     def test_prepare_index_before_an_sdk_projection(self):
         requests = [request("types"), request("query", query=PAGE), request("links", target=LAST),
                     request("validate_one", target=FIRST), request("document", target=LAST)]

@@ -119,6 +119,7 @@ def main():
     parser.add_argument("original", type=Path)
     parser.add_argument("revised", type=Path)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--baseline-threads", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--writes", type=int, default=7)
     parser.add_argument("--size", type=int, default=0, help="Use a synthetic fixture instead of the migrated vault")
@@ -140,13 +141,13 @@ def main():
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(text.encode())
         emit(type="settings", sha256=digests, files=len(files), rounds=args.rounds,
-             writes=args.writes, threads=args.threads)
+             writes=args.writes, threads=args.threads, baseline_threads=args.baseline_threads)
         outputs = [[], []]
         expected, observed = None, {}
         names = ["Guard A", "Guard B"]
         for r in range(args.rounds + 1):
             for i in ([1, 0] if r and r % 2 == 0 else [0, 1]):
-                workers = args.threads if i else 1
+                workers = args.threads if i else args.baseline_threads
                 load = round(os.getloadavg()[0], 2)
                 info, expected = visit(paths[i], workers, folder, expected, args.writes, names, observed)
                 emit(type="sample", index=i, round=r, load=load, threads=workers, **info)

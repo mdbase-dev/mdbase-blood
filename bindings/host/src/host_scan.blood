@@ -94,14 +94,23 @@ priv fn read_host_block(dir: std.os.DirFd,path: str,limit: u64,mut bytes: std.by
     .Some(HostBlock {stamp,birth})
 }
 
-priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,path: str,pending: Value)
-    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+priv fn claim_source(mut scan: HostScan) fails { CliError } {
     scan.seen += 1
     if over_budget(scan.disk.constrained,scan.seen,0) { fail host_failure("too_large","Too many collection files") }
+}
+
+priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,path: str,pending: Value)
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    claim_source(mut scan)?
     let reason = check_path(path)
     if reason != "ok" { skip_hosted(mut scan,path,reason); return }
     let bytes = std.bytes.Bytes.new()
     let observed: Option<HostBlock> = if std.os.linux() { read_host_block(dir,path,1048576,mut bytes)? } else { .None }
+    admit_source(mut scan,root,dir,db,path,pending,observed,move bytes)?
+}
+priv fn admit_source(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,path: str,pending: Value,
+    observed: Option<HostBlock>,move bytes: std.bytes.Bytes)
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     let stamp = if observed is .Some(block) { block.stamp } else { file_stamp("$root/$path")? }
     let allowed: Vec<str> = []
     if stamp.bytes > 1048576 {
@@ -171,7 +180,11 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
     -> Option<HostScan> needs { std.sys.Fs,std.os.Libc,LocalSql,std.sys.Env,std.tasks.Tasks } fails { CliError } {
     verify_lease(lease)?
     let warm = !cache.stamps.is_empty()
-    let workers = if warm && publishing { check_workers() } else { 1u64 }
+    // Incremental scans and recovery stay serial. Only an ordinary full
+    // observation or a published precommit check can use the reader pool.
+    let opening = !warm && !publishing && pending.kind is .Missing
+    let workers = if opening || (warm && publishing) { check_workers() } else { 1u64 }
+    let batch_open = opening && workers >= 4
     let visited = 0u64
     let scratch = std.bytes.Bytes.new()
     let root = lease.root
@@ -232,6 +245,14 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
             let key = "$prefix$name"
             if entry.kind is .Dir { folders.push("$key/") }
             else if entry.kind is .File && key != "mdbase.yaml" && discovered_path(scan.layout,key) {
+                if grouped && batch_open {
+                    paths.push(move key)
+                    if paths.len() == 1024 {
+                        open_group(mut scan,root,dir,db,paths)?
+                        paths = []
+                    }
+                    continue
+                }
                 if warm {
                     visited += 1
                     if grouped {
@@ -252,7 +273,10 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
                 if warm && !scan.skipped.is_empty() { return .None }
             }
         }
-        if !paths.is_empty() { compare_group(root,dir,cache,paths,workers)? }
+        if !paths.is_empty() {
+            if batch_open { open_group(mut scan,root,dir,db,paths)? }
+            else { compare_group(root,dir,cache,paths,workers)? }
+        }
         let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
         if !same_directory(local,after) || after.changed.ns != local.changed.ns { fail journal_conflict(sub) }
     }

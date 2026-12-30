@@ -85,6 +85,32 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
   --rounds 24 --writes 15 --queries 11 ../full .
 ```
 
+## Reading the folder on startup
+
+The read index in the next section is built after opening. Here we measure the earlier file observation and identity work separately. All probes used Blood 0.0.28 on Linux, a persistent 10,000-note task folder on tmpfs, an untimed warmup pair followed by alternating visits and three title changes per visit. [The raw samples](measurements/opening-visits.csv) include CPU time across all threads, process size, worker count, the first sorted page, saves and the SHA-256 of each executable. Load is the one-minute system average on 16 logical CPUs. Times below are medians in ms.
+
+First, `1fbcd2e` classifies every entry once while building a history and reserves space in the observation tables for large directories. Comparing one reader with the previous one-reader index build, reopen CPU time improved from 299 to 288 ms in median, winning 9 of 12 pairs. Elapsed time moved from 471 to 341 ms under load 24.56–28.48. The difference in CPU time is a better guide to the work saved than the large change in elapsed time.
+
+Next we tried overlapping the initial file reads. Small groups of 128 names lost to the original serial reader. Four readers took 340 ms against 304 ms and two took 323 ms against 310 ms. Larger groups made the four-reader option useful on a quieter machine. For these trials we held the worker budget for sorting and saving fixed on both sides. Only opening changed.
+
+| Trial | Load | Reopen | CPU for reopen | Through page | Faster opens | Faster trips through page |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Two workers | 21.81–22.69 | 322 → 327 | 283 → 308 | 453 → 442 | 4/12 | 5/12 |
+| Two workers | 13.66–15.37 | 279 → 264 | 266 → 273 | 381 → 383 | 6/12 | 4/12 |
+| Four workers | 22.92–23.44 | 325 → 304 | 284 → 305 | 449 → 428 | 7/12 | 5/12 |
+| Four workers | 14.15–15.01 | 201 → 179 | 200 → 218 | 274 → 248 | 10/12 | 10/12 |
+| Four workers, final build | 13.81–17.80 | 309 → 319 | 286 → 305 | 466 → 443 | 5/16 | 10/16 |
+
+The default and two-worker configurations open serially. The four-worker configuration is opt-in and trades extra CPU for a chance to reduce latency. Measure it on the intended storage. The `wide` and `relaxed` samples include the experimental two-reader branch. `finalopen` removed it. The baseline `once` executable has symbols for CPU sampling. The trial builds use the ordinary release target.
+
+On Linux the reader can buffer 1,024 small files at a time from a directory with at least 512 entries. A pinned descriptor, bounded read and post-read name check apply to each file. The caller processes results in the original sorted order and owns SQLite and admission. It takes the ordinary path for a file over 4 KiB, near the folder budget, on recovery and for incremental scans. [Overlapping-reader tests](../test/test_parallel_reads.py) stop actual reads before the name check. They exercise a rewrite with the same length and timestamp, replacement, growth, deletion and symlink substitution on open and on save. [Mixed-directory tests](../test/test_parallel_index.py) cover invalid UTF-8, oversized notes, skipped names and both sides of the 4 KiB limit.
+
+```sh
+python3 -B scripts/bench-guard.py /path/to/1fbcd2e/mdbase-local build/mdbase-local \
+  --baseline-threads 4 --threads 4 --rounds 16 --writes 3
+make library-read-races
+```
+
 ## First sorted page
 
 A CPU profile of the standalone Blood process found 1,156 of the 1,989 samples in the first index build under the YAML parser. Those samples came from 11 runs on the migrated fixture. In particular, resizing field arrays and finding field separators cost more than converting scalar values. The parser now sizes the root object from unindented lines. It can skip the state machine for a simple separator and uses the same scalar resolver. The index uses its normalized path map to detect when it can skip a separate sort for collisions.

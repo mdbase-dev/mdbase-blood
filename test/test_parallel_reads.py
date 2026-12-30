@@ -1,4 +1,4 @@
-"""Pause every reading worker within a published save, then change a file."""
+"""Pause every reading worker on open or during a save, then change a file."""
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,7 @@ class ParallelReads(unittest.TestCase):
                         "-shared", "-o", cls.probe, ROOT / "bindings/host/test/group_barrier.c",
                         "-ldl"], check=True)
 
-    def exercise(self, workers, change, *, skip=0, tail=None, budget=None):
+    def exercise(self, workers, change, *, skip=0, tail=None, budget=None, opening=False):
         with tempfile.TemporaryDirectory(dir=os.getenv("MDBASE_TEST_DIR", ROOT / "build")) as tmp:
             root = Path(tmp).resolve()
             (root / "mdbase.yaml").write_text('spec_version: "0.3.0"\n')
@@ -43,14 +43,14 @@ class ParallelReads(unittest.TestCase):
                 parent.settimeout(15)
                 env = dict(os.environ, LD_PRELOAD=str(self.probe), BLOOD_THREADS=str(budget or workers),
                            MDBASE_BARRIER_SKIP=str(skip),
-                           MDBASE_BARRIER_MARKER=str(marker), MDBASE_BARRIER_FD=str(child.fileno()),
+                           MDBASE_BARRIER_MARKER=str(root if opening else marker), MDBASE_BARRIER_FD=str(child.fileno()),
                            MDBASE_BARRIER_N=str(workers))
                 with subprocess.Popen(command, pass_fds=[child.fileno()], env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                     child.close()
                     try:
                         waiting = [struct.unpack("=II", parent.recv(8)) for _ in range(workers)]
-                        self.assertTrue(marker.is_dir())
+                        self.assertEqual(marker.is_dir(), not opening)
                         self.assertEqual(len({tid for tid, _ in waiting}), workers)
                         self.assertEqual(len({i for _, i in waiting}), workers)
                         # All selected reads are waiting on the name check.
@@ -103,6 +103,19 @@ class ParallelReads(unittest.TestCase):
             for change in ("none", "rewrite", "grow", "replace", "unlink", "symlink"):
                 with self.subTest(workers=workers, change=change):
                     self.exercise(workers, change)
+
+    def test_cold_readers(self):
+        # A two-thread budget still reads the cold folder serially.
+        for budget, workers in ((2, 1), (4, 4)):
+            for change in ("none", "rewrite", "grow", "replace", "unlink", "symlink"):
+                with self.subTest(budget=budget, change=change):
+                    self.exercise(workers, change, budget=budget, opening=True)
+
+    def test_opening_tails(self):
+        # Fill one group. The final one can have a smaller worker count.
+        for tail, readers in ((64, 4), (63, 1), (1, 1)):
+            with self.subTest(tail=tail):
+                self.exercise(readers, "rewrite", skip=1024, tail=tail, budget=4, opening=True)
 
     def test_late_batches(self):
         # Reuse the four-reader process with a second batch that needs

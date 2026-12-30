@@ -25,7 +25,7 @@ try {
 
 For an installed application, build the archive with `make package HOST_LIBRARY=1` and install `build/mdbase-blood-0.1.0.tgz` alongside the SDK. This includes the host for the build machine. `make sdk-installed` tests an offline npm installation in a disposable directory, writes a note through the pinned SDK and reopens it with the default executable. A source-only build can supply its own executable via `binary`.
 
-Set `threads: 2` or `threads: 4` to opt into [parallel indexing](folder-performance.md#first-sorted-page) and [protected folder checks](folder-performance.md#concurrent-checks-before-a-save) on Linux. `threads: 1` forces serial execution. The choice applies only to that session's process. Omit it to inherit `BLOOD_THREADS`.
+Set `threads: 2` or `threads: 4` to opt into [parallel indexing](folder-performance.md#first-sorted-page) and [protected folder checks](folder-performance.md#concurrent-checks-before-a-save) on Linux. `threads: 1` forces serial execution. The four-worker option also [opens small files concurrently](folder-performance.md#reading-the-folder-on-startup). The choice applies only to that session's process. Omit it to inherit `BLOOD_THREADS`.
 
 The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` adds `--apply`. Without it both the SDK and the binary enforce a viewer grant. The SDK also disallows preflights for viewers. Set `binary` for a different executable or `stateDir` for the profile used to check daemon registrations. Folder state stays in `.mdbase/blood`. The adapter pipes bytes between the SDK and the process. Blood decodes, plans, journals and answers each request. The frame format is a four-byte big-endian length followed by one `mdb-cbor/1` message, up to 16 MiB.
 

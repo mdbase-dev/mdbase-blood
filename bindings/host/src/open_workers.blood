@@ -1,0 +1,68 @@
+namespace mdbase
+
+// Workers get read-only names and a shared directory descriptor. Each
+// successful read owns its buffer. The SQLite connection, byte accounting,
+// diagnostic order and observation maps stay on the calling thread.
+priv struct SourceRead {
+    block: HostBlock
+    data: std.bytes.Bytes
+}
+priv enum Opening { Buffered(SourceRead), Serial, Conflict(CliError) }
+
+// Keep at most 1,024 x 4 KiB of source in flight. A file larger than
+// that per-file threshold goes through the existing admission path,
+// including the stored-digest rule for previous large documents.
+priv fn opening_slice(dir: std.os.DirFd,paths: Vec<str>,lo: u64,hi: u64)
+    -> Vec<Opening> needs { std.sys.Fs,std.os.Libc } {
+    let batch: Vec<Opening> = Vec.with_capacity(hi-lo)
+    for i in lo..hi {
+        let path = paths[i]
+        if check_path(path) != "ok" { batch.push(.Serial); continue }
+        let data = std.bytes.Bytes.new()
+        match try read_host_block(dir,path,4096,mut data) {
+            .Ok(observed) => {
+                if observed is .Some(block) {
+                    batch.push(.Buffered(SourceRead {block,data:move data}))
+                } else { batch.push(.Serial) }
+            }
+            .Err(e) => { batch.push(.Conflict(move e)); break }
+        }
+    }
+    move batch
+}
+
+priv fn consume_openings(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,paths: Vec<str>,start: u64,move batch: Vec<Opening>)
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    let i = start
+    for result in move batch {
+        let path = paths[i]
+        match move result {
+            .Conflict(e) => fail e
+            .Serial => read_hosted(mut scan,root,dir,db,path,missing())?
+            .Buffered(item) => {
+                claim_source(mut scan)?
+                admit_source(mut scan,root,dir,db,path,missing(),.Some(item.block),move item.data)?
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn open_group(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,paths: Vec<str>)
+    needs { std.sys.Fs,std.os.Libc,LocalSql,std.tasks.Tasks } fails { CliError } {
+    let n = paths.len()
+    if n < 64 || over_budget(scan.disk.constrained,scan.seen+n,scan.disk.bytes+n*4096) {
+        for path in paths { read_hosted(mut scan,root,dir,db,path,missing())? }
+        return
+    }
+    let (a,b,c,d) = all {
+        opening_slice(dir,paths,0,n/4),
+        opening_slice(dir,paths,n/4,n/2),
+        opening_slice(dir,paths,n/2,3*n/4),
+        opening_slice(dir,paths,3*n/4,n)
+    }
+    consume_openings(mut scan,root,dir,db,paths,0,move a)?
+    consume_openings(mut scan,root,dir,db,paths,n/4,move b)?
+    consume_openings(mut scan,root,dir,db,paths,n/2,move c)?
+    consume_openings(mut scan,root,dir,db,paths,3*n/4,move d)?
+}

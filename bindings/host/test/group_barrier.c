@@ -1,4 +1,4 @@
-// Hold distinct reads at the same time during the published journal.
+// Hold distinct reads together. The parent gates on the root or journal.
 // Every worker claims at most one ticket until the parent releases it.
 #define _GNU_SOURCE
 #include <dlfcn.h>
