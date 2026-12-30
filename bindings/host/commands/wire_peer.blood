@@ -2,6 +2,7 @@ namespace mdbase
 
 priv struct WirePeer {
     ready: bool = false
+    bases: ClientBases = ClientBases {}
     apply: bool = false
     timezone: str = ""
     version: u64 = 0
@@ -86,7 +87,8 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,state: FolderStat
     hello.add(5,client_status(state))
     let features = cb_array()
     for feature in params.field(3).items {
-        if feature.text == "validate-page-v1" || feature.text == "contract-query-order-v1" || feature.text == "contract-query-order-mtime-v1" {
+        if feature.text == "validate-page-v1" || feature.text == "contract-query-order-v1" || feature.text == "contract-query-order-mtime-v1" ||
+           feature.text == "bases-row-properties-v1" || feature.text == "bases-discovery-unreadable-v1" {
             features.items.push(cb_text(feature.text))
         }
     }
@@ -99,6 +101,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
     needs { LibraryHost } fails { CliError } {
     if !peer.ready {
         if method != "hello" { fail bad_argument("Expected hello as the first request") }
+        peer.bases.nonce = cli_seed()?
         peer.version = hosted_now().to_u64()*1024
         peer.timezone = folder.timezone.clone()
         return client_hello(folder.root(),mut peer,params,folder.state)?
@@ -122,6 +125,10 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
                 "get_resource" => wire_resource(s.current,params)?
                 _ => wire_validation(s,params)?
             }
+        }
+        "app_bases_execute_v1" | "app_bases_list_views_v1" | "app_bases_read_view_source_v1" => {
+            let _ = data_ok(folder.types())?
+            wire_bases(mut folder.state.engine,mut peer,method,params,hosted_now())?
         }
         "get_contract_v1" | "map_contract_write_v1" | "query_contract_v1" => {
             let _ = data_ok(folder.types())?

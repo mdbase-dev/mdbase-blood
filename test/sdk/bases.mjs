@@ -10,6 +10,7 @@ import {openNativeSession} from '../../lib/native-session.mjs';
 import {openWasmSession} from '../../lib/session.mjs';
 import {replicaFactory} from '../../lib/replica-session.mjs';
 import {Collection} from '../../lib/collection.mjs';
+import {folderFixture} from './stdio-fixture.mjs';
 import {openSdkHost} from '../../lib/sdk.mjs';
 
 const fixture=new URL('../../examples/bases/',import.meta.url);
@@ -36,10 +37,14 @@ function refusal(r,code,reason){
 const binary=fileURLToPath(new URL('../../build/'+(process.env.MDBASE_DEV?'dev':'mdbase'),import.meta.url));
 for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')){
   const wasm=backend==='wasm'?await WebAssembly.compile(readFileSync(binary+'.wasm')):null;
-  const engine=wasm?await wasmEngine(wasm):nativeEngine(binary);
+  const engine=backend==='stdio'?null:wasm?await wasmEngine(wasm):nativeEngine(binary);
   const factory=replicaFactory(wasm?(f,o)=>openWasmSession(wasm,f,o):(f,o)=>openNativeSession(f,{...o,executable:binary}));
   async function open(t,add={},ids){
     const initial={files:{...files,...add},ids};
+    if(backend==='stdio'){
+      const another=async()=> (await folderFixture(t,initial.files).open({apply:true})).client;
+      return {client:await another(),another};
+    }
     const collection=sdk.uuidv7();
     const list=[];
     t.after(async()=>{for(const item of list.reverse())await item.close();});
@@ -51,7 +56,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const client=await another();
     return {peer,host,log,client,another};
   }
-  test(backend+' pages reuse a verified identity order, recover from eviction and retain capture time',async t=>{
+  if(backend!=='stdio')test(backend+' pages reuse a verified identity order, recover from eviction and retain capture time',async t=>{
     const {client,peer}=await open(t);
     const plan=peer.plan.bind(peer),calls=[];
     peer.plan=async(args,options)=>{
@@ -93,7 +98,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.equal(tiny.results[0].error.code,'query_budget_exceeded');
   });
 
-  test(backend+' discovery keeps individual source limits while scanning a large catalog',async t=>{
+  if(backend!=='stdio')test(backend+' discovery keeps individual source limits while scanning a large catalog',async t=>{
     const add={};
     for(let i=0;i<100;i++)add['Tasks/other'+i+'.md']='---\nstatus: active\n---\n'+'.'.repeat(90);
     const {peer,client}=await open(t,add);
@@ -207,6 +212,43 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.equal(updated.record,v.record);
     assert.equal(success(await client.readAppBasesViewSource(select(updated))).source,edited);
     assert.equal(success(await client.executeAppBases(query(updated))).view.sourceRevision,sdk.revisionOf(edited));
+  });
+
+  if(backend==='stdio')test(backend+' warm pages reflect a rename, outside edits and a reopen in UUID order',async t=>{
+    const f=folderFixture(t,{...files,'Views/Ties.base':[
+      'filters: file.hasTag("tie")','views:','  - type: table','    name: Ties',
+      '    order: [file.name, title]','    sort:','      - property: title','        direction: ASC','',
+    ].join('\n')});
+    const host=await f.open({apply:true});
+    const c=host.client;
+    const list=async client=>success(await client.listAppBasesViews(discover)).views.find(v=>v.name==='Ties');
+    const view=await list(c);
+    const getRows=async(client,offset=0,limit=100)=>{
+      const result=success(await client.executeAppBases({...select(view),hints:new Map(),window:{offset,limit}}));
+      return result.rows.map(r=>[r.record,r.path]);
+    };
+    const ids=[];
+    for(const path of ['Tasks/z.md','Tasks/m.md','Tasks/b.md']){
+      const write=await c.create({path,frontmatter:{tags:['tie'],title:'Same'}});
+      ids.push([(await write.confirmed).records[0].id,path]);
+    }
+    ids.sort();
+    assert.deepEqual(await getRows(c),ids);
+    assert.deepEqual(await getRows(c,1,1),[ids[1]]);
+    const before=success(await c.listAppBasesViews({...discover,limit:1}));
+    await (await c.rename(await c.get(ids[1][0]),'Tasks/aa.md')).confirmed;
+    ids[1][1]='Tasks/aa.md';
+    assert.deepEqual(await getRows(c,1,1),[ids[1]]);
+    f.write('Tasks/new.md','---\ntags: [tie]\ntitle: Same\n---\n');
+    await host.refresh();
+    ids.push([(await c.get({path:'Tasks/new.md'})).id,'Tasks/new.md']);
+    ids.sort();
+    assert.deepEqual(await getRows(c),ids);
+    await host.close();
+    const next=(await f.open()).client;
+    refusal(await next.listAppBasesViews({...discover,continuation:before.continuation}),'conflict','view_discovery_stale');
+    assert.deepEqual(await list(next),view);
+    assert.deepEqual(await getRows(next),ids);
   });
 
   test(backend+' malformed sources are isolated on request and failed reads do not leak a partial page',async t=>{

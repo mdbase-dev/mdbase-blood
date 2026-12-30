@@ -1,0 +1,152 @@
+namespace mdbase
+
+// Dates, spans and nested values retain their application tags. In
+// particular, display strings are never reparsed as dates or links.
+priv fn wire_view_text(s: str) -> Cbor fails { CliError } {
+    if s.len() > 4096 { fail bases_limit() }
+    cb_text(s)
+}
+priv fn wire_view_cell(v: Value,zone: str,depth: u64 = 1) -> Cbor fails { CliError } {
+    if depth > 32 || v.kind != .List || v.items.is_empty() { fail bases_limit() }
+    let tag = v.items[0].i()
+    let out = cb_array()
+    out.items.push(cb_int(tag))
+    if tag == 0 { return move out }
+    if v.items.len() < 2 { fail bases_limit() }
+    let x = v.items[1]
+    match tag {
+        1 => out.items.push(cb_bool(x.yes()))
+        2 => out.items.push(Cbor {kind:.Float,arg:x.f().to_bits()})
+        3 | 8 => out.items.push(wire_view_text(x.text)?)
+        4 => {
+            if v.items.len() < 4 || x.i() < -9007199254740991 || x.i() > 9007199254740991 { fail bases_limit() }
+            out.items.push(cb_int(x.i()))
+            out.items.push(wire_view_text(v.items[2].text)?)
+            out.items.push(cb_text(zone))
+            out.items.push(wire_value(v.items[3])?)
+        }
+        5 => {
+            if v.items.len() < 3 { fail bases_limit() }
+            let components = cb_array()
+            for n in x.items { components.items.push(Cbor {kind:.Float,arg:n.f().to_bits()}) }
+            out.items.push(move components)
+            out.items.push(wire_view_text(v.items[2].text)?)
+        }
+        6 => {
+            if x.items.len() > 4096 { fail bases_limit() }
+            let seq = cb_array()
+            for child in x.items { seq.items.push(wire_view_cell(child,zone,depth+1)?) }
+            out.items.push(move seq)
+        }
+        7 => {
+            if x.keys.len() > 4096 { fail bases_limit() }
+            let map = cb_map()
+            let keys = x.keys.clone()
+            keys.sort()
+            for k in keys {
+                if k.len() > 4096 { fail bases_limit() }
+                map.pair(k,wire_view_cell(x.get(k),zone,depth+1)?)
+            }
+            out.items.push(move map)
+        }
+        _ => fail bases_limit()
+    }
+    move out
+}
+priv fn wire_view_columns(result: Value) -> Cbor fails { CliError } {
+    let names = cb_array()
+    let unavailable = cb_array()
+    for col in result.get("columns").items {
+        let key = col.field("key").replace("\\","\\\\").replace("\"","\\\"")
+        names.items.push(wire_view_text("${col.field("namespace")}[\"$key\"]")?)
+    }
+    for d in result.get("unavailable_columns").items {
+        let missing = cb_map()
+        missing.add(0,cb_int(d.get("index").i()))
+        missing.add(1,cb_text("view_metadata_unavailable"))
+        missing.add(2,wire_view_text(d.field("detail"))?)
+        unavailable.items.push(move missing)
+    }
+    let out = cb_map()
+    out.add(0,move names)
+    out.add(1,move unavailable)
+    move out
+}
+priv fn wire_view_window(w: Value) -> Cbor fails { CliError } {
+    if w.get("total_rows").i() > 65536 { fail bases_limit() }
+    let out = cb_map()
+    let groups = cb_array()
+    for g in w.get("groups").items {
+        let item = cb_array()
+        for key in ["ordinal","total_rows","row_ordinals"] { item.items.push(wire_value(g.get(key))?) }
+        groups.items.push(move item)
+    }
+    out.add(0,cb_int(w.get("request").get("offset").i()))
+    out.add(1,cb_int(w.get("request").get("limit").i()))
+    out.add(2,cb_int(w.get("total_rows").i()))
+    out.add(3,move groups)
+    move out
+}
+priv fn wire_view_result(h: RecordHistory,r: Value,fence: str) -> Cbor fails { CliError } {
+    if r.get("columns").items.len() > 64 || r.get("rows").items.len() > 65536 || r.get("groups").items.len() > 65536 {
+        fail bases_limit()
+    }
+    let zone = r.field("timezone")
+    let rows = cb_array()
+    for row in r.get("rows").items {
+        let item = cb_array()
+        item.items.push(wire_id(h.local_id(row.field("path")))?)
+        item.items.push(wire_view_text(row.field("path"))?)
+        item.items.push(wire_hash(row.field("revision"))?)
+        let cells = cb_array()
+        for cell in row.get("cells").items {
+            if cell.has("unavailable") {
+                let absent = cb_array()
+                absent.items.push(cb_uint(9))
+                absent.items.push(cb_text("view_metadata_unavailable"))
+                absent.items.push(wire_view_text(cell.field("unavailable"))?)
+                cells.items.push(move absent)
+            } else { cells.items.push(wire_view_cell(cell.get("value"),zone)?) }
+        }
+        item.items.push(move cells)
+        rows.items.push(move item)
+    }
+    let groups = cb_array()
+    for g in r.get("groups").items {
+        let item = cb_array()
+        item.items.push(wire_view_cell(g.get("key"),zone)?)
+        item.items.push(wire_value(g.get("rows"))?)
+        groups.items.push(move item)
+    }
+    let out = cb_map()
+    out.add(0,cb_uint(1))
+    out.add(1,wire_view_descriptor(h,r,r.get("view"))?)
+    out.add(2,wire_view_columns(r)?)
+    out.add(3,move rows)
+    out.add(4,move groups)
+    out.add(5,wire_view_clock(r))
+    out.add(6,wire_hash(fence)?)
+    if r.has("window") { out.add(8,wire_view_window(r.get("window"))?) }
+    let totals = r.get("summaries")
+    if !totals.keys.is_empty() {
+        let summaries = cb_array()
+        for i in 0..totals.keys.len() {
+            let item = cb_array()
+            item.items.push(wire_view_text(totals.keys[i])?)
+            item.items.push(wire_view_cell(totals.items[i],zone)?)
+            summaries.items.push(move item)
+        }
+        out.add(9,move summaries)
+    }
+    if r.has("row_properties") {
+        let properties = cb_array()
+        for row in r.get("row_properties").items {
+            let item = cb_array()
+            item.items.push(wire_value(row.get("types"))?)
+            item.items.push(wire_value(row.get("properties"))?)
+            properties.items.push(move item)
+        }
+        out.add(10,move properties)
+    }
+    move out
+}

@@ -1,0 +1,71 @@
+namespace mdbase
+
+priv fn wire_view_projection(m: Cbor,mut args: Value) fails { CliError } {
+    client_fields(m,7)?
+    if client_string(m.field(5))? != "whole-view-synthetic-policy-reference-v1" { fail bases_invalid() }
+    let hints = client_value(m.field(3))?
+    if hints.kind != .Object || hints.keys.len() > 4096 { fail bases_invalid() }
+    let total = 0u64
+    for i in 0..hints.keys.len() {
+        let value = hints.items[i]
+        if value.kind != .Text || value.text.len() > 4096 || hints.keys[i].len() > 4096 { fail bases_invalid() }
+        total += value.text.len()+hints.keys[i].len()
+    }
+    if total > 65536 { fail bases_invalid() }
+    args.put("property_types",move hints)
+    let window = m.field(6)
+    if window.kind != .Missing {
+        bases_fields(window,2)?
+        let offset = bases_uint(window.field(0))?
+        let size = bases_uint(window.field(1),65536)?
+        if size == 0 { fail bases_invalid() }
+        args.put("window",single("offset",integer(offset.to_i64())).with("limit",integer(size.to_i64())))
+    }
+    let names = m.field(7)
+    if names.kind != .Missing {
+        if names.kind != .Array || names.items.len() > 128 { fail bases_invalid() }
+        let seen: Set<str> = Set.new()
+        let bytes = 0u64
+        for item in names.items {
+            let name = client_string(item)?
+            if name.is_empty() || name.len() > 256 || seen.contains(name) { fail bases_invalid() }
+            bytes += name.len()
+            seen.insert(move name)
+        }
+        if bytes > 16384 { fail bases_invalid() }
+        args.put("row_properties",client_value(names)?)
+    }
+}
+
+priv fn wire_view_inventory(c: Collection,h: RecordHistory) -> Value fails { CliError } {
+    let ids: Vec<str> = []
+    for path in c.files.keys { ids.push(h.local_id(path)) }
+    ids.sort()
+    let order = list()
+    for id in ids {
+        let slot = h.by_id.get(id) ?? { fail bases_problem("concurrent_modification") }
+        order.items.push(string(h.records[slot].path))
+    }
+    move order
+}
+
+priv fn wire_view_execute(mut s: Session,h: RecordHistory,mut b: ClientBases,m: Cbor,now: i64) -> Cbor fails { CliError } {
+    let args = wire_view_selection(h,m,0)?.with("op",string("execute_base"))
+    let zone = client_string(m.field(4))?
+    wire_view_projection(m,mut args)?
+    let key = args.only(["path","index","property_types"]).with("zone",string(zone)).json()
+    let row = missing()
+    // Each request validates its source revision, including a warm window.
+    // An evicted order must be rebuilt at the original capture instant.
+    if args.has("window") && key == b.key && b.order.kind == .Text {
+        row = client_view_query(mut s,args.with("x-blood-order",b.order.clone()),zone,now)?
+    }
+    if row.kind == .Missing {
+        if b.inventory.kind == .Missing { b.inventory = wire_view_inventory(s.current,h)? }
+        args.put("inventory_order",b.inventory.clone())
+        row = client_view_query(mut s,move args,zone,now)?
+        b.key = move key
+        b.order = row.get("x-blood-order")
+    }
+    wire_view_result(h,row,b.fence)?
+}

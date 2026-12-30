@@ -2,43 +2,19 @@
 import {test as nodeTest} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn,spawnSync} from 'node:child_process';
+import {join} from 'node:path';
+import {readFileSync} from 'node:fs';
 import {once} from 'node:events';
-import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {join,resolve,dirname} from 'node:path';
 import * as sdk from '@mdbase-dev/sdk/thin-client';
-import {openStdioFolder} from '../../lib/stdio.mjs';
+import {binary,folderFixture} from './stdio-fixture.mjs';
 
-const binary=process.env.MDBASE_DATA??resolve(import.meta.dirname,'../../build/mdbase-data');
-const root=process.env.MDBASE_TEST_DIR??dirname(binary);
 const test=(name,fn)=>nodeTest(name,{timeout:60000},fn);
 const include={document:true,body:true,links:true,effective:true,diagnostics:true};
 const byPath={path:'a.md'};
 const source='---\r\ntitle: One\r\nrank: 8\r\n---\r\nLine 1\r\n';
 const link='---\ntitle: Two\nrank: 2\n---\nSee [[a]] and [[a|here]]\n';
 const initial={'mdbase.yaml':'spec_version: "0.3.0"\nname: Folder\n','a.md':source,'b.md':link};
-function fixture(t,extra={}){
-  const temp=mkdtempSync(join(root,'client-'));
-  const folder=join(temp,'notes');
-  const stateDir=join(temp,'state');
-  const write=(name,text)=>{
-    const path=join(folder,name);
-    mkdirSync(dirname(path),{recursive:true});
-    writeFileSync(path,text);
-  };
-  for(const [name,text] of Object.entries({...initial,...extra}))write(name,text);
-  const sessions=[];
-  const open=async(options={})=>{
-    const host=await openStdioFolder(sdk,folder,{binary,stateDir,...options});
-    sessions.push(host);
-    return host;
-  };
-  t.after(async()=>{
-    try{for(const host of sessions.reverse())await host.close();}
-    finally{rmSync(temp,{recursive:true,force:true});}
-  });
-  const args=['serve','--stdio','-C',folder,'--state-dir',stateDir];
-  return {folder,stateDir,write,read:name=>readFileSync(join(folder,name),'utf8'),open,args};
-}
+const fixture=(t,extra={})=>folderFixture(t,{...initial,...extra});
 
 test('negotiates a read-only session and follows a record by UUID across processes',async t=>{
   const f=fixture(t);

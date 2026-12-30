@@ -30,6 +30,7 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 - API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.
 - Catalog discovery with optional definitions, contract summaries, temporal typing, paged resources and validation. Whole-collection validation walks UUIDs in pages of at most 1,000 records, 4,096 issues and 1 MiB. A targeted call preserves order and repeated references.
 - `getContract` and `queryContract`, including filtered, ordered pages and per-implementation diagnostics. Contract creates and updates map fields and removals into guarded record operations against the accepted catalog. Changing the filter, order or folder view invalidates the page cursor.
+- The SDK's native AppBases operations for view discovery, pinned sources, selection, execution and windows. They use the same framed connection. A discovery cursor is single-use and belongs to that connection. Equal sort keys follow UUID order across renames. The folder process also reports unreadable views on request.
 - Type creation and guarded resource replacement or deletion. Definitions and ordinary record edits can share one atomic batch. The host rejects removal of `mdbase.yaml`, changes that would reclassify existing files, invalid catalogs, unsafe paths and a set of definitions outside the folder's reopening limits.
 - Atomic create, update, live update, document replacement, delete and rename operations, including body edit triples, revision guards, list edits and link repair. Raw `submit` uses SDK wire values, including `Map` for frontmatter. High-level methods take ordinary JS objects.
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
@@ -42,6 +43,26 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 `client.changes({cursor, limit})` pages through the in-memory folder feed. A page can end partway through a commit. Keep the returned cursor, including its offset. The feed retains 10,000 events from the current host. An expired or foreign cursor returns `reset: true` and requires a fresh read. A new host can have an empty feed even when the folder contains records. `client.watchChanges` follows the feed from a cursor.
 
 The host checks for external edits while it has live queries or a change-feed follower. The interval starts at 350 ms and adapts to scan time, up to 10 seconds. The SDK stops listening locally when a change watch is cancelled. Its protocol keeps that feed active until disconnect. A missing file gets the folder host's existing three-second grace period for saves by replacement. Use `await session.refresh()` for an immediate scan before a point read. Rescans preserve the last accepted catalog after an invalid external edit.
+
+## Reading a saved view
+
+Open a copy of [the Bases example](../examples/bases) in a session and use the SDK's view API. The collection must register the `base` extension and the `obsidian.base` contract.
+
+```js
+const captureTimezone = 'Australia/Melbourne';
+const catalog = await client.listAppBasesViews({ captureTimezone, limit: 10 });
+if (catalog.kind === 'refusal') throw Error(catalog.problem.message);
+const {record, sourceRevision, ordinal} = catalog.views.find(v => v.name === 'Upcoming');
+const result = await client.executeAppBases({
+  record, sourceRevision, ordinal, captureTimezone,
+  hints: new Map([['due', 'date']]), rowProperties: ['title'],
+  window: { offset: 0, limit: 1 }
+});
+if (result.kind === 'refusal') throw Error(result.problem.message);
+console.log(result.rows[0].path, result.summaries.get('hours'));
+```
+
+The first window contains `Tasks/travel.md`. Its summary covers all matched hours. A changed source revision requires rediscovery. The engine revalidates the source and rebuilds an evicted order at the same capture instant. The response uses typed cells for dates, numbers, nested values and unavailable file metadata.
 
 ## Holds and status
 

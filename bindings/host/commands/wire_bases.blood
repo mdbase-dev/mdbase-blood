@@ -1,0 +1,143 @@
+namespace mdbase
+
+// AppBases uses nested CBOR with its own result and refusal envelopes.
+// A connection owns one discovery cursor, bound to an accepted generation.
+// Its execution index lives in the same Session as ordinary CEL reads.
+priv struct ClientBases {
+    nonce: str = ""
+    version: u64 = 0
+    fence: str = ""
+    serial: u64 = 0
+    token: str = ""
+    zone: str = ""
+    next: u64 = 0
+    ordinal: u64 = 0
+    captured: Cbor = cb_null()
+    entries: Vec<WireViewEntry> = []
+    inventory: Value = missing()
+    order: Value = missing()
+    key: str = ""
+}
+priv fn bases_problem(reason: str,message: str = "") -> CliError {
+    let conflict = reason == "view_discovery_stale" || reason == "concurrent_modification"
+    CliError {code:if conflict { "conflict" } else { "invalid_request" },reason:reason.clone(),
+              message:if message.is_empty() { reason.clone() } else { message.clone() }}
+}
+priv fn bases_limit() -> CliError { bases_problem("query_budget_exceeded","bases_output") }
+priv fn bases_invalid() -> CliError { bases_problem("invalid_bases_request") }
+priv fn bases_uint(v: Cbor,max: u64 = 4294967295) -> u64 fails { CliError } {
+    if v.kind != .Uint || v.arg > max { fail bases_invalid() }
+    v.arg
+}
+priv fn bases_fields(v: Cbor,n: u64) fails { CliError } {
+    if v.kind != .Map || v.items.len() != 2*n { fail bases_invalid() }
+    for i in 0..n { if v.field(i).kind == .Missing { fail bases_invalid() } }
+}
+priv fn wire_view_clock(row: Value) -> Cbor {
+    let clock = cb_map()
+    clock.add(0,cb_int(row.get("now_ms").i()))
+    clock.add(1,cb_text(row.field("timezone")))
+    clock.add(2,cb_text(row.field("local_date")))
+    move clock
+}
+priv fn wire_view_descriptor(h: RecordHistory,base: Value,view: Value) -> Cbor fails { CliError } {
+    let impls = cb_array()
+    for item in base.get("implementations").items {
+        let row = cb_map()
+        row.add(0,cb_text(item.field("type")))
+        row.add(1,cb_text(item.field("version")))
+        row.add(2,wire_hash(item.field("contract_digest"))?)
+        row.add(3,wire_hash(item.field("implementation_digest"))?)
+        impls.items.push(move row)
+    }
+    if impls.items.is_empty() || impls.items.len() > 16 { fail bases_limit() }
+    let out = cb_map()
+    out.add(0,wire_id(h.local_id(base.field("path")))?)
+    out.add(1,cb_text(base.field("path")))
+    out.add(2,wire_hash(base.field("revision"))?)
+    out.add(3,cb_uint(view.get("index").i().to_u64()))
+    out.add(4,wire_value(view.get("name"))?)
+    out.add(5,cb_text(view.field("type")))
+    out.add(6,move impls)
+    move out
+}
+priv fn wire_view_selection(h: RecordHistory,m: Cbor,at: u64) -> Value fails { CliError } {
+    let who = m.field(at)
+    if who.kind != .Bytes { fail bases_invalid() }
+    let path = client_path(h,who) ?? { fail bases_problem("concurrent_modification") }
+    single("path",string(path)).with("if_revision",string(client_hash(m.field(at+1))?))
+        .with("index",integer(bases_uint(m.field(at+2))?.to_i64()))
+}
+
+priv fn client_view_query(mut s: Session,move args: Value,zone: str,now: i64) -> Value fails { CliError } {
+    if zone.len() > 128 || zone.is_empty() || zone == "local" { fail bases_problem("invalid_timezone") }
+    args.put("x-blood-app",boolean(true))
+    args.put("now_ms",integer(now))
+    args.put("timezone",string(zone))
+    let result = s.current.indexed_base(args,s.index,mut s.boards)
+    if result.get("valid").yes() { return move result }
+    let e = result.get("error")
+    let detail = e.field("detail")
+    if detail == "view_inventory_expired" && args.has("x-blood-order") { return missing() }
+    if detail.starts_with("timezone_") { fail bases_problem("invalid_timezone") }
+    if e.field("code") == "not_found" { fail bases_problem("view_unsupported_construct","base_view_not_found") }
+    fail bases_problem(e.get("code").or_text("invalid_bases_request"),detail)
+}
+
+priv fn bases_request(mut s: Session,mut b: ClientBases,method: str,m: Cbor,now: i64) -> Cbor fails { CliError } {
+    let .Some(h) = s.history else { fail cli_error("Missing accepted folder history") }
+    if method == "app_bases_list_views_v1" { return wire_view_list(mut s,h,mut b,m,now)? }
+    if method == "app_bases_read_view_source_v1" {
+        bases_fields(m,5)?
+        if bases_uint(m.field(0))? != 1 { fail bases_invalid() }
+        let selected = wire_view_selection(h,m,1)?
+        let path = selected.field("path")
+        let source = s.current.files.field(path)
+        if revision(source) != selected.field("if_revision") { fail bases_problem("view_discovery_stale") }
+        if source.len() > 524288 { fail bases_limit() }
+        let args = single("path",string(path)).with("op",string("list_bases"))
+        let row = client_view_query(mut s,move args,client_string(m.field(4))?,now)?
+        let i = selected.get("index").i().to_u64()
+        for base in row.get("bases").items {
+            if base.field("path") != path { continue }
+            let views = base.get("views")
+            if i >= views.items.len() { break }
+            let out = cb_map()
+            out.add(0,cb_uint(1))
+            out.add(1,wire_view_descriptor(h,base,views.items[i])?)
+            out.add(2,cb_text(source))
+            out.add(3,wire_view_clock(row))
+            out.add(4,wire_hash(b.fence)?)
+            return move out
+        }
+        fail bases_problem("view_unsupported_construct","base_view_not_found")
+    }
+    wire_view_execute(mut s,h,mut b,m,now)?
+}
+
+priv fn wire_bases(mut s: Session,mut peer: WirePeer,method: str,params: Cbor,now: i64) -> Cbor fails { CliError } {
+    bases_fields(params,1)?
+    let input = params.field(0)
+    if input.kind != .Bytes || input.bytes.len() > 131072 { fail bases_invalid() }
+    let m = decode_cbor(input.bytes) ?? { fail bases_invalid() }
+    let version = peer.version+s.version.to_u64()
+    if peer.bases.version != version {
+        let nonce = peer.bases.nonce.clone()
+        peer.bases = ClientBases {version,nonce:nonce.clone(),fence:revision("view/$nonce/$version")}
+    }
+    let max = if method == "app_bases_execute_v1" { 16776704u64 } else { 1048576u64 }
+    let error = match try bases_request(mut s,mut peer.bases,method,m,now) {
+        .Ok(out) => {
+            if (try encode_cbor(out)) is .Ok(bytes) {
+                if bytes.len() <= max { return cb_bytes(move bytes) }
+            }
+            bases_limit()
+        }
+        .Err(e) => e
+    }
+    let reply = cb_map()
+    reply.add(0,cb_uint(1))
+    reply.add(7,wire_problem(error))
+    let bytes = encode_cbor(reply) ?? { fail cli_error("Could not encode the Bases refusal") }
+    cb_bytes(move bytes)
+}

@@ -1,0 +1,85 @@
+namespace mdbase
+
+priv struct WireViewEntry {
+    id: str
+    base: Value
+    views: Value = missing()
+    unreadable: bool = false
+}
+priv fn compare_view_entry(a: WireViewEntry,b: WireViewEntry) -> std.Ordering { std.text.cmp(a.id,b.id) }
+
+priv fn capture_view_list(mut s: Session,h: RecordHistory,mut b: ClientBases,zone: str,now: i64) fails { CliError } {
+    let row = client_view_query(mut s,single("op",string("list_bases")),zone,now)?
+    b.next = 0
+    b.ordinal = 0
+    b.zone = zone.clone()
+    b.captured = wire_view_clock(row)
+    b.entries = []
+    for base in row.get("bases").items {
+        let views = list()
+        for v in base.get("views").items { views.items.push(v.only(["name","type","index"])) }
+        if views.items.is_empty() { continue }
+        let id = h.local_id(base.field("path"))
+        b.entries.push(WireViewEntry {id:move id,views:move views,base:base.only(["path","revision","implementations"])})
+    }
+    for error in row.get("diagnostics").items {
+        let path = error.field("path")
+        let base = error.with("revision",string(revision(s.current.files.field(path))))
+        b.entries.push(WireViewEntry {id:h.local_id(path),base:move base,unreadable:true})
+    }
+    b.entries.sort_by(compare_view_entry)
+}
+
+priv fn wire_view_list(mut s: Session,h: RecordHistory,mut b: ClientBases,m: Cbor,now: i64) -> Cbor fails { CliError } {
+    bases_fields(m,4)?
+    let api = bases_uint(m.field(0),2)?
+    let zone = client_string(m.field(1))?
+    let limit = bases_uint(m.field(2),128)?
+    if limit == 0 || api == 0 { fail bases_invalid() }
+    let resume = m.field(3)
+    if resume.kind == .Null {
+        b.token = ""
+        capture_view_list(mut s,h,mut b,zone,now)?
+    } else {
+        if b.token.is_empty() || client_hash(resume)? != b.token { fail bases_problem("view_discovery_stale") }
+        b.token = ""
+        if b.zone != zone { fail bases_problem("concurrent_modification") }
+    }
+    let views = cb_array()
+    let errors = cb_array()
+    while b.next < b.entries.len() && views.items.len() < limit && errors.items.len() < 32 {
+        let entry = b.entries[b.next]
+        if entry.unreadable {
+            let e = entry.base
+            if api != 2 { fail bases_problem(e.field("code"),e.field("detail")) }
+            let unreadable = cb_map()
+            unreadable.add(0,wire_id(entry.id)?)
+            unreadable.add(1,cb_text(e.field("path")))
+            unreadable.add(2,wire_hash(e.field("revision"))?)
+            unreadable.add(3,cb_text(e.field("code")))
+            unreadable.add(4,cb_text(e.field("detail")))
+            errors.items.push(move unreadable)
+        } else {
+            views.items.push(wire_view_descriptor(h,entry.base,entry.views.items[b.ordinal])?)
+            b.ordinal += 1
+            if b.ordinal < entry.views.items.len() { continue }
+        }
+        b.ordinal = 0
+        b.next += 1
+    }
+    let result = cb_map()
+    result.add(0,cb_uint(1))
+    result.add(1,move views)
+    result.add(2,b.captured.clone())
+    result.add(3,wire_hash(b.fence)?)
+    if b.next < b.entries.len() {
+        b.serial += 1
+        b.token = revision("list/${b.fence}/${b.serial}")
+        result.add(4,wire_hash(b.token)?)
+    } else {
+        b.entries = []
+        result.add(4,cb_null())
+    }
+    if api == 2 { result.add(5,move errors) }
+    move result
+}

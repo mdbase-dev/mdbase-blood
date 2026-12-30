@@ -332,7 +332,7 @@ sdk-views-bench: all
 	scripts/sdk-tests views $(BENCH_ARGS)
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)
-sdk-stdio: data-cli
+sdk-stdio: data-cli wasm
 	scripts/sdk-tests stdio
 .PHONY: sdk-stdio-interrupt
 build/data-probe: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood bindings/wire/cbor*.blood) bindings/host/test/data_probe.blood test/journal_probe.blood bindings/host/test/host_probe.h | build

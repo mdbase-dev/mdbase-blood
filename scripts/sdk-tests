@@ -38,7 +38,8 @@ case "$mode" in
   setup) exit 0 ;;
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
-    exec node --no-warnings --test --test-concurrency=1 stdio.mjs ;;
+    export MDBASE_SDK_BACKENDS=stdio
+    exec node --no-warnings --test --test-concurrency=1 stdio.mjs bases.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
