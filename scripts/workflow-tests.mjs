@@ -2,14 +2,16 @@
 // First use the original runtime with Blood clients, then use both Blood ports.
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {mkdirSync,writeFileSync} from 'node:fs';
+import {mkdirSync,realpathSync,writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {getRuntimeRecordSchemas,RUNTIME_RECORD_CONTRACTS} from 'mdbase-blood/workflow';
 
 const dir=resolve('build/workflow-tests');
 mkdirSync(dir,{recursive:true});
-const root=resolve(execFileSync('scripts/workflow-source',{encoding:'utf8'}).trim());
+// registerHooks sees Node's canonical parent URL, even in a second
+// compiler checkout sharing a symlinked copy of the same references.
+const root=realpathSync(execFileSync('scripts/workflow-source',{encoding:'utf8'}).trim());
 const baseline=await import(pathToFileURL(root+'/runtime-contracts/dist/index.js'));
 assert.deepEqual(getRuntimeRecordSchemas(),baseline.getRuntimeRecordSchemas());
 assert.deepEqual(RUNTIME_RECORD_CONTRACTS,baseline.RUNTIME_RECORD_CONTRACTS);
