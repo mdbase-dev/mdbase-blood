@@ -620,11 +620,11 @@ test('a batch can define a type and use it immediately, including lifecycle defa
   assert.equal((await retry.published).status,'applied');
 });
 
-if(probe)test('a definition and its first typed note recover together in either host',async t=>{
+async function recoverResourceBatch(t,operations,verify,afterRetry){
   const {LocalFolder}=await import('../../lib/local-folder.mjs');
   for(const backend of ['wasm','stdio'])for(const point of ['prepared','install-0','install-1','committed','during-identity','identity']){
     const f=fixture(t);
-    const params={mutationId:sdk.uuidv7(),ops:typedSubmission('open')};
+    const params={mutationId:sdk.uuidv7(),ops:operations()};
     const input=Buffer.concat([hello([{major:1,minor:3}]),request(1,'submit',sdk.wire.submitParams.enc(params))]);
     const child=spawnSync(probe,[...f.args,'--apply'],{input,timeout:15000,env:{...process.env,MDBASE_TEST_KILL_AFTER:point}});
     assert.equal(child.signal,'SIGKILL',point+': '+child.stderr);
@@ -635,16 +635,95 @@ if(probe)test('a definition and its first typed note recover together in either 
     const next=await f.open({apply:true});
     const c=next.client;
     const committed=['committed','during-identity','identity'].includes(point);
-    assert.equal((await c.describe()).types.length,committed?1:0,point);
-    assert.equal(!!await c.find(params.ops[1].id),committed,point);
+    await verify(f,c,params.ops,committed,point);
     if(committed)assert.equal((await c.receipt(params.mutationId)).state,'confirmed');
     else await assert.rejects(()=>c.receipt(params.mutationId),{code:'not_found'});
     const w=await c.submit(params.ops,{mutationId:params.mutationId});
     assert.equal((await w.published).state,'confirmed');
-    assert.equal(f.read('_types/task.md'),taskDoc);
-    assert.deepEqual((await c.get(params.ops[1].id)).types,['task']);
+    await afterRetry(f,c,params.ops);
     await next.close();
   }
+}
+
+if(probe)test('a definition and its first typed note recover together in either host',async t=>{
+  await recoverResourceBatch(t,()=>typedSubmission('open'),async(f,c,ops,committed,point)=>{
+    assert.equal((await c.describe()).types.length,committed?1:0,point);
+    assert.equal(!!await c.find(ops[1].id),committed,point);
+  },async(f,c,ops)=>{
+    assert.equal(f.read('_types/task.md'),taskDoc);
+    assert.deepEqual((await c.get(ops[1].id)).types,['task']);
+  });
+});
+
+const bookType=readFileSync(new URL('../../examples/packs/reading/v1/types/book.md',import.meta.url),'utf8');
+const bookPath='_types/book.md',lockPath='mdbase.lock.yaml',installOptions={installedBy:'dev.example.books'};
+const readingPack=(document=bookType,version='1.0.0')=>({
+  manifest:{kind:'mdbase.type-pack',id:'dev.mdbase.reading',version,resources:[
+    {kind:'type',mode:'managed',source:'book.md',target:bookPath,digest:sdk.revisionOf(document)},
+  ]},
+  resources:[{source:'book.md',document}],
+});
+
+test('a reviewed pack installs atomically and rejects an upgrade after an outside edit',async t=>{
+  const f=fixture(t);
+  const host=await f.open({apply:true});
+  const {typePacks}=host.client;
+  const plan=await typePacks.plan(readingPack(),installOptions);
+  assert.equal(plan.status,'install');
+  assert.equal(plan.canApply,true);
+  assert.deepEqual(plan.summary.create,[bookPath]);
+  for(const path of [bookPath,lockPath])assert.throws(()=>f.read(path),{code:'ENOENT'});
+  const result=await typePacks.apply(plan,{wait:'confirmed'});
+  assert.equal(result.outcome,'applied');
+  assert.equal(result.receipt.installedBy,installOptions.installedBy);
+  assert.equal(f.read(bookPath),bookType);
+  const originalLock=f.read(lockPath);
+  assert.equal(sdk.revisionOf(originalLock),plan.lock.digest);
+  const current=await typePacks.plan(readingPack(),installOptions);
+  assert.deepEqual(current.current,result.receipt);
+  assert.equal((await typePacks.apply(current)).outcome,'already_current');
+  const next=bookType+'Updated.\n';
+  const pack=readingPack(next,'2.0.0');
+  const upgrade=await typePacks.plan(pack,installOptions);
+  assert.equal(upgrade.status,'upgrade');
+  const changed=bookType+'Changed elsewhere.\n';
+  f.write(bookPath,changed);
+  for(const refresh of [false,true]){
+    if(refresh)await host.refresh();
+    await assert.rejects(()=>typePacks.apply(upgrade),{code:'conflict',reason:'concurrent_modification'});
+    assert.equal(f.read(lockPath),originalLock);
+    assert.equal(f.read(bookPath),changed);
+  }
+  const conflict=await typePacks.plan(pack,installOptions);
+  assert.equal(conflict.canApply,false);
+  assert.deepEqual(conflict.adoptable,{[bookPath]:sdk.revisionOf(changed)});
+  const reviewed=await typePacks.plan(pack,{...installOptions,adopt:conflict.adoptable});
+  assert.equal((await typePacks.apply(reviewed)).outcome,'applied');
+  await host.close();
+  const other=(await f.open()).client;
+  assert.equal((await other.typePacks.plan(pack,installOptions)).status,'current');
+  assert.equal((await other.resources.get(bookPath)).text,next);
+  assert.equal(sdk.revisionOf(f.read(lockPath)),reviewed.lock.digest);
+});
+
+if(probe)test('a pack lock and definition recover together after interruption in either folder host',async t=>{
+  const host=await fixture(t).open({apply:true});
+  const {client}=host;
+  const plan=await client.typePacks.plan(readingPack(),installOptions);
+  const submit=client.submit.bind(client);
+  let operations;
+  client.submit=(ops,options)=>{operations=ops;return submit(ops,options)};
+  await client.typePacks.apply(plan,{wait:'confirmed'});
+  await host.close();
+  assert.deepEqual(operations.map(x=>x.path),[bookPath,lockPath]);
+  await recoverResourceBatch(t,()=>operations,async(f,c,ops,committed,point)=>{
+    for(const op of ops){
+      if(committed)assert.equal(f.read(op.path),op.doc,point);
+      else assert.throws(()=>f.read(op.path),{code:'ENOENT'});
+    }
+  },async(f,c)=>{
+    assert.equal((await c.typePacks.plan(readingPack(),installOptions)).status,'current');
+  });
 });
 
 async function heldFixture(t){

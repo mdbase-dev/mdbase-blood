@@ -126,6 +126,10 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
                 _ => wire_validation(s,params)?
             }
         }
+        "plan_type_pack_v1" => {
+            let _ = data_ok(folder.types())?
+            wire_pack(folder.state.engine.current,params)?
+        }
         "app_bases_execute_v1" | "app_bases_list_views_v1" | "app_bases_read_view_source_v1" => {
             let _ = data_ok(folder.types())?
             wire_bases(mut folder.state.engine,mut peer,method,params,hosted_now())?

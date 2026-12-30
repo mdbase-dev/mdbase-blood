@@ -1,0 +1,41 @@
+namespace mdbase
+
+// A review is read-only. Applying a reviewed digest asks for a fresh set
+// of guarded writes and then uses the ordinary atomic submit path.
+priv fn wire_pack(c: Collection,m: Cbor) -> Cbor fails { CliError } {
+    client_fields(m,7)?
+    if m.field(0).kind != .Uint || m.field(0).arg != 1 || m.field(1).kind != .Map {
+        fail CliError {code:"invalid_request",reason:"invalid_type_pack_request",message:"Expected a version 1 pack request"}
+    }
+    let args = single("op",string("client_read")).with("method",string("plan_type_pack"))
+    args.put("provision",client_value(m.field(1))?)
+    args.put("installed_by",string(client_string(m.field(2))?))
+    let names = ["adopt","preserve_seed_targets","target_overrides","allow_downgrade"]
+    for i in 0..names.len() {
+        let option = m.field(i+3)
+        if option.kind != .Missing { args.put(names[i],client_value(option)?) }
+    }
+    if m.field(7).kind != .Missing { args.put("expected_digest",string(client_hash(m.field(7))?)) }
+    let reply = client_pack(c,args)
+    client_check(reply)?
+    let out = cb_map()
+    out.add(0,cb_uint(1))
+    out.add(1,wire_value(reply.get("assessment"))?)
+    if args.has("expected_digest") {
+        let writes = reply.get("writes")
+        if writes.kind != .List { fail cli_error("Missing reviewed resource writes") }
+        let ops = cb_array()
+        for change in writes.items {
+            let item = cb_map()
+            let absent = change.get("mustNotExist").yes()
+            item.add(0,cb_text(change.field("path")))
+            if change.has("doc") { item.add(1,cb_text(change.field("doc"))) }
+            if change.has("baseRevision") { item.add(2,wire_hash(change.field("baseRevision"))?) }
+            else if !absent { fail cli_error("Unguarded type pack write") }
+            item.add(3,cb_bool(absent))
+            ops.items.push(move item)
+        }
+        out.add(2,move ops)
+    }
+    move out
+}
