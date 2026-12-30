@@ -65,6 +65,12 @@ If an interruption leaves a journal, inspect it with `build/mdbase -C DIRECTORY 
 
 ## Embed it
 
+To embed the database in [another Blood application](docs/blood.md), run `make blood-client`. The example links the engine as a normal package, opens a collection and queries it without a server. `make blood-package` stages a source-only copy in `build/blood/mdbase`.
+
+```sh
+build/blood/notes-cli examples/tasks '{"op":"query","where":"status == \"open\"","select":["title"]}'
+```
+
 Run `make package` with npm and TypeScript 6 available. This builds a private, machine-local `build/mdbase-blood-0.1.0.tgz`, installs it in a disposable project offline, compiles a [strict TypeScript client](test/consumer.mts) and runs it against each backend. Use `npm install /absolute/path/to/mdbase-blood-0.1.0.tgz` in a local application. The archive includes the native binary for the build machine and a portable WASM binary.
 
 - Import `mdbase-blood` in browsers and workers. The `mdbase-blood/mdbase.wasm` export locates the asset for your bundler.
@@ -156,6 +162,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 - [App setup](docs/setup.md) with local declaration review, guarded installation, starter notes and upgrades. Try the [reading room](examples/setup) or supply a complete app manifest to `assess-setup`.
 - [Contract record reads and edits](docs/contracts.md) through local field aliases, including nested properties and path-stored fields. Try `build/mdbase -C examples/contracts get-contract 'Cards/The Waves.md' demo.reading@1.0.0`.
 - [Catalog editing](docs/resources.md) with revision checks and atomic staging of related types, contracts and schemas.
+- [Editor operations](docs/blood.md#editor-operations) for full-text substring search, unlinked mentions, tag hierarchies, schema source edits and previews of moved media links.
 - YAML frontmatter and Markdown bodies, path and type matching, read defaults, [schema validation](docs/schema.md), lifecycle fields, link resolution, uniqueness, batch plans, revision checks and reference-aware renames.
 - CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of [Obsidian Bases](docs/bases.md) supports paged results, whole-view summaries, group positions and optional effective properties.
 - Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), and [reviewed v0.2 migrations with restore](docs/migration.md). The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.

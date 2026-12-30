@@ -14,6 +14,8 @@ priv fn usage() -> str {
     out.push("Add --file-times to query, page, base, view or session for local file.mtime.\n")
     out.push("Commands leave files unchanged unless you explicitly pass --apply.\n")
     out.push("  describe | catalog | types | type NAME | read PATH | validate [PATH]\n")
+    out.push("  search WORD... [--limit N] | mentions NAME... [--except PATH] [--limit N] | tags\n")
+    out.push("  relinks MAP_FILE_OR_DASH   Preview edits for moved notes and attachments\n")
     out.push("  type-path FILE_OR_DASH | create-type FILE_OR_DASH [--apply]\n")
     out.push("  resources | resource PATH | delete-resource PATH [--if-revision HASH]\n")
     out.push("  contracts [ID] | get-contract PATH ID@VERSION [--type NAME]\n")
@@ -59,6 +61,8 @@ priv fn usage() -> str {
 
 priv fn cli_options(name: str) -> Vec<str> {
     match name {
+        "search" => ["limit"]
+        "mentions" => ["limit","except"]
         "page" => ["type","select","sort","where","limit","body-in-results","clock","after"]
         "query" | "explain" | "profile" => ["type","select","sort","where","limit","offset","body-in-results","clock"]
         "base" => ["property-types","timezone","clock","if-revision","limit","offset","row-properties","group-order","candidates"]
@@ -142,6 +146,9 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
     let name = cmd.name
     let ok = match name {
         "help" | "describe" | "catalog" | "types" | "resources" | "query" | "explain" | "profile" | "page" | "views" | "bases" | "session" | "recover" | "migrate" | "restore-migration" | "watch" => n == 0
+        "search" | "mentions" => n >= 1
+        "tags" => n == 0
+        "relinks" => n == 1
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
         "exchange" => n >= 2
@@ -320,6 +327,13 @@ priv fn cli_seed() -> str needs { std.sys.Random } fails { CliError } {
 priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random } fails { CliError } {
     let input = cmd.operation()?
     let many = input.kind is .List
+    let ops = prepared_operations(input)?
+    if many { ops } else { ops.items[0].clone() }
+}
+
+// Use one clock for the batch. A continuation uses the clock encoded in
+// its cursor, even if the next page is requested on another day.
+priv fn prepared_operations(input: Value) -> Value needs { std.sys.Clock,std.sys.Random } fails { CliError } {
     let ops = input.array()
     if ops.items.is_empty() { fail cli_error("Expected one or more collection operations") }
     let now = std.sys.Clock.wall().ns
@@ -339,7 +353,7 @@ priv fn Invocation.prepare(cmd: Invocation) -> Value needs { std.sys.Fs,std.sys.
             row.put("clock",string(instant))
         }
     }
-    if many { ops } else { ops.items[0].clone() }
+    ops
 }
 
 priv fn cli_output(value: Value) needs { std.sys.Stdio } fails { CliError } {
@@ -358,6 +372,17 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
         let operation = if cmd.name == "watch" { missing() } else { cmd.operation()? }
         watch_directory(directory_root(cmd.root)?,operation,cmd.options)?
         return 0
+    }
+    if cmd.name == "search" || cmd.name == "mentions" || cmd.name == "tags" || cmd.name == "relinks" {
+        let args = if cmd.name == "relinks" { cli_object(cli_source(cmd.positional[0])?)? }
+            else { single("terms",texts(cmd.positional)) }
+        args.put("action",string(cmd.name))
+        if cmd.options.has("limit") { args.put("limit",cli_number(cmd.options.field("limit"))?) }
+        if cmd.options.has("except") { args.put("path",cmd.options.get("except")) }
+        let v = Vault.open(cmd.root,true)?
+        let result = vault_browse(v,args)
+        cli_output(result)?
+        return if result.get("valid").yes() { 0u8 } else { 1u8 }
     }
     if cmd.name == "exchange" {
         if cmd.root != "." { fail cli_error("exchange accepts files without -C") }

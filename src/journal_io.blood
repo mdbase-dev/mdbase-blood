@@ -1,6 +1,6 @@
 namespace mdbase
 
-// POSIX directory transactions. Only the native CLI reaches these helpers.
+// POSIX directory transactions for native CLI and Vault callers.
 // The collection, replay engine, shared-library entry and WASM target do no I/O.
 priv fn journal_busy() -> CliError {
     cli_error("Busy or interrupted transaction. Inspect with recover.")

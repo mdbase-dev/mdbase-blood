@@ -41,7 +41,7 @@ priv fn open_live(move cut: DirectoryCut,now: u64,timed: bool = false) -> LiveDi
 // temporary disappearance during an atomic save cancels its own window
 // once the old set of paths returns. Content edits can then flow at once.
 priv fn LiveDirectory.observe(mut live: LiveDirectory,move cut: DirectoryCut,now: u64,
-                              full: bool,origin: str,when: str) -> Value fails { CliError } {
+                              full: bool,origin: str,when: str,settle_ns: u64 = 5000000000) -> Value fails { CliError } {
     let structural = cut.stamps.len() != live.stamps.len()
     if !structural {
         for path in cut.stamps.keys_view() {
@@ -51,7 +51,7 @@ priv fn LiveDirectory.observe(mut live: LiveDirectory,move cut: DirectoryCut,now
     if structural {
         let start = live.pending ?? now
         live.pending = .Some(start)
-        if now < start || now-start < 5000000000 { return list() }
+        if now < start || now-start < settle_ns { return list() }
     } else { live.pending = .None }
 
     let previous = obj()
@@ -92,11 +92,18 @@ priv fn live_instant() -> str needs { std.sys.Clock } {
     format_timestamp(now/1000000000,now%1000000000)
 }
 priv fn LiveDirectory.poll(mut live: LiveDirectory,root: str,origin: str) -> Value needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    follow_directory(mut live,root,origin,false,5000000000)?
+}
+
+// A host that just completed a batch can explicitly accept a full cut.
+// Background polling instead allows a short window for files to reappear.
+priv fn follow_directory(mut live: LiveDirectory,root: str,origin: str,immediate: bool,settle_ns: u64)
+    -> Value needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
     let now = std.sys.Clock.now()
-    let full = now < live.verified || now-live.verified >= 30000000000
+    let full = immediate || now < live.verified || now-live.verified >= 30000000000
     let cut = if full { scan_directory(root,false,true,Map.new<str,FileStamp>())? }
         else { scan_directory(root,false,true,live.stamps)? }
-    live.observe(move cut,now,full,origin,live_instant())?
+    live.observe(move cut,now,full,origin,live_instant(),if immediate { 0u64 } else { settle_ns })?
 }
 
 priv fn watch_number(flags: Value,key: str,fallback: u64) -> u64 fails { CliError } {

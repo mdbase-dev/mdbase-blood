@@ -10,6 +10,36 @@ priv struct DirectoryWrite {
     held: Option<std.sys.Stat> = .None
 }
 
+// A caller retaining an accepted directory across UI actions knows the
+// previously observed identities and timestamps. Such snapshots are
+// grouped by role, so compare paths by key. A one-shot command has the
+// original traversal order and can directly compare the two streams.
+priv struct DirectoryCheck {
+    resident: bool = false
+    dev: u64 = 0
+    inode: u64 = 0
+    hi: u64 = 0
+    stamps: Map<str,FileStamp> = Map.new()
+    touched: bool = false
+}
+priv fn recheck_resident(root: str,prior: Value,check: DirectoryCheck) needs { std.sys.Fs } fails { CliError } {
+    // Even a stamp hit must supply the original bytes. The compare pass
+    // cannot admit a new path or a change in how a directory is classified.
+    let cut = scan_snapshot(root,true,true,Map.new<str,FileStamp>(),[],.Compare)?
+    let st = root_stat(root)?
+    if st.dev != check.dev || st.inode != check.inode || st.inode_hi != check.hi || directory_root(root)? != root ||
+       cut.files.keys.len() != prior.keys.len() || cut.stamps.len() != check.stamps.len() { fail journal_conflict(root) }
+    let positions: Map<str,u64> = Map.new()
+    for i in 0..cut.files.keys.len() { positions.insert(cut.files.keys[i].clone(),i) }
+    for i in 0..prior.keys.len() {
+        let path = prior.keys[i]
+        let pos = positions.get(path) ?? { fail journal_conflict(path) }
+        let seen = check.stamps.get(path) ?? { fail journal_conflict(path) }
+        let current = cut.stamps.get(path) ?? { fail journal_conflict(path) }
+        if seen != current || cut.files.items[pos].text != prior.items[i].text { fail journal_conflict(path) }
+    }
+}
+
 // Include the source of every read, even if only one record is being
 // written. A changed link, default or uniqueness constraint invalidates
 // the plan. Directory traversal is sorted, so this comparison is linear.
@@ -92,7 +122,7 @@ priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<
         journal_sync(directory(dest))?
     }
 }
-priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value,extra: Vec<str>)
+priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value,extra: Vec<str>,mut check: DirectoryCheck)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     tx.prepare(names,prior,changes)?
     let dir = tx.journal.dir
@@ -102,8 +132,10 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
     journal_move(tx.staging,dir)?
     tx.published = true
     journal_sync(root)?
-    journal_recheck(root,prior,extra)?
+    if check.resident { recheck_resident(root,prior,check)? }
+    else { journal_recheck(root,prior,extra)? }
     check_host(root,tx.held)?
+    check.touched = true
     tx.touched = true
     for entry in tx.journal.entries {
         journal_install(root,dir,entry,mut tx.created)?
@@ -145,16 +177,21 @@ priv fn DirectoryWrite.rollback(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.R
 }
 priv fn journal_commit(root: str,prior: Value,changes: Value,extra: Vec<str>,verification: Value) -> Value
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
+    let check = DirectoryCheck {}
+    checked_commit(root,prior,changes,extra,verification,mut check)?
+}
+priv fn checked_commit(root: str,prior: Value,changes: Value,extra: Vec<str>,verification: Value,mut check: DirectoryCheck) -> Value
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let names = changed_paths(prior,changes)?
     if names.is_empty() { return list() }
-    if !host_directory(root)? { return commit_owned(root,prior,changes,extra,verification,move names,.None)? }
+    if !host_directory(root)? { return commit_owned(root,prior,changes,extra,verification,move names,.None,mut check)? }
     let fd = writer_fd(root)?
     defer unlock_writer(move fd)
     let held = lock_writer(root,fd)?
-    commit_owned(root,prior,changes,extra,verification,move names,held)?
+    commit_owned(root,prior,changes,extra,verification,move names,held,mut check)?
 }
 priv fn commit_owned(root: str,prior: Value,changes: Value,extra: Vec<str>,verification: Value,
-                     move names: Vec<str>,held: Option<std.sys.Stat>) -> Value
+                     move names: Vec<str>,held: Option<std.sys.Stat>,mut check: DirectoryCheck) -> Value
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let first = verification.field("backup")
     // All before-images must be durable before touching a definition.
@@ -170,7 +207,7 @@ priv fn commit_owned(root: str,prior: Value,changes: Value,extra: Vec<str>,verif
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
     let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held}
     journal_mkdir(tx.staging)?
-    if (try tx.run(names,prior,changes,extra)) is .Err(e) {
+    if (try tx.run(names,prior,changes,extra,mut check)) is .Err(e) {
         let why = e.message
         if tx.journal.committed { fail cli_error("Commit recorded. Inspect cleanup at $dir. $why") }
         if (try tx.rollback()) is .Err(problem) {

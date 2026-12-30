@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Self-contained source import. Use a real separate package to test the
+# client-visible interface, including package privacy and FFI declarations.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+work="$root/build/blood"
+dest="$work/mdbase"
+mkdir -p "$dest/bindings/wasm" "$work/notes"
+rm -rf "$dest/src"
+mkdir "$dest/src"
+cp src/*.blood "$dest/src/"
+# The process root may provide Host. Library clients supply capabilities
+# themselves and must not depend on an executable entry point.
+rm "$dest/src/main.blood"
+rm -f "$work/notes/checks.blood" "$work/notes/bench.blood"
+cp LICENSE PORT-LICENSE.txt BLOOD-LICENSE.txt UNICODE-LICENSE.txt package.blood .blood-version "$dest/"
+cp bindings/wasm/helpers.c "$dest/bindings/wasm/"
+cp examples/blood/{main,package}.blood "$work/notes/"
+cp .blood-version "$work/"
+echo 'Workspace { members: ["notes","mdbase"] }' > "$work/workspace.blood"
+if [[ "$#" -eq 0 ]]; then exit 0; fi
+case "$1" in
+  --client|--test|--bench) ;;
+  *) echo 'usage: scripts/blood-package [--client|--test|--bench]' >&2; exit 2 ;;
+esac
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$root/$compiler"
+cd "$work"
+if [[ "$1" = --bench ]]; then
+  cp "$root/examples/blood/bench.blood" notes/
+  "$compiler" build notes.bench.main -o notes-bench
+  cd "$root"
+  exec node scripts/bench-vault.mjs
+fi
+"$compiler" build notes.main --dev -o notes-cli
+if [[ "$1" = --test ]]; then
+  cp "$root/examples/blood/checks.blood" notes/
+  "$compiler" build notes.checks.main --dev -o notes-checks
+  cd "$root"
+  node scripts/test-vault-api.mjs
+fi

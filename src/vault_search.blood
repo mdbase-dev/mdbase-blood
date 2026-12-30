@@ -1,0 +1,117 @@
+namespace mdbase
+
+// a and b are UTF-8 byte boundaries in the displayed line. offset is the
+// corresponding position in the body before clipping or folding.
+pub struct Hit { path: str, line: str, a: u64, b: u64, offset: u64 = 0 }
+
+// For callers which select exactly word.len() bytes. Unicode expansion is
+// deliberately reserved for APIs which return both ends of a match.
+pub fn find_word(text: str,word: str,from: u64) -> u64 {
+    if from >= text.len() || word.is_empty() || word.len() > text.len()-from { return text.len() }
+    let start = from
+    while start <= text.len()-word.len() {
+        let k = 0u64
+        while k < word.len() && std.text.ascii_lower(text.byte(start+k)) == std.text.ascii_lower(word.byte(k)) {
+            k += 1
+        }
+        if k == word.len() { return start }
+        start += 1
+    }
+    text.len()
+}
+
+// A case-folded match is useful to an editor only if both ends map back
+// to the source. A monotone cursor avoids an offset table the size of every
+// note, and refuses to select only one letter of an expanded scalar.
+@derive(Copy)
+priv struct FoldCursor { source: u64 = 0, folded: u64 = 0 }
+priv fn FoldCursor.offset(mut p: FoldCursor,text: str,to: u64) -> Option<u64> {
+    let buf = ""
+    while p.folded < to && p.source < text.len() {
+        if text.byte(p.source) < 128 { p.folded += 1; p.source += 1; continue }
+        let ch = std.text.decode_char(text,p.source)
+        buf.clear()
+        append_folded(mut buf,ch.c)
+        p.folded += buf.len()
+        p.source += ch.len
+    }
+    if p.folded == to { .Some(p.source) } else { .None }
+}
+
+priv fn mention_char(c: std.text.Char) -> bool { std.text.is_alphanumeric(c) || c == '_' || is_mark(c) }
+
+priv fn find_range(text: str,lower: str,want: str,whole: bool,ascii: bool) -> Option<(u64,u64)> {
+    if want.is_empty() { return .None }
+    let left = FoldCursor {}
+    let right = FoldCursor {}
+    let from = 0u64
+    while from < lower.len() {
+        let i = lower.find_from(want,from) ?? { break }
+        from = i + std.text.decode_char(lower,i).len
+        let start = if ascii { i } else { left.offset(text,i) ?? { continue } }
+        let stop = if ascii { i+want.len() } else { right.offset(text,i+want.len()) ?? { continue } }
+        if whole {
+            let before = tag_previous(text,start)
+            if before == '#' || before == '@' || mention_char(before) { continue }
+            if stop < text.len() && mention_char(std.text.decode_char(text,stop).c) { continue }
+        }
+        return .Some((start,stop))
+    }
+    .None
+}
+pub fn match_word(text: str,word: str) -> Option<(u64,u64)> {
+    find_range(text,fold(text),fold(word),false,std.text.is_ascii(text))
+}
+
+priv fn excerpt(path: str,text: str,start: u64,stop: u64) -> Hit {
+    let lo = start
+    let hi = stop
+    while lo > 0 && start-lo < 52 && text.byte(lo-1) != '\n' && text.byte(lo-1) != '\r' { lo -= 1 }
+    while lo < start && text.byte(lo)&192 == 128 { lo += 1 }
+    while hi < text.len() && hi-stop < 98 && text.byte(hi) != '\n' && text.byte(hi) != '\r' { hi += 1 }
+    while hi < text.len() && text.byte(hi)&192 == 128 { hi += 1 }
+    Hit {path:path.clone(),line:part(text,lo,hi),a:start-lo,b:stop-lo,offset:start}
+}
+
+priv fn search_terms(wants: Vec<str>,min_bytes: u64) -> Vec<str> {
+    let terms: Vec<str> = []
+    for word in wants {
+        let term = fold(word.trim())
+        if term.len() >= min_bytes && !term.contains("\n") && !term.contains("\r") { add_unique(mut terms,term) }
+    }
+    terms
+}
+pub fn Vault.search(v: Vault,words: Vec<str>,limit: u64) -> Vec<Hit> {
+    let terms = search_terms(words,1)
+    let hits: Vec<Hit> = []
+    if terms.is_empty() { return hits }
+    for pos in v.order {
+        let rec = v.live.db.index.records[pos]
+        if hits.len() >= limit { break }
+        if rec.doc.yaml_file || rec.doc.body.is_empty() { continue }
+        let body = rec.doc.body
+        let lower = fold(body)
+        let ascii = std.text.is_ascii(body)
+        let .Some((a,b)) = find_range(body,lower,terms[0],false,ascii) else { continue }
+        let all = for i in 1..terms.len() {
+            if find_range(body,lower,terms[i],false,ascii) is .None { break false }
+        } else { true }
+        if all { hits.push(excerpt(rec.path,body,a,b)) }
+    }
+    hits
+}
+
+test "source ranges survive case-folding and excerpts always end at scalar boundaries" {
+    assert find_word("File A","file",0) == 0
+    assert find_word("aa","",0) == 2
+    assert find_word("aa","aa",std.u64.MAX) == 2
+    assert match_word("₿ Straße!","STRASSE") == .Some((4,11))
+    assert match_word("ß X","s") is .None
+    assert match_word("ﬁrst! İki","İKI") == .Some((8,12))
+    let body = std.text.repeat("漢字",12)
+    let text = "$body—TÉ$body"
+    let .Some((a,b)) = match_word(text,"té") else { assert false; return }
+    let hit = excerpt("x.md",text,a,b)
+    assert part(hit.line,hit.a,hit.b) == "TÉ"
+    assert hit.offset == body.len() + 3
+}

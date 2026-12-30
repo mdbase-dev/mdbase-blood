@@ -113,18 +113,25 @@ pub fn nfc(s: str) -> str {
     result
 }
 
-pub fn fold(s: str) -> str {
-    let out = ""
-    for cp in s.chars() {
-        let i = upper_bound(FOLD,24,cp)
-        if i > 0 && scalar(FOLD,i-24) == cp {
-            for j in 1..4u64 {
-                let v = scalar(FOLD,i-24+j*6)
-                if v == 0 { break }
-                std.text.push_scalar(mut out,v)
-            }
-        } else { std.text.push_scalar(mut out,cp) }
+priv fn append_folded(mut out: str,cp: u32) {
+    if cp < 128 {
+        std.text.push_scalar(mut out,if cp >= 65 && cp <= 90 { cp + 32 } else { cp })
+        return
     }
+    let i = upper_bound(FOLD,24,cp)
+    if i > 0 && scalar(FOLD,i-24) == cp {
+        for j in 1..4u64 {
+            let v = scalar(FOLD,i-24+j*6)
+            if v == 0 { break }
+            std.text.push_scalar(mut out,v)
+        }
+    } else { std.text.push_scalar(mut out,cp) }
+}
+
+pub fn fold(s: str) -> str {
+    if std.text.is_ascii(s) { return std.text.ascii_lower_str(s) }
+    let out = ""
+    for cp in s.chars() { append_folded(mut out,cp) }
     out
 }
 

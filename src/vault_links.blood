@@ -1,0 +1,95 @@
+namespace mdbase
+
+pub fn joined(from: str,to: str) -> str { schema_file_target(from,to) ?? "" }
+pub fn relative_to(origin: str,to: str) -> str {
+    let path = relative_link(origin,to)
+    if path.starts_with("./") { tail(path,2) } else { path }
+}
+
+// Supplement the record engine's inbound reference edits. These describe
+// changes to a moved record's outgoing paths or a sidecar's spelling. The
+// host still owns the sidecars and decides when to move them.
+pub struct Relink { path: str, old: str, new: str, field: str }
+
+priv fn move_target(origin: str,next: str,link: Link,files: Map<str,str>) -> Option<str> {
+    let src = link.target
+    if external_link(src) || src.starts_with("//") { return .None }
+    if link.kind is .Wiki && !src.contains("/") { return .None }
+    if link.kind is .Bare && !src.contains("/") { return .None }
+    let folder = if link.relative() { directory(origin) } else { "" }
+    let old = joined(folder,src)
+    if old.is_empty() { return .None }
+    let moved = files.get(old) ?? old.clone()
+    if !host_filename(moved) { return .None }
+    if moved == old && (!link.relative() || directory(origin) == directory(next)) { return .None }
+    let target = if src.starts_with("/") { "/$moved" }
+        else if !link.relative() { moved.clone() }
+        else if (link.kind is .Wiki) || src.starts_with("./") { relative_link(next,moved) }
+        else { relative_to(next,moved) }
+    if target == src { return .None }
+    .Some(move target)
+}
+
+pub fn Vault.relinks(v: Vault,records: Map<str,str>,files: Map<str,str>) -> Vec<Relink> {
+    let out: Vec<Relink> = []
+    let db = v.live.db
+    for pos in v.order {
+        let rec = db.index.records[pos]
+        if files.len() == 0 && !records.contains(rec.path) { continue }
+        let after = records.get(rec.path) ?? rec.path.clone()
+        if !host_filename(after) || db.current.outside(after) { continue }
+        for link in db.current.record_links(rec) {
+            let .Some(new) = move_target(rec.path,after,link,files) else { continue }
+            let hit = db.current.resolve_in(link,rec.path,db.index.refs)
+            // The rename operation deals with these during the move. A
+            // guessed replacement here could double-edit a link chain.
+            if hit.by_id || hit.invalid || !hit.candidates.is_empty() || records.contains(hit.path) { continue }
+            out.push(Relink {path:after.clone(),old:link.raw.clone(),new:link.rewrite(new),field:link.field.clone()})
+        }
+    }
+    out
+}
+
+// Read all spans in the original text once. This prevents cascading a->b
+// and b->c replacements and preserves every byte between actual links.
+pub fn relinked(body: str,path: str,edits: Vec<Relink>) -> str {
+    let by_link: Map<str,u64> = Map.new()
+    for i in 0..edits.len() {
+        let edit = edits[i]
+        if edit.path == path && edit.field.is_empty() { by_link.insert(edit.old.clone(),i) }
+    }
+    if by_link.len() == 0 { return body.clone() }
+    let result = ""
+    let last = 0u64
+    for link in body_facts(body).links {
+        let slot = by_link.get(link.raw) ?? { continue }
+        if link.start < last { continue }
+        result.push(body[last..link.start])
+        result.push(edits[slot].new)
+        last = link.end
+    }
+    result.push(body[last..body.len()])
+    result
+}
+
+test "moving a source keeps fragment and angle spelling while leaving code unchanged" {
+    assert joined("a/b","../img/x.png") == "a/img/x.png"
+    assert joined("a","/x") == "x" && joined("a","../../x") == ""
+    assert joined("a","https://example.org") == ""
+    let c = Vault.closed()
+    let files = single("a/read.md",string("![Fig](<img/a b.png#one>) [[../Notes/A]] [[/Notes/B]]"))
+    files.put("Notes/A.md",string("A"))
+    files.put("Notes/B.md",string("B"))
+    assert c.live.db.command(single("action",string("open")).with("files",move files)).get("valid").yes()
+    order_vault(mut c)
+    let routes: Map<str,str> = Map.new()
+    let images: Map<str,str> = Map.new()
+    routes.insert("a/read.md","read.md")
+    routes.insert("Notes/B.md","new.md")
+    images.insert("a/img/a b.png","Assets/X Y.png")
+    let edits = c.relinks(routes,images)
+    assert edits.len() == 2
+    let body = "![Fig](<img/a b.png#one>) `![Fig](<img/a b.png#one>)` [[../Notes/A]]"
+    assert relinked(body,"read.md",edits) == "![Fig](<Assets/X Y.png#one>) `![Fig](<img/a b.png#one>)` [[./Notes/A]]"
+    assert relinked(body,"a/read.md",edits) == body
+}

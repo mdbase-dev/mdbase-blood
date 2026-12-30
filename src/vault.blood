@@ -1,0 +1,229 @@
+namespace mdbase
+
+// Native Blood clients can retain the same records, query indexes and
+// source bytes across UI actions. Disk writes use the CLI's undo journal.
+// Choosing which process owns a collection remains the host's job.
+pub bundle VaultHost = { std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc }
+
+pub struct Vault {
+    pub root: str = ""
+    priv device: u64 = 0
+    priv inode: u64 = 0
+    priv upper: u64 = 0
+    priv live: LiveDirectory = LiveDirectory {}
+    priv order: Vec<u64> = []
+    priv origin: str = ""
+    priv writable: bool = false
+    priv stale: bool = false
+}
+
+// A caller can inspect a copy of the proposed result without gaining a
+// mutable reference to the source replacements held for commit.
+pub struct VaultPlan {
+    priv origin: str
+    priv version: i64
+    priv reply: Value
+}
+pub fn VaultPlan.result(p: VaultPlan) -> Value { p.reply.clone() }
+pub fn VaultPlan.valid(p: VaultPlan) -> bool { p.reply.get("valid").yes() }
+pub fn VaultPlan.changes(p: VaultPlan) -> Value { p.reply.get("changes") }
+
+// File-system traversal and the order in a caller's object can differ.
+// Keep a stable order for discovery, especially when only a prefix of
+// the matches will be returned. In-place edits retain the same positions.
+priv fn order_vault(mut v: Vault) {
+    let paths = v.live.db.current.files.keys
+    let order = Vec.with_capacity<u64>(paths.len())
+    let sorted = true
+    for i in 0..paths.len() {
+        if sorted && i > 0 && std.text.cmp(paths[i-1],paths[i]) is .Greater { sorted = false }
+        order.push(i)
+    }
+    if !sorted { order.sort_by { a,b => std.text.cmp(paths[a],paths[b]) } }
+    v.order = move order
+}
+
+pub fn Vault.closed() -> Vault { Vault {} }
+pub fn Vault.is_open(v: Vault) -> bool { !v.origin.is_empty() }
+pub fn Vault.version(v: Vault) -> i64 { v.live.db.version }
+pub fn Vault.count(v: Vault) -> u64 { v.live.db.current.files.keys.len() }
+pub fn Vault.settling(v: Vault) -> bool { v.live.pending.is_some() || v.stale }
+pub fn Vault.requires_refresh(v: Vault) -> bool { v.stale }
+
+priv fn Vault.same_root(v: Vault) needs { std.sys.Fs } fails { CliError } {
+    if !v.is_open() { fail cli_error("No collection is open") }
+    let root = v.root
+    let st = root_stat(root)?
+    if st.dev != v.device || st.inode != v.inode || st.inode_hi != v.upper || directory_root(root)? != root {
+        fail cli_error("Collection directory changed. Reopen it.")
+    }
+}
+pub fn Vault.open(folder: str,read_only: bool = false) -> Vault
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { CliError } {
+    let root = directory_root(folder)?
+    let st = root_stat(root)?
+    let cut = scan_directory(root,false,true,Map.new<str,FileStamp>())?
+    let db = open_live(move cut,std.sys.Clock.now(),true)?
+    let out = Vault {root:move root,device:st.dev,inode:st.inode,upper:st.inode_hi,
+                     live:move db,origin:cli_seed()?,writable:!read_only}
+    out.same_root()?
+    order_vault(mut out)
+    out
+}
+
+// Unlike source(), distinguish an empty file from an absent one.
+pub fn Vault.text(v: Vault,path: str) -> Option<str> {
+    let c = v.live.db.current
+    if c.outside(path) { return .None }
+    if (try v.live.db.index.refs.paths.get(path)) is .Ok(i) { return .Some(c.files.items[i].text.clone()) }
+    if c.resources.peek(path) is .Some(value) { return .Some(value.text.clone()) }
+    if c.ordinary.peek(path) is .Some(value) { return .Some(value.text.clone()) }
+    .None
+}
+pub fn Vault.source(v: Vault,path: str) -> str { v.text(path) ?? "" }
+pub fn Vault.snapshot(v: Vault) -> Value { v.live.db.current.snapshot(obj()) }
+
+// A scan never makes a partially read or invalid collection current.
+pub fn Vault.refresh(mut v: Vault) -> Value needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    v.same_root()?
+    let previous = v.version()
+    let events = follow_directory(mut v.live,v.root,v.origin,true,0)?
+    if v.version() != previous { order_vault(mut v) }
+    v.stale = false
+    events
+}
+pub fn Vault.events(mut v: Vault,settle_ns: u64 = 1000000000) -> Value
+    needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    if v.stale { return v.refresh()? }
+    v.same_root()?
+    let previous = v.version()
+    let result = follow_directory(mut v.live,v.root,v.origin,false,settle_ns)?
+    if v.version() != previous { order_vault(mut v) }
+    result
+}
+pub fn Vault.poll(mut v: Vault) -> bool needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    let before = v.version()
+    let _ = v.events()?
+    before != v.version()
+}
+
+// An outside editor may have written other files in the same operation.
+// Re-observe a complete cut so a rename or catalog change is atomic here.
+pub fn Vault.take_in(mut v: Vault,path: str) needs { std.sys.Clock,std.sys.Fs } fails { CliError } {
+    if !host_filename(path) || v.live.db.current.outside(path) { fail cli_error("Invalid collection path") }
+    let _ = v.refresh()?
+}
+
+pub fn Vault.ask(mut v: Vault,operations: Value) -> Value needs { std.sys.Clock,std.sys.Random } fails { CliError } {
+    if !v.is_open() { fail cli_error("No collection is open") }
+    if v.stale { fail cli_error("Refresh this collection before continuing") }
+    let input = single("action",string("plan")).with("operations",prepared_operations(operations)?)
+    v.live.db.command(input)
+}
+pub fn Vault.prepare(mut v: Vault,operations: Value) -> VaultPlan needs { std.sys.Clock,std.sys.Random } fails { CliError } {
+    let reply = v.ask(operations)?
+    VaultPlan {origin:v.origin.clone(),version:v.version(),reply:move reply}
+}
+
+// A committed in-place edit needs only its new bytes and stamps. Check the
+// corresponding files on disk before updating the resident index. A change
+// to membership, resources or the observation root requires a new cut.
+// Independent edits after the locked check arrive through poll as usual.
+priv fn Vault.accept(mut v: Vault,applied: Value,changes: Value) needs { std.sys.Fs,std.sys.Clock } fails { CliError } {
+    if !v.stale { return }
+    v.same_root()?
+    let cut = DirectoryCut {watching:true}
+    for item in applied.items {
+        let name = item.text
+        if !v.live.db.index.refs.paths.contains(name) || changes.get(name).kind != .Text {
+            let _ = v.refresh()?
+            return
+        }
+        reread_installed(mut cut,v.root,name)?
+        if !changes.get(name).strict(cut.files.items[cut.files.items.len()-1]) { fail journal_conflict(name) }
+    }
+    v.same_root()?
+    let times = observed_times(cut.files,cut.stamps)
+    let reply = v.live.db.patch_timed(cut.files,missing(),times)
+    if !reply.get("valid").yes() { fail observation_error(reply) }
+    for (path,stamp) in cut.stamps.entries() { v.live.stamps.insert(path.clone(),stamp) }
+    v.live.pending = .None
+    v.stale = false
+}
+
+priv fn Vault.publish(mut v: Vault,changes: Value,resources_only: bool) -> Value needs { VaultHost } fails { CliError } {
+    if changes.kind != .Object || changes.keys.len() != changes.items.len() {
+        fail cli_error("Expected a map of file changes")
+    }
+    if !check_files(changes,true) { fail cli_error("Invalid file change") }
+    if changes.keys.is_empty() { return list() }
+    if !v.writable { fail cli_error("Read-only collection") }
+    if v.stale { fail cli_error("Refresh this collection before writing") }
+    v.same_root()?
+    let c = v.live.db.current
+    let schemas = c.resource_schemas()
+    let touched = false
+    let once: Set<str> = Set.new()
+    for name in changes.keys {
+        if !once.insert(name.clone()) { fail cli_error("Duplicate file change") }
+        if !host_filename(name) || c.outside(name) || name.ends_with("/mdbase.yaml") { fail journal_conflict(name) }
+        let resource = c.resource_kind(name,schemas)
+        if resources_only && resource == "" && !name.ends_with(".base") && !name.ends_with(".json") {
+            fail cli_error("Use an operation to write a record")
+        }
+        if !resource.is_empty() || name.ends_with(".json") { touched = true }
+    }
+    if touched {
+        let overlay = c.snapshot(changes)
+        let next = catalog_files(obj(),overlay)
+        let result = next.describe()
+        if !result.get("valid").yes() { fail observation_error(single("catalog",move result)) }
+    }
+    // Compare the entire accepted view inside the writer slot. Rechecking
+    // just the touched paths could miss a new referrer or duplicate title.
+    let check = DirectoryCheck {resident:true,dev:v.device,inode:v.inode,hi:v.upper,stamps:v.live.stamps.clone()}
+    let prior = c.snapshot(obj())
+    let reply = try checked_commit(v.root,prior,changes,[],missing(),mut check)
+    // A failure after the first install attempt may follow publication.
+    // Force a full refresh in that case, even if rollback looked successful.
+    v.stale = check.touched
+    match move reply {
+        .Ok(applied) => move applied
+        .Err(problem) => { fail problem }
+    }
+}
+
+pub fn Vault.commit(mut v: Vault,move draft: VaultPlan) -> Value needs { VaultHost } fails { CliError } {
+    if !v.is_open() || v.origin != draft.origin || v.version() != draft.version {
+        fail cli_error("Stale preview or different open collection")
+    }
+    if !draft.valid() { return move draft.reply }
+    let changes = draft.changes()
+    let applied = v.publish(changes,false)?
+    let result = draft.reply
+    if v.stale {
+        if (try v.accept(applied,changes)) is .Err(problem) { result.put("refresh_error",string(problem.message)) }
+    }
+    result.put("written",move applied)
+    result.put("version",integer(v.version()))
+    result
+}
+pub fn Vault.apply(mut v: Vault,operations: Value) -> Value needs { VaultHost } fails { CliError } {
+    let draft = v.prepare(operations)?
+    v.commit(move draft)?
+}
+
+// Explicit local resource edits. The host must ensure it owns these paths.
+// Revalidate the resulting combined catalog before writing a batch.
+pub fn Vault.put_files(mut v: Vault,changes: Value) needs { VaultHost } fails { CliError } {
+    let _ = v.publish(changes,true)?
+    if v.stale {
+        if (try v.refresh()) is .Err(problem) {
+            let why = problem.message
+            fail cli_error("Changes committed. Refresh failed. $why")
+        }
+    }
+}
+pub fn Vault.put_file(mut v: Vault,path: str,text: str) needs { VaultHost } fails { CliError } {
+    v.put_files(single(path,string(text)))?
+}

@@ -1,0 +1,109 @@
+namespace notes.checks
+
+// Compiled in the consumer's package so these checks see the same public
+// interface as a native application. The runner creates the entire tree.
+priv fn require(ok: bool,label: str) fails { mdbase.CliError } {
+    if !ok { fail mdbase.CliError {message:label.clone()} }
+}
+priv fn op(text: str) -> mdbase.Value fails { mdbase.CliError } {
+    mdbase.flow(text) ?? { fail mdbase.CliError {message:text.clone()} }
+}
+
+priv fn inspect(v: mdbase.Vault) fails { mdbase.CliError } {
+    require(v.count() == 3 && v.version() == 1,"open")?
+    require(v.under("Notes") == ["Notes/A.md","Notes/B.md"],"path boundaries")?
+    require(v.text("Empty.md") == .Some("") && v.text("none.md") is .None,"empty source")?
+    require(v.text("nested/private.md") is .None && v.text("nested/mdbase.yaml") is .None,"nested collection")?
+    let hits = v.search(["CAFÉ","update"],1)
+    require(hits.len() == 1 && hits[0].path == "Notes/A.md","search")?
+    let found = hits[0]
+    require(found.line[found.a..found.b] == "Café","search offset")?
+    require(v.search(["header_only"],5).is_empty(),"properties excluded")?
+    let names = v.mentions("Notes/B.md",["Ada Lovelace"],5)
+    require(names.len() == 1 && names[0].word == "Ada Lovelace","mention")?
+    require(v.tags() == [("lab",["Notes/A.md","Notes/B.md"]),("lab/math",["Notes/A.md"])],"tag groups")?
+    require(v.views().equal(op("[{path:'Work.base',views:['By title']}]")?),"view list")?
+    require(v.setup_folders() == ["_types","_contracts"] && v.packs().is_empty(),"setup")?
+}
+
+priv fn review(root: str,mut v: mdbase.Vault) needs { mdbase.VaultHost } fails { mdbase.CliError,std.sys.IoError } {
+    let edit = op("{op:update,path:'Notes/A.md',patch:{done:true}}")?
+    let blocked = mdbase.Vault.open(root,true)?
+    let held = blocked.prepare(edit)?
+    require(held.valid() && (try blocked.commit(move held)) is .Err,"read-only caller")?
+    require((try blocked.put_file("Work.base","")) is .Err,"read-only definition")?
+    let before = v.snapshot()
+    let other = blocked.prepare(edit)?
+    require((try v.commit(move other)) is .Err,"instance identity")?
+    let failed = v.apply(op("[{op:delete,path:'Empty.md'},{op:read,path:missing.md}]")?)?
+    require(!failed.get("valid").yes() && v.snapshot().strict(before),"invalid batch")?
+    let first = v.prepare(edit)?
+    let second = v.prepare(edit)?
+    let original = first.changes().field("Notes/A.md")
+    let copy = first.result()
+    copy.put("changes",mdbase.single("Notes/A.md",mdbase.string("bad")))
+    let receipt = v.commit(move first)?
+    require(receipt.get("written").strings() == ["Notes/A.md"] && v.version() == 2,"commit")?
+    require(v.source("Notes/A.md") == original && original.contains("done: true"),"preview bytes")?
+    require(!v.requires_refresh() && !v.poll()?,"read own writes")?
+    require((try v.commit(move second)) is .Err,"stale preview")?
+
+    let rename = op("{op:rename,from:'Notes/B.md',to:'Notes/Renamed.md',update_refs:true}")?
+    let stale = v.prepare(rename)?
+    std.sys.Fs.write("$root/extra.md",b"[[B]]\n")?
+    require((try v.commit(move stale)) is .Err,"new referrer after preview")?
+    require(!v.poll()? && v.settling(),"settle window")?
+    let changes = v.refresh()?
+    require(!v.settling() && !changes.items.is_empty() && v.text("extra.md") == .Some("[[B]]\n"),"full refresh")?
+    let moved = v.apply(rename)?
+    require(moved.get("valid").yes() && moved.get("written").items.len() == 4,"multi-file rename")?
+    require(v.source("extra.md").contains("Renamed") && v.source("Notes/A.md").contains("Renamed"),"both referrers")?
+
+    let keep = v.prepare(op("{op:delete,path:Empty.md}")?)?
+    std.sys.Fs.write("$root/extra.md",b"edited\n")?
+    require((try v.commit(move keep)) is .Err,"unrelated change after preview")?
+    v.take_in("extra.md")?
+    require(v.source("extra.md") == "edited\n" && v.text("Empty.md") == .Some(""),"external bytes")?
+    let prior = v.version()
+    std.sys.Fs.write("$root/mdbase.yaml",b"spec_version: [broken")?
+    require((try v.refresh()) is .Err && v.version() == prior,"invalid rescan")?
+    std.sys.Fs.remove("$root/mdbase.yaml")?
+    let _ = v.refresh()?
+    require(!v.requires_refresh() && v.source("extra.md") == "edited\n","valid reacquisition")?
+}
+priv fn setup(mut v: mdbase.Vault) needs { mdbase.VaultHost } fails { mdbase.CliError } {
+    require((try v.put_file("extra.md","bypass")) is .Err,"raw record")?
+    require((try v.put_file("nested/x.base","x")) is .Err,"nested resource")?
+    require((try v.put_file("../outside.base","x")) is .Err,"traversal")?
+    let draft = mdbase.single("_types/example.txt",mdbase.string("asset"))
+    draft.put("_types/bad.md",mdbase.string("not a definition"))
+    require((try v.put_files(draft)) is .Err && v.text("_types/example.txt") is .None,"catalog refusal")?
+    let good = draft.without("_types/bad.md")
+    good.put("Work.base",mdbase.string("views:\n  - name: Next\n    type: table\n"))
+    v.put_files(good)?
+    require(v.source("_types/example.txt") == "asset" && v.views().items[0].get("views").strings() == ["Next"],"resource group")?
+    let del = v.apply(op("{op:delete,path:Empty.md}")?)?
+    require(del.get("valid").yes() && v.text("Empty.md") is .None,"delete")?
+    let created = v.apply(op("{op:create,path:Again.md,fields:{done:false},body:'new body'}")?)?
+    require(created.get("valid").yes() && v.source("Again.md").contains("new body"),"create")?
+    let cold = mdbase.Vault.open(v.root,true)?
+    require(v.snapshot().strict(cold.snapshot()) && v.count() == cold.count(),"cold reopen")?
+}
+
+priv fn exercise(root: str) needs { mdbase.VaultHost } fails { mdbase.CliError,std.sys.IoError } {
+    let v = mdbase.Vault.open(root)?
+    inspect(v)?
+    review(root,mut v)?
+    setup(mut v)?
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host,std.os.Libc } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        exercise(args[0]) catch {
+            mdbase.CliError {message} => { std.sys.Stdio.eprintln(message); return 1 }
+            std.sys.IoError {path, ..} => { std.sys.Stdio.eprintln(path); return 1 }
+        }
+        0
+    }
+}

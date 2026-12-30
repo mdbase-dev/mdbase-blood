@@ -35,6 +35,18 @@ compare: all
 clean:
 	rm -rf build
 
+.PHONY: blood-package blood-client blood-embedding blood-bench desktop-client
+blood-package:
+	scripts/blood-package
+blood-client:
+	BLOOD="$(BLOOD)" scripts/blood-package --client
+blood-embedding:
+	BLOOD="$(BLOOD)" scripts/blood-package --test
+blood-bench:
+	BLOOD="$(BLOOD)" scripts/blood-package --bench
+desktop-client:
+	BLOOD="$(BLOOD)" scripts/test-desktop-client
+
 .PHONY: offline conformance host journal-model journal-interrupt store-interrupt store-race local-interrupt
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
@@ -50,7 +62,7 @@ store-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/store-interrupt.mjs
 local-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
-offline: check test compare host journal-interrupt store-interrupt local-interrupt replica-interrupt
+offline: check test blood-embedding compare host journal-interrupt store-interrupt local-interrupt replica-interrupt
 .PHONY: local-race replica-race replica-interrupt
 replica-race: all
 	node --no-warnings scripts/replica-race.mjs

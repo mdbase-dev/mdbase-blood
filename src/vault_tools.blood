@@ -1,0 +1,117 @@
+namespace mdbase
+
+// Editor helpers use the original document layout so unchanged fields,
+// comments, delimiters, newlines and body text retain their source spans.
+pub fn parts_of(text: str) -> (Value,str) {
+    let d = parse_document("note.md",text)
+    (move d.fields,move d.body)
+}
+pub fn definition_fields(text: str) -> Value {
+    let d = parse_document("definition.md",text)
+    if !d.problem.is_empty() { return missing() }
+    move d.fields
+}
+pub fn replace_definition_field(text: str,key: str,value: Value) -> str fails { WriteError } {
+    let doc = parse_document("definition.md",text)
+    if doc.opening.is_empty() || !doc.problem.is_empty() { fail rejection("invalid_frontmatter") }
+    if key.is_empty() || value.kind is .Missing { fail rejection("invalid_request") }
+    let fields = doc.fields.clone()
+    fields.put(key,value.clone())
+    reassemble(doc,fields,doc.body)?
+}
+pub fn definition_with(text: str,key: str,value: Value) -> str {
+    replace_definition_field(text,key,value) ?? text.clone()
+}
+
+pub fn Vault.catalog(v: Vault) -> Value { v.live.db.current.describe() }
+pub fn Vault.setup_folders(v: Vault) -> Vec<str> {
+    let c = v.live.db.current
+    [c.types_folder.clone(),c.contracts_folder.clone()]
+}
+pub fn Vault.type_paths(v: Vault) -> Vec<str> {
+    let catalog = v.live.db.current
+    let prefix = catalog.types_folder
+    let out: Vec<str> = []
+    for name in catalog.resources.keys {
+        if name.ends_with(".md") && name.starts_with("$prefix/") { out.push(name.clone()) }
+    }
+    out.sort_by(jcs_order)
+    out
+}
+pub fn Vault.packs(v: Vault) -> Vec<(str,str)> {
+    let result: Vec<(str,str)> = []
+    let lock = pack_lock(v.live.db.current.resources.get("mdbase.lock.yaml")) ?? { return result }
+    for i in 0..lock.keys.len() { result.push((lock.keys[i].clone(),lock.items[i].field("version"))) }
+    result
+}
+// Always use slash boundaries. An empty prefix enumerates every record.
+pub fn Vault.under(v: Vault,folder: str) -> Vec<str> {
+    let paths = v.live.db.current.files.keys
+    let prefix = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    let out: Vec<str> = []
+    for i in v.order { if folder.is_empty() || paths[i].starts_with(prefix) { out.push(paths[i].clone()) } }
+    out
+}
+
+priv fn add_view_file(mut out: Value,path: str,fields: Value) {
+    let names = list()
+    for desc in fields.get("views").items { names.items.push(string(desc.field("name"))) }
+    out.items.push(single("path",string(path)).with("views",move names))
+}
+// A vault may contain .base files even when .base isn't a record extension.
+// Include those in discovery and leave execution to the Bases host.
+pub fn Vault.views(v: Vault) -> Value {
+    let views = list()
+    let c = v.live.db.current
+    for rec in v.live.db.index.records {
+        if rec.doc.yaml_file { add_view_file(mut views,rec.path,rec.doc.fields) }
+    }
+    for i in 0..c.ordinary.keys.len() {
+        let path = c.ordinary.keys[i]
+        if path.ends_with(".base") && !c.excluded_path(path) && !c.outside(path) {
+            add_view_file(mut views,path,load_yaml(c.ordinary.items[i].text))
+        }
+    }
+    views.items.sort_by(local_path_order)
+    views
+}
+
+// Index all prefixes for navigation. Posting lists deduplicate tags within a
+// document, including combinations of frontmatter and inline occurrences.
+pub fn Vault.tags(v: Vault) -> Vec<(str,Vec<str>)> {
+    let groups = Postings {}
+    let records = v.live.db.index.records
+    for i in v.order {
+        let rec = records[i]
+        if rec.doc.yaml_file { continue }
+        for tag in rec.file().get("tags").strings() {
+            let key = ""
+            for component in tag.split("/") {
+                if component.is_empty() { continue }
+                if key.len() > 0 { key.push("/") }
+                key.push(component)
+                groups.add(key.clone(),i)
+            }
+        }
+    }
+    let out: Vec<(str,Vec<str>)> = []
+    for (tag,slot) in groups.slots.entries() {
+        let paths: Vec<str> = []
+        for i in groups.entries[slot] { paths.push(records[i].path.clone()) }
+        out.push((tag.clone(),move paths))
+    }
+    out.sort_by { a,b =>
+        let order = std.text.cmp(query_fold(a.0),query_fold(b.0))
+        if order is .Equal { std.text.cmp(a.0,b.0) } else { order }
+    }
+    out
+}
+
+test "a definition edit preserves the body, untouched YAML and carriage returns" {
+    let before = "---\r\nname: 'task' # title\r\nschema:\r\n  value: {x: true}\r\n# next key\r\ncollection: {}\r\n---\r\n\r\nA.\r\n"
+    let after = replace_definition_field(before,"schema",flow("{value:{y:2}}")?)?
+    assert after.starts_with("---\r\nname: 'task' # title\r\n")
+    assert after.ends_with("# next key\r\ncollection: {}\r\n---\r\n\r\nA.\r\n")
+    assert definition_fields(after).get("schema").strict(flow("{value:{y:2}}")?)
+    assert definition_with("raw","schema",nil()) == "raw"
+}

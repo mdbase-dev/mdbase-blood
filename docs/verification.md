@@ -28,6 +28,10 @@ The [planner experiment](connect-planner.md) runs the original Connect device, c
 
 The native subprocess, embedded library and WASM each matched 20,663 typed decisions in 11,226 histories after excluding the prose of diagnostics. Including message text, 18,668 matched. A separate set of 8,004 boundary cases matched on every structured decision and 7,694 also matched the wording. All 151 selected Core tests and all 464 planner-using replica tests passed with each target. All 24 assignments of three different backends drawn from Rust, native Blood, embedded Blood and WASM matched the Rust-only device results. [Counts and scope](connect-planner.md#what-matched) include the call counts and additional read-failure sweep.
 
+## Blood package and editor
+
+[The native package](blood.md) compiles with a second Blood package as its consumer. `make blood-embedding` tests preview ownership, rescan, unobserved writes and the effects on the actual files. The [portable editor tests](../test/editor-actions.test.mjs) run the same source operations through both targets and check the read-only commands on a real directory. The optional `make desktop-client` runs the pinned desktop application’s 29 unit tests and its headless write probe.
+
 ## Standalone CEL host
 
 `make cel-host` checks the [standalone API](cel.md) against the pinned mdbase-spec CEL library. The 15 original tests and strict TypeScript module check passed. Each engine also matched 523 independent observations including numbers, typed fields, diagnostic codes, fixed clocks and calendar transitions in six timezones. Diagnostics are compared by phase and code, with no requirement that the text match.

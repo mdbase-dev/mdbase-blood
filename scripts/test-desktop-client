@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Optional consumer test for Linux. Keep an unmodified desktop source tree
+# in a private scratch workspace. Never copy, patch or load its old engine.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+up=$(realpath "${DESKTOP:-../mdbase-desktop-blood}")
+pin=b002059009cb2e4e3d54b542ffb3c32653ec9361
+work=$root/.reference/desktop
+prefix=$(realpath "${WGPU:-$up/.deps/wgpu}")
+[[ -d $prefix/include && -d $prefix/lib ]] || { echo 'Set WGPU to the unpacked wgpu-native prefix' >&2; exit 2; }
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$root/$compiler"
+git -C "$up" cat-file -e "$pin^{commit}"
+mkdir -p "$work"/{.deps,vendor} "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+# Keep every application source and test. The UI package includes a
+# separate documentation executable that needs to be a workspace root.
+rm -rf "$work/app" "$work/vendor/blood" "$work/demo/studio"
+git -C "$up" archive "$pin" app workspace.blood vendor/blood tools/wgpu-clang demo/studio \
+  ':(exclude)vendor/blood/ui/app/guide_tests.blood' | tar xf - -C "$work"
+ln -sfn "$prefix" "$work/.deps/wgpu"
+scripts/blood-package
+rm -rf "$work/vendor/mdbase"
+cp -R build/blood/mdbase "$work/vendor/"
+export BLOOD_CC=$work/tools/wgpu-clang
+bin=$root/build/desktop-client
+(
+  cd "$work"
+  "$compiler" check desk
+  "$compiler" test desk 2>&1 | tee "$root/build/client-tests.log"
+  grep -Eq 'executed=29 passed=29 failed=0 skipped=0 refused=0' "$root/build/client-tests.log"
+  "$compiler" build desk.main --dev -o "$bin"
+)
+# The test opens a disposable copy of the tracked studio fixture. Prevent
+# even an accidental connection to an installed daemon or an existing home.
+scratch=$(mktemp -d "${MDBASE_TEST_DIR:-$root/build}/studio.XXXXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+cp -R "$work/demo/studio" "$scratch/session"
+mkdir "$scratch/home" "$scratch/profile"
+out=$root/build/client-smoke.log
+env -i HOME="$scratch/home" MDBASE_CLI=/bin/false MDBASE_HOME="$scratch/profile" \
+    PATH=/usr/bin:/bin timeout 90 "$bin" --probe-write "$scratch/session" 2>&1 | tee "$out"
+diff -rq "$work/demo/studio" "$scratch/session"
+for line in 'daemon: daemon running=false' 'open: opened 104 records, 5 types, 2 views' \
+  'check: opened 104 records, 5 types, 2 views, 3 issues' 'rows task: 84 of 84 rows' \
+  'view Due soon: board 53 rows, 5 columns' 'view By project: board 53 rows, 4 columns, 6 groups' \
+  'save: saved comments/' 'stale save: refused:' 'conflict=true' 'restore: saved comments/' \
+  'create: created Probe one.md' 'rename: moved 1 records' 'delete: gone Probe two.md' 'poll: nothing'; do
+  grep -Fq -- "$line" "$out" || { echo "Missing probe result: $line" >&2; exit 1; }
+done
+test "$(grep -c '^impact .*: impact 3 issues of 104,' "$out")" -eq 5
+if grep -q ': failed ' "$out"; then exit 1; fi
+if [[ -x build/mdbase-oracle && -x build/mdbase ]]; then
+  python3 scripts/desktop_validation.py "$work/demo/studio"
+fi
+echo "Matched the desktop probe at $pin and restored the entire demo tree."

@@ -1,0 +1,148 @@
+namespace mdbase
+
+// Source positions are UTF-8 offsets, including the exclusive end. Raw
+// search in a buffer and whole-name suggestions have different rules.
+priv fn editor_range(text: str,a: u64,b: u64) -> Value {
+    if a >= b || b > text.len() { return valid_result(true).with("match",nil()) }
+    let result = single("start",integer(a.to_i64())).with("end",integer(b.to_i64()))
+    result.put("text",string(part(text,a,b)))
+    valid_result(true).with("match",move result)
+}
+priv fn editor_terms(args: Value) -> Option<Vec<str>> {
+    let words = args.get("terms")
+    if words.kind != .List || words.items.is_empty() { return .None }
+    for word in words.items {
+        if word.kind != .Text || word.text.trim().is_empty() || word.text.contains("\n") || word.text.contains("\r") { return .None }
+    }
+    .Some(words.strings())
+}
+priv fn nonnegative_arg(args: Value,name: str,default_value: u64) -> Option<u64> {
+    let n = args.get(name)
+    if n.kind is .Missing { return .Some(default_value) }
+    if n.kind != .Int || n.i() < 0 { return .None }
+    .Some(n.u())
+}
+priv fn editor_text(args: Value) -> Value {
+    if args.get("source").kind != .Text { return reject("invalid_request") }
+    let text = args.field("source")
+    match args.field("action") {
+        "find" => {
+            let word = args.field("word")
+            if word.is_empty() { return reject("invalid_request") }
+            if args.get("ascii").yes() {
+                let from = nonnegative_arg(args,"from",0) ?? { return reject("invalid_request") }
+                let a = find_word(text,word,from)
+                if a == text.len() { return valid_result(true).with("match",nil()) }
+                return editor_range(text,a,a+word.len())
+            }
+            if args.has("from") { return reject("invalid_request") }
+            let (a,b) = match_word(text,word) ?? (0u64,0u64)
+            editor_range(text,a,b)
+        }
+        "mentioned" => {
+            let words = editor_terms(args) ?? { return reject("invalid_request") }
+            let (a,n) = named_in(text,words)
+            editor_range(text,a,a+n)
+        }
+        "definition" => {
+            let fields = definition_fields(text)
+            if fields.kind != .Object { return reject("invalid_frontmatter") }
+            if !args.has("key") && !args.has("value") { return valid_result(true).with("fields",move fields) }
+            let key = args.field("key")
+            if key.is_empty() || !args.has("value") { return reject("invalid_request") }
+            let value = args.get("value")
+            let next = definition_with(text,key,value)
+            let after = definition_fields(next)
+            if !after.get(key).strict(value) { return reject("invalid_frontmatter") }
+            valid_result(true).with("fields",move after).with("source",string(next))
+        }
+        _ => reject("invalid_request")
+    }
+}
+
+priv fn editor_paths(input: Value) -> Option<Map<str,str>> {
+    let paths: Map<str,str> = Map.new()
+    if input.kind is .Missing { return .Some(move paths) }
+    if input.kind != .Object { return .None }
+    for i in 0..input.keys.len() {
+        let from = input.keys[i]
+        let to = input.items[i]
+        if !host_filename(from) || to.kind != .Text || !host_filename(to.text) { return .None }
+        paths.insert(from.clone(),to.text.clone())
+    }
+    .Some(move paths)
+}
+
+// Collect suggestions without crossing a folder boundary or staging any
+// edit. The caller can preview body replacements before deciding to move
+// an attachment or submit any Markdown changes.
+priv fn relink_result(v: Vault,args: Value) -> Value {
+    let docs = editor_paths(args.get("records")) ?? { return reject("invalid_request") }
+    let files = editor_paths(args.get("attachments")) ?? { return reject("invalid_request") }
+    let previous: Map<str,str> = Map.new()
+    for (old,next) in docs.entries() {
+        if !v.live.db.index.refs.paths.contains(old) || previous.contains(next) || v.live.db.current.outside(next) {
+            return reject("invalid_move")
+        }
+        previous.insert(next.clone(),old.clone())
+    }
+    let edits = v.relinks(docs,files)
+    let out = list()
+    let bodies = obj()
+    for edit in edits {
+        let row = single("path",string(edit.path)).with("field",string(edit.field))
+        out.items.push(row.with("old",string(edit.old)).with("new",string(edit.new)))
+        if edit.field.is_empty() && !bodies.has(edit.path) {
+            let old = previous.get(edit.path) ?? edit.path.clone()
+            let pos = v.live.db.index.refs.paths.get(old) ?? { return reject("invalid_move") }
+            let body = v.live.db.index.records[pos].doc.body
+            bodies.put(edit.path,string(relinked(body,edit.path,edits)))
+        }
+    }
+    valid_result(true).with("edits",move out).with("bodies",move bodies)
+}
+priv fn hit_json(path: str,line: str,a: u64,b: u64,start: u64) -> Value {
+    let row = single("path",string(path)).with("line",string(line))
+    row.put("a",integer(a.to_i64()))
+    row.put("b",integer(b.to_i64()))
+    row.put("start",integer(start.to_i64()))
+    row.put("end",integer((start+b-a).to_i64()))
+    row.put("text",string(part(line,a,b)))
+    row
+}
+priv fn vault_browse(v: Vault,args: Value) -> Value {
+    let action = args.field("action")
+    if action == "relinks" { return relink_result(v,args) }
+    if action == "views" { return valid_result(true).with("views",v.views()) }
+    let out = list()
+    if action == "tags" {
+        for (tag,paths) in v.tags() {
+            out.items.push(single("tag",string(tag)).with("paths",texts(paths)))
+        }
+        return valid_result(true).with("tags",move out)
+    }
+    let terms = editor_terms(args) ?? { return reject("invalid_request") }
+    let limit = nonnegative_arg(args,"limit",50) ?? { return reject("invalid_request") }
+    if action == "search" {
+        for hit in v.search(terms,limit) {
+            out.items.push(hit_json(hit.path,hit.line,hit.a,hit.b,hit.offset))
+        }
+    } else if action == "mentions" {
+        let path = args.field("path")
+        if args.has("path") && !host_filename(path) { return reject("invalid_path") }
+        for m in v.mentions(path,terms,limit) {
+            out.items.push(hit_json(m.path,m.line,m.a,m.a+m.word.len(),m.at))
+        }
+    } else { return reject("invalid_request") }
+    valid_result(true).with("hits",move out)
+}
+
+priv fn editor_replay(args: Value) -> Value {
+    let action = args.field("action")
+    if action == "find" || action == "mentioned" || action == "definition" { return editor_text(args) }
+    let v = Vault.closed()
+    let opened = v.live.db.command(single("action",string("open")).with("files",args.get("files")))
+    if !opened.get("valid").yes() { return opened }
+    order_vault(mut v)
+    vault_browse(v,args)
+}

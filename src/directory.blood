@@ -130,6 +130,11 @@ priv fn DirectoryCut.read_file(mut cut: DirectoryCut,root: str,relative: str,cac
         cut.files.put(relative,string(text))
     } else { cut.add(relative,move text)? }
 }
+// A single post-commit observation always reads the bytes.
+priv fn reread_installed(mut cut: DirectoryCut,root: str,name: str) needs { std.sys.Fs } fails { CliError } {
+    cut.read_file(root,name,Map.new<str,FileStamp>())?
+}
+
 priv fn DirectoryCut.matches(cut: DirectoryCut,name: str) -> bool {
     if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
     for prefix in cut.definitions { if name.starts_with(prefix) { return true } }

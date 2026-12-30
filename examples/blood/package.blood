@@ -1,0 +1,6 @@
+Package {
+    name: "notes"
+    entry: "notes.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "mdbase", allow_ffi: true }]
+}

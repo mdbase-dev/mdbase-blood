@@ -1,0 +1,113 @@
+namespace mdbase
+
+// Positions and lengths refer to original UTF-8 bytes in a record's body.
+// The excerpt has its own local position so clients need no offset math.
+pub struct Mention { path: str, at: u64, word: str, line: str, a: u64 }
+
+// Look for the earliest complete name and prefer its longest spelling at
+// that position. A folded hit inside the wrong word isn't a suggestion.
+priv fn prose_match(line: str,start: u64,end: u64,names: Vec<str>) -> (u64,u64) {
+    if start >= end { return (0,0) }
+    let source = part(line,start,end)
+    let lower = fold(source)
+    let ascii = std.text.is_ascii(source)
+    let pos = source.len()
+    let size = 0u64
+    for name in names {
+        let .Some((a,b)) = find_range(source,lower,name,true,ascii) else { continue }
+        if a < pos || (a == pos && b-a > size) { pos = a; size = b-a }
+    }
+    (start+pos,size)
+}
+
+priv fn prose_spans(line: str,names: Vec<str>) -> (u64,u64) {
+    let start = 0u64
+    let i = 0u64
+    let token = 0u64
+    let budget = BaseMeter {}
+    while i < line.len() {
+        let c = line.byte(i)
+        if gap(c) { i += 1; token = i; continue }
+        let end = i
+        let hide = i
+        if c == 96 && !tag_escaped(line,i) {
+            let width = tag_run(line,i,c)
+            end = tag_code_end(line,i,width,mut budget) ?? line.len()
+            if end == 0 { end = line.len() }
+        } else if c == '[' && !tag_escaped(line,i) {
+            // Markdown links to remote URLs are absent from the graph,
+            // but their labels and destinations are still linked prose.
+            if at(line,i+1) == '[' {
+                end = (line.find_from("]]",i+2) ?? { return prose_match(line,start,i,names) })+2
+            } else {
+                let close = line.find_from("]",i+1) ?? { return prose_match(line,start,i,names) }
+                if at(line,close+1) == '(' {
+                    end = tag_link_end(line,close+1)
+                    if end == 0 { end = line.len() }
+                } else if at(line,close+1) == '[' {
+                    end = (line.find_from("]",close+2) ?? { return prose_match(line,start,i,names) })+1
+                } else { end = close+1 }
+            }
+        } else if c == '<' {
+            end = (line.find_from(">",i+1) ?? { return prose_match(line,start,i,names) })+1
+        } else if c == '@' || (c == ':' && at(line,i+1) == '/' && at(line,i+2) == '/') ||
+                  (i == token && c == 'w' && at(line,i+1) == 'w' && at(line,i+2) == 'w' && at(line,i+3) == '.') {
+            hide = token
+            while end < line.len() && !gap(line.byte(end)) { end += 1 }
+        } else { i += 1; continue }
+        let hit = prose_match(line,start,hide,names)
+        if hit.1 > 0 { return hit }
+        start = end
+        token = end
+        i = end
+    }
+    prose_match(line,start,line.len(),names)
+}
+
+priv fn body_mention(body: str,terms: Vec<str>) -> (u64,u64) {
+    if terms.is_empty() || body.is_empty() { return (0,0) }
+    let haystack = fold(body)
+    let possible = for name in terms { if haystack.contains(name) { break true } } else { false }
+    if !possible { return (0,0) }
+    let blocks = TagBlocks {}
+    let offset = 0u64
+    let title = false
+    for raw in split_lines(body) {
+        let origin = offset
+        offset += raw.len()
+        let line = raw.trim_end()
+        if blocks.line(line) is .Code | .Rest | .Lost { continue }
+        if !title && line.trim_start().starts_with("# ") { title = true; continue }
+        let (a,n) = prose_spans(line,terms)
+        if n > 0 { return (origin+a,n) }
+    }
+    (0,0)
+}
+
+pub fn named_in(body: str,names: Vec<str>) -> (u64,u64) {
+    body_mention(body,search_terms(names,1))
+}
+pub fn Vault.mentions(v: Vault,path: str,names: Vec<str>,limit: u64) -> Vec<Mention> {
+    let result: Vec<Mention> = []
+    let words = search_terms(names,2)
+    if words.is_empty() { return result }
+    for pos in v.order {
+        let rec = v.live.db.index.records[pos]
+        if result.len() == limit { break }
+        if rec.path == path || rec.doc.yaml_file { continue }
+        let (a,n) = body_mention(rec.doc.body,words)
+        if n == 0 { continue }
+        let ctx = excerpt(rec.path,rec.doc.body,a,a+n)
+        result.push(Mention {path:move ctx.path,at:a,word:part(rec.doc.body,a,a+n),line:move ctx.line,a:ctx.a})
+    }
+    result
+}
+
+test "suggestions distinguish unlinked prose from titles, code, links, email, tags and URLs" {
+    let prefix = "# Ada\r\n[[Ada|Math]] and ``Ada``\r\n~~~txt\r\nAda\r\n~~~\r\n[Ada](https://site/Ada) https://site/Ada ada@example.org #ada ADAmatic\r\n"
+    let body = "$prefix(ADA Lovelace) used a table."
+    assert named_in(body,["ada","Ada Lovelace"]) == (prefix.len()+1,12)
+    assert named_in("ß ΙΣΟΣ. Straße!",["STRASSE"]) == (13,7)
+    assert named_in("xAda Ada_x",["Ada"]) == (0,0)
+    assert named_in("> ```\n> Ada\n> ```\n[Ada][Bio]",["Ada"]) == (0,0)
+}
