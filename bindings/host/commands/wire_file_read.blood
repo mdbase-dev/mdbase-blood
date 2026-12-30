@@ -1,0 +1,163 @@
+namespace mdbase
+
+priv struct FileRead {
+    stream: u64
+    data: std.bytes.Bytes
+    base: u64
+    length: u64
+    sent: u64 = 0
+    ack: u64 = 0
+    expires: i64
+}
+priv fn file_number(v: Cbor) -> u64 fails { CliError } {
+    if v.kind != .Uint { fail bad_argument("Expected an unsigned number") }
+    v.arg
+}
+priv fn file_capacity() -> CliError {
+    CliError {code:"unavailable",reason:"transfer_limit",message:"Finish or cancel an active transfer before opening another"}
+}
+priv fn file_view(file: DiskAsset,digest: str) -> Cbor fails { CliError } {
+    let media = match media_class(file.path) {
+        "image" => 0u64
+        "audio" => 1u64
+        "video" => 2u64
+        "pdf" => 3u64
+        _ => 4u64
+    }
+    let out = cb_map()
+    out.add(0,wire_id(file.id)?)
+    out.add(1,cb_text(file.path))
+    out.add(2,cb_uint(file.stamp.bytes))
+    out.add(3,wire_hash(digest)?)
+    out.add(4,cb_uint(media))
+    out.add(5,cb_uint(0))
+    out.add(6,cb_uint(0))
+    out.add(8,cb_int(floor_div(file.stamp.modified,1000000)))
+    let mime = file_media_type(file.path)
+    if !mime.is_empty() { out.add(9,cb_text(mime)) }
+    out.add(10,cb_uint(0))
+    move out
+}
+priv fn list_disk_assets(all: AssetIndex,root: str,p: Cbor) -> Cbor needs { std.sys.Fs } fails { CliError } {
+    client_fields(p,3)?
+    let args = obj()
+    if p.field(0).kind != .Missing { args.put("folder",string(client_string(p.field(0))?)) }
+    let filters = p.field(1)
+    if filters.kind != .Missing {
+        if filters.kind != .Array { fail bad_argument("Expected an array of media classes") }
+        let names = list()
+        for v in filters.items { names.items.push(string(client_enum(v,["image","audio","video","pdf","other"])?)) }
+        args.put("media",move names)
+    }
+    let binding = journal_hash("files:${all.binding}:${args.json()}")
+    if p.field(2).kind != .Missing {
+        let after = client_cursor(p.field(2),binding)?
+        if after.kind != .Text || all.assets.get_view(after.text).is_none() { fail bad_data_query("cursor_stale","Invalid file position") }
+        args.put("after",move after)
+    }
+    if p.field(3).kind != .Missing {
+        let limit = file_number(p.field(3))?
+        if limit == 0 || limit > 1000 { fail bad_argument("Expected a file page size of 1 to 1000") }
+        args.put("limit",integer(limit.to_i64()))
+    }
+    args.put("paths",texts(all.paths))
+    let page = client_file_page(args)
+    client_check(page)?
+    let files = cb_array()
+    for row in page.get("files").items {
+        let .Some(file) = all.assets.get_view(row.field("path")) else { fail missing_asset() }
+        let data = asset_bytes(root,file)?
+        files.items.push(file_view(file,asset_revision(data))?)
+    }
+    let result = cb_map()
+    result.add(0,move files)
+    if page.has("after") { result.add(1,wire_cursor(page.get("after"),binding)) }
+    result.add(2,cb_bool(!page.has("after")))
+    move result
+}
+
+priv fn start_file_read(folder: LocalFolder,mut peer: WirePeer,method: str,p: Cbor)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    let all = asset_index(folder)?
+    if method == "list_files" { return list_disk_assets(all,folder.root(),p)? }
+    client_fields(p,if method == "get_file" { 0 } else { 2 })?
+    let file = asset_ref(all,p.field(0))?
+    let size = file.stamp.bytes
+    if size > 67108864 { fail asset_limit() }
+    let base = 0u64
+    let length = size
+    let part = p.field(1)
+    if part.kind != .Missing {
+        if part.kind != .Array || part.items.len() != 2 { fail bad_argument("Expected a file range") }
+        base = file_number(part.at(0))?
+        length = file_number(part.at(1))?
+        if base > size || length > size-base {
+            fail CliError {code:"invalid_request",reason:"invalid_range",message:"Range outside the file"}
+        }
+    }
+    let total = size
+    for r in peer.reads { total += r.data.len() }
+    if method != "get_file" && (peer.reads.len() >= 8 || total > 134217728) { fail file_capacity() }
+    let data = asset_bytes(folder.root(),file)?
+    let digest = asset_revision(data)
+    if p.field(2).kind != .Missing && client_hash(p.field(2))? != digest { fail asset_conflict() }
+    let info = file_view(file,digest)?
+    if method == "get_file" { return move info }
+    let result = cb_map()
+    peer.stream += 1
+    result.add(0,cb_uint(peer.stream))
+    result.add(1,move info)
+    peer.reads.push(FileRead {stream:peer.stream,data:move data,base,length,expires:hosted_now()+900000})
+    move result
+}
+
+priv fn file_read_control(mut peer: WirePeer,p: Cbor,cancel: bool) -> Cbor needs { std.sys.Clock } fails { CliError } {
+    client_fields(p,if cancel { 0 } else { 1 })?
+    let id = file_number(p.field(0))?
+    for i in 0..peer.reads.len() {
+        if peer.reads[i].stream != id { continue }
+        if cancel { let _ = try peer.reads.swap_remove(i); break }
+        let ack = file_number(p.field(1))?
+        if ack > peer.reads[i].sent { fail bad_argument("Cannot acknowledge unsent bytes") }
+        if ack > peer.reads[i].ack { peer.reads[i].ack = ack }
+        peer.reads[i].expires = hosted_now()+900000
+        break
+    }
+    cb_null()
+}
+
+// Four MiB outstanding per stream. Freeze the requested bytes once, so a
+// replacement during a download can never silently mix file revisions.
+priv fn push_file_reads(mut peer: WirePeer) needs { std.sys.Stdio,std.sys.Clock } fails { CliError } {
+    let i = 0u64
+    while i < peer.reads.len() {
+        let finished = pump_file_read(mut peer.reads[i])?
+        if finished { let _ = try peer.reads.swap_remove(i) }
+        else { i += 1 }
+    }
+}
+priv fn pump_file_read(mut r: FileRead) -> bool needs { std.sys.Stdio,std.sys.Clock } fails { CliError } {
+    if hosted_now() >= r.expires {
+        let payload = cb_map()
+        payload.add(0,cb_uint(r.stream))
+        payload.add(1,wire_problem(CliError {code:"unavailable",reason:"transfer_expired",message:"File read expired"}))
+        client_send(client_push("file_stream_failed",move payload)?)?
+        return true
+    }
+    while r.sent-r.ack < 4194304 {
+        let n = if r.length-r.sent < 1048576 { r.length-r.sent } else { 1048576u64 }
+        if r.sent-r.ack+n > 4194304 { break }
+        let end = r.sent+n
+        let chunk = std.bytes.Bytes.new()
+        chunk.push_bytes(r.data.view_range(r.base+r.sent,r.base+end))
+        let payload = cb_map()
+        payload.add(0,cb_uint(r.stream))
+        payload.add(1,cb_uint(r.sent))
+        payload.add(2,cb_bytes(std.bytes.Bytes.into_vec(move chunk)))
+        payload.add(3,cb_bool(end==r.length))
+        client_send(client_push("file_chunk",move payload)?)?
+        r.sent = end
+        if end == r.length { return true }
+    }
+    false
+}

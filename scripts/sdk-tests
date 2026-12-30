@@ -39,7 +39,7 @@ case "$mode" in
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
     export MDBASE_SDK_BACKENDS=stdio
-    node --no-warnings --test --test-concurrency=1 stdio.mjs bases.mjs
+    node --no-warnings --test --test-concurrency=1 stdio.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;

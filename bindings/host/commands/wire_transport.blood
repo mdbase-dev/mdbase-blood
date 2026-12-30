@@ -101,6 +101,7 @@ priv fn observe_client(mut folder: LocalFolder,mut peer: WirePeer) needs { Libra
 }
 priv fn client_notify(mut folder: LocalFolder,mut peer: WirePeer)
     needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    push_file_reads(mut peer)?
     if !peer.snapshot.is_empty() {
         client_send(peer.snapshot)?
         peer.snapshot = []

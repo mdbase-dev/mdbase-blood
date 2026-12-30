@@ -1,0 +1,124 @@
+namespace mdbase
+
+// File descriptors stay out of the text index. The folder is the source
+// of truth for the actual bytes. Enumerate names for a file operation,
+// then read only members of its page (or its exact download target).
+priv struct DiskAsset {
+    id: str
+    path: str
+    stamp: FileStamp
+}
+priv struct AssetIndex {
+    paths: Vec<str> = []
+    assets: Map<str,DiskAsset> = Map.new()
+    ids: Map<str,str> = Map.new()
+    folded: Map<str,str> = Map.new()
+    binding: str = ""
+}
+priv fn missing_asset() -> CliError {
+    CliError {code:"not_found",reason:"file_not_found",message:"No such file"}
+}
+priv fn asset_conflict() -> CliError {
+    CliError {code:"conflict",reason:"revision",message:"The file changed since it was opened"}
+}
+priv fn asset_limit() -> CliError {
+    CliError {code:"too_large",reason:"file_size",message:"The local file limit is 64 MiB"}
+}
+priv fn asset_path(state: FolderState,path: str) -> bool {
+    if path.len() > 4096 || !host_filename(path) || path == "mdbase.yaml" ||
+       path.ends_with("/mdbase.yaml") || discovered_path(state.live.layout,path) { return false }
+    let c = state.engine.current
+    !c.record_path(path) && !c.excluded_path(path) && !c.outside(path)
+}
+priv fn derived_asset_id(root: str,key: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str("mdbase-blood/asset/1:$root\x00$key"))
+    let bytes: Vec<u8> = []
+    for i in 0..16 { bytes.push(hash[i]) }
+    bytes[6] = (bytes[6] & 15) | 128
+    bytes[8] = (bytes[8] & 63) | 128
+    formatted_uuid(bytes)
+}
+priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fails { CliError } {
+    assert_ownership(folder)?
+    let root = folder.root()
+    let all = AssetIndex {}
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail journal_conflict(root) }
+    defer dir.close_quiet()
+    let pending: Vec<str> = [""]
+    let seen = 0u64
+    while !pending.is_empty() {
+        let relative = pending.try_pop() ?? { break }
+        let prefix = if relative.is_empty() { "" } else { "$relative/" }
+        let sub = if relative.is_empty() { root.clone() } else { "$root/$relative" }
+        if !relative.is_empty() && !journal_parent_exists(root,relative)? { fail journal_conflict(sub) }
+        let before = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if before.kind != .Dir { fail journal_conflict(sub) }
+        let listing = std.sys.Fs.list_lossless(sub) ?? { fail cli_error("Cannot list attachment directory") }
+        if !relative.is_empty() {
+            let nested = for entry in listing.entries { if entry.name == "mdbase.yaml" { break true } } else { false }
+            if nested { continue }
+        }
+        for entry in listing.entries {
+            let name = entry.name
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            seen += 1
+            if seen > 200000 { fail host_failure("too_large","Too many folder entries for file discovery") }
+            let path = "$prefix$name"
+            if entry.kind == .Dir {
+                if path.len() < 4096 && host_filename(path) { pending.push(move path) }
+                continue
+            }
+            if entry.kind != .File || !asset_path(folder.state,path) { continue }
+            let original = journal_stat("$root/$path")? ?? { fail journal_conflict(path) }
+            if original.kind != .File || original.nlink != 1 { continue }
+            let stamp = file_stamp("$root/$path")?
+            let native = hosted_file_identity(dir,path,stamp)?
+            let id = derived_asset_id(root,native)
+            let key = path_key(path)
+            if all.folded.get_view(key).is_some() || all.ids.get_view(id).is_some() || folder.state.records.get_view(id).is_some() {
+                fail journal_conflict(path)
+            }
+            if over_budget(folder.lease.constrained,all.paths.len()+1,0) {
+                fail host_failure("too_large","Too many attachments")
+            }
+            all.paths.push(path.clone())
+            all.folded.insert(move key,path.clone())
+            all.ids.insert(id.clone(),path.clone())
+            all.assets.insert(path.clone(),DiskAsset {id:move id,path:move path,stamp})
+        }
+        let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if !same_directory(before,after) || before.changed.ns != after.changed.ns { fail journal_conflict(sub) }
+    }
+    assert_ownership(folder)?
+    all.paths.sort()
+    let binding = ""
+    for path in all.paths {
+        let .Some(file) = all.assets.get_view(path) else { fail journal_conflict(path) }
+        binding.push("$path\x00${file.id}\x00")
+        let st = file.stamp
+        binding.push("${st.dev}:${st.hi}:${st.lo}:${st.bytes}:${st.modified}:${st.changed}\x00")
+    }
+    all.binding = journal_hash(binding)
+    move all
+}
+
+priv fn asset_ref(all: AssetIndex,target: Cbor) -> DiskAsset fails { CliError } {
+    let path = if target.kind == .Text { target.text.clone() } else { all.ids.get(client_id(target)?) ?? { fail missing_asset() } }
+    all.assets.get(path) ?? { fail missing_asset() }
+}
+
+priv fn asset_bytes(root: str,file: DiskAsset) -> std.bytes.Bytes needs { std.sys.Fs } fails { CliError } {
+    let path = file.path
+    if file.stamp.bytes > 67108864 { fail asset_limit() }
+    if !journal_parent_exists(root,path)? { fail asset_conflict() }
+    let key = "$root/$path"
+    let info = journal_stat(key)? ?? { fail asset_conflict() }
+    if info.nlink != 1 || info.kind != .File || file_stamp(key)? != file.stamp { fail asset_conflict() }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(key,file.stamp.bytes) ?? { fail asset_conflict() }
+    if data.len() != file.stamp.bytes || file_stamp(key)? != file.stamp { fail asset_conflict() }
+    move data
+}
+priv fn asset_revision(data: std.bytes.Bytes) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+    "sha256:$digest"
+}

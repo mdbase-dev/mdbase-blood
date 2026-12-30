@@ -2,6 +2,8 @@ namespace mdbase
 
 priv struct WirePeer {
     ready: bool = false
+    reads: Vec<FileRead> = []
+    stream: u64 = 0
     bases: ClientBases = ClientBases {}
     apply: bool = false
     timezone: str = ""
@@ -147,6 +149,11 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
             observe_client(mut folder,mut peer)?
             wire_changes(folder.state.feed,mut peer,params)?
         }
+        "list_files" | "get_file" | "read_file" => {
+            let _ = data_ok(folder.types())?
+            start_file_read(folder,mut peer,method,params)?
+        }
+        "ack_chunks" | "cancel_stream" => file_read_control(mut peer,params,method=="cancel_stream")?
         "submit" => wire_submit(mut folder,mut peer,params)?
         "receipt" | "await" => {
             assert_ownership(folder)?
