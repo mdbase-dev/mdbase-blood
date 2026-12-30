@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
 import {hash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdirSync,mkdtempSync,realpathSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,readFileSync,readdirSync,writeFileSync,rmSync} from 'node:fs';
 import {loadavg} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -30,7 +30,32 @@ const median=xs=>{
   return +((a[i]+a[(a.length-1)>>1])/2).toFixed(3);
 };
 
-async function visit({directory,backend,expected,title,runs,trace}){
+// The public standalone adapter starts its own single-threaded Blood
+// process from a Node worker. Linux exposes CPU nanoseconds since exec,
+// separately from the time runnable but waiting to be scheduled. Measure
+// only this visit's child, after the timed open and outside timed saves.
+function hostCpu(){
+  const found=[],exe=realpathSync('build/mdbase-local');
+  for(const tid of readdirSync('/proc/self/task')){
+    let children;
+    try{children=readFileSync('/proc/self/task/'+tid+'/children','utf8');}
+    catch(error){if(error.code==='ENOENT')continue;throw error;}
+    for(const id of children.trim().split(/\s+/).filter(Boolean)){
+      const root='/proc/'+id;
+      if(realpathSync(root+'/exe')===exe)found.push(root);
+    }
+  }
+  assert.equal(found.length,1,'expected one standalone process');
+  const root=found[0];
+  assert.equal(readdirSync(root+'/task').length,1,'expected a single-threaded host');
+  return ()=>{
+    const n=Number(readFileSync(root+'/schedstat','utf8').split(' ')[0])/1e6;
+    assert(n>0,'expected task CPU time from Linux schedstat');
+    return n;
+  };
+}
+
+async function visit({directory,backend,expected,title,alternate,runs,trace,profile,writes}){
   const hybrid=backend==='hybrid';
   if(hybrid){
     process.env.MDBASE_PLANNER_TARGET='embedded';
@@ -49,6 +74,8 @@ async function visit({directory,backend,expected,title,runs,trace}){
   if(hybrid)sample.reopenCpu=cpuMs(beforeOpen);
   let next,pageDigest,markdown;
   try{
+    const clock=profile&&title?hostCpu():null;
+    if(clock)sample.reopenCpu=+clock().toFixed(3);
     const record=await db.get(target);
     sample.throughRead=elapsed();
     const rows=await db.query(query);
@@ -77,14 +104,29 @@ async function visit({directory,backend,expected,title,runs,trace}){
     }
     sample.lookup=median(lookup);
     sample.filter=median(filter);
-    const beforeEdit=hybrid&&process.cpuUsage();
-    const before=performance.now();
-    const updated=await db.update(record,{set:{title}});
-    sample.save=+(performance.now()-before).toFixed(3);
-    if(hybrid)sample.saveCpu=cpuMs(beforeEdit);
-    assert.equal(updated.id,record.id);
-    assert.equal(updated.revision,bytes());
-    assert.equal(updated.frontmatter.title,title);
+    const saves=[],cpu=[];
+    let updated=record;
+    for(let i=0;i<writes;i++){
+      const desired=i%2?alternate:title;
+      assert.notEqual(desired,updated.frontmatter.title);
+      const base=hybrid?process.cpuUsage():clock?.();
+      const before=performance.now();
+      const after=await db.update(updated,{set:{title:desired}});
+      saves.push(performance.now()-before);
+      if(hybrid)cpu.push(cpuMs(base));
+      if(clock)cpu.push(clock()-base);
+      assert.equal(after.id,record.id);
+      assert.equal(after.revision,bytes());
+      assert.notEqual(after.revision,updated.revision);
+      assert.equal(after.frontmatter.title,desired);
+      updated=after;
+    }
+    sample.save=+saves[0].toFixed(3);
+    if(cpu.length)sample.saveCpu=+cpu[0].toFixed(3);
+    if(writes>1){
+      sample.repeatedSave=median(saves.slice(1));
+      sample.repeatedSaveCpu=median(cpu.slice(1));
+    }
     next=view(updated);
     const source=readFileSync(join(directory,target),'utf8');
     markdown=hash('sha256',source.replace(/^dateModified: .*$/m,'dateModified: CLOCK'),'hex');
@@ -121,10 +163,19 @@ async function run(client,message){
 
 async function compare(){
   const {positionals,values}=parseArgs({allowPositionals:true,options:{
+    'standalone-cpu':{type:'boolean'},writes:{type:'string',default:'1'},
     size:{type:'string',default:'1000'},vault:{type:'boolean'},queries:{type:'string',default:'21'},
     rounds:{type:'string',default:'8'},backend:{type:'string',default:'standalone'},
   }});
   const backend=values.backend,n=Number(values.rounds),runs=Number(values.queries);
+  const profile=values['standalone-cpu']??false,writes=Number(values.writes);
+  assert(Number.isSafeInteger(writes)&&writes>=1&&writes<=51&&writes%2===1,'Use an odd write count from 1 to 51');
+  if(writes>1)assert(profile,'Multiple edits require --standalone-cpu');
+  if(profile){
+    assert(backend==='standalone'&&process.platform==='linux','--standalone-cpu requires standalone Blood on Linux');
+    fields.push('reopenCpu','saveCpu');
+    if(writes>1)fields.push('repeatedSave','repeatedSaveCpu');
+  }
   const shared=process.platform==='darwin'?'libmdbase.dylib':'libmdbase.so';
   const binaries={native:'mdbase',wasm:'mdbase.wasm',standalone:'mdbase-local',hybrid:shared};
   assert(Object.hasOwn(binaries,backend));
@@ -148,8 +199,8 @@ async function compare(){
   const results=[],titles=['Bench A','Bench B'],texts=new Map(),pages=new Map();
   let expected,step=0;
   async function measure(client,round){
-    const title=titles[step++%2];
-    const {sample,next,pageDigest,previous,markdown}=await run(client,{directory,backend,expected,title,runs,trace});
+    const title=titles[step++%2],alternate=titles[step%2];
+    const {sample,next,pageDigest,previous,markdown}=await run(client,{directory,backend,expected,title,alternate,runs,trace,profile,writes});
     if(texts.has(title))assert.equal(markdown,texts.get(title),'same title produced different Markdown');
     if(pages.has(previous))assert.equal(pageDigest,pages.get(previous),'query changed between opens');
     pages.set(previous,pageDigest);
@@ -160,7 +211,7 @@ async function compare(){
     if(round)results.push(row);
   }
   try{
-    log({type:'settings',clients,backend,n,runs,tasks,files:Object.keys(files).length});
+    log({type:'settings',clients,backend,n,runs,writes,profile,tasks,files:Object.keys(files).length});
     for(const d of new Set(Object.keys(files).map(dirname)))mkdirSync(join(directory,d),{recursive:true});
     for(const [name,text] of Object.entries(files))writeFileSync(join(directory,name),text);
     // Both clients see both titles equally often. Include migration
