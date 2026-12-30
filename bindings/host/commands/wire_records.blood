@@ -11,7 +11,26 @@ priv fn client_include(fields: Cbor) -> Value fails { CliError } {
     move out
 }
 
-priv fn wire_issues(items: Value,tiers: bool = false) -> Cbor fails { CliError } {
+// Planner failures carry typed diagnostics. As in Replica::submit,
+// merge a location and a type into object details, leave scalar details
+// intact and keep the internal request tier out of a client problem.
+priv fn problem_detail(item: Value) -> Value {
+    let extra = item.get("details")
+    if extra.kind != .Missing && extra.kind != .Object { return extra }
+    let loc = item.field("location")
+    if !item.has("location") {
+        loc = item.field("path")
+        if !item.has("path") && item.has("field") { loc = "/";loc.push(item.field("field")) }
+    }
+    let name = item.field("type")
+    if loc.is_empty() && name.is_empty() { return extra }
+    if extra.kind == .Missing { extra = obj() }
+    if !loc.is_empty() && !extra.has("location") { extra.put("location",string(loc)) }
+    if !name.is_empty() && !extra.has("type") { extra.put("type",string(name)) }
+    move extra
+}
+
+priv fn wire_issues(items: Value,tiers: bool = false,problem: bool = false) -> Cbor fails { CliError } {
     let out = cb_array()
     for item in items.items {
         let issue = cb_map()
@@ -19,6 +38,12 @@ priv fn wire_issues(items: Value,tiers: bool = false) -> Cbor fails { CliError }
         issue.add(0,cb_text(code))
         issue.add(1,cb_uint(if item.field("severity") == "warning" { 0 } else { 1 }))
         issue.add(2,cb_text(item.get("message").or_text(code)))
+        if problem {
+            let details = problem_detail(item)
+            if details.kind != .Missing { issue.add(3,wire_value(details)?) }
+            out.items.push(move issue)
+            continue
+        }
         let extra = item.get("details").or_empty()
         for k in 0..item.keys.len() {
             let key = item.keys[k]

@@ -18,7 +18,7 @@ const patch=(a,status)=>({kind:'update',id:a.id,ifRevision:a.revision,patch:new 
 const notFound={code:'not_found'};
 
 function decisions(a){
-  const id=sdk.uuidv7(),missing=sdk.uuidv7();
+  const id=sdk.uuidv7(),missing='00000000-0000-7000-8000-000000000111';
   const bad=patch(a,'other');
   const stale={...bad,ifRevision:'sha256:'+'f'.repeat(64)};
   const create={kind:'create',path:'x.md',id,body:'not installed'};
@@ -41,7 +41,7 @@ function decisions(a){
 
 const outcome=r=>({
   state:r.state,code:r.problem.code,recovery:r.problem.recovery,reason:r.problem.reason,
-  issues:r.problem.issues?.map(i=>[i.code,i.severity]),
+  message:r.problem.message,issues:r.problem.issues,details:r.problem.details,
   revision:r.problem.details?.revision,seq:r.seq,status:r.status,published:r.published,
 });
 async function exercise(t,host){

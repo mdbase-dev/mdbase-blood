@@ -300,7 +300,7 @@ priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Val
     else { h.file_op(edit,mode,mut r)? }
 }
 
-pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) -> Value fails { WriteError } {
+pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str,verbose: bool = false) -> Value fails { WriteError } {
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     mode.local_files = admission == "local"
@@ -312,7 +312,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     if guard { admit_sources(ops,synced)? }
     let stage = h.stage_resources(ops,mode)?
     let ids = id_stream(mutation)
-    let receipt = Receipt {details:mode.details,recovering:mode.recover,verbose:h.planning_view}
+    let receipt = Receipt {details:mode.details,recovering:mode.recover,verbose:h.planning_view || verbose}
     let start = h.undo.position
     for i in 0..ops.items.len() {
         h.undo.position = i

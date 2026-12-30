@@ -105,7 +105,7 @@ priv fn wire_problem(e: CliError) -> Cbor {
         if (try wire_value(e.details)) is .Ok(details) { out.add(4,move details) }
     }
     if !e.issues.items.is_empty() {
-        if (try wire_issues(e.issues)) is .Ok(issues) { out.add(6,move issues) }
+        if (try wire_issues(e.issues,false,true)) is .Ok(issues) { out.add(6,move issues) }
     }
     move out
 }

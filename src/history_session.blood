@@ -129,17 +129,17 @@ priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
 
 // Lend the read indexes only when this edit is the first and only
 // operation. A second operation could already see changed names or values.
-pub fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alone: bool)
+pub fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alone: bool,verbose: bool = false)
     -> Value fails { WriteError } {
-    if !alone || change.field("source") != "api" { return h.apply(change,s.admission)? }
-    let .Some(ops) = change.peek("ops") else { return h.apply(change,s.admission)? }
-    if ops.items.len() != 1 { return h.apply(change,s.admission)? }
+    if !alone || change.field("source") != "api" { return h.apply(change,s.admission,verbose)? }
+    let .Some(ops) = change.peek("ops") else { return h.apply(change,s.admission,verbose)? }
+    if ops.items.len() != 1 { return h.apply(change,s.admission,verbose)? }
     let action = ops.items[0].field("op")
-    if action != "update" && action != "document" && action != "" { return h.apply(change,s.admission)? }
+    if action != "update" && action != "document" && action != "" { return h.apply(change,s.admission,verbose)? }
     s.refresh_plan_reads(h)
     std.mem.swap(mut s.current,mut h.snapshot)
     std.mem.swap(mut s.index,mut h.index)
-    let attempt = try h.apply(change,s.admission)
+    let attempt = try h.apply(change,s.admission,verbose)
     std.mem.swap(mut s.current,mut h.snapshot)
     std.mem.swap(mut s.index,mut h.index)
     match attempt {

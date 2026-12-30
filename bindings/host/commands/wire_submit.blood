@@ -23,7 +23,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     h.begin_change()
     errdefer h.restore()
     attach_files(mut h,mut files)?
-    let planned = match try s.plan_step(mut h,write.change,true) {
+    let planned = match try s.plan_step(mut h,write.change,true,true) {
         .Ok(done) => move done
         .Err(e) => {
             let ops = write.change.get("ops")
@@ -31,7 +31,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
             let op = if pos < ops.items.len() { ops.items[pos].clone() } else { obj() }
             let error = h.planner_rejection(e,op)
             fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason"),
-                details:error.get("details"),issues:move e.issues}
+                details:error.get("details"),issues:if error.field("code") == "invalid_record" { move e.issues } else { list() }}
         }
     }
     if !planned.get("conflicts").items.is_empty() {
