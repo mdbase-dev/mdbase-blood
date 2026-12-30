@@ -18,7 +18,8 @@ priv fn client_result(id: str,status: str,dry: bool,move records: Cbor) -> Cbor 
     out.add(0,wire_id(id)?)
     out.add(1,cb_uint(if dry { 0 } else { 1 }))
     if !dry {
-        out.add(2,cb_uint(0))
+        // A local confirmation has no replicated log position. Emitting a
+        // synthetic sequence would enter the SDK's read-fence bookkeeping.
         out.add(3,cb_uint(if status == "merged" { 1 } else { 0 }))
     }
     if records.kind != .Missing { out.add(5,move records) }

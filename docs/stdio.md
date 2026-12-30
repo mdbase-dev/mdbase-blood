@@ -36,7 +36,29 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 - Type creation and guarded resource replacement or deletion. Definitions and ordinary record edits can share one atomic batch. The host rejects removal of `mdbase.yaml`, changes that would reclassify existing files, invalid catalogs, unsafe paths and a set of definitions outside the folder's reopening limits.
 - Atomic create, update, live update, document replacement, delete and rename operations, including body edit triples, revision guards, list edits and link repair. Raw `submit` uses SDK wire values, including `Map` for frontmatter. High-level methods take ordinary JS objects.
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
-- An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The SDK can inspect and resolve holds left by the folder library.
+- An accepted write is already confirmed and published to this folder. Like Connect's local-only host, it omits the receipt's optional `seq` because there is no replicated log position. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The SDK can inspect and resolve holds left by the folder library.
+
+## Importing an existing document
+
+A writable local peer advertises `submit-external-source-v1` when the SDK asks for it. Use `source: 'external'` to mirror existing text into a collection while keeping author-supplied IDs, dates, comments and line endings. The SDK's operation ID is a record UUID, separate from any `id` field in frontmatter. Keep it and the mutation ID stable across retries. For a new path use `new` alone. For deletion use `base` and omit `new`.
+
+```js
+const note = await client.get({path: 'tasks/desk.md'}, {include: {document: true}})
+const write = await client.submit([{
+  kind: 'document',
+  id: note.id,
+  base: {path: note.path, doc: note.document},
+  new: {path: note.path, doc: importedText},
+  ifRevision: note.revision,
+}], {source: 'external', mutationId, include: {document: true}})
+await write.confirmed
+```
+
+Give this option only to a trusted importer. This is a write to the destination folder. Ordinary outside edits to an open folder already use the scanner. An external document skips API lifecycle rules and single-record schema validation even with `validation: 'error'`. A note can contain malformed YAML or missing required fields. Use normal API methods to edit fields and enforce the schema. A generic create, update, rename, delete or definition edit in an external batch returns `invalid_request / external_op`. The file operations supported by the folder still require their usual guards.
+
+The host applies revision checks, path and size limits, atomicity, outside-edit checks, publication and recovery in either mode. Read-only pipes cannot request external previews. The host includes the source mode in the receipt key check. Reusing a confirmed import's mutation ID for an API request gives `conflict / mutation_reused`. In the same test Connect's local replica returned the previous confirmation. Neither host changed the note on this retry.
+
+[Tests with both hosts](../test/sdk/external.mjs) compare reads, resulting bytes, rejection details, restart and retry. They include a byte-order mark, Unicode, CRLF, comments, an invalid schema value and invalid YAML. Raw SDK frames exercise mixed success with per-operation IDs. The Linux interruption suite kills a two-note import at six journal and SQLite stages, then checks recovery and retry using the native and Node/Wasm folder hosts.
 
 ## Attachments in a real folder
 

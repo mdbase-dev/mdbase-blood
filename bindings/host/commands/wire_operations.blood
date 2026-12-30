@@ -128,11 +128,15 @@ priv fn client_writes(peer: WirePeer,params: Cbor,now: i64) -> Vec<ClientWrite>
     if raw.items.len() > 1000 { fail host_failure("too_large","The limit is 1000 operations") }
     let ops = list()
     for item in raw.items { ops.items.push(client_op(item)?) }
-    let change = single("source",string("api"))
-    if params.field(10).kind != .Missing {
-        let source = client_enum(params.field(10),["api","external"])?
-        if source != "api" { fail host_failure("upgrade_required","External ingestion is handled by the folder scanner") }
+    let source = if params.field(10).kind == .Missing { "api" }
+        else { client_enum(params.field(10),["api","external"])? }
+    // Only the owner of a writable local pipe may mirror bytes. This mode
+    // skips API lifecycle fields. The core still checks the operation set,
+    // paths, revisions and conflicts before a draft can reach the journal.
+    if source == "external" && !peer.apply {
+        fail CliError {code:"forbidden",reason:"read_only",message:"Open the folder with --apply to enable writes"}
     }
+    let change = single("source",string(source))
     let timezone = if params.field(3).kind == .Missing { peer.timezone.clone() } else { client_string(params.field(3))? }
     if !timezone.is_empty() { change.put("timezone",string(timezone)) }
     if params.field(2).kind != .Missing {

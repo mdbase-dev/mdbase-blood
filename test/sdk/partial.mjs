@@ -29,6 +29,44 @@ const unpack=answer=>{
 };
 const send=(host,f,p,opts={})=>unpack(frames(host,f,[submit(p)],opts)[0]);
 
+test('partial external submits keep source and guards per operation',async t=>{
+  const first={kind:'document',id:sdk.uuidv7(),new:{path:'imported.md',doc:'---\r\ntitle: Imported # original\r\n---\r\n'}};
+  const last={kind:'document',id:sdk.uuidv7(),new:{path:'new.md',doc:'Last\n'}};
+  const ops=[first,update(first.id,'changed'),last],mutationIds=ops.map(()=>sdk.uuidv7());
+  const params={ops,allowPartial:true,source:'external',mutationIds,include:{document:true}};
+  for(const host of new Set([binary,process.env.MDBASE_REFERENCE_STDIO].filter(Boolean))){
+    const f=fixture(t);
+    const accepted=send(host,f,params);
+    assert.deepEqual(accepted.map(r=>r.mutation),mutationIds);
+    // The reference may finish publishing after the first reply.
+    const failed=rs=>rs.map(r=>r.state==='rejected');
+    assert.deepEqual(failed(accepted),[false,true,false]);
+    assert.equal(accepted[1].problem.reason,'external_op');
+    const again=send(host,f,params);
+    assert.deepEqual(failed(again),failed(accepted));
+    const after=await f.open({binary:host,apply:true});
+    for(const op of [first,last]){
+      assert.equal(f.read(op.new.path),op.new.doc);
+      assert.equal((await after.client.get(op.id,{include:params.include})).document,op.new.doc);
+    }
+    const final=await Promise.all(mutationIds.map(id=>after.client.receipt(id)));
+    assert.deepEqual(final.map(r=>r.state),['confirmed','rejected','confirmed']);
+    assert.equal(final[1].problem.reason,'external_op');
+    await after.close();
+  }
+});
+
+test('viewer pipes refuse raw external writes and dry runs',t=>{
+  const f=fixture(t);
+  const op={kind:'document',id:sdk.uuidv7(),new:{path:'only.md',doc:'unchanged\n'}};
+  for(const dryRun of [false,true]){
+    const [reply]=frames(binary,f,[submit({source:'external',ops:[op],dryRun})],{apply:false});
+    assert.equal(reply.problem?.code,'forbidden');
+    assert.equal(reply.problem?.reason,'read_only');
+    assert.throws(()=>f.read(op.new.path),{code:'ENOENT'});
+  }
+});
+
 async function exercise(t,host,ops,mutationIds){
   const f=fixture(t),params={ops,mutationIds,allowPartial:true};
   const [a,,,b]=ops;

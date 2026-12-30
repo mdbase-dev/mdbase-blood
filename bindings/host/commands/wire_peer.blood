@@ -93,7 +93,8 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,state: FolderStat
     let features = cb_array()
     for feature in params.field(3).items {
         if feature.text == "validate-page-v1" || feature.text == "contract-query-order-v1" || feature.text == "contract-query-order-mtime-v1" ||
-           feature.text == "bases-row-properties-v1" || feature.text == "bases-discovery-unreadable-v1" {
+           feature.text == "bases-row-properties-v1" || feature.text == "bases-discovery-unreadable-v1" ||
+           (peer.apply && feature.text == "submit-external-source-v1") {
             features.items.push(cb_text(feature.text))
         }
     }

@@ -250,7 +250,7 @@ test('an accepted ID is retry-safe even when the next call comes from a fresh pr
   await first.close();
   const next=(await f.open({apply:true})).client;
   const compact=await next.receipt(mutationId);
-  assert.deepEqual(compact,{state:'confirmed',mutation:mutationId,seq:0,status:'applied',published:'published'});
+  assert.deepEqual(compact,{state:'confirmed',mutation:mutationId,status:'applied',published:'published'});
   assert.deepEqual((await next.submit(ops,{mutationId})).receipt,compact);
   await assert.rejects(()=>next.submit([{kind:'delete',id:a.id}],{mutationId}),{code:'conflict',reason:'mutation_reused'});
   assert.equal(f.read('a.md'),latest);
@@ -629,11 +629,11 @@ test('a batch can define a type and use it immediately, including lifecycle defa
   assert.equal((await retry.published).status,'applied');
 });
 
-async function recoverResourceBatch(t,operations,verify,afterRetry){
+async function recoverResourceBatch(t,operations,verify,afterRetry,{source='api',extra={}}={}){
   const {LocalFolder}=await import('../../lib/local-folder.mjs');
   for(const backend of ['wasm','stdio'])for(const point of ['prepared','install-0','install-1','committed','during-identity','identity']){
-    const f=fixture(t);
-    const params={mutationId:sdk.uuidv7(),ops:operations()};
+    const f=fixture(t,extra);
+    const params={source,mutationId:sdk.uuidv7(),ops:operations()};
     const input=Buffer.concat([hello([{major:1,minor:3}]),request(1,'submit',sdk.wire.submitParams.enc(params))]);
     const child=spawnSync(probe,[...f.args,'--apply'],{input,timeout:15000,env:{...process.env,MDBASE_TEST_KILL_AFTER:point}});
     assert.equal(child.signal,'SIGKILL',point+': '+child.stderr);
@@ -647,12 +647,34 @@ async function recoverResourceBatch(t,operations,verify,afterRetry){
     await verify(f,c,params.ops,committed,point);
     if(committed)assert.equal((await c.receipt(params.mutationId)).state,'confirmed');
     else await assert.rejects(()=>c.receipt(params.mutationId),{code:'not_found'});
-    const w=await c.submit(params.ops,{mutationId:params.mutationId});
+    const w=await c.submit(params.ops,{source,mutationId:params.mutationId});
     assert.equal((await w.published).state,'confirmed');
     await afterRetry(f,c,params.ops);
     await next.close();
   }
 }
+
+if(probe)test('a two-document external import and its receipt survive interruptions in either host',async t=>{
+  const operations=()=>['One','Two'].map(name=>({
+    kind:'document',id:sdk.uuidv7(),
+    new:{path:name+'.md',doc:"---\r\ntype: task\r\ntitle: '"+name+"' # retain\r\nstatus: outside\r\n---\r\n☃"},
+  }));
+  const verify=async(f,c,ops,committed,point)=>{
+    for(const op of ops){
+      const found=await c.find(op.id,{include});
+      if(!committed){
+        assert.equal(found,null,point);
+        assert.throws(()=>f.read(op.new.path),{code:'ENOENT'});
+      }else{
+        assert.equal(found.document,op.new.doc,point);
+        assert.equal(found.revision,sdk.revisionOf(op.new.doc),point);
+        assert.equal(f.read(op.new.path),op.new.doc,point);
+      }
+    }
+  };
+  await recoverResourceBatch(t,operations,verify,(f,c,ops)=>verify(f,c,ops,true,'retry'),
+    {source:'external',extra:{'_types/task.md':taskDoc}});
+});
 
 if(probe)test('a definition and its first typed note recover together in either host',async t=>{
   await recoverResourceBatch(t,()=>typedSubmission('open'),async(f,c,ops,committed,point)=>{
