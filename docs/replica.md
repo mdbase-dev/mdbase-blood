@@ -170,6 +170,8 @@ One Linux run under load on 30 December 2026 took 1,612 ms for the portable WASM
 
 A separate `--resident --edits 1024 --files 100 --batch 32` run took 737 ms in native Blood and 889 ms in WASM. The last lookup took 0.57 and 0.10 ms. Both peers exported the same 519,342-byte archive. These are single runs on a shared machine. They exclude SQLite, browser storage and the filesystem.
 
+The longer run (`--resident --files 100 --edits 8192 --batch 64`) produced byte-identical 4,145,608-byte peer archives across the two targets. Another test used 10,000 notes and 512 edits, again with 64 writes per exchange. Before skipping unnecessary validation snapshots, median submission took 3.00 ms native and 4.96 ms in WASM. In the first run with that change it took 0.20 and 0.21 ms. The 512 edits and eight exchanges together took 274 ms native and 389 ms in WASM. The final head hashes agreed before and after. These measurements are for updates to a numeric property with no uniqueness constraint. They exclude open, export, verification and disk operations. A change to a unique value can still require a collection scan.
+
 ## Evidence
 
 `make host` includes mixed native/WASM [exchange tests](../test/replica.test.mjs). They cover torn deliveries, retries against a later head, losing a race, stale guards, dependent queues, competing versions, body retention and conflicts across restarts. Blood unit tests also replace a decision and recompute its outer checksum to check that the independent replay rejects it.
