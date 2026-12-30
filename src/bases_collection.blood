@@ -25,9 +25,12 @@ priv fn base_descriptor(path: str,source: str,base: DiscoveredBase) -> Value {
     descriptor
 }
 priv fn descriptor_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
-pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseError } {
-    let meter = base_meter(args)
-    meter.app = args.get("x-blood-app").yes()
+pub fn Collection.list_bases(c: Collection,args: Value,idx: RecordIndex) -> Value fails { BaseError } {
+    // Application discovery visits the whole catalog even for a small
+    // descriptor page. Cap each record as well as the complete scan.
+    let app = args.get("x-blood-app").yes()
+    let meter = if app { base_collection_meter(args) } else { base_meter(args) }
+    meter.app = app
     meter.check()?
     let bases = list()
     let problems = list()
@@ -37,7 +40,10 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
         let path = c.files.keys[i]
         if meter.app && args.has("path") && path != args.field("path") { continue }
         let source = c.files.items[i].text
-        match try c.discover_base(path,source,"",mut meter) {
+        meter.begin_item()
+        let discovery = if idx.refs.active { try c.discover_indexed(idx.records[i],mut meter) }
+            else { try c.discover_base(path,source,"",mut meter) }
+        match discovery {
             .Ok(found) => {
                 if found is .Some(base) {
                     meter.charge(source.len(),source.len())?
@@ -49,6 +55,7 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
                 problems.items.push(base_issue(e).with("path",string(path)))
             }
         }
+        meter.end_item()
     }
     bases.items.sort_by(descriptor_order)
     problems.items.sort_by(descriptor_order)
@@ -244,6 +251,13 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     let explain = args.field("op") == "explain_base"
     let indexed = idx.refs.active && window.enabled && !explain
     let key = if indexed { base_order_key(args,clock.timezone) } else { missing() }
+    let reuse = args.has("x-blood-order")
+    if reuse && (!ctx.meter.app || args.has("inventory_order") || args.field("x-blood-order").is_empty()) {
+        fail bad_base("view_inventory_request")
+    }
+    if ctx.meter.app && key.has("inventory_order") {
+        header.put("x-blood-order",key.get("inventory_order"))
+    }
     let observations = args.get("observations")
     let group_order = args.get("group_order")
     if !((group_order.kind is .Missing) || group_order.text == "view" || group_order.text == "first_seen") {
@@ -267,6 +281,9 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
         ctx.meter = budget
         ctx.scan = ScanStats {}
     }
+    // Invalidated, evicted or nonresident order. Never fall back to file
+    // order for an app that relies on UUID tie-breaking.
+    if reuse { fail unavailable("view_inventory_expired") }
     let caps = BaseCapabilities {created:true,modified:true}
     let sources = c.base_sources(idx,observations,args.get("inventory_order"),mut caps,mut ctx.meter)?
     let views = base.fields.get("views")
@@ -314,7 +331,7 @@ pub fn Collection.bases(c: Collection,args: Value) -> Value {
 }
 pub fn Collection.indexed_base(c: Collection,args: Value,idx: RecordIndex,mut pages: BasePageIndex) -> Value {
     if args.field("op") == "list_bases" {
-        return match try c.list_bases(args) {
+        return match try c.list_bases(args,idx) {
             .Ok(result) => result
             .Err(e) => invalid(base_issue(e))
         }

@@ -277,7 +277,9 @@ tasknotes-tests: wasm
 workspace: editor tasknotes-app
 	node scripts/combine-apps.mjs
 
-.PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench
+.PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench sdk-views-bench
+sdk-views-bench: all
+	scripts/sdk-tests views $(BENCH_ARGS)
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)
 sdk-tests: all

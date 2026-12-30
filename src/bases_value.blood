@@ -112,7 +112,8 @@ pub fn base_meter(args: Value) -> BaseMeter {
 // per-source work and allocation bounds. Temporary semantic bindings die
 // with the row. All work and retained output are charged across the scan.
 pub fn base_collection_meter(args: Value) -> BaseMeter {
-    if !args.has("window") && args.field("op") != "explain_base" { return base_meter(args) }
+    let discovery = args.field("op") == "list_bases" && args.get("x-blood-app").yes()
+    if !args.has("window") && args.field("op") != "explain_base" && !discovery { return base_meter(args) }
     BaseMeter {work:constrained_int(args.get("max_steps"),64000000),
         allocation:constrained_int(args.get("max_allocation"),134217728),cancelled:args.get("cancelled").yes(),windowed:true}
 }

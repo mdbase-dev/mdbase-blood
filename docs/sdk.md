@@ -107,6 +107,14 @@ if (found.kind === 'success' && found.views.length) {
 
 See [the runnable discovery and execution example](../test/sdk/bases.mjs) for the pinned source, selected columns, date hints, group summaries and windows. Blood computes the view. The adapter translates typed values, errors, links, dates and group positions to the SDK wire representation. Discovery continuations belong to the current session and snapshot. If the collection changes between pages, restart discovery. Refresh a stale source before retrying execution.
 
+### Page a large collection
+
+`make sdk-views-bench BENCH_ARGS="10000 250 48"` builds a temporary field survey in memory and drives it through the SDK. The first argument is the task count, the second is the page size and the third is the number of saved views. The [runner](../test/sdk/views-bench.mjs) checks discovery, unique paths, complete title order, date displays and numeric priorities on every page. It also checks how often the connector scans the catalog and sends the full identity order.
+
+The app discovery scan borrows parsed source fields from the local session. It enforces per-record limits plus the existing windowed collection budget. Each continuation uses the same captured clock and sorted descriptors until the view changes or the session moves to another snapshot.
+
+To break sorting ties, the connector sends paths in SDK record ID order with the first window. Blood validates that inventory and keeps its digest with the saved order. Later pages may present the digest within the same snapshot. A miss causes the connector to resubmit the full inventory at the same instant. A changed revision, missing path or expired discovery cursor still fails. The cache holds just one order per engine session. A different view, a clock-dependent expression or a summary can require a new scan.
+
 ## Live editing on one device
 
 Pass `{log,rooms:true}` when opening a host. Clients that negotiate `room-v1` and `presence-v1` can join the same note on this connector. Use the SDK's room client and its matching Yjs dependency. The SDK merges the live text. The [local relay](../lib/sdk/rooms.mjs) carries binary frames between members, identifies sessions separately, excludes each session from its own presence listing and removes it on disconnect. It advertises a local link only. Keep participants in one process with the same trusted owner.

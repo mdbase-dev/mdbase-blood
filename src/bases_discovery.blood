@@ -72,7 +72,7 @@ pub fn BaseMeter.descriptors(mut m: BaseMeter,views: Value) -> Value fails { Bas
     }
     result
 }
-pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
+priv fn Collection.admit_source(c: Collection,source: str,mut meter: BaseMeter) fails { BaseError } {
     meter.charge(1,0)?
     if source.len() > 1048576 { fail exhausted("base_record_bytes") }
     if has_errors(c.diagnostics) { fail unavailable("bases_catalog_invalid") }
@@ -81,12 +81,32 @@ pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,
     if c.types.keys.len() > 4096 || c.implementors.items.len() > 4096 { fail exhausted("base_catalog_count") }
     meter.charge(c.types.keys.len(),128*c.types.keys.len())?
     for t in c.types.items { let n = t.field("name").len(); meter.charge(n,n)? }
-    let doc = parse_document(match format { "markdown" => "row.md", "yaml" => "row.base", _ => path.clone() },source)
+}
+// Reuse parsed frontmatter and type matches when they are unambiguous.
+// The cold path still resolves types for diagnostics. A path-overlay issue
+// is distinct from a type lookup failure.
+pub fn Collection.discover_indexed(c: Collection,r: Record,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
+    c.admit_source(r.source,mut meter)?
+    if !r.issues.items.is_empty() || !r.doc.problem.is_empty() {
+        return c.discover_document(r.path,r.source,r.doc,mut meter)?
+    }
+    meter.charge(r.source.len(),0)?
+    c.discover_matched(r.source,r.doc.fields,r.names,mut meter)?
+}
+pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
+    c.admit_source(source,mut meter)?
+    let doc = parse_document(match format { "markdown" => "row.md", "yaml" => "row.base", _ => path.clone() },source).contents()
+    c.discover_document(path,source,doc,mut meter)?
+}
+priv fn Collection.discover_document(c: Collection,path: str,source: str,doc: RecordContents,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
     if doc.problem != "" { fail unavailable("base_raw_frontmatter_unavailable") }
     meter.charge(source.len(),0)?
     let issues = list()
     let (names,_) = c.match_types(path,doc.fields,mut issues)
     if !issues.items.is_empty() { fail unavailable("record_types_unresolved") }
+    c.discover_matched(source,doc.fields,names,mut meter)?
+}
+priv fn Collection.discover_matched(c: Collection,source: str,raw: Value,names: Vec<str>,mut meter: BaseMeter) -> Option<DiscoveredBase> fails { BaseError } {
     let result = DiscoveredBase {}
     for implementation in c.implementors.items {
         if implementation.field("contract") != "obsidian.base" || !names.contains(implementation.field("type")) { continue }
@@ -97,7 +117,7 @@ pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,
             fail unsupported("base_contract_version")
         }
         meter.charge(source.len(),0)?
-        let fields = meter.project_base(doc.fields,implementation.get("fields"))?
+        let fields = meter.project_base(raw,implementation.get("fields"))?
         if !result.implementations.items.is_empty() {
             meter.project_value(fields,0)?
             meter.project_value(result.fields,0)?

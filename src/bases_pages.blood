@@ -24,7 +24,15 @@ pub fn BasePageOrder.matches(saved: BasePageOrder,key: Value,instant: i64) -> bo
 pub fn base_order_key(args: Value,zone: str) -> Value {
     // Page, requested properties and the optional diagnostics can vary.
     // Revision, cancellation, clock and view validity are rechecked first.
-    let key = args.only(["path","index","inventory_order","group_order","candidate_scan","x-blood-app","property_types","observations","max_steps","max_allocation"])
+    let key = args.only(["path","index","group_order","candidate_scan","x-blood-app","property_types","observations","max_steps","max_allocation"])
+    if args.get("x-blood-app").yes() {
+        // The caller can ask to page only a previously validated ordering.
+        // No ordered paths are needed to display the next rows from it.
+        if args.has("x-blood-order") { key.put("inventory_order",args.get("x-blood-order")) }
+        else if args.peek("inventory_order") is .Some(paths) {
+            key.put("inventory_order",string(revision(paths.json())))
+        }
+    } else if args.has("inventory_order") { key.put("inventory_order",args.get("inventory_order")) }
     key.put("zone",string(zone))
     if key.get("observations").keys.len() > 256 || key.json().len() > 262144 { return missing() }
     key

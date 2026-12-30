@@ -9,6 +9,7 @@ import {wasmEngine} from '../../lib/engine.mjs';
 import {openNativeSession} from '../../lib/native-session.mjs';
 import {openWasmSession} from '../../lib/session.mjs';
 import {replicaFactory} from '../../lib/replica-session.mjs';
+import {Collection} from '../../lib/collection.mjs';
 import {openSdkHost} from '../../lib/sdk.mjs';
 
 const fixture=new URL('../../examples/bases/',import.meta.url);
@@ -50,6 +51,65 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const client=await another();
     return {peer,host,log,client,another};
   }
+  test(backend+' pages reuse a verified identity order, recover from eviction and retain capture time',async t=>{
+    const {client,peer}=await open(t);
+    const plan=peer.plan.bind(peer),calls=[];
+    peer.plan=async(args,options)=>{
+      const result=await plan({...args,'x-blood-index':true},options);
+      calls.push({args,row:result.results[0]});
+      return result;
+    };
+    const all=success(await client.listAppBasesViews({...discover,limit:1}));
+    const more=success(await client.listAppBasesViews({...discover,continuation:all.continuation}));
+    assert.deepEqual(all.clock,more.clock);
+    assert.equal(calls.filter(c=>c.args.op==='list_bases').length,1);
+    const v=all.views.concat(more.views).find(v=>v.name==='By project');
+    const read=offset=>client.executeAppBases({...query(v),window:{offset,limit:1}});
+    const expected=success(await client.executeAppBases(query(v))).rows;
+    assert.deepEqual(success(await read(0)).rows,[expected[0]]);
+    const built=calls.at(-1);
+    assert.ok(Array.isArray(built.args.inventory_order));
+    assert.equal(built.row['x-blood-index'],'build');
+    assert.deepEqual(success(await read(1)).rows,[expected[1]]);
+    const hit=calls.at(-1);
+    assert.equal(hit.row['x-blood-index'],'reuse');
+    assert.equal(hit.args.inventory_order,undefined);
+    assert.match(hit.args['x-blood-order'],/^sha256:[0-9a-f]{64}$/);
+    assert.equal(hit.args['x-blood-order'],built.row['x-blood-order']);
+    const forged=await plan({...hit.args,'x-blood-order':sdk.revisionOf('unknown')});
+    assert.equal(forged.results[0].error.detail,'view_inventory_expired');
+    const duplicate=await plan({...hit.args,inventory_order:built.args.inventory_order});
+    assert.equal(duplicate.results[0].error.detail,'view_inventory_request');
+    // Another holder of the same replica is allowed to install a different order.
+    const other=await plan({...built.args,inventory_order:built.args.inventory_order.toReversed()});
+    assert.notEqual(other.results[0]['x-blood-order'],built.row['x-blood-order']);
+    assert.deepEqual(success(await read(2)).rows,[expected[2]]);
+    const [miss,retry]=calls.slice(-2);
+    assert.equal(miss.row.error.detail,'view_inventory_expired');
+    assert.equal(retry.row['x-blood-index'],'build');
+    assert.equal(retry.args.now_ms,miss.args.now_ms);
+    assert.deepEqual(retry.args.inventory_order,built.args.inventory_order);
+    const tiny=await plan({op:'list_bases','x-blood-app':true,max_allocation:12,timezone:zone});
+    assert.equal(tiny.results[0].error.code,'query_budget_exceeded');
+  });
+
+  test(backend+' discovery keeps individual source limits while scanning a large catalog',async t=>{
+    const add={};
+    for(let i=0;i<100;i++)add['Tasks/other'+i+'.md']='---\nstatus: active\n---\n'+'.'.repeat(90);
+    const {peer,client}=await open(t,add);
+    const request={op:'list_bases','x-blood-app':true,now_ms:1767801600000,timezone:zone};
+    const cold=new Collection(engine,{...files,...add});
+    const read=async request=>(await peer.plan(request)).results[0];
+    assert.deepEqual(await read(request),cold.plan(request).results[0]);
+    assert.equal(success(await client.listAppBasesViews(discover)).views.length,3);
+    const capped={...request,max_allocation:8000};
+    assert.equal((await read(capped)).error.code,'query_budget_exceeded');
+    assert.deepEqual(await read(capped),cold.plan(capped).results[0]);
+    const path='Tasks/too-large.md';
+    const large=new Collection(engine,{...files,[path]:'x'.repeat(1048577)});
+    assert.equal(large.plan(request).results[0].error.detail,'base_record_bytes');
+  });
+
   test(backend+' public discovery, pinned source bytes and ordered per-session continuation',async t=>{
     const {client,another}=await open(t);
     const all=success(await client.listAppBasesViews(discover));
