@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Use a small disposable crate when sending builds to the remote Rust
+# builder. Ignore the neighbouring reference workspaces and compiler.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+lib=libmdbase.so
+[[ $(uname -s) != Darwin ]] || lib=libmdbase.dylib
+test -s "build/$lib" || { echo "Run make shared first" >&2; exit 1; }
+work=$PWD/.reference/embedding
+mkdir -p "$work/build" "$work/bindings/rust"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+git -C "$work" init -q
+cp -p "build/$lib" "$work/build/"
+for item in src tests examples; do
+  rm -rf "$work/bindings/rust/$item"
+  cp -Rp "bindings/rust/$item" "$work/bindings/rust/"
+done
+cp -p bindings/rust/{build.rs,Cargo.toml,Cargo.lock} "$work/bindings/rust/"
+cd "$work/bindings/rust"
+if command -v rcargo >/dev/null; then
+  runner=rcargo
+else
+  runner=cargo
+fi
+"$runner" test --locked --no-default-features -- --test-threads=1
+"$runner" test --locked --features json -- --test-threads=1
+"$runner" clippy --locked --all-targets --all-features -- -Dwarnings
+if [[ $runner == rcargo ]]; then
+  rcargo --pull debug/examples/tasks build --locked --example tasks --features json
+else
+  cargo build --locked --example tasks --features json
+fi
+cp target/debug/examples/tasks "$root/build/rust-tasks"
+cd "$root"
+LD_LIBRARY_PATH="$root/build${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  DYLD_LIBRARY_PATH="$root/build${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
+  build/rust-tasks

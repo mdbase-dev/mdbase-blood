@@ -123,9 +123,13 @@ conformance: offline embedding journal-model store-race local-race replica-race
 	python3 scripts/spec.py
 
 SHLIB := build/libmdbase.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
-.PHONY: shared embedding
-shared: | build
+.PHONY: shared embedding rust-embedding missing-header
+shared: $(SHLIB)
+$(SHLIB): $(SOURCES) $(if $(wildcard build/mdbase.h),,missing-header) | build
 	$(BLOOD) build mdbase --emit cdylib --emit-header build/mdbase.h -o $(SHLIB)
+	touch $(SHLIB)
+rust-embedding: shared
+	scripts/test-rust
 embedding: shared
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -pthread -Ibuild test/embedding.c $(SHLIB) -o build/embedding
 	./build/embedding

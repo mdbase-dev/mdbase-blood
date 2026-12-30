@@ -3,3 +3,4 @@
 .blood/
 build/
 __pycache__/
+/bindings/rust/target/

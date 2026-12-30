@@ -149,7 +149,7 @@ build/mdbase -C examples/tasks watch query --where 'status == "open"' --select t
 build/mdbase -C examples/bases watch base Views/Estimates.base --property-types '{"due":"date"}' --limit 1
 ```
 
-Use `make shared` for the [native library, C header and Python adapter](docs/embedding.md). The Python module uses `ctypes` from the standard library. `make embedding` checks the C and Python callers.
+Use `make shared` for the [native library, C header and Python adapter](docs/embedding.md). The Python module uses `ctypes` from the standard library. `make embedding` checks the C and Python callers. [Rust callers](docs/embedding.md#rust) can link the same library directly, with a dependency-free byte interface and an optional JSON collection API. `make rust-embedding` runs the Rust tests and a task example.
 
 ## What is implemented
 

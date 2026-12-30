@@ -1,0 +1,19 @@
+[package]
+name = "mdbase-blood"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+links = "mdbase"
+publish = false
+description = "Thread-affine Rust bindings to the native mdbase Blood engine"
+
+[dependencies]
+serde_json = { version = "1", optional = true, features = ["preserve_order", "float_roundtrip"] }
+
+[features]
+default = []
+json = ["dep:serde_json"]
+
+[[example]]
+name = "tasks"
+required-features = ["json"]

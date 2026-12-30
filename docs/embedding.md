@@ -4,6 +4,42 @@ Run `make shared` to compile a C-compatible library and its matching `build/mdba
 
 This uses the same Blood entry points as the import-free WebAssembly build. All content crosses the boundary as UTF-8. The library has no knowledge of your file tree or application credentials. An in-process runtime failure can affect your application. For additional isolation use the [native subprocess](sessions.md) or a dedicated worker.
 
+## Rust
+
+The [Rust crate](../bindings/rust) wraps the generated ABI. Run `make rust-embedding` for the integration tests, Rustdoc examples, Clippy and a [task example](../bindings/rust/examples/tasks.rs). The example links the shared library, opens two tasks, previews an update, commits it, then checks a CEL query.
+
+For a sibling application use a local path dependency. The `json` feature enables the collection wrapper and `Session::call`.
+
+```toml
+[dependencies]
+mdbase-blood = { path = "../mdbase-blood/bindings/rust", features = ["json"] }
+serde_json = "1"
+```
+
+```rust
+use mdbase_blood::Collection;
+use serde_json::json;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut db = Collection::open(json!({"Map.md": "---\nstatus: open\n---\n"}))?;
+    let observed = db.version();
+    let update = json!({"op":"update", "path":"Map.md", "patch":{"status":"done"}});
+    let preview = db.plan(vec![update.clone()])?;
+    let saved = db.run_if(observed, vec![update])?;
+    assert_eq!(saved["changes"], preview["changes"]);
+    println!("{}", db.snapshot()?["files"]["Map.md"]);
+    Ok(())
+}
+```
+
+`plan` and `run` accept operation lists. A failed batch leaves the source map and version untouched and returns `CollectionError::Rejected` with the complete reply. `execute` returns one operation result. Use `sync` to ingest replacements, deletions and optional timestamps. Supply clocks and seeds on operations whose results depend on time or randomness. All changes are in memory. The host owns durable storage.
+
+For raw commands use `Session::new()?.command(json)`. The dependency-free path also offers `exchange` and `exchange_into` for UTF-8 bytes. It preserves the JSON representation across the boundary, including large counters. Raw methods return an ordinary reply on domain rejection. Use [history](history.md), [replica](replica.md#resident-peers) and [planning](connect-planner.md) actions on their own sessions. `Engine::replay` and `Engine::helper` call the stateless exports.
+
+- Each engine or session keeps its originating thread registered until the last one drops. Use an independent engine on each thread. A compile-fail test guards against accidentally making a session transferable. Avoid mixing independently managed copies of the native runtime on one thread.
+- The default response limit for Rust is 128 MiB. Set `Engine::with_reply_limit` before making sessions. The cap applies to the response copy and does not bound the internal allocations of the engine. Once an issued command fails at the transport boundary, discard the handle. It is unsafe to assume the command did nothing.
+- Cargo looks under `build/` by default. Set `MDBASE_BLOOD_LIB_DIR` to a directory with a matching library for a relocated crate. The build script makes that library available to Cargo tests and examples. For deployment, include the shared library on the dynamic loader's search path. For a local Linux run use `LD_LIBRARY_PATH="$PWD/build" build/rust-tasks` after `make rust-embedding`. Only load trusted builds.
+
 ## Python
 
 For larger collections with changing filters, `library.indexed_session(files)` adds an [optional SQLite index](indexed.md#python). It has the same command and context-manager interface as `library.session(files)`.
