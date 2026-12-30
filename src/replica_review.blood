@@ -1,0 +1,216 @@
+namespace mdbase
+
+// A rejected local request may cover several notes. The checkout still
+// owns their last captured bytes. Build one choice per path and require
+// the caller to account for every path before retiring any rejection.
+priv struct CheckoutReview {
+    rows: Value = list()
+    keys: Value = list()
+    by_path: Map<str,u64> = Map.new()
+    complete: bool = true
+}
+
+priv fn rejected_path(op: Value,disk_ids: Value,id: str) -> str {
+    if disk_ids.has(id) { return disk_ids.field(id) }
+    let next = op.get("new").field("path")
+    if !next.is_empty() { return next }
+    if op.has("to") { return op.field("to") }
+    if op.has("path") { return op.field("path") }
+    op.get("base").field("path")
+}
+
+priv fn review_copies(data: Value,visible: Value,held: Value) -> CheckoutReview {
+    let out = CheckoutReview {}
+    if held.items.is_empty() { return move out }
+    let source = data.get("disk")
+    let ids = visible.get("ids")
+    let files = visible.get("files")
+    let prior = source.get("ids")
+    let saved = source.get("files")
+    let at: Map<str,str> = Map.new()
+    for i in 0..ids.keys.len() { at.insert(ids.items[i].text.clone(),ids.keys[i].clone()) }
+    for receipt in held.items {
+        let key = receipt.field("mutation")
+        let change = receipt.get("request").get("mutation")
+        let ops = change.get("ops")
+        out.keys.items.push(string(key))
+        if ops.items.is_empty() { out.complete = false }
+        for op in ops.items {
+            let id = op.field("id")
+            let path = rejected_path(op,prior,id)
+            if path.is_empty() || id.is_empty() || op.field("op") == "conflict_dismiss" {
+                out.complete = false
+                continue
+            }
+            // A locally created name may now belong to another identity.
+            // The logged identity wins. A rename follows its original ID.
+            // The rejected operation may also have rewritten documents
+            // that aren't named in the request. The checkout owner has to
+            // account for those effects before it can install the log.
+            if op.get("update_refs").yes() { out.complete = false }
+            let record = if ids.has(id) { id.clone() } else { at.get(path) ?? id.clone() }
+            let target = ids.field(record)
+            if target != path && at.get_view(path).is_some() { out.complete = false }
+            if (try out.by_path.get(path)) is .Ok(n) {
+                if out.rows.items[n].field("record") != record { out.complete = false }
+                let count = out.rows.items[n].get("saves").i()
+                out.rows.items[n].put("saves",integer(count+1))
+                continue
+            }
+            let mine = saved.get(path)
+            let deleted = mine.kind is .Missing
+            if deleted && op.field("op") != "delete" && !(op.has("base") && op.get("new").kind is .Missing | .Null) {
+                out.complete = false
+                continue
+            }
+            let key_parts = texts([data.field("collection"),data.field("device"),key.clone(),path.clone(),record.clone(),target.clone()])
+            let row = single("id",string(tail(digest(key_parts),7)))
+            row.put("path",string(path))
+            row.put("record",string(record))
+            row.put("since",integer(change.get("clock_ms").i()))
+            row.put("saves",integer(1))
+            if deleted {
+                row.put("removed",boolean(true))
+                row.put("mine",string(""))
+            } else { row.put("mine",move mine) }
+            if target.is_empty() {
+                row.put("reason",string("deleted_elsewhere"))
+            } else {
+                row.put("reason",string("conflict"))
+                row.put("theirs",files.get(target))
+                if path != target { row.put("theirs_path",string(target)) }
+            }
+            let base = op.get("base")
+            if base.has("document") { row.put("base",base.get("document")) }
+            out.by_path.insert(path.clone(),out.rows.items.len())
+            out.rows.items.push(move row)
+        }
+    }
+    for i in 0..out.rows.items.len() {
+        let token = digest(out.rows.items[i])
+        out.rows.items[i].put("revision",string(token))
+    }
+    move out
+}
+
+priv fn resolve_copy(row: Value,answer: Value,mut ids: IdStream,now: i64) -> Value fails { WriteError } {
+    let how = answer.field("how")
+    if how == "use" {
+        if answer.get("text").kind != .Text { fail rejection("invalid_request") }
+    } else if answer.has("text") { fail rejection("invalid_request") }
+    let old = row.get("theirs")
+    let present = old.kind is .Text
+    let removed = row.get("removed").yes()
+    let path = if row.has("theirs_path") { row.field("theirs_path") } else { row.field("path") }
+    let id = row.get("record")
+    if how == "take_theirs" { return missing() }
+    if how == "delete" || (how == "keep_mine" && removed) {
+        if !present { return missing() }
+        return single("op",string("delete")).with("id",move id).with("if_revision",string(revision(old.text)))
+    }
+    if how != "keep_mine" && how != "use" && how != "keep_both" { fail rejection("invalid_request") }
+    let text = if how == "use" { answer.get("text") } else { row.get("mine") }
+    if how == "keep_both" && removed { fail rejection("invalid_request") }
+    if how == "keep_both" && present {
+        let date = date_value(floor_div(now,86400000))
+        path = local_conflict_path(row.field("path"),part(row.field("id"),0,8),date.text)
+    } else if present {
+        if old.text == text.text { return missing() }
+        // A review approves these exact logged bytes. If the log advances
+        // after local submission, put the replacement back up for review.
+        let token = string(revision(old.text))
+        let base = single("path",string(path)).with("document",move old)
+        let next = single("path",string(path)).with("document",move text)
+        return single("op",string("document")).with("id",move id).with("base",move base).with("new",move next).with("if_revision",move token)
+    }
+    let fresh = ids.uuid_v7(now)
+    if fresh.is_empty() { fail rejection("invalid_request") }
+    single("op",string("create")).with("id",string(fresh)).with("path",string(path)).with("document",move text)
+}
+
+priv fn prepare_review(data: Value,visible: Value,held: Value,input: Value) -> Value fails { WriteError } {
+    let review = review_copies(data,visible,held)
+    let out = valid_result(true)
+    out.put("complete",boolean(review.complete))
+    if !input.has("choices") {
+        out.put("record_holds",move review.rows)
+        return move out
+    }
+    if review.keys.items.is_empty() { fail rejection("not_found") }
+    if !review.complete || review.rows.items.is_empty() { fail rejection("unsupported_folder_op") }
+    let choices = input.get("choices")
+    if choices.kind != .List || choices.items.len() != review.rows.items.len() { fail rejection("incomplete_review") }
+    let now = input.get("clock_ms")
+    if !host_number(now,253402300799999) { fail rejection("invalid_request") }
+    let ids = id_stream(input)
+    let indices: Map<str,u64> = Map.new()
+    for i in 0..choices.items.len() {
+        let choice = choices.items[i]
+        history_fields(choice,["id","revision","how","text"])?
+        let key = choice.field("id")
+        if key.is_empty() || indices.get_view(key).is_some() { fail rejection("incomplete_review") }
+        indices.insert(key.clone(),i)
+    }
+    let ops = list()
+    for row in review.rows.items {
+        let n = indices.get(row.field("id")) ?? { fail rejection("hold_changed") }
+        let choice = choices.items[n]
+        if row.field("revision") != choice.field("revision") { fail rejection("hold_changed") }
+        let op = resolve_copy(row,choice,mut ids,now.i())?
+        if op.kind != .Missing { ops.items.push(move op) }
+    }
+    out.put("ops",move ops)
+    out.put("release",move review.keys)
+    move out
+}
+
+pub fn checkout_review(data: Value,visible: Value,held: Value,input: Value) -> Value {
+    match try prepare_review(data,visible,held,input) {
+        .Ok(result) => result
+        .Err(e) => e.result()
+    }
+}
+
+test "review follows a move and guards a second offline save" {
+    let data = flow("{collection:c,device:d,disk:{files:{a.md:last},ids:{draft:a.md}}}")?
+    let view = flow("{files:{b.md:other},ids:{draft:b.md}}")?
+    let held = flow("[{mutation:first,request:{mutation:{clock_ms:34,ops:[{op:update,id:draft}]}}},{mutation:second,request:{mutation:{clock_ms:42,ops:[{op:update,id:draft}]}}}]")?
+    let result = checkout_review(data,view,held,obj())
+    let rows = result.get("record_holds")
+    assert result.get("complete").yes() && rows.items.len() == 1
+    let row = rows.items[0]
+    assert row.field("mine") == "last" && row.field("theirs") == "other" && row.field("theirs_path") == "b.md"
+    assert row.get("saves").i() == 2 && row.get("since").i() == 34
+    let answer = row.only(["id","revision"]).with("how",string("keep_mine"))
+    let choices = list()
+    choices.items.push(move answer)
+    let input = single("clock_ms",integer(100)).with("choices",move choices)
+    let accepted = checkout_review(data,view,held,input)
+    let ops = accepted.get("ops")
+    assert accepted.get("release").items.len() == 2 && ops.items.len() == 1
+    assert ops.items[0].field("if_revision") == revision("other")
+    assert ops.items[0].get("new").field("path") == "b.md" && ops.items[0].get("new").field("document") == "last"
+    let changed = view.with("files",single("b.md",string("another version")))
+    assert checkout_review(data,changed,held,input).get("error").field("code") == "hold_changed"
+    let reused = flow("{files:{a.md:extra,b.md:other},ids:{draft:b.md,extra:a.md}}")?
+    assert !checkout_review(data,reused,held,obj()).get("complete").yes()
+}
+
+test "review keeps deletions separate from empty files and refuses implicit rewrites" {
+    let data = flow("{collection:c,device:d,disk:{files:{},ids:{}}}")?
+    let view = flow("{files:{a.md:other},ids:{draft:a.md}}")?
+    let held = flow("[{mutation:remove,request:{mutation:{ops:[{id:draft,base:{path:a.md,document:before},new:null}]}}}]")?
+    let result = checkout_review(data,view,held,obj())
+    let row = result.get("record_holds").items[0]
+    assert result.get("complete").yes() && row.get("removed").yes() && row.field("base") == "before"
+    let answer = row.only(["id","revision"]).with("how",string("keep_mine"))
+    let choices = list()
+    choices.items.push(move answer)
+    let input = single("clock_ms",integer(100)).with("choices",move choices)
+    let ops = checkout_review(data,view,held,input).get("ops")
+    assert ops.items.len() == 1 && ops.items[0].field("op") == "delete" && ops.items[0].field("if_revision") == revision("other")
+    let rename = flow("[{mutation:move,request:{mutation:{ops:[{op:rename,id:draft,from:b.md,to:a.md,update_refs:true}]}}}]")?
+    let present = data.with("disk",view.clone())
+    assert !checkout_review(present,view,rename,obj()).get("complete").yes()
+    assert checkout_review(present,view,rename,input).get("error").field("code") == "unsupported_folder_op"
+}

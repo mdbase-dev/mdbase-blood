@@ -59,11 +59,28 @@ field_checkout export fieldwork/desk >fieldwork/desk.json
 - `sync` captures outside edits and exchanges pages with the log. A rejection can leave the local draft on disk. Compare `held` with `view.confirmed` and the original requests in `view.rejections`. Save a copy of anything to keep. `field_checkout accept fieldwork/desk '{"ids":["draft-1"]}' --apply` installs the logged version **only if** that is the exact set of held request IDs and the disk still matches the reviewed snapshot. The original rejected requests remain available for a new submission.
 - An interruption can leave `recovery_required`. `field_checkout recover fieldwork/desk --apply` retries the saved capture or finishes journal recovery. It verifies the owner, transaction and expected bytes. If the observed files match neither side it stops with `ambiguous_checkout`. Preserve the files and metadata before investigating.
 
+## Resolve an offline edit
+
+Run `field_checkout view fieldwork/desk`. If `reviewable` is true, compare each entry in `record_holds`. The entry gives the captured `path`, `mine` and, if available, `theirs`, `theirs_path` and `base`. A removal has `removed: true`. A remote deletion has no `theirs`. The original rejected requests are in `held`.
+
+To keep both copies after reviewing a single collision, substitute the displayed ID and revision into this command. Use a new request ID for the replacement edit.
+
+```sh
+field_checkout resolve fieldwork/desk - --apply <<'JSON'
+{"id":"answer-1","choices":[{"id":"<hold id>","revision":"<hold revision>","how":"keep_both"}]}
+JSON
+field_checkout sync fieldwork/desk '{"log":"fieldwork/log.db"}' --apply
+```
+
+Supply **one choice per row** in any order. `take_theirs` installs the logged bytes. `keep_mine` uses the saved local bytes at the logged location or retains the reviewed deletion. `use` takes `text` containing the whole new document. `delete` removes the logged record. `keep_both` keeps the logged version and saves the local draft under a conflict name. If there is no logged copy it creates the draft at its own path. Keeping a separate copy of a deletion is invalid.
+
+An unchanged result needs no new log entry. Otherwise a single pending request covers the complete change. The original decisions remain rejected in the history. Check that the new request is confirmed after exchange. A concurrent replacement of the reviewed bytes can put the draft back up for review. If `reviewable` is false, inspect the requests and files directly. For example, a rename that updated backlinks can also have edited notes absent from the request. Preserve any needed files separately before using `accept`.
+
 ## Embed it
 
 Use `make library-package` and the [host provider](library.md). Open `mdbase.ReplicaFolder.open(directory,options)` with `collection` and `device` to initialize, an empty object to resume or `{"read_only":true}` to inspect. Release the linear handle with `defer mdbase.close_replica_folder(move folder)`. Call `folder.command(request)` and `folder.sync(mut log,options)` with a separately opened `ReplicaStore`. The same checkout can be opened by [the Node and WebAssembly hosts](replica.md#two-markdown-folders) once closed.
 
-`checkout serve DIRECTORY` accepts a stream of newline-delimited requests. It prints status first. Use `{"action":"view"}`, `{"action":"plan","operations":[{"op":"query"}]}`, `receipt`, `holder`, `checkpoint` or `verify`. With `--apply` the same connection can also run `capture`, `submit`, `accept` and `recover`. A command in the stream cannot open another database.
+`checkout serve DIRECTORY` accepts a stream of newline-delimited requests. It prints status first. Use `{"action":"view"}`, `{"action":"plan","operations":[{"op":"query"}]}`, `receipt`, `holder`, `checkpoint` or `verify`. With `--apply` the same connection can also run `capture`, `submit`, `accept`, `resolve` and `recover`. A command in the stream cannot open another database.
 
 ## Limits and checks
 

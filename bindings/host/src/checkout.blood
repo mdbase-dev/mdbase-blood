@@ -15,7 +15,13 @@ priv fn checkout_details(mut folder: ReplicaFolder,full: bool) -> Value needs { 
     answer.put("collection",folder.site.data.get("collection"))
     answer.put("device",folder.site.data.get("device"))
     answer.put("dirty",texts(changes.keys))
-    answer.put("held",checkout_held(folder.site.data,view))
+    let held = checkout_held(folder.site.data,view)
+    if full && !held.items.is_empty() {
+        let review = checkout_review(folder.site.data,view.get("visible"),held,obj())
+        answer.put("record_holds",review.get("record_holds"))
+        answer.put("reviewable",boolean(review.get("complete").yes() && view.get("deferred").items.is_empty()))
+    }
+    answer.put("held",move held)
     move answer
 }
 priv fn supported_folder_edit(input: Value) fails { CliError } {
@@ -31,7 +37,7 @@ priv fn supported_folder_edit(input: Value) fails { CliError } {
 }
 pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value needs { LibraryHost } fails { CliError } {
     let action = request.field("action")
-    let writes = action == "submit" || action == "capture" || action == "accept" || action == "recover"
+    let writes = action == "submit" || action == "capture" || action == "accept" || action == "resolve" || action == "recover"
     if folder.store.reader && writes { fail peer_fault("read_only") }
     current_checkout(mut folder)?
     if request.has("if_version") && !request.get("if_version").strict(integer(folder.store.resident.version)) {
@@ -54,6 +60,7 @@ pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value 
             answer.put("written",apply_projection(mut folder.site,mut folder.store)?)
             move answer
         }
+        "resolve" => resolve_checkout(mut folder.site,mut folder.store,request)?
         "accept" => {
             let written = accept_logged(mut folder.site,mut folder.store,request.get("ids"))?
             checkout_details(mut folder,false)?.with("written",move written)

@@ -2,6 +2,10 @@
 
 The [published helper comparison](helpers.md) also runs the original 0.5.0 JavaScript loader with both WASM implementations and checks native Blood. The 13,769 comparisons include 4,107 structured errors across all 13 operations. This total excludes the separate Vitest run and optional local app fixtures.
 
+## Offline review
+
+[The SDK tests](../test/sdk/offline-choices.mjs) exercise all five choices, outside edits, stale requests, a second rejection after local submission, live hold notifications and refusal to settle several notes with one answer. The same eight cases passed with both engines. [The checkout tests](../test/native-checkout.mjs) interrupt decisions at 11 boundaries in standalone Blood and 12 in the Node hosts, switching hosts on recovery. All 46 process deaths preserved a single replacement request. The second peer receives the two changed files together in the batch cases. These are process interruptions on a local filesystem.
+
 ## Nested links and Core 1.4
 
 The [reference pin](../scripts/connect-version) advances Connect from `ee2e6890` to `70fda8ee` and the Editor SDK from 0.9.138 to 0.9.146. The vendored spec did not change. Performance tables and test counts below are individual runs. Use the commit named beside each run for historical comparisons. The previous SDK and planner pair can be rebuilt at `cde588b`.

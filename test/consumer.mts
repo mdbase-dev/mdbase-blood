@@ -213,10 +213,14 @@ try {
   using history=new StoredReplicaLog(engine,'order.sqlite',{collection:checkout.collection,initial:checkout.initial});
   checkout.submit('new-note',{op:'create',id:'item',path:'Another.md',body:'story'});
   if((await checkout.sync(history)).pending||checkout.receipt('new-note')?.seq!==1)throw Error('checkout');
+  const {record_holds,reviewable}=checkout.view();
+  if(reviewable&&record_holds?.length)checkout.resolveHolds('review',record_holds.map(({id,revision})=>({id,revision,how:'take_theirs'})));
   if (checkout.asCollection().read('Another.md').body!=='story')throw Error('materialization');
 }
 
 if (false) {
+  // @ts-expect-error merging a held draft requires the reviewed revision and the chosen text
+  const invalidChoice:import('mdbase-blood/replica-folder').FolderChoice={id:'hold',revision:'v1',how:'use'};
   // @ts-expect-error the public API takes revision strings
   opened.delete(saved,{ifRevision:7});
   // @ts-expect-error a rename requires a destination

@@ -67,7 +67,7 @@ case "$mode" in
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json
-  node --no-warnings --test --test-concurrency=1 client.mjs files.mjs rooms.mjs bases.mjs
+  node --no-warnings --test --test-concurrency=1 client.mjs files.mjs rooms.mjs offline-choices.mjs bases.mjs
 fi
 for backend in ${MDBASE_SDK_BACKENDS:-wasm native}; do
   export MDBASE_EDITOR_BACKEND="$backend"

@@ -79,3 +79,41 @@ priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value
     remember_checkout(mut site,store,move reviewed)?
     apply_projection(mut site,mut store)?
 }
+
+// Retirement is coupled to the replacement edit, not to the arrival of
+// its reply. The existing capture journal handles loss at either boundary.
+priv fn resolve_checkout(mut site: CheckoutData,mut store: ReplicaStore,request: Value)
+    -> Value needs { LibraryHost } fails { CliError } {
+    let view = checkout_view(mut store)?
+    if !view.get("deferred").items.is_empty() { fail peer_fault("checkout_held") }
+    if request.get("choices").kind != .List { fail peer_fault("invalid_request") }
+    let held = checkout_held(site.data,view)
+    let settings = single("source",string("api")).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
+    let input = settings.with("choices",request.get("choices"))
+    let plan = checkout_reply(checkout_review(site.data,view.get("visible"),held,input))?
+    if !checkout_equal(checkout_live(site)?.get("files"),site.data.get("disk").get("files")) { fail peer_fault("dirty_checkout") }
+    let ops = plan.get("ops")
+    if ops.items.is_empty() {
+        let written = accept_logged(mut site,mut store,plan.get("release"))?
+        return valid_result(true).with("written",move written)
+    }
+    let id = request.field("id")
+    if !replica_name(id) { fail peer_fault("invalid_request") }
+    if view.get("receipts").has(id) { fail peer_fault("mutation_reused") }
+
+    // A failed preflight must not leave an unreplayable marker.
+    let trial = Session {replica:store.resident.replica.clone()}
+    let probe = single("action",string("submit")).with("id",string(id))
+    probe.put("mutation",settings.with("ops",ops.clone()))
+    let proposed = checkout_reply(trial.command(probe))?
+    if proposed.get("receipt").field("state") != "pending" { fail peer_fault("capture_rejected") }
+    validate_projection(mut trial)?
+    let capture = single("key",string(id)).with("ops",move ops).with("options",move settings)
+    capture.put("release",plan.get("release"))
+    capture.put("disk",site.data.get("disk"))
+    let payload = site.data.with("capturing",move capture)
+    remember_checkout(mut site,store,move payload)?
+    let receipt = finish_capture(mut site,mut store)?
+    let written = apply_projection(mut site,mut store)?
+    valid_result(true).with("receipt",move receipt).with("written",move written)
+}

@@ -74,6 +74,7 @@ pub fn dispatch(args: Value) -> Value {
         }
         "replica" => replica_request(args)
         "replica_scan" => replica_scan(args)
+        "replica_review" => checkout_review(args,args.get("visible"),args.get("held"),args)
         "plan_mutation" => plan_mutation(args)
         "record_history" => record_history(args)
         "bridge" => run_bridge(args)

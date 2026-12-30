@@ -130,7 +130,20 @@ await room.flush();
 await room.close();
 ```
 
-When a [folder peer](native-checkouts.md) keeps a rejected disk edit, `client.listHolds()`, `client.onHolds()` and the record state expose the retained copy. The host obtains it from the saved checkout manifest. Review that copy and the confirmed version before deciding what to keep. Reconciliation belongs to the owner of the checkout. A checked `folder.acceptRemote(mutationIds)` detects intervening edits. Call `await host.refresh()` after making that decision. Generic remote hold resolution is unsupported.
+## Review an offline draft
+
+When a [folder peer](native-checkouts.md#resolve-an-offline-edit) keeps a rejected edit, `client.listHolds()`, `client.onHolds()` and the record state expose the captured draft. For one ordinary note, pass the **whole hold** that the user saw to `resolveHold`. The client includes a digest of that version. For example, after reviewing `mine` and `theirs` and choosing to retain both copies, run the following.
+
+```js
+const [shown] = await client.listHolds();
+const answer = await client.resolveHold(shown, 'keep_both');
+await host.sync(); // a local log is attached, automatic exchange is off
+await answer.confirmed;
+```
+
+The other choices are `keep_mine`, `take_theirs`, `delete` and `use` with a third argument containing the merged Markdown. Passing only the hold ID omits the SDK’s version check. A stale answer gets `hold_changed` or `not_found`. If another save reaches the log after local submission, check `confirmed` and read the holds again. The rejected replacement can itself need review.
+
+The SDK answers one question at a time. For several notes, a move or a removal, review the [complete set in the checkout](replica.md#review-and-recovery) and call `await host.refresh()` afterwards. An incomplete decision leaves the saved files in place. This connector works on the caller's local replica and log.
 
 ## Files and offline bytes
 

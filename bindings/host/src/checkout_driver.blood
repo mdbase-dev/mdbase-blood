@@ -8,6 +8,7 @@ priv fn checkout_usage() -> str {
     text.push("  sync      {\"log\":\"field.db\"}   To start a new log add \"create\":true\n")
     text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}\n")
     text.push("  accept    {\"ids\":[\"a\"]}   Install logged files for reviewed rejections\n")
+    text.push("  resolve   {\"id\":\"choice\",\"choices\":[{\"id\":\"...\",\"revision\":\"...\",\"how\":\"keep_both\"}]}\n")
     text.push("  recover   Finish an interrupted capture or checkout\n")
     text.push("  status | view | query | plan | receipt | witness | holder | export | verify | serve\n\n")
     text.push("Writes require --apply. Place the log outside every managed folder.\n")
@@ -70,7 +71,7 @@ priv fn checkout_cli(args: Vec<str>,apply: bool) -> bool needs { LibraryHost,std
     let name = args[0]
     let path = args[1]
     let write = name == "init" || name == "join" || name == "sync" || name == "capture" ||
-                name == "accept" || name == "submit" || name == "recover"
+                name == "accept" || name == "resolve" || name == "submit" || name == "recover"
     if write && !apply { fail host_failure("read_only","Pass --apply to change a folder") }
     let input = if args.len() == 3 { host_json(args[2])? } else { obj() }
     if name == "join" {

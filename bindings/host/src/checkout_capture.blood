@@ -41,6 +41,11 @@ priv fn finish_capture(mut site: CheckoutData,mut store: ReplicaStore) -> Value 
     if receipt.field("state") != "confirmed" && receipt.field("state") != "pending" {
         fail peer_fault("invalid_receipt")
     }
+    if capture.peek("release") is .Some(keys) {
+        let accepted = prior.get("accepted")
+        for key in keys.items { accepted.items.push(key.clone()) }
+        prior.put("accepted",move accepted)
+    }
     prior.put("disk",capture.get("disk"))
     remember_checkout(mut site,store,move prior)?
     move receipt

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import {join,resolve} from 'node:path';
 import {once} from 'node:events';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {loadEngine} from '../lib/node.mjs';
 import {parse} from '../lib/engine.mjs';
@@ -270,3 +270,181 @@ for(const kind of ['attachment','obstruction']) {
     assert.equal(ReplicaFolder.inspect(native,a).view.head.seq,1);
   });
 }
+
+function colliding(t,count=1) {
+  const {a,b,log}=workspace(t);
+  write(a,'init',settings);
+  sync(a,log,{create:true});
+  write(b,'join',{log,device:'other'});
+  const batch=prefix=>Array.from({length:count},(_,i)=>create(prefix+i,'Note'+i+'.md',prefix+i+'\n'));
+  submit(a,'win',...batch('logged'));
+  submit(b,'lose',...batch('mine'));
+  sync(a,log);
+  const report=sync(b,log);
+  assert.equal(report.held.length,1);
+  const view=checkout(b,'view');
+  assert.equal(view.reviewable,true);
+  assert.equal(view.record_holds.length,count);
+  assert.deepEqual(ReplicaFolder.inspect(wasm,b).view.record_holds,view.record_holds);
+  return {a,b,log,rows:view.record_holds};
+}
+const pick=({id,revision},how,text)=>({id,revision,how,...text!==undefined&&{text}});
+
+test('offline choices account for all drafts before changing the checkout or the log',async t=>{
+  const {a,b,log,rows}=colliding(t,3);
+  const [one,two,three]=rows;
+  const original=checkout(b,'view');
+  const list=[pick(one,'keep_mine'),pick(two,'take_theirs'),pick(three,'use','chosen\n')];
+  for(const [choices,code] of [
+    [list.slice(1),'incomplete_review'],
+    [[list[0],list[0],list[1]],'incomplete_review'],
+    [[{...list[0],revision:two.revision},list[1],list[2]],'hold_changed'],
+    [[list[0],list[1],pick(three,'use')],'invalid_request'],
+  ]){
+    assert.throws(()=>write(b,'resolve',{id:'answer',choices}),{code});
+    assert.deepEqual(checkout(b,'view'),original);
+  }
+  const choices=list.toReversed();
+  assert.throws(()=>write(b,'resolve',{id:'lose',choices}),{code:'mutation_reused'});
+  save(b,'Other.md','new outside document');
+  assert.throws(()=>write(b,'resolve',{id:'answer',choices}),{code:'dirty_checkout'});
+  fs.unlinkSync(join(b,'Other.md'));
+  const result=write(b,'resolve',{id:'answer',choices});
+  assert.equal(result.receipt.state,'pending');
+  assert.equal(read(b,one.path),one.mine);
+  assert.equal(read(b,two.path),two.theirs);
+  assert.equal(read(b,three.path),'chosen\n');
+  const folder=ReplicaFolder.open(wasm,b);
+  const service=StoredReplicaLog.open(wasm,log);
+  try {
+    assert.deepEqual(folder.view().held,[]);
+    await folder.sync(service);
+    assert.equal(folder.receipt('answer').state,'confirmed');
+    assert.equal(folder.receipt('lose').state,'rejected');
+    assert.equal(service.head.seq,2);
+  }finally{folder.close();service.close()}
+  sync(a,log);
+  assert.deepEqual(checkout(a,'view').visible,checkout(b,'view').visible);
+});
+
+test('a remote edit invalidates an offline choice without releasing the draft',async t=>{
+  const {a,b,log,rows:[row]}=colliding(t);
+  const decision=pick(row,'take_theirs');
+  submit(a,'newer',{op:'document',id:row.record,base:{path:row.path,document:row.theirs},new:{path:row.path,document:'newer\n'}});
+  sync(a,log);
+  sync(b,log);
+  const [next]=checkout(b,'view').record_holds;
+  assert.equal(next.id,row.id);
+  assert.equal(next.theirs,'newer\n');
+  assert.notEqual(next.revision,row.revision);
+  assert.throws(()=>write(b,'resolve',{id:'answer',choices:[decision]}),{code:'hold_changed'});
+  assert.equal(read(b,row.path),row.mine);
+  const folder=ReplicaFolder.open(wasm,b);
+  try{
+    assert.throws(()=>folder.resolveHolds('answer',[decision]),{code:'hold_changed'});
+    assert.deepEqual(folder.resolveHolds('answer',[pick(next,'take_theirs')]),{written:[row.path]});
+  }finally{folder.close()}
+  assert.equal(read(b,row.path),next.theirs);
+  assert.deepEqual(checkout(b,'view').held,[]);
+});
+
+for(const backend of ['standalone','wasm']){
+  test(backend+' recovers a single offline resolution across queue and publication boundaries',{timeout:120000},async t=>{
+    for(const cut of ['capturing','peer-before-commit','submitted','checkpoint','projecting','published',
+                      'backup-0','install-0','committed','release-new','retired']){
+      const {a,b,log,rows:[row]}=colliding(t);
+      const request={id:'answer',choices:[pick(row,'use','chosen\n')]};
+      killCheckout(b,cut,'resolve',request);
+      if(backend==='standalone')write(b,'recover');
+      else ReplicaFolder.open(wasm,b).close();
+      const recovered=checkout(b,'view');
+      assert.deepEqual(recovered.held,[],cut);
+      assert.deepEqual(recovered.dirty,[],cut);
+      assert.equal(read(b,row.path),'chosen\n',cut);
+      assert.equal(recovered.receipts.answer.state,'pending',cut);
+      assert.equal(recovered.receipts.lose.state,'rejected',cut);
+      assert.throws(()=>write(b,'resolve',request),{code:'not_found'});
+      sync(b,log);
+      sync(a,log);
+      assert.equal(read(a,row.path),'chosen\n',cut);
+      assert.equal(checkout(a,'view').head.seq,2,cut);
+    }
+  });
+}
+
+for(const backend of ['native','wasm']){
+  test('standalone recovers '+backend+' batch offline choices after a lost reply or partial install',{timeout:120000},t=>{
+    for(const cut of ['capturing','submitted','checkpoint','projecting','published',
+                      'backup-0','install-0','backup-1','install-1','committed','release-new','retired']){
+      const {a,b,log,rows}=colliding(t,2);
+      const child=spawnSync(process.execPath,['--no-warnings','test/journal-child.mjs',b,cut,'replica',backend,'resolve'],
+                            {encoding:'utf8',timeout:30000});
+      assert.equal(child.signal,'SIGKILL',cut+' '+child.stderr);
+      write(b,'recover');
+      const view=checkout(b,'view');
+      assert.equal(view.pending,1,cut);
+      assert.deepEqual(view.held,[],cut);
+      assert.deepEqual(view.dirty,[],cut);
+      assert.equal(view.receipts.lose.state,'rejected');
+      assert.equal(view.receipts.answer.state,'pending');
+      for(const row of rows)assert.equal(read(b,row.path),'fixed '+row.path+'\n');
+      sync(b,log);sync(a,log);
+      const final=checkout(a,'view');
+      assert.equal(final.head.seq,2,cut);
+      for(const row of rows)assert.equal(read(a,row.path),'fixed '+row.path+'\n');
+    }
+  });
+}
+
+test('offline review never retires implicit link updates with a single answer',t=>{
+  const {a,b,log}=workspace(t);
+  save(a,'Trail.md','See [[Trip]]\n');save(a,'Trip.md',note);
+  write(a,'init',settings);
+  sync(a,log,{create:true});
+  write(b,'join',{log,device:'desk'});
+  const ids=checkout(b,'view').visible.ids;
+  const id=Object.keys(ids).find(k=>ids[k]==='Trip.md');
+  submit(b,'move',{op:'rename',id,from:'Trip.md',to:'Taken.md',update_refs:true});
+  const edited=read(b,'Trail.md');
+  assert.ok(edited.includes('Taken'),edited);
+  submit(a,'claim',create('other','Taken.md','Another document'));
+  sync(a,log);
+  assert.equal(sync(b,log).held.length,1);
+  const {record_holds:rows,reviewable}=checkout(b,'view');
+  assert.equal(reviewable,false);
+  assert.equal(rows.length,1);
+  const choices=rows.map(row=>pick(row,'take_theirs'));
+  assert.throws(()=>write(b,'resolve',{id:'one',choices}),{code:'unsupported_folder_op'});
+  const folder=ReplicaFolder.open(wasm,b);
+  try{
+    assert.equal(folder.view().reviewable,false);
+    assert.throws(()=>folder.resolveHolds('two',choices),{code:'unsupported_folder_op'});
+    assert.equal(folder.view().held.length,1);
+    assert.equal(folder.pending,0);
+  }finally{folder.close()}
+  assert.equal(read(b,'Trail.md'),edited);
+  assert.equal(read(b,'Taken.md'),note);
+  assert.equal(exists(b,'Trip.md'),false);
+});
+
+test('offline choices check the byte revision when the competing edit only reaches the log later',t=>{
+  const {a,b,log,rows:[row]}=colliding(t);
+  const {receipt}=write(b,'resolve',{id:'retry',choices:[pick(row,'use','second draft\n')]});
+  assert.equal(receipt.state,'pending');
+  submit(a,'update',{op:'document',id:row.record,base:{path:row.path,document:row.theirs},
+    new:{path:row.path,document:'updated elsewhere\n'}});
+  sync(a,log);
+  assert.equal(sync(b,log).held.length,1);
+  const next=checkout(b,'view');
+  assert.equal(next.receipts.retry.state,'rejected');
+  const [updated]=next.record_holds;
+  assert.equal(updated.mine,'second draft\n');
+  assert.equal(updated.theirs,'updated elsewhere\n');
+  assert.equal(read(b,row.path),updated.mine);
+  assert.notEqual(updated.id,row.id);
+  assert.throws(()=>write(b,'resolve',{id:'stale',choices:[pick(row,'take_theirs')]}),{code:'hold_changed'});
+  write(b,'resolve',{id:'ready',choices:[pick(updated,'keep_mine')]});
+  sync(b,log);sync(a,log);
+  assert.equal(read(a,row.path),updated.mine);
+  assert.equal(checkout(a,'view').head.seq,3);
+});

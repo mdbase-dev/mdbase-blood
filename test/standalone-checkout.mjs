@@ -29,7 +29,7 @@ export const write=(root,action,input)=>checkout(root,action,input,true);
 export const submit=(root,id,...ops)=>write(root,'submit',{id,mutation:{ops}});
 
 export function killCheckout(root,cut,action,options) {
-  let input=action==='init'?options:{};
+  let input=action==='init'||action==='resolve'?options:{};
   if(action==='save'){
     const payload=JSON.parse(readFileSync(join(root,'.mdbase/blood-replica/checkout.json'),'utf8')).payload;
     const ids=payload.disk.ids;
