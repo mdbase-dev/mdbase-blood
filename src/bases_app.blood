@@ -1,0 +1,66 @@
+namespace mdbase
+
+// The SDK distinguishes a displayed date from literal text, and an unavailable
+// value from a null. Materialize these tags while the runtime values and the
+// capture timezone are still available. Rendering plain JSON is lossy.
+priv fn app_error(message: str) -> Value {
+    Value {kind:.List,items:[integer(8),string(message)]}
+}
+pub fn Value.app_cell(v: Value) -> Value {
+    match v.kind {
+        .Null | .Missing => Value {kind:.List,items:[integer(0)]}
+        .Bool => Value {kind:.List,items:[integer(1),v.clone()]}
+        .Int | .UInt | .Float => {
+            if !v.f().is_finite() { return app_error("non_finite_number") }
+            Value {kind:.List,items:[integer(2),number(v.f())]}
+        }
+        .Text | .BaseLink => Value {kind:.List,items:[integer(3),string(v.text)]}
+        // The zone is the single authoritative zone from the result header.
+        .BaseDate => Value {kind:.List,items:[integer(4),v.items[0].clone(),string(v.text),v.items[1].clone()]}
+        .BaseSpan => {
+            for value in v.items { if !value.f().is_finite() { return app_error("non_finite_duration") } }
+            let values = Value {kind:.List,items:v.items.clone()}
+            Value {kind:.List,items:[integer(5),move values,string(v.text)]}
+        }
+        .List | .Object => {
+            let out = Value {kind:v.kind,keys:v.keys.clone()}
+            for item in v.items { out.items.push(item.app_cell()) }
+            let tag = if v.kind is .List { 6i64 } else { 7i64 }
+            Value {kind:.List,items:[integer(tag),move out]}
+        }
+        .Fault => app_error(v.text)
+        _ => app_error("unsupported_cell")
+    }
+}
+pub fn Value.base_output(v: Value,tagged: bool) -> Value {
+    if tagged { v.app_cell() } else { v.base_plain() }
+}
+pub fn Collection.base_provenance(c: Collection,implementation: Value,tagged: bool) -> Value {
+    let info = implementation.only(["type","version"])
+    if tagged {
+        let version = implementation.field("version")
+        info.put("contract_digest",string(digest(c.contracts.get("obsidian.base@$version"))))
+        info.put("implementation_digest",implementation.get("digest"))
+    }
+    info
+}
+pub fn BaseView.unavailable_columns(plan: BaseView) -> Value {
+    let items = list()
+    for i in 0..plan.program.unavailable.len() {
+        let reason = plan.program.unavailable[i]
+        if reason != "" {
+            items.items.push(single("index",integer(i.to_i64())).with("detail",string(reason)))
+        }
+    }
+    items
+}
+
+test "the app protocol keeps text, nested null, real dates and unavailable values distinct" {
+    let date = Value {kind:.BaseDate,text:"2027-01-01",items:[integer(1798761600000),boolean(true)]}
+    assert date.app_cell().json() == "[4,1798761600000,\"2027-01-01\",true]"
+    assert date.base_output(false).kind is .Text
+    assert string(date.text).app_cell().json() == "[3,\"2027-01-01\"]"
+    let items = Value {kind:.List,items:[nil(),boolean(true)]}
+    assert single("items",move items).app_cell().json() == "[7,{\"items\":[6,[[0],[1,true]]]}]"
+    assert floating(std.f64.INFINITY).app_cell().json() == "[8,\"non_finite_number\"]"
+}

@@ -94,6 +94,7 @@ pub struct BaseMeter {
     allocation: u64 = 1048576
     cancelled: bool = false
     windowed: bool = false
+    app: bool = false
     step_floor: u64 = 0
     byte_floor: u64 = 0
     scratch: bool = false

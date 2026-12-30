@@ -27,6 +27,7 @@ priv fn base_descriptor(path: str,source: str,base: DiscoveredBase) -> Value {
 priv fn descriptor_order(a: Value,b: Value) -> std.Ordering { std.text.cmp(a.field("path"),b.field("path")) }
 pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseError } {
     let meter = base_meter(args)
+    meter.app = args.get("x-blood-app").yes()
     meter.check()?
     let bases = list()
     let problems = list()
@@ -34,6 +35,7 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
     if !installed { fail unavailable("bases_contract_not_installed") }
     for i in 0..c.files.keys.len() {
         let path = c.files.keys[i]
+        if meter.app && args.has("path") && path != args.field("path") { continue }
         let source = c.files.items[i].text
         match try c.discover_base(path,source,"",mut meter) {
             .Ok(found) => {
@@ -50,7 +52,15 @@ pub fn Collection.list_bases(c: Collection,args: Value) -> Value fails { BaseErr
     }
     bases.items.sort_by(descriptor_order)
     problems.items.sort_by(descriptor_order)
-    valid_result(true).with("bases",move bases).with("diagnostics",move problems)
+    let output = valid_result(true).with("bases",move bases).with("diagnostics",move problems)
+    if meter.app {
+        let ctx = BaseEval {}
+        let clock = ctx.host_clock(args,c.timezone)?
+        output.put("timezone",string(clock.timezone))
+        output.put("now_ms",integer(ctx.now))
+        output.put("local_date",string(clock.today))
+    }
+    output
 }
 // A replica can enumerate record paths in its own identity order. The
 // stable sort below preserves that order only where every key compares
@@ -197,6 +207,7 @@ pub fn BaseEval.host_clock(mut ctx: BaseEval,args: Value,default_zone: str) -> E
 }
 priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut pages: BasePageIndex) -> Value fails { BaseError } {
     let ctx = BaseEval {meter:base_collection_meter(args),hints:args.get("property_types")}
+    ctx.meter.app = args.get("x-blood-app").yes()
     ctx.meter.check()?
     let window = base_window(args)?
     ctx.meter.begin_item()
@@ -225,6 +236,10 @@ priv fn Collection.execute_base(c: Collection,args: Value,idx: RecordIndex,mut p
     header.put("view",base.views.items[index.u()].clone())
     header.put("timezone",string(clock.timezone))
     header.put("now_ms",integer(ctx.now))
+    if ctx.meter.app {
+        header.put("local_date",string(clock.today))
+        header.put("implementations",base.implementations.clone())
+    }
     if args.field("op") == "execute_base" && args.get("x-blood-scan").yes() { header.put("x-blood-scan",nil()) }
     let explain = args.field("op") == "explain_base"
     let indexed = idx.refs.active && window.enabled && !explain

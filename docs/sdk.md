@@ -85,6 +85,17 @@ if (plan.canApply) {
 
 See the [SDK tests](../test/sdk/client.mjs) for a complete provision, an offline seed installation, an explicit adoption after review, target overrides and upgrade checks. Review the existing text before supplying its digest in `adopt`. When offline, request a local write and keep its confirmation promise for later. The [engine-level guide](packs.md) covers direct use without the SDK.
 
+## Saved Bases views
+
+With a client from `host.client()`, use the SDK's public app-facing methods. Read a definition by its discovery identity and execute the revision that was reviewed.
+
+```js
+const captureTimezone = 'Australia/Melbourne'
+const found = await client.listAppBasesViews({captureTimezone, limit: 10, reportUnreadable: true})
+```
+
+See [the runnable discovery and execution example](../test/sdk/bases.mjs) for the pinned source, selected columns, date hints, group summaries and windows. Blood computes the view. The adapter translates typed values, errors, links, dates and group positions to the SDK wire representation. Discovery continuations belong to the current session and snapshot. If the collection changes between pages, restart discovery. Refresh a stale source before retrying execution.
+
 ## Live editing on one device
 
 Pass `{log,rooms:true}` when opening a host. Clients that negotiate `room-v1` and `presence-v1` can join the same note on this connector. Use the SDK's room client and its matching Yjs dependency. The SDK merges the live text. The [local relay](../lib/sdk/rooms.mjs) carries binary frames between members, identifies sessions separately, excludes each session from its own presence listing and removes it on disconnect. It advertises a local link only. Keep participants in one process with the same trusted owner.

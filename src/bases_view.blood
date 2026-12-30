@@ -73,7 +73,7 @@ pub fn BaseEval.display_columns(mut ctx: BaseEval,plan: BaseView) -> Value fails
         }
         let value = ctx.eval(plan.program,plan.program.root.args[offset+i],obj())?
         ctx.meter.cost(value,1,true)?
-        cells.items.push(single("value",value.base_plain()))
+        cells.items.push(single("value",value.base_output(ctx.meter.app)))
     }
     cells
 }

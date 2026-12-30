@@ -90,7 +90,8 @@ pub fn BaseView.summarize(plan: BaseView,rows: Vec<BaseRow>,selected: BaseSelect
         let value = summary(col,staged,indices,i,clock)
         if value.kind is .Fault { fail unsupported("view_summary_evaluation") }
         m.summary_output(value,1)?
-        result.put(col.name,move value)
+        if m.app { result.put(col.name,value.app_cell()) }
+        else { result.put(col.name,move value) }
     }
     result
 }

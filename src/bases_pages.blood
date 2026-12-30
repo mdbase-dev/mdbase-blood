@@ -24,7 +24,7 @@ pub fn BasePageOrder.matches(saved: BasePageOrder,key: Value,instant: i64) -> bo
 pub fn base_order_key(args: Value,zone: str) -> Value {
     // Page, requested properties and the optional diagnostics can vary.
     // Revision, cancellation, clock and view validity are rechecked first.
-    let key = args.only(["path","index","inventory_order","group_order","candidate_scan","property_types","observations","max_steps","max_allocation"])
+    let key = args.only(["path","index","inventory_order","group_order","candidate_scan","x-blood-app","property_types","observations","max_steps","max_allocation"])
     key.put("zone",string(zone))
     if key.get("observations").keys.len() > 256 || key.json().len() > 262144 { return missing() }
     key
@@ -59,6 +59,7 @@ pub fn BaseOutput.finish(move out: BaseOutput,move header: Value,window: BaseWin
     let (start,end,total) = window.range(matched,plan.limit)
     if header.has("x-blood-scan") { header.put("x-blood-scan",ctx.scan.describe()) }
     header.put("columns",plan.columns.clone())
+    if ctx.meter.app { header.put("unavailable_columns",plan.unavailable_columns()) }
     header.put("rows",move out.rows)
     window.place(groups,start,end,total,mut header,mut ctx.meter)?
     if window.properties { header.put("row_properties",move out.properties) }

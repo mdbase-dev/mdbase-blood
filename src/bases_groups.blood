@@ -49,7 +49,7 @@ pub fn BaseGroups.ordered(move groups: BaseGroups,order: BaseOrder,direction: st
     // Some hosts only need the typed partition. Its first-encounter
     // order is defined even when the keys have no shared collation.
     if direction == "first_seen" {
-        for i in 0..groups.data.len() { groups.data[i].key = groups.data[i].key.base_plain() }
+        for i in 0..groups.data.len() { groups.data[i].key = groups.data[i].key.base_output(m.app) }
         return std.mem.take(mut groups.data)
     }
     let keys = list()
@@ -58,7 +58,7 @@ pub fn BaseGroups.ordered(move groups: BaseGroups,order: BaseOrder,direction: st
     let out = Vec.with_capacity<BaseGroup>(indices.len())
     for i in indices {
         let members = std.mem.take(mut groups.data[i].rows)
-        out.push(BaseGroup {key:groups.data[i].key.base_plain(),rows:move members})
+        out.push(BaseGroup {key:groups.data[i].key.base_output(m.app),rows:move members})
     }
     out
 }

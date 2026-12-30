@@ -104,7 +104,7 @@ pub fn Collection.discover_base(c: Collection,path: str,source: str,format: str,
             if !fields.strict(result.fields) { fail unsupported("ambiguous_base_implementations") }
         }
         result.fields = move fields
-        result.implementations.items.push(single("type",implementation.get("type")).with("version",implementation.get("version")))
+        result.implementations.items.push(c.base_provenance(implementation,meter.app))
     }
     if result.implementations.items.is_empty() { return .None }
     result.views = meter.descriptors(result.fields.get("views"))?
