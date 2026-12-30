@@ -1,8 +1,15 @@
 import * as sdk from '@mdbase-dev/sdk/thin-client';
+import {openStdioFolder} from '../../lib/stdio.mjs';
 import type {Engine} from '../../lib/index.mjs';
 import type {Replica,Transport} from '../../lib/replica.mjs';
 import type {ReplicaSession} from '../../lib/replica-session.mjs';
 import {MemoryFileStore,openSdkHost} from '../../lib/sdk.mjs';
+
+export async function folderTypes(path:string) {
+  const local=await openStdioFolder(sdk,path,{apply:true});
+  try { return await local.client.query({limit:1}); }
+  finally { await local.close(); }
+}
 
 export async function typecheck(engine:Engine,peer:Replica|ReplicaSession,log:Transport) {
   const host=await openSdkHost(sdk,engine,peer,{log,online:false,files:new MemoryFileStore()});

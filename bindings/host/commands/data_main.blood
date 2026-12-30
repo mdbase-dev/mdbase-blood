@@ -53,13 +53,14 @@ priv fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fail
         data_init(c,state,machine,json)?
         return 0u8
     }
-    let request = data_request(c)?
+    let request = if c.name == "serve" { missing() } else { data_request(c)? }
     let root = host_path(c.opts.get("root").or_text("."),false)?
     check_data_profile(root,state)?
     let folder = LocalFolder.open(root,single("timezone",string(machine)))?
     defer close_folder(move folder)
     if !data_ok(folder.settle(5000))?.yes() { fail host_failure("unavailable","Folder scan has not finished") }
     match c.name {
+        "serve" => wire_serve(mut folder,c.opts.has("apply"))?
         "validate" => return data_validate(mut folder,c.args,json)?
         "types" => data_types(mut folder,c.args,json)?
         "query" => data_query(mut folder,request,json,c.opts.has("include-body"))?
@@ -73,7 +74,7 @@ pub fn main() {
         let words = std.os.args()
         let code = match try run_data(words) {
             .Ok(result) => result
-            .Err(e) => data_error(e,words.contains("--json"))
+            .Err(e) => data_error(e,words.contains("--json") && !words.contains("--stdio"))
         }
         if code != 0u8 { std.sys.Process.exit(code) }
     }

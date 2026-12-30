@@ -1,0 +1,103 @@
+namespace mdbase
+
+// Numeric keys belong to the runtime protocol. User maps have text keys,
+// signed 64-bit integers, and no byte strings, including inside arrays.
+priv fn client_value(v: Cbor) -> Value fails { CliError } {
+    match v.kind {
+        .Null => nil()
+        .Bool => boolean(v.arg != 0)
+        .Text => string(v.text)
+        .Uint | .Nint => {
+            if v.arg > 0x7fff_ffff_ffff_ffff { fail bad_argument("Integer outside int64") }
+            let n = v.arg.to_i64()
+            integer(if v.kind == .Nint { -1-n } else { n })
+        }
+        .Float => number(std.f64.from_bits(v.arg))
+        .Array => {
+            let a = list()
+            for item in v.items { a.items.push(client_value(item)?) }
+            move a
+        }
+        .Map => {
+            let a = obj()
+            let i = 0u64
+            while i < v.items.len() {
+                if v.items[i].kind != .Text { fail bad_argument("Expected a text-keyed map") }
+                a.keys.push(v.items[i].text.clone())
+                a.items.push(client_value(v.items[i+1])?)
+                i += 2
+            }
+            move a
+        }
+        _ => { fail bad_argument("Expected a data value") }
+    }
+}
+
+priv fn wire_value(v: Value) -> Cbor fails { CliError } {
+    match v.kind {
+        .Null => cb_null()
+        .Bool => cb_bool(v.yes())
+        .Text => cb_text(v.text)
+        .Int | .UInt => cb_int(std.num.parse_i64(v.text) ?? { fail bad_argument("Integer outside int64") })
+        .Float => Cbor {kind:.Float,arg:v.f().to_bits()}
+        .List => {
+            let a = cb_array()
+            for item in v.items { a.items.push(wire_value(item)?) }
+            move a
+        }
+        .Object => {
+            let a = cb_map()
+            for i in 0..v.keys.len() { a.pair(v.keys[i],wire_value(v.items[i])?) }
+            move a
+        }
+        _ => { fail bad_argument("Cannot encode this value on the client protocol") }
+    }
+}
+
+priv fn client_id(v: Cbor) -> str fails { CliError } {
+    if v.kind != .Bytes || v.bytes.len() != 16 { fail bad_argument("Expected a 16-byte UUID") }
+    formatted_uuid(v.bytes)
+}
+priv fn wire_id(id: str) -> Cbor fails { CliError } {
+    let b = std.enc.hex_decode_vec(id.replace("-","")) ?? { fail cli_error("Malformed record ID") }
+    if b.len() != 16 { fail cli_error("Invalid record ID length") }
+    cb_bytes(move b)
+}
+priv fn wire_hash(hash: str) -> Cbor fails { CliError } {
+    let digest = if hash.starts_with("sha256:") { tail(hash,7) } else { hash.clone() }
+    let b = std.enc.hex_decode_vec(digest) ?? { fail cli_error("Malformed revision") }
+    if b.len() != 32 { fail cli_error("Invalid revision length") }
+    cb_bytes(move b)
+}
+priv fn client_string(v: Cbor) -> str fails { CliError } {
+    if v.kind != .Text { fail bad_argument("Expected text") }
+    v.text.clone()
+}
+priv fn client_flag(v: Cbor,fallback: bool = false) -> bool fails { CliError } {
+    if v.kind == .Missing { return fallback }
+    if v.kind != .Bool { fail bad_argument("Expected a boolean") }
+    v.arg != 0
+}
+priv fn wire_pair(a: u64,b: u64) -> Cbor { Cbor {kind:.Array,items:[cb_uint(a),cb_uint(b)]} }
+
+priv fn wire_problem(e: CliError) -> Cbor {
+    let code = match e.code {
+        "io" | "store" => "internal"
+        "invalid_json" | "invalid_path" | "invalid_input" => "invalid_request"
+        _ => e.code.clone()
+    }
+    let recovery = match code {
+        "conflict" | "not_found" => 1u64
+        "permission_denied" | "read_only" => 3u64
+        "unavailable" => 5u64
+        "upgrade_required" => 7u64
+        "internal" => 10u64
+        _ => 0u64
+    }
+    let out = cb_map()
+    out.add(0,cb_text(code))
+    out.add(1,cb_uint(recovery))
+    out.add(2,cb_text(e.message))
+    if !e.reason.is_empty() { out.add(3,cb_text(e.reason)) }
+    move out
+}

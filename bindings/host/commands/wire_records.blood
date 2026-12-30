@@ -1,0 +1,103 @@
+namespace mdbase
+
+priv fn client_include(fields: Cbor) -> Value fails { CliError } {
+    let out = obj()
+    if fields.kind == .Missing { return move out }
+    if fields.kind != .Map { fail bad_argument("Expected record options") }
+    let keys = ["effective","body","document","diagnostics","links"]
+    for i in 0..keys.len() {
+        if client_flag(fields.field(i))? { out.put(keys[i],boolean(true)) }
+    }
+    move out
+}
+
+priv fn wire_issues(items: Value) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for item in items.items {
+        let issue = cb_map()
+        let code = item.get("code").or_text("validation")
+        issue.add(0,cb_text(code))
+        issue.add(1,cb_uint(if item.field("severity") == "warning" { 0 } else { 1 }))
+        issue.add(2,cb_text(item.get("message").or_text(code)))
+        let extra = item.get("details").or_empty()
+        for k in 0..item.keys.len() {
+            let key = item.keys[k]
+            if key == "code" || key == "severity" || key == "message" || key == "details" { continue }
+            extra.put(key,item.items[k].clone())
+        }
+        if !extra.keys.is_empty() { issue.add(3,wire_value(extra)?) }
+        out.items.push(move issue)
+    }
+    move out
+}
+
+priv fn wire_resolution(h: RecordHistory,v: Value) -> Cbor fails { CliError } {
+    let out = cb_map()
+    let path = v.field("path")
+    let id = if path.is_empty() { "" } else { h.local_id(path) }
+    let kind = match v.field("kind") {
+        "record" => if !id.is_empty() { 0u64 } else { 3 }
+        "ambiguous" => 2u64
+        "invalid" => 4u64
+        _ => 3u64
+    }
+    out.add(0,cb_uint(kind))
+    if kind == 0 {
+        out.add(1,wire_id(id)?)
+        out.add(2,cb_text(path))
+    }
+    if kind == 2 { out.add(3,wire_value(v.get("candidates"))?) }
+    move out
+}
+
+priv fn wire_links(h: RecordHistory,links: Value) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for link in links.items {
+        let row = cb_map()
+        row.add(0,cb_text(link.field("raw")))
+        row.add(1,cb_bool(link.get("embed").yes()))
+        row.add(2,wire_resolution(h,link.get("resolution"))?)
+        if link.has("field") { row.add(3,cb_text(link.field("field"))) }
+        out.items.push(move row)
+    }
+    move out
+}
+
+priv fn wire_record(h: RecordHistory,row: Value) -> Cbor fails { CliError } {
+    let path = row.field("path")
+    let id = h.local_id(path)
+    let out = cb_map()
+    out.add(0,wire_id(id)?)
+    out.add(1,cb_text(path))
+    out.add(2,wire_hash(row.field("revision"))?)
+    out.add(3,wire_value(row.get("frontmatter"))?)
+    if row.has("effective") { out.add(4,wire_value(row.get("effective"))?) }
+    if row.has("body") { out.add(5,cb_text(row.field("body"))) }
+    if row.has("document") { out.add(6,cb_text(row.field("document"))) }
+    out.add(7,wire_value(row.get("types"))?)
+    let state = cb_map()
+    state.add(0,cb_uint(0))
+    state.add(1,cb_uint(0))
+    out.add(8,move state)
+    if row.has("diagnostics") { out.add(9,wire_issues(row.get("diagnostics"))?) }
+    if row.has("values") { out.add(10,wire_value(row.get("values"))?) }
+    if row.has("mtime") { out.add(11,cb_int(row.get("mtime").i())) }
+    if row.has("links") { out.add(12,wire_links(h,row.get("links"))?) }
+    move out
+}
+
+priv fn wire_records(h: RecordHistory,rows: Value) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for row in rows.items { out.items.push(wire_record(h,row)?) }
+    move out
+}
+
+priv fn client_target(v: Cbor) -> Value fails { CliError } {
+    if v.kind == .Text { return string(v.text) }
+    single("id",string(client_id(v)?))
+}
+priv fn client_path(h: RecordHistory,v: Cbor) -> str fails { CliError } {
+    let target = h.local_target(client_target(v)?) ?? { fail bad_argument("Invalid record target") }
+    if !target.live { fail host_failure("not_found","No such record") }
+    target.path.clone()
+}

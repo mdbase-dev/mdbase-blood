@@ -43,6 +43,10 @@
       "types": "./lib/replica-store.d.mts",
       "import": "./lib/replica-store.mjs"
     },
+    "./stdio": {
+      "types": "./lib/stdio.d.mts",
+      "import": "./lib/stdio.mjs"
+    },
     "./sdk": {
       "types": "./lib/sdk.d.mts",
       "import": "./lib/sdk.mjs"

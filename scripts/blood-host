@@ -34,7 +34,7 @@ cp bindings/host/{package.blood,sqlite.c} "$target/"
 if [[ ${1:-} == commands* ]]; then
   rm "$target/src/driver.blood" "$target/src/checkout_driver.blood"
   files=()
-  for unit in bindings/host/commands/*.blood; do
+  for unit in bindings/wire/cbor*.blood bindings/host/commands/*.blood; do
     file="src/${unit##*/}"
     if [[ -e "$target/$file" ]]; then echo "Duplicate Blood source $file" >&2; exit 1; fi
     cp "$unit" "$target/$file"

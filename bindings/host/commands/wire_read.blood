@@ -1,0 +1,136 @@
+namespace mdbase
+
+priv fn client_check(answer: Value) fails { CliError } {
+    if !answer.has("error") && answer.get("valid").yes() { return }
+    let e = answer.get("error")
+    let cause = e.get("reason").or_text(e.field("code"))
+    let reason = match cause {
+        "stale_cursor" => "cursor_stale"
+        "invalid_cursor" => "cursor_invalid"
+        "invalid_page" => "invalid_query"
+        _ => cause.clone()
+    }
+    let code = match e.field("code") {
+        "not_found" | "too_large" | "unavailable" | "conflict" | "invalid_record" => e.field("code")
+        "unsupported_operation" => "upgrade_required"
+        _ => "invalid_request"
+    }
+    fail CliError {code:move code,message:e.get("message").or_text(reason),reason:move reason}
+}
+
+priv fn client_cursor(v: Cbor,binding: str) -> Value fails { CliError } {
+    if v.kind != .Text || v.text.len() > 1048576 || !v.text.starts_with("b1:") {
+        fail bad_data_query("cursor_invalid","Invalid cursor")
+    }
+    let envelope = strict_json(tail(v.text,3)) ?? { fail bad_data_query("cursor_invalid","Invalid cursor") }
+    if envelope.field("binding") != binding || !envelope.has("token") {
+        fail bad_data_query("cursor_stale","The view changed, restart the query")
+    }
+    envelope.get("token")
+}
+priv fn wire_cursor(move token: Value,binding: str) -> Cbor {
+    let envelope = single("token",move token).with("binding",string(binding))
+    cb_text("b1:${envelope.json()}")
+}
+
+priv fn client_query(v: Cbor,version: u64,now: i64) -> Value fails { CliError } {
+    let query = client_value(v)?
+    if query.kind != .Object { fail bad_data_query("invalid_query","Expected a query object") }
+    for key in ["op","after","clock","files","seed","now"] {
+        if query.has(key) { fail bad_data_query("invalid_query","Reserved query field") }
+    }
+    if !query.has("limit") { query.put("limit",integer(100)) }
+    if query.has("cursor") {
+        let token = client_cursor(wire_value(query.get("cursor"))?,"$version")?
+        return query.without("cursor").with("after",move token)
+    }
+    query.put("clock",string(format_timestamp(now/1000,(now%1000)*1000000)))
+    move query
+}
+
+priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64) -> Cbor fails { CliError } {
+    let page = cb_map()
+    page.add(0,wire_records(h,answer.get("records"))?)
+    let meta = answer.get("meta")
+    let next = meta.get("next_cursor")
+    if next.kind == .Object { page.add(1,wire_cursor(move next,"$version")) }
+    page.add(2,cb_bool(true))
+    page.add(3,cb_uint(version))
+    if query.has("select") {
+        let columns = cb_array()
+        for col in query.get("select").items { columns.items.push(cb_text(col.or_text(col.field("name")))) }
+        page.add(4,move columns)
+    }
+    if meta.has("total_count") { page.add(5,cb_uint(meta.get("total_count").i().to_u64())) }
+    page.add(6,wire_issues(answer.get("diagnostics"))?)
+    if meta.has("has_more") { page.add(9,cb_bool(meta.get("has_more").yes())) }
+    move page
+}
+
+priv fn wire_backlinks(h: RecordHistory,answer: Value,args: Value,params: Cbor,version: u64) -> Cbor fails { CliError } {
+    let n = params.field(2)
+    if n.kind != .Missing && (n.kind != .Uint || n.arg == 0 || n.arg > 1024) {
+        fail bad_argument("Expected a backlink limit from 1 to 1024")
+    }
+    let size = if n.kind == .Missing { 128u64 } else { n.arg }
+    let stamp = revision("backlinks/$version/${args.json()}")
+    let rows = answer.get("backlinks")
+    let start = 0u64
+    if params.field(3).kind != .Missing {
+        let offset = client_cursor(params.field(3),stamp)?
+        if offset.kind != .Int || offset.i() < 1 || offset.i().to_u64() >= rows.items.len() {
+            fail bad_data_query("cursor_invalid","Invalid backlink cursor")
+        }
+        start = offset.i().to_u64()
+    }
+    let results = cb_array()
+    let stop = start
+    while stop < rows.items.len() && stop-start < size {
+        let row = rows.items[stop]
+        let entry = cb_map()
+        entry.add(0,wire_record(h,row.get("record"))?)
+        entry.add(1,wire_links(h,row.get("links"))?)
+        results.items.push(move entry)
+        stop += 1
+    }
+    let out = cb_map()
+    out.add(0,move results)
+    if stop < rows.items.len() { out.add(1,wire_cursor(integer(stop.to_i64()),stamp)) }
+    out.add(2,cb_bool(true))
+    out.add(3,cb_uint(version))
+    move out
+}
+
+// UUID lookup, query, links and encoding all see the same accepted history.
+priv fn wire_read(mut s: Session,peer: WirePeer,name: str,params: Cbor,now: i64) -> Cbor fails { CliError } {
+    let .Some(h) = s.history else { fail cli_error("No folder history") }
+    let args = single("method",string(name))
+    let version = peer.version + s.version.to_u64()
+    if name == "resolve_links" {
+        args.put("path",string(client_string(params.field(0))?))
+        args.put("links",client_value(params.field(1))?)
+    } else {
+        args.put("include",client_include(params.field(1))?)
+        if name == "query" {
+            if params.field(2).kind != .Missing { fail host_failure("upgrade_required","Expected an ordinary query") }
+            args.put("query",client_query(params.field(0),version,now)?)
+            args.put("session_timezone",string(peer.timezone))
+        } else { args.put("path",string(client_path(h,params.field(0))?)) }
+    }
+    let answer = s.current.client_read(args,mut s.index,mut s.pages,s.version)
+    client_check(answer)?
+    match name {
+        "get" => wire_record(h,answer.get("record"))?
+        "query" => wire_page(h,answer,args.get("query"),version)?
+        "backlinks" => wire_backlinks(h,answer,args,params,version)?
+        _ => {
+            let items = cb_array()
+            for item in answer.get("resolutions").items { items.items.push(wire_resolution(h,item)?) }
+            let out = cb_map()
+            out.add(0,move items)
+            out.add(1,cb_uint(version))
+            out.add(2,cb_bool(true))
+            move out
+        }
+    }
+}

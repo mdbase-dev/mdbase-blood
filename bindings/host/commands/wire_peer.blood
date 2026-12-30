@@ -1,0 +1,90 @@
+namespace mdbase
+
+priv struct WirePeer {
+    ready: bool = false
+    apply: bool = false
+    timezone: str = ""
+    version: u64 = 0
+}
+
+// Path-scoped local identity for the SDK's reconnect check. A different
+// directory is a different endpoint, even if its Markdown is a copy.
+priv fn client_collection(root: str) -> Cbor {
+    let hash = std.crypto.sha256(std.bytes.of_str("mdbase-blood/folder/1:$root"))
+    let bytes: Vec<u8> = []
+    for i in 0..16 { bytes.push(hash[i]) }
+    bytes[6] = (bytes[6] & 15) | 128
+    bytes[8] = (bytes[8] & 63) | 128
+    cb_bytes(move bytes)
+}
+
+priv fn client_status(holds: u64) -> Cbor {
+    let s = cb_map()
+    s.add(0,cb_uint(0))
+    s.add(1,cb_uint(0))
+    s.add(2,cb_uint(0))
+    s.add(3,cb_uint(0))
+    s.add(5,cb_uint(holds))
+    s.add(6,cb_uint(0))
+    s.add(7,cb_uint(2))
+    s.add(9,cb_array())
+    move s
+}
+
+priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,holds: u64) -> Cbor fails { CliError } {
+    let versions = params.field(0)
+    if versions.kind != .Array || params.field(1).kind != .Text || params.field(2).kind != .Text {
+        fail bad_argument("Expected hello parameters")
+    }
+    let found = false
+    let minor = 0u64
+    for pair in versions.items {
+        let a = pair.at(0)
+        let b = pair.at(1)
+        if pair.items.len() != 2 || a.kind != .Uint || b.kind != .Uint { fail bad_argument("Invalid API version") }
+        if a.arg == 1 && b.arg <= 3 && b.arg >= minor { found = true;minor = b.arg }
+    }
+    if !found { fail host_failure("upgrade_required","The folder host requires API 1.0 through 1.3") }
+    if params.field(4).kind != .Missing { peer.timezone = client_string(params.field(4))? }
+    let caps = cb_array()
+    caps.items.push(cb_text("collection.read"))
+    if peer.apply {
+        for key in ["records.create","records.edit","records.delete"] { caps.items.push(cb_text(key)) }
+    }
+    let grant = cb_map()
+    grant.add(1,move caps)
+    grant.add(2,cb_uint(if peer.apply { 1 } else { 0 }))
+    let hello = cb_map()
+    hello.add(0,wire_pair(1,minor))
+    hello.add(1,cb_text("mdbase-blood/1"))
+    hello.add(2,wire_pair(1,0))
+    hello.add(3,client_collection(root))
+    hello.add(4,move grant)
+    hello.add(5,client_status(holds))
+    hello.add(6,cb_array())
+    peer.ready = true
+    move hello
+}
+
+priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,params: Cbor) -> Cbor
+    needs { LibraryHost } fails { CliError } {
+    if !peer.ready {
+        if method != "hello" { fail bad_argument("Expected hello as the first request") }
+        peer.version = hosted_now().to_u64()*1024
+        peer.timezone = folder.timezone.clone()
+        return client_hello(folder.root(),mut peer,params,folder.state.holds.items.len())?
+    }
+    match method {
+        "hello" => { fail bad_argument("Already connected") }
+        "get" | "query" | "backlinks" | "resolve_links" => {
+            let _ = data_ok(folder.types())?
+            wire_read(mut folder.state.engine,peer,method,params,hosted_now())?
+        }
+        "get_status" => {
+            assert_ownership(folder)?
+            client_status(folder.state.holds.items.len())
+        }
+        "subscribe_status" | "cancel" => cb_null()
+        _ => { fail host_failure("upgrade_required","Unsupported local folder method") }
+    }
+}

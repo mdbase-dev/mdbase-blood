@@ -67,7 +67,7 @@ wire-parity: wire-codec
 
 .PHONY: data-cli data-check data-tests data-upstream data-parity
 data-cli: build/mdbase-data
-build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood) | build
+build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood bindings/wire/cbor*.blood) | build
 	BLOOD="$(BLOOD)" scripts/blood-host commands
 	touch $@
 data-check: | build
@@ -327,11 +327,13 @@ tasknotes-tests: wasm
 workspace: editor tasknotes-app
 	node scripts/combine-apps.mjs
 
-.PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench sdk-views-bench
+.PHONY: sdk-tests sdk-stdio sdk-editor sdk-demo sdk-client sdk-bench sdk-views-bench
 sdk-views-bench: all
 	scripts/sdk-tests views $(BENCH_ARGS)
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)
+sdk-stdio: data-cli
+	scripts/sdk-tests stdio
 sdk-tests: all
 	scripts/sdk-tests test
 sdk-editor: all

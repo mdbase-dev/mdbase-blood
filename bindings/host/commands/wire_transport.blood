@@ -1,0 +1,82 @@
+namespace mdbase
+
+// One inherited pipe pair per session. There is no listener or ambient
+// access to other collections. Byte transports use u32be(len) || mdb-cbor/1.
+priv struct ClientReader {
+    chunk: std.bytes.Bytes = std.bytes.Bytes.new()
+    at: u64 = 0
+}
+
+priv fn read_client_bytes(mut r: ClientReader,count: u64,header: bool) -> std.bytes.Bytes
+    needs { std.sys.Stdio } fails { CliError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < count {
+        if r.at == r.chunk.len() {
+            r.chunk.clear()
+            r.at = 0
+            let n = std.sys.Stdio.read_in(mut r.chunk) ?? { fail cli_error("Cannot read client pipe") }
+            if n == 0 {
+                if header && out.is_empty() { return move out }
+                fail bad_argument("Truncated client frame")
+            }
+        }
+        let want = count - out.len()
+        let available = r.chunk.len() - r.at
+        let end = r.at + if want < available { want } else { available }
+        out.push_bytes(r.chunk.view_range(r.at,end))
+        r.at = end
+    }
+    move out
+}
+
+priv fn read_client(mut r: ClientReader) -> Option<Cbor> needs { std.sys.Stdio } fails { CliError } {
+    let header = read_client_bytes(mut r,4,true)?
+    if header.is_empty() { return .None }
+    let n = std.bytes.load_u32_be(header.view_of(),0).to_u64()
+    if n == 0 || n > 16777216 { fail bad_argument("Invalid client frame size") }
+    let data = read_client_bytes(mut r,n,false)?
+    let frame = decode_cbor(data.view_of()) ?? { fail bad_argument("Invalid mdb-cbor/1 client frame") }
+    let tag = frame.field(0)
+    if tag.kind != .Uint || tag.arg != 0 || frame.field(1).kind != .Uint ||
+       frame.field(2).kind != .Text || frame.field(3).kind == .Missing {
+        fail bad_argument("Expected a client request")
+    }
+    .Some(move frame)
+}
+
+priv fn client_wire_bytes(frame: Cbor) -> Vec<u8> fails { CliError } {
+    let data = encode_cbor(frame) ?? { fail host_failure("too_large","Cannot encode the response within client limits") }
+    if data.len() > 16777216 { fail host_failure("too_large","Response exceeds 16 MiB") }
+    move data
+}
+priv fn client_reply(id: u64,move value: Cbor,error: bool) -> Cbor {
+    let frame = cb_map()
+    frame.add(0,cb_uint(1))
+    frame.add(1,cb_uint(id))
+    frame.add(if error { 3 } else { 2 },move value)
+    move frame
+}
+priv fn client_send(bytes: Vec<u8>) needs { std.sys.Stdio } fails { CliError } {
+    let prefix: Vec<u8> = []
+    prefix.push_u32_be(bytes.len().to_u32())
+    std.sys.Stdio.write_out(prefix) ?? { fail cli_error("Cannot write client header") }
+    std.sys.Stdio.write_out(bytes) ?? { fail cli_error("Cannot write client response") }
+}
+priv fn wire_serve(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let input = ClientReader {}
+    let peer = WirePeer {apply:apply}
+    while true {
+        let .Some(frame) = read_client(mut input)? else { break }
+        let id = frame.field(1).arg
+        let answer = match try wire_request(mut folder,mut peer,frame.field(2).text,frame.field(3)) {
+            .Ok(v) => client_reply(id,move v,false)
+            .Err(e) => client_reply(id,wire_problem(e),true)
+        }
+        let data = match try client_wire_bytes(answer) {
+            .Ok(bytes) => move bytes
+            .Err(e) => client_wire_bytes(client_reply(id,wire_problem(e),true))?
+        }
+        client_send(data)?
+        if !peer.ready { break }
+    }
+}

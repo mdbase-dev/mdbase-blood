@@ -21,6 +21,7 @@ priv fn data_help() -> str {
     text.push("  update PATH [--fields JSON] [--body TEXT | --body-file FILE]\n")
     text.push("  delete PATH | rename PATH TO [--no-update-refs]\n")
     text.push("  batch --request FILE              Atomic {ops:[...]} request\n")
+    text.push("  serve --stdio [--apply]            One trusted SDK connection, read-only by default\n")
     text.push("Writes apply by default. Use --dry-run to preview. Supply --if-revision HEX on\n")
     text.push("update, delete or rename to guard a write. A FILE of - reads UTF-8 stdin.\n")
     text.push("Only unregistered local folders are supported. Use the installed mdbase for daemon access.\n")
@@ -29,6 +30,7 @@ priv fn data_help() -> str {
 
 priv fn data_options(cmd: str) -> Vec<str> fails { CliError } {
     match cmd {
+        "serve" => ["stdio","apply"]
         "init" => ["name","timezone"]
         "read" | "types" | "validate" => []
         "query" => ["types","where","order-by","offset","limit","include-body","request"]
@@ -45,6 +47,9 @@ priv fn check_data_args(c: DataArgs) fails { CliError } {
     for key in c.opts.keys {
         if key == "json" || key == "state-dir" || key == "root" || key == "yes" { continue }
         if !allowed.contains(key) { fail bad_argument("Unexpected option --$key for ${c.name}") }
+    }
+    if c.name == "serve" && (!c.opts.has("stdio") || c.opts.has("json") || c.opts.has("yes")) {
+        fail bad_argument("serve requires --stdio and accepts only -C, --state-dir and --apply")
     }
     let n = c.args.len()
     let ok = match c.name {
@@ -85,7 +90,7 @@ priv fn data_arguments(words: Vec<str>) -> DataArgs fails { CliError } {
         if !word.starts_with("--") && !word.starts_with("-C") { fail bad_argument("Unknown option $word") }
         let stop = word.find("=") ?? word.len()
         let key = if word.starts_with("-C") { "root" } else { part(word,2,stop) }
-        let flag = key == "json" || key == "dry-run" || key == "yes" || key == "include-body" || key == "update-refs" || key == "no-update-refs"
+        let flag = key == "stdio" || key == "apply" || key == "json" || key == "dry-run" || key == "yes" || key == "include-body" || key == "update-refs" || key == "no-update-refs"
         let multiple = key == "types" || key == "order-by"
         if !multiple && out.opts.has(key) { fail bad_argument("Duplicate option --$key") }
         if flag {
