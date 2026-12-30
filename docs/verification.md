@@ -22,6 +22,10 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Standalone CEL host
+
+`make cel-host` checks the [standalone API](cel.md) against the pinned mdbase-spec CEL library. The 15 original tests and strict TypeScript module check passed. Each engine also matched 523 independent observations including numbers, typed fields, diagnostic codes, fixed clocks and calendar transitions in six timezones. Diagnostics are compared by phase and code, with no requirement that the text match.
+
 ## Portable workflows
 
 `make workflow` runs the [runtime package checks](workflows.md#verification). The seven unchanged package tests pass with the original runtime, with each Blood bridge on its own, and with both the bridge and executor bound to Blood. The independent replay checked 60 observations and 23 provider invocations per engine, plus an intentional difference for action version grants. The example checks two retries, one handler call and the resulting Markdown with a different engine after reopening.

@@ -35,6 +35,10 @@
       "types": "./lib/interop.d.mts",
       "import": "./lib/interop.mjs"
     },
+    "./cel": {
+      "types": "./lib/cel.d.mts",
+      "import": "./lib/cel.mjs"
+    },
     "./workflow": {
       "types": "./lib/workflow.d.mts",
       "import": "./lib/workflow.mjs"

@@ -131,7 +131,10 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: testbed standalone models interop workflow workflow-demo
+.PHONY: testbed standalone models interop workflow workflow-demo cel-host
+cel-host: all
+	node scripts/cel-tests.mjs
+	node scripts/cel-compare.mjs
 workflow-demo: all
 	node --no-warnings examples/workflow.mjs native
 	node --no-warnings examples/workflow.mjs wasm

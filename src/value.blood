@@ -2,7 +2,7 @@ namespace mdbase
 
 // Value keeps map insertion order. Missing is distinct from an explicit YAML null.
 @derive(Copy, Eq)
-pub enum Kind { Missing, Null, Bool, Int, Float, Text, List, Object, UInt, Bytes, Optional, Dictionary, Timestamp, Duration, Fault, BaseDate, BaseSpan, BaseLink, BaseFile, BasePattern, BaseHtml, BaseUnavailable }
+pub enum Kind { Missing, Null, Bool, Int, Float, Text, List, Object, UInt, Bytes, Optional, Dictionary, Timestamp, Duration, Fault, BaseDate, BaseSpan, BaseLink, BaseFile, BasePattern, BaseHtml, BaseUnavailable, CelType }
 
 pub struct Value {
     kind: Kind = .Missing

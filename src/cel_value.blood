@@ -21,6 +21,7 @@ pub fn Value.typename(v: Value) -> str {
         .Timestamp => "google.protobuf.Timestamp"
         .Duration => "google.protobuf.Duration"
         .Fault => "error"
+        .CelType => "type"
         .BaseDate => "date"
         .BaseSpan => "duration"
         .BaseFile => "file"
@@ -67,6 +68,7 @@ pub fn Value.lookup(v: Value, key: Value) -> Value {
 pub fn Value.persist(v: Value) -> Value {
     match v.kind {
         .Optional => if v.items.is_empty() { nil() } else { v.items[0].persist() }
+        .CelType => obj()
         .Timestamp | .Duration => string(v.text)
         .Float => if v.f().is_finite() { v.clone() } else { missing() }
         .UInt => if v.u() <= std.i64.MAX.to_u64() { integer(v.u().to_i64()) } else { missing() }
@@ -181,7 +183,10 @@ priv fn uint_op(op: str, a: u64, b: u64) -> Value {
 }
 
 pub fn cel_binary(op: str, x: Value, y: Value) -> Value {
-    if op == "==" || op == "!=" { return boolean(cel_equal(x,y) == (op == "==")) }
+    if op == "==" || op == "!=" {
+        if (x.kind is .CelType) != (y.kind is .CelType) { return overload(op,[x.clone(),y.clone()]) }
+        return boolean(cel_equal(x,y) == (op == "=="))
+    }
     if op == "in" {
         if y.kind is .List {
             for item in y.items { if cel_equal(x,item) { return boolean(true) } }

@@ -1,0 +1,196 @@
+namespace mdbase
+
+// The standalone TypeScript API represents YAML integers as bigint,
+// integral-valued doubles as Number, and timestamps as Date. JSON cannot
+// pass those types through unchanged. Tag arrays so that user maps may
+// contain arbitrary keys, including "value", "type" and "$expr".
+priv fn host_input(v: Value,depth: u64) -> Value fails { WriteError } {
+    if depth > 88 { fail rejection("activation_too_deep") }
+    if v.kind is .Object {
+        let out = Value {kind:.Object,keys:v.keys.clone()}
+        for item in v.items { out.items.push(host_input(item,depth+1)?) }
+        return out
+    }
+    if v.kind != .List { return v.clone() }
+    if v.items.len() != 2 || v.items[0].kind != .Text { fail rejection("invalid_activation") }
+    let data = v.items[1]
+    match v.items[0].text {
+        "list" => {
+            if data.kind != .List { fail rejection("invalid_activation") }
+            let out = list()
+            for item in data.items { out.items.push(host_input(item,depth+1)?) }
+            out
+        }
+        "date" => {
+            let value = parse_timestamp(data.text)
+            if value.kind != .Timestamp { fail rejection("invalid_activation_timestamp") }
+            value
+        }
+        "int" => integer(std.num.parse_i64(data.text) ?? { fail rejection("integer_out_of_range") })
+        "double" => {
+            let f = std.num.parse_f64(data.text) ?? { fail rejection("invalid_number") }
+            if !f.is_finite() { fail rejection("invalid_number") }
+            number(f)
+        }
+        _ => fail rejection("invalid_activation")
+    }
+}
+priv fn host_reserved() -> Vec<str> {
+    ["record","raw","file","projection","this","values","old","operation","event","workflow","trigger","steps","vars","item"]
+}
+priv fn host_context(input: Value) -> Activation fails { WriteError } {
+    let bindings = host_input(input.get("bindings").or_empty(),0)?
+    if bindings.kind != .Object { fail rejection("invalid_activation") }
+    for name in host_reserved() {
+        if !bindings.has(name) { bindings.put(name,fault("Unknown variable: $name")) }
+    }
+    // These are type descriptors in cel-host. The collection dialect uses
+    // regular field lookup here and permits comparisons like type == "task".
+    for name in ["int","uint","double","bool","string","bytes","map","list","type","null_type","optional"] {
+        bindings.put(name,Value {kind:.CelType,text:name.clone()})
+    }
+    let proto = single("Timestamp",Value {kind:.CelType,text:"google.protobuf.Timestamp"})
+    proto.put("Duration",Value {kind:.CelType,text:"google.protobuf.Duration"})
+    bindings.put("google",single("protobuf",move proto))
+    Activation {bindings:move bindings,clock:captured_clock(input,"UTC"),host_types:true}
+}
+priv fn host_diagnostic(code: str,message: str) -> Value {
+    let issue = single("code",string(code)).with("message",string(message))
+    valid_result(code != "expression_compile_error").with("value",nil()).with("diagnostics",issue.array())
+}
+priv fn host_result(v: Value) -> Value {
+    if v.kind is .Fault { return host_diagnostic("expression_evaluation_error",v.text) }
+    let value = v.persist()
+    if value.kind is .Missing { return host_diagnostic("expression_evaluation_error","Cannot serialize this CEL result.") }
+    valid_result(true).with("diagnostics",list()).with("value",move value)
+}
+priv fn host_eval(expression: str,ctx: Activation) -> Value {
+    match try compile_cel(expression) {
+        .Err(e) => host_diagnostic("expression_compile_error",e.describe(expression))
+        .Ok(ast) => host_result(evaluate_cel(ast,ctx))
+    }
+}
+priv fn host_parse(text: str) -> Value {
+    let doc = parse_document("record.md",text)
+    if !doc.problem.is_empty() { return failure(doc.problem) }
+    // Return the lexical number tokens so the host can distinguish 1 and 1.0
+    // without treating any user-provided frontmatter key as a special field.
+    single("frontmatter_json",string(doc.fields.reply_json())).with("body",string(doc.body))
+}
+
+// Maintain the reference cel-host package's small ASCII hashtag grammar.
+// Collection queries use body_facts, which also understands Markdown spans,
+// tilde fences, escaped hashes and Unicode identifiers.
+priv fn host_without_fences(body: str) -> str {
+    let out = ""
+    let start = 0u64
+    let ticks = "\u{60}\u{60}\u{60}"
+    while (try body.find_from(ticks,start)) is .Ok(left) {
+        let right = body.find_from(ticks,left+3) ?? { break }
+        out.push(part(body,start,left))
+        start = right+3
+    }
+    out.push(tail(body,start))
+    out
+}
+priv fn host_body_tags(body: str) -> Vec<str> {
+    let tags: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let s = host_without_fences(body)
+    let i = 0u64
+    let space = true
+    while i < s.len() {
+        if space && at(s,i) == '#' {
+            let j = i+1
+            while j < s.len() {
+                let c = at(s,j)
+                if !(digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    c == '/' || c == '-' || c == '_') { break }
+                j += 1
+            }
+            if j > i+1 {
+                let name = part(s,i+1,j)
+                if seen.insert(name.clone()) { tags.push(move name) }
+            }
+            i = j
+            space = false
+            continue
+        }
+        let ch = std.text.decode_char_bounded(s,i,s.len())
+        space = std.text.is_whitespace(ch.c) || ch.c == '\u{feff}'
+        i += ch.len
+    }
+    tags
+}
+priv fn host_file(input: Value) -> Value {
+    let body = input.field("body")
+    let tags = host_body_tags(body)
+    let seen: Set<str> = Set.new()
+    for t in tags { seen.insert(t.clone()) }
+    for tag in input.get("tags").array().strings() {
+        let name = if tag.starts_with("#") { tail(tag,1) } else { tag.clone() }
+        if !name.is_empty() && seen.insert(name.clone()) { tags.push(move name) }
+    }
+    tags.sort_by(jcs_order)
+    let file = basic_file(input.field("path"))
+    if file.field("ext").is_empty() { file.put("basename",file.get("name")) }
+    if input.get("include_body").or_bool(true) { file.put("body",string(body)) }
+    file.put("tags",texts(tags))
+    file.put("links",list())
+    file.put("embeds",list())
+    file
+}
+pub fn cel_host_call(name: str,method: bool,args: Vec<Value>,clock: EvalClock) -> Value {
+    if name == "type" && !method && args.len() == 1 { return Value {kind:.CelType,text:args[0].typename()} }
+    if method && args.len() == 2 && args[0].is_map() && args[1].kind is .Text {
+        let query = args[1].text
+        if name == "inFolder" {
+            let folder = args[0].lookup(string("folder"))
+            if folder.kind != .Text { return boolean(false) }
+            let path = folder.text.trim_matches("/")
+            let want = query.trim_matches("/")
+            return boolean(path == want || path.starts_with("$want/"))
+        }
+        if name == "hasTag" {
+            let want = if query.starts_with("#") { tail(query,1) } else { query.clone() }
+            for tag in args[0].lookup(string("tags")).strings() {
+                if tag == want || tag.starts_with("$want/") { return boolean(true) }
+            }
+            return boolean(false)
+        }
+    }
+    cel_call(name,method,args,clock)
+}
+
+pub fn cel_host(input: Value) -> Value {
+    match input.field("command") {
+        "parse" => host_parse(input.field("source"))
+        "file" => host_file(input)
+        "body_tags" => texts(host_body_tags(input.field("body")))
+        "evaluate" => {
+            let ctx = match try host_context(input) {
+                .Ok(c) => c
+                .Err(e) => return e.error
+            }
+            let results = list()
+            for expr in input.get("expressions").items { results.items.push(host_eval(expr.text,ctx)) }
+            single("results",move results)
+        }
+        "call" => {
+            let name = input.field("name")
+            let args = host_input(input.get("args"),0) ?? { return failure("invalid_arguments") }
+            host_result(cel_host_call(name,input.get("method").yes(),args.items,captured_clock(input,"UTC")))
+        }
+        _ => failure("unknown_cel_command")
+    }
+}
+
+test "standalone CEL host keeps numeric types, timestamps and reserved names" {
+    let i = flow("{bindings:{n:[int,'42'],x:[double,'42'],t:[date,'2026-11-01T01:00:00Z']}}")?
+    let ctx = host_context(i)?
+    assert host_eval("type(n)==int && type(x)==double && t.getFullYear()==2026",ctx).get("value").yes()
+    assert host_eval("missing == null",ctx).get("value").yes()
+    assert host_eval("vars == null",ctx).get("diagnostics").items.len() == 1
+    assert !host_eval("1 ==",ctx).get("valid").yes()
+    assert host_body_tags("a #b #a #a \u{60}\u{60}\u{60} #code \u{60}\u{60}\u{60} #123") == ["b","a","123"]
+}

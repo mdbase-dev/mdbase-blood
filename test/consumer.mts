@@ -303,3 +303,10 @@ if(execution.status!=='succeeded'||JSON.stringify(execution.steps[0]?.output)!==
   throw Error('Workflow action failed');
 await mounted.dispose();
 await profile.dispose();
+
+import {createCelHost,type RecordActivation} from 'mdbase-blood/cel';
+const cel=createCelHost(engine);
+const cell:RecordActivation=cel.buildRecordActivation(cel.parseMarkdownRecord('item.md',
+  '---\ncopies: 2\nprice: 2.0\n---\nField notes #trip/west\n'));
+const amount=cel.evaluateCel('type(copies) == int && type(price) == double && file.hasTag("trip")',cell);
+if(!amount.valid||amount.value!==true)throw Error('Standalone CEL failed');

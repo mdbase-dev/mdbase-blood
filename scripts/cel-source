@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the independent CEL host in the extracted mdbase-spec checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+spec="$(scripts/spec-source)"
+ref="$(cat "$spec/REVISION")"
+path="$spec/packages/cel-host"
+if [[ ! -f "$path/test/activation.test.mjs" ]]; then
+    git -C "${MDBASE_SPEC:-$PWD/../mdbase-spec}" archive "$ref" packages/cel-host | tar -xf - -C "$spec"
+fi
+(
+    cd "$path"
+    if [[ ! -x node_modules/.bin/tsc ]]; then
+        npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+    fi
+    node_modules/.bin/tsc -p tsconfig.json
+) >&2
+echo "$path"

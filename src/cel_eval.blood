@@ -8,6 +8,7 @@ pub struct Activation {
     clock: EvalClock = EvalClock {}
     unbound_null: bool = true
     links: bool = false
+    host_types: bool = false
 }
 
 priv struct Evaluator {
@@ -158,6 +159,7 @@ priv fn Evaluator.eval(mut ev: Evaluator, e: Expr, ctx: Activation, c: Collectio
                 args.push(move result)
             }
             if e.kind is .List { return Value {kind:.List,items:move args} }
+            if ctx.host_types { return cel_host_call(name,e.method,args,ctx.clock) }
             return cel_call(name,e.method,args,ctx.clock)
         }
         _ => {}

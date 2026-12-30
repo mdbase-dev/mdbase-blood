@@ -6,7 +6,8 @@ interop="$(scripts/interop-source)"
 pkgs="$(dirname "$interop")"
 spec="$(dirname "$pkgs")"
 ref="$(cat "$spec/REVISION")"
-for p in cel-host runtime-contracts runtime-executor; do
+scripts/cel-source >/dev/null
+for p in runtime-contracts runtime-executor; do
     if [[ ! -f "$pkgs/$p/package.json" ]]; then
         git -C "${MDBASE_SPEC:-$PWD/../mdbase-spec}" archive "$ref" "packages/$p" | tar -xf - -C "$spec"
     fi
