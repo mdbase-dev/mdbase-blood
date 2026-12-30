@@ -169,7 +169,28 @@ The first window contains `Tasks/travel.md`. Its summary covers all matched hour
 
 ## Holds and status
 
-`client.listHolds()` and `client.onHolds` show the outside editor's file as `mine` and the accepted API version as `theirs`. The record carries a hold reference. If the outside version is gone the reason is `deleted_elsewhere`. To resolve one, call `await (await client.resolveHold(id, 'keep_both')).published` on a writable session. The other choices are `keep_mine`, `take_theirs`, `delete` and `use` with replacement text as a third argument. A changed file fails the publication check. If a refresh has already picked up a newer version, read the hold again before choosing. An active watch receives the updated versions.
+An outside editor and an API writer can leave different versions of one note. `client.listHolds()` and `client.onHolds` show the outside editor's file as `mine` and the accepted API version as `theirs`. The record also carries a hold reference. A missing outside file has reason `deleted_elsewhere`. An unreadable outside file has reason `read_only` and cannot be resolved. Repair the file and review it again.
+
+With SDK 0.9.146 or later, pass the **whole hold** that the user saw. For example, in a writable session, keep both copies after review.
+
+```js
+const [shown] = await client.listHolds()
+if (shown && await confirmBoth(shown)) {
+  try {
+    const write = await client.resolveHold(shown, 'keep_both')
+    await write.published
+  } catch (error) {
+    if (error.reason !== 'hold_changed') throw error
+    showChoices(await client.listHolds())
+  }
+}
+```
+
+The application supplies `confirmBoth` and `showChoices`. Other choices are `keep_mine`, `take_theirs`, `delete` and `use` with replacement text as a third argument. Treat `hold_changed` as a request for a fresh decision. If someone already resolved the hold the call fails with `not_found`.
+
+Blood checks the current versions against the SDK's digest of the reviewed hold. It checks the file again during publication. A newer notification cannot approve an old decision. Changes to a different hold do not invalidate this one. The legacy ID-only request remains supported. It cannot tell two open dialogs apart, so prefer the object form.
+
+The optional SQLite table `hold_versions` stores one fingerprint and counter per open hold. Both the native and Node folder hosts count distinct **observed** changes to the outside copy, including deletion and recreation. Thus if a scan sees A, B and then A, the first A is stale, even if a different host observed B. Changes that happen entirely between observations cannot be counted. Opening an older store starts counting at one. Releasing a hold clears its counter in the transaction that records the new identities and receipt. A single timestamp in `hold_clock` prevents reuse of a settled review time after a clock rollback, even when both documents repeat.
 
 A rejected external catalog appears as a `read_only` incident in `getStatus` and `onStatus`. Repair it and refresh the folder to resume writes. Status updates follow observations. A status listener by itself does not schedule scans. The local journal finishes each request before confirming it, so there is no pending replication queue or replicated conflict log.
 

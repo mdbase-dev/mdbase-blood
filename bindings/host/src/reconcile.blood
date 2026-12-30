@@ -205,7 +205,7 @@ priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db:
        scan_unchanged(state.live,live) { return }
     let (previous,stale) = previous_bindings(db,live.disk)?
     let viewed = live.disk.clone()
-    let holds = restore_held(db,mut viewed,live.skipped.keys())?
+    let holds = restore_held(db,mut viewed,live.skipped)?
     let engine = Session {}
     let waiting: Map<str,i64> = Map.new()
     let candidate = missing()

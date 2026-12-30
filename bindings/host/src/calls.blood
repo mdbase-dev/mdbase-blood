@@ -36,7 +36,7 @@ priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value,receipt: Valu
             out.put("unresolved",integer(0))
             return single("ok",move out)
         }
-        "holds" => return single("ok",folder.state.holds.clone())
+        "holds" => return single("ok",public_holds(folder.state.holds))
         "rescan" => {
             refresh_host(mut folder.state,folder.lease,folder.file,folder.db,false)?
             return single("ok",nil())

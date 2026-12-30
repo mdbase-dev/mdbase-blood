@@ -1,31 +1,58 @@
 namespace mdbase
 
+priv fn client_hold_reason(state: FolderState,path: str) -> u64 {
+    if state.live.skipped.get_view(path).is_some() { return 3 }
+    if view_file(state.live.disk,path).is_some() { 1 } else { 2 }
+}
+
 // For a folder hold, mine is the outside editor's file and theirs is the
 // accepted document. Both sides come from the same observation.
+priv fn client_hold_view(state: FolderState,held: Value) -> Cbor fails { CliError } {
+    let path = held.field("path")
+    let .Some(theirs) = view_file(state.accepted,path) else { fail store_failure("Missing held document") }
+    let mine = view_file(state.live.disk,path)
+    let row = cb_map()
+    row.add(0,wire_id(held.field("id"))?)
+    row.add(1,cb_text(path))
+    row.add(2,cb_uint(client_hold_reason(state,path)))
+    row.add(3,cb_int(held.get("since").i()))
+    row.add(5,cb_text(if mine is .Some(file) { file.text.clone() } else { "" }))
+    row.add(6,cb_text(theirs.text))
+    row.add(7,cb_int(held.get("saves").i()))
+    move row
+}
 priv fn client_hold_views(state: FolderState) -> Cbor fails { CliError } {
     let out = cb_array()
-    for held in state.holds.items {
-        let path = held.field("path")
-        let .Some(theirs) = view_file(state.accepted,path) else { fail store_failure("Missing held document") }
-        let mine = view_file(state.live.disk,path)
-        let row = cb_map()
-        row.add(0,wire_id(held.field("id"))?)
-        row.add(1,cb_text(path))
-        row.add(2,cb_uint(if mine.is_some() { 1 } else { 2 }))
-        row.add(3,cb_int(held.get("since").i()))
-        row.add(5,cb_text(if mine is .Some(file) { file.text.clone() } else { "" }))
-        row.add(6,cb_text(theirs.text))
-        row.add(7,cb_uint(1))
-        out.items.push(move row)
-    }
+    for held in state.holds.items { out.items.push(client_hold_view(state,held)?) }
     move out
+}
+
+// SDK 0.9.146 may identify the exact pair of versions shown to a human.
+// Older clients supply a bare UUID and rely on the connection's last list.
+priv fn choice_target(v: Cbor) -> (str,str) fails { CliError } {
+    if v.kind != .Array { return (client_id(v)?,"") }
+    if v.items.len() != 3 || v.items[0].kind != .Uint || v.items[0].arg != 1 {
+        fail bad_argument("Invalid hold target")
+    }
+    (client_id(v.items[1])?,client_hash(v.items[2])?)
+}
+priv fn changed_hold() -> CliError {
+    CliError {code:"conflict",reason:"hold_changed",message:"The versions changed. Review the file again before choosing."}
+}
+priv fn check_choice(state: FolderState,id: str,expected: str) fails { CliError } {
+    for held in state.holds.items {
+        if held.field("id") != id { continue }
+        let digest = wire_digest(client_hold_view(state,held)?)?
+        if state.live.skipped.get_view(held.field("path")).is_some() || expected != "sha256:$digest" { fail changed_hold() }
+        return
+    }
+    fail host_failure("not_found","No open hold with that ID")
 }
 priv fn refresh_hold_refs(state: FolderState,mut peer: WirePeer) {
     if state.holds.items.is_empty() && peer.held.keys.is_empty() { return }
     let keys = obj()
     for held in state.holds.items {
-        let found = view_file(state.live.disk,held.field("path")).is_some()
-        keys.put(held.field("id"),integer(if found { 1 } else { 2 }))
+        keys.put(held.field("id"),integer(client_hold_reason(state,held.field("path")).to_i64()))
     }
     peer.held = move keys
 }
@@ -40,15 +67,21 @@ priv fn client_resolve(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor)
     if !peer.apply { fail CliError {code:"forbidden",reason:"read_only",message:"Resolution requires --apply"} }
     if state_blocked(folder.state) { fail rejected_catalog() }
     client_fields(params,2)?
-    let id = client_id(params.field(0))?
+    let (id,expected) = choice_target(params.field(0))?
     let how = client_enum(params.field(1),["keep_mine","take_theirs","use","delete","keep_both"])?
     let input = single("id",string(id)).with("how",string(how))
     if how == "use" { input.put("text",string(client_string(params.field(2))?)) }
     else if params.field(2).kind != .Missing { fail bad_argument("Only the use resolution accepts text") }
-    if !peer.held.has(id) { fail host_failure("not_found","No open hold with that ID") }
     assert_ownership(folder)?
-    if !peer.reviewed.is_empty() && peer.reviewed != wire_digest(client_hold_views(folder.state)?)? {
-        fail CliError {code:"conflict",reason:"hold_changed",message:"Refresh the held versions before resolving"}
+    if !expected.is_empty() {
+        // Refresh before comparing. A watch, a list from another client,
+        // or an unrelated hold can never authorize this particular choice.
+        observe_client(mut folder,mut peer)?
+        if state_blocked(folder.state) { fail rejected_catalog() }
+        check_choice(folder.state,id,expected)?
+    } else {
+        if !peer.held.has(id) { fail host_failure("not_found","No open hold with that ID") }
+        if !peer.reviewed.is_empty() && peer.reviewed != wire_digest(client_hold_views(folder.state)?)? { fail changed_hold() }
     }
     enable_receipts(folder.db)?
     let ids = id_stream(single("seed",string(cli_seed()?)))

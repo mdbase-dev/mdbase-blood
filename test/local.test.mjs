@@ -370,6 +370,30 @@ for(const backend of localBackends) {
 
 for(const backend of localBackends) {
   const other=backend==='native'?'wasm':'native';
+  test(backend+' never reuses a resolved hold time when the wall clock moves back',async t=>{
+    const {DatabaseSync}=await import('node:sqlite');
+    const root=folder(t),path='clock.md',dest=join(root,path);
+    const future=253402214400000;
+    const c=await start(root,backend);
+    try {
+      const a=await c.create({path,body:'base\n'});
+      fs.writeFileSync(dest,'outside\n');
+      await c.replace(a,'accepted\n',{ifRevision:a.revision});
+    }finally{await c.close()}
+    const db=new DatabaseSync(join(root,'.mdbase','blood','blood-v1.sqlite'));
+    try{db.prepare('UPDATE file_holds SET since=?').run(future)}finally{db.close()}
+    const next=await Collection.open(root,{backend});
+    try {
+      const [first]=await next.holds();
+      assert.equal(first.since,future);
+      await next.resolveHold(first.id,{how:'keep_mine'});
+      const a=await next.get(path);
+      fs.writeFileSync(dest,'again\n');
+      await next.replace(a,'replacement\n',{ifRevision:a.revision});
+      assert.deepEqual(await next.holds(),[{...first,since:future+1}]);
+    }finally{await next.close()}
+  });
+
   test(backend+' all five hold resolutions preserve both sides through a restart',async t=>{
     const root=folder(t);
     for(const how of ['keep_mine','take_theirs','use','delete','keep_both']){

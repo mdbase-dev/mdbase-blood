@@ -41,16 +41,16 @@ case "$mode" in
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
     export MDBASE_SDK_BACKENDS=stdio
-    node --no-warnings --test --test-concurrency=1 stdio.mjs nested.mjs receipts.mjs partial.mjs external.mjs folder-files.mjs bases.mjs
+    node --no-warnings --test --test-concurrency=1 stdio.mjs nested.mjs choices.mjs receipts.mjs partial.mjs external.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   receipts)
     export MDBASE_REFERENCE_STDIO="${MDBASE_REFERENCE_STDIO:-$root/build/reference-stdio}"
     if [[ $(uname -s) == Linux ]]; then
       "${CC:-cc}" -O2 -Wall -Wextra -Werror -fPIC -shared "$root/test/fixture-clock.c" -o folder-clock.so
       install -m 755 "$root/test/clock-host" clock-host
-      exec node --no-warnings --test --test-concurrency=1 receipts.mjs clock.mjs nested.mjs partial.mjs external.mjs
+      exec node --no-warnings --test --test-concurrency=1 receipts.mjs clock.mjs nested.mjs choices.mjs partial.mjs external.mjs
     fi
-    exec node --no-warnings --test --test-concurrency=1 receipts.mjs nested.mjs partial.mjs external.mjs ;;
+    exec node --no-warnings --test --test-concurrency=1 receipts.mjs nested.mjs choices.mjs partial.mjs external.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
   storage-bench)
     shift

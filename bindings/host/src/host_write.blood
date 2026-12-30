@@ -207,7 +207,7 @@ priv fn publish_identities(mut state: FolderState,delta: Value,times: Value,touc
         state.holds = move next
     }
     if delta.has("hold") {
-        state.holds.items.push(delta.get("hold"))
+        state.holds.items.push(delta.get("hold").with("saves",integer(1)))
         state.holds.items.sort_by { a,b => std.text.cmp(a.field("id"),b.field("id")) }
     }
     if !times.keys.is_empty() {
@@ -294,11 +294,20 @@ priv fn hold_conflict(mut folder: LocalFolder,error: CliError,reply: Value,input
     assign_file_ids(mut delta,viewed)
     if !held {
         let hold = single("id",string(id)).with("path",string(path))
-        hold.put("since",integer(now))
+        hold.put("since",integer(hold_since(folder.db,now)?))
         hold.put("reason",string("unknownprovenance"))
         delta.put("hold",move hold)
+        delta.put("hold_source",string(outside_source(disk.disk,path)))
     }
     assert_ownership(folder)?
+    if held {
+        for i in 0..folder.state.holds.items.len() {
+            if folder.state.holds.items[i].field("id") != id { continue }
+            let saves = observe_hold(folder.db,folder.state.holds.items[i],outside_source(disk.disk,path))?
+            folder.state.holds.items[i].put("saves",integer(saves))
+            break
+        }
+    }
     finish_bindings(folder.db,"",delta,viewed,[path.clone()])?
     folder.state.accepted = move viewed
     folder.state.live = move disk
@@ -326,7 +335,7 @@ priv fn held_input(state: FolderState,id: str) -> Value {
         if hold.field("id") == id {
             let path = hold.field("path")
             let outside = if view_file(state.live.disk,path) is .Some(file) { string(file.text) } else { nil() }
-            return hold.with("outside",move outside)
+            return hold.except(["saves"]).with("outside",move outside)
         }
     }
     missing()

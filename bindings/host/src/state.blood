@@ -108,19 +108,23 @@ priv fn restore_previous(db: IdentityDb,previous: Value,constrained: bool) -> Fo
     out
 }
 
-priv fn restore_held(db: IdentityDb,mut live: FolderView,blocked: Vec<str>) -> Value needs { LocalSql } fails { CliError } {
+priv fn restore_held(db: IdentityDb,mut live: FolderView,blocked: Map<str,str>) -> Value needs { LocalSql } fails { CliError } {
     let holds = list()
     let held: Set<str> = Set.new()
     let rows = db.rows("SELECT h.id,h.path,h.since,h.reason,r.revision,r.file_id,a.digest,a.modified,a.content FROM file_holds h LEFT JOIN records r ON h.id=r.id AND h.path=r.path LEFT JOIN accepted a ON a.path=h.path ORDER BY h.id",[])?
+    if !rows.items.is_empty() { enable_hold_versions(db)? }
     for row in rows.items {
         let path = row.field("path")
         let _ = held.insert(path.clone())
+        // An unreadable file and a deletion are separate observations.
+        let source = if blocked.get_view(path).is_some() { "unreadable" } else { outside_source(live,path) }
+        let saves = observe_hold(db,row,source)?
         view_put(mut live,path,cached_record(row)?,row.field("file_id"),row.get("modified"))?
-        holds.items.push(row.except(["revision","file_id","digest","modified","content"]))
+        holds.items.push(row.except(["revision","file_id","digest","modified","content"]).with("saves",integer(saves)))
     }
     // Inadmissible records retain their last accepted value. The user
     // must repair the actual file before a subsequent write can claim it.
-    for path in blocked {
+    for path in blocked.keys() {
         if held.contains(path) { continue }
         let row = db.one("SELECT r.revision,r.file_id,r.path,a.digest,a.modified,a.content FROM records r LEFT JOIN accepted a ON r.path=a.path WHERE r.path=?",[string(path)])?
         if row.kind is .Object { view_put(mut live,path,cached_record(row)?,row.field("file_id"),row.get("modified"))? }
@@ -177,11 +181,13 @@ priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,c
             let _ = db.update([string(path),string(journal_hash(value.text)),view_time(viewed,path),stored_bytes(value.text)])?
         }
     }
-    if delta.has("release") && db.write("DELETE FROM file_holds WHERE id=?",[delta.get("release")])? != 1 {
-        fail store_failure("Missing hold during resolution")
+    if delta.has("release") {
+        retire_hold(db,delta.get("release"))?
     }
     if delta.peek("hold") is .Some(h) {
         let _ = db.write("INSERT INTO file_holds VALUES(?,?,?,?)",[h.get("id"),h.get("path"),h.get("since"),h.get("reason")])?
+        enable_hold_versions(db)?
+        let _ = db.write("INSERT OR REPLACE INTO hold_versions VALUES(?,?,?,1)",[h.get("id"),h.get("since"),delta.get("hold_source")])?
     }
     let remove = delta.get("remove")
     let put = delta.get("put")

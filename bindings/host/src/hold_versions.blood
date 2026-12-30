@@ -1,0 +1,48 @@
+namespace mdbase
+
+// Keep the version of the outside file across host changes and restarts.
+// The table is optional so old stores (including a prepared release) open
+// without a schema transition. Presence distinguishes empty from deleted.
+priv fn enable_hold_versions(db: IdentityDb) needs { LocalSql } fails { CliError } {
+    db.execute("CREATE TABLE IF NOT EXISTS hold_versions(id TEXT PRIMARY KEY,since INTEGER NOT NULL,source TEXT NOT NULL,saves INTEGER NOT NULL CHECK(saves>0)) STRICT")?
+}
+priv fn outside_source(live: FolderView,path: str) -> str {
+    if view_file(live,path) is .Some(file) { journal_hash(file.text) } else { "" }
+}
+
+priv fn observe_hold(db: IdentityDb,row: Value,source: str) -> i64 needs { LocalSql } fails { CliError } {
+    let prior = db.one("SELECT since,source,saves FROM hold_versions WHERE id=?",[row.get("id")])?
+    let saves = 1i64
+    if prior.kind is .Object && prior.get("since").i() == row.get("since").i() {
+        saves = prior.get("saves").i()
+        if saves < 1 || saves >= 9007199254740991 { fail store_failure("Invalid local hold version") }
+        if prior.field("source") == source { return saves }
+        saves += 1
+    }
+    let _ = db.write("INSERT OR REPLACE INTO hold_versions VALUES(?,?,?,?)",[row.get("id"),row.get("since"),string(source),integer(saves)])?
+    saves
+}
+
+priv fn public_holds(holds: Value) -> Value {
+    let out = list()
+    for row in holds.items { out.items.push(row.except(["saves"])) }
+    move out
+}
+
+// A later choice may involve exactly the same two documents. Ensure the
+// creation time still distinguishes the two even if wall time moves back.
+priv fn hold_since(db: IdentityDb,now: i64) -> i64 needs { LocalSql } fails { CliError } {
+    if db.one("SELECT name FROM sqlite_schema WHERE type='table' AND name='hold_clock'",[])?.kind == .Missing { return now }
+    let last = db.one("SELECT latest FROM hold_clock WHERE slot=1",[])?.get("latest")
+    if last.kind != .Int || last.i() < 0 || last.i() >= 253402300799999 { fail store_failure("Damaged hold clock") }
+    if now > last.i() { now } else { last.i()+1 }
+}
+priv fn retire_hold(db: IdentityDb,id: Value) needs { LocalSql } fails { CliError } {
+    db.execute("CREATE TABLE IF NOT EXISTS hold_clock(slot INTEGER PRIMARY KEY CHECK(slot=1),latest INTEGER NOT NULL) STRICT")?
+    let _ = db.write("INSERT INTO hold_clock SELECT 1,since FROM file_holds WHERE id=? ON CONFLICT(slot) DO UPDATE SET latest=max(latest,excluded.latest)",[id.clone()])?
+    if db.write("DELETE FROM file_holds WHERE id=?",[id.clone()])? != 1 {
+        fail store_failure("Missing hold during resolution")
+    }
+    enable_hold_versions(db)?
+    let _ = db.write("DELETE FROM hold_versions WHERE id=?",[id.clone()])?
+}
