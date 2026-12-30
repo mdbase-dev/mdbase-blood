@@ -1,7 +1,7 @@
 // Use the production SDK without a substitute transport or file API.
 import {test as nodeTest} from 'node:test';
 import assert from 'node:assert/strict';
-import {chmodSync,linkSync,readFileSync,renameSync,statSync,symlinkSync} from 'node:fs';
+import {chmodSync,linkSync,readFileSync,renameSync,statSync,symlinkSync,utimesSync} from 'node:fs';
 import {join} from 'node:path';
 import * as sdk from '@mdbase-dev/sdk/thin-client';
 import {spawnSync} from 'node:child_process';
@@ -85,6 +85,7 @@ test('uploads real bytes, replaces with a guard, restarts and replays a durable 
   assert.deepEqual(readBytes(f,map),sample);
   const saved=await a.client.files.get(w.fileId);
   assert.equal(saved.path,map);
+  assert.ok(saved.confirmedSeq>0);
   assert.equal(saved.digest,sdk.revisionOf(sample));
   assert.deepEqual(await a.client.files.download(saved.id),sample);
   await a.close();
@@ -99,6 +100,7 @@ test('uploads real bytes, replaces with a guard, restarts and replays a durable 
   assert.deepEqual(readBytes(f,map),big);
   const next=await files.get(saved.id);
   assert.equal(next.digest,sdk.revisionOf(big));
+  assert.ok(next.confirmedSeq>saved.confirmedSeq);
   assert.equal(progress.at(-1).done,big.length);
   assert.equal(progress.at(-1).total,big.length);
   await assert.rejects((await files.upload(map,sample,{fileId:saved.id,ifRevision:saved.digest})).confirmed,{code:'conflict',reason:'revision'});
@@ -111,6 +113,80 @@ test('uploads real bytes, replaces with a guard, restarts and replays a durable 
   await b.close();
   const c=await f.open();
   assert.deepEqual(await c.client.files.download(saved.id),big);
+  assert.equal((await c.client.files.get(saved.id)).confirmedSeq,next.confirmedSeq);
+});
+
+test('only a successful publication of this identity, path and digest can confirm an attachment',async t=>{
+  const f=fixture(t,{'Outside.bin':sample});
+  const host=await f.open({apply:true}),files=host.client.files;
+  const other=await files.get({path:'Outside.bin'});
+  assert.equal(other.confirmedSeq,0);
+  const m=sdk.uuidv7();
+  const put=await files.upload(map,sample,{mutationId:m});
+  await put.confirmed;
+  const first=await files.get(put.fileId);
+  const stream=files.downloadStream(first);
+  assert.equal((await stream.file).confirmedSeq,first.confirmedSeq);
+  assert.deepEqual(await readStream(stream),sample);
+  const all=await Array.fromAsync(files.list({pageSize:1}));
+  assert.equal(all.find(row=>row.id===put.fileId).confirmedSeq,first.confirmedSeq);
+  assert.ok(first.confirmedSeq>0);
+  const path=join(f.folder,map),stamp=statSync(path);
+  const altered=Uint8Array.from(sample,n=>255-n);
+  f.write(map,altered);
+  utimesSync(path,stamp.atime,stamp.mtime);
+  const changed=await files.get(first.id);
+  assert.equal(changed.confirmedSeq,0);
+  assert.equal(changed.digest,sdk.revisionOf(altered));
+  const retried=await files.upload(map,sample,{mutationId:m});
+  await retried.confirmed;
+  assert.deepEqual(readBytes(f,map),altered);
+  assert.equal((await files.get(first.id)).confirmedSeq,0);
+  await (await files.upload(map,sample,{fileId:first.id,ifRevision:changed.digest})).confirmed;
+  const replaced=await files.get(first.id);
+  assert.ok(replaced.confirmedSeq>first.confirmedSeq);
+  const renamed='maps/diagram.jpg';
+  renameSync(path,join(f.folder,renamed));
+  const disk=await files.get(first.id);
+  assert.equal(disk.path,renamed);
+  assert.equal(disk.confirmedSeq,0);
+  await (await files.move(disk,map,{ifRevision:disk.digest})).confirmed;
+  const moved=await files.get(first.id);
+  assert.ok(moved.confirmedSeq>replaced.confirmedSeq);
+  await (await files.delete(moved,{ifRevision:moved.digest})).confirmed;
+  const last=await files.upload(map,sample);
+  await last.confirmed;
+  assert.notEqual(last.fileId,first.id);
+  const again=await files.get(last.fileId);
+  assert.ok(again.confirmedSeq>moved.confirmedSeq);
+  await host.close();
+  const after=await f.open();
+  assert.equal((await after.client.files.get(again.id)).confirmedSeq,again.confirmedSeq);
+  assert.equal((await after.client.files.get(other.id)).confirmedSeq,0);
+});
+
+test('an earlier v5 identity is readable without manufacturing a file confirmation',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const f=fixture(t);
+  const host=await f.open({apply:true});
+  const saved=await host.client.files.upload(map,sample);
+  await saved.confirmed;
+  await host.close();
+  const connection=()=>new DatabaseSync(join(f.folder,'.mdbase','blood','blood-v1.sqlite'));
+  const db=connection();
+  try{db.exec('DROP TABLE client_publications')}finally{db.close()}
+  const old=await f.open();
+  const entry=await old.client.files.get(saved.fileId);
+  assert.equal(entry.path,map);
+  assert.equal(entry.confirmedSeq,0);
+  await old.close();
+  const verify=connection();
+  try{
+    assert.equal(verify.prepare("SELECT 1 FROM sqlite_schema WHERE name='client_publications'").get(),undefined);
+  }finally{verify.close()}
+  const current=await f.open({apply:true});
+  await (await current.client.files.move(entry,'moved.jpg',{ifRevision:entry.digest})).confirmed;
+  assert.ok((await current.client.files.get(entry.id)).confirmedSeq>0);
 });
 
 test('moves an external image and both link syntaxes in one published change then deletes it',async t=>{
@@ -264,7 +340,9 @@ if(probe)for(const recovery of ['stdio','wasm']){
         const changed=committed&&kind==='move';
         const at=changed?dest:map;
         const absent=changed?map:dest;
-        assert.equal((await files.get(old.id)).path,at,kind+'/'+point);
+        const recovered=await files.get(old.id);
+        assert.equal(recovered.path,at,kind+'/'+point);
+        assert.equal(recovered.confirmedSeq,committed?1:0,kind+'/'+point);
         assert.throws(()=>readBytes(f,absent),{code:'ENOENT'});
         assert.deepEqual(readBytes(f,at),committed&&kind==='replace'?next:sample);
         const body=await client.get(note.id,{include:{body:true}});
@@ -273,7 +351,9 @@ if(probe)for(const recovery of ['stdio','wasm']){
         const receipt=kind==='move'?await client.submit([move],{mutationId}):
           await files.upload(map,next,{fileId:old.id,ifRevision:old.digest,mutationId});
         await receipt.confirmed;
-        assert.equal((await files.get(old.id)).path,kind==='move'?dest:map);
+        const final=await files.get(old.id);
+        assert.equal(final.path,kind==='move'?dest:map);
+        assert.equal(final.confirmedSeq,1,'one publication after replay at '+point);
         assert.deepEqual(await files.download(old.id),kind==='move'?sample:next);
         await s.close();
       }

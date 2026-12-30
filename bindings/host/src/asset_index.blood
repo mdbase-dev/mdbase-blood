@@ -7,6 +7,9 @@ priv struct DiskAsset {
     id: str
     path: str
     stamp: FileStamp
+    native: str
+    seq: u64
+    binding: str
 }
 priv struct AssetIndex {
     paths: Vec<str> = []
@@ -74,7 +77,8 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
             if original.kind != .File || original.nlink != 1 { continue }
             let stamp = file_stamp("$root/$path")?
             let native = hosted_file_identity(dir,path,stamp)?
-            let id = identities.get(native) ?? derived_asset_id(root,native)
+            let owner = identities.get(native) ?? AssetOwnership {id:derived_asset_id(root,native)}
+            let id = owner.id
             let key = path_key(path)
             if all.folded.get_view(key).is_some() || all.ids.get_view(id).is_some() || folder.state.records.get_view(id).is_some() {
                 fail journal_conflict(path)
@@ -85,7 +89,9 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
             all.paths.push(path.clone())
             all.folded.insert(move key,path.clone())
             all.ids.insert(id.clone(),path.clone())
-            all.assets.insert(path.clone(),DiskAsset {id:move id,path:move path,stamp})
+            all.assets.insert(path.clone(),DiskAsset {
+                id:move id,path:move path,stamp,native:move native,seq:owner.seq,binding:owner.binding
+            })
         }
         let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
         if !same_directory(before,after) || before.changed.ns != after.changed.ns { fail journal_conflict(sub) }

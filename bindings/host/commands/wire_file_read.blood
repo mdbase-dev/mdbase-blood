@@ -36,7 +36,8 @@ priv fn file_view(file: DiskAsset,digest: str) -> Cbor fails { CliError } {
     out.add(3,wire_hash(digest)?)
     out.add(4,cb_uint(media))
     out.add(5,cb_uint(0))
-    out.add(6,cb_uint(0))
+    let confirmed = file.seq > 0 && file.binding == asset_publication(file.native,file.id,file.path,digest)
+    out.add(6,cb_uint(if confirmed { file.seq } else { 0u64 }))
     out.add(8,cb_int(floor_div(file.stamp.modified,1000000)))
     let mime = file_media_type(file.path)
     if !mime.is_empty() { out.add(9,cb_text(mime)) }

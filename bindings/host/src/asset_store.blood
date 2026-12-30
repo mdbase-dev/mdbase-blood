@@ -1,8 +1,8 @@
 namespace mdbase
 
-// The file itself is authoritative. Persist only the mapping between a
-// physical file and a client UUID. A moved or replaced object may acquire
-// a new inode, so install this binding alongside the operation's receipt.
+// The file itself is authoritative. A moved or replaced object may acquire
+// a new inode, so install its identity and proof of publication alongside
+// the operation's receipt.
 priv fn enable_assets(db: IdentityDb) needs { LocalSql } fails { CliError } {
     if db.one("PRAGMA user_version",[])?.get("user_version").i() == 5 { return }
     enable_receipts(db)?
@@ -11,12 +11,39 @@ priv fn enable_assets(db: IdentityDb) needs { LocalSql } fails { CliError } {
     db.execute("CREATE TABLE client_assets(native TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL) STRICT;PRAGMA user_version=5")?
     db.execute("COMMIT")?
 }
-priv fn asset_identities(db: IdentityDb) -> Map<str,str> needs { LocalSql } fails { CliError } {
-    let found: Map<str,str> = Map.new()
+// Local publication positions have the lifetime of this side database.
+// An ordinary disk file, a v5 binding without history, or an outside change
+// has no confirmed position. Never infer one from an inode or a timestamp.
+priv struct AssetOwnership {
+    id: str
+    seq: u64 = 0
+    binding: str = ""
+}
+priv fn asset_publication(key: str,id: str,path: str,revision: str) -> str {
+    journal_hash("$key\x00$id\x00$path\x00$revision")
+}
+priv fn asset_identities(db: IdentityDb) -> Map<str,AssetOwnership> needs { LocalSql } fails { CliError } {
+    let found: Map<str,AssetOwnership> = Map.new()
     if db.one("PRAGMA user_version",[])?.get("user_version").i() == 5 {
-        for entry in db.rows("SELECT native,id FROM client_assets",[])?.items {
-            if entry.field("native").is_empty() || !uuid_text(entry.field("id")) { fail store_failure("Invalid local attachment identity") }
-            found.insert(entry.field("native"),entry.field("id"))
+        let logged = db.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='client_publications'",[])?.kind != .Missing
+        let sql = if logged {
+            "SELECT a.native,a.id,p.seq,p.binding FROM client_assets a LEFT JOIN client_publications p ON a.id=p.id"
+        } else { "SELECT native,id FROM client_assets" }
+        for entry in db.rows(sql,[])?.items {
+            let key = entry.field("native")
+            let id = entry.field("id")
+            if key.is_empty() || !uuid_text(id) { fail store_failure("Invalid local attachment identity") }
+            let owner = AssetOwnership {id}
+            let seq = entry.get("seq")
+            if logged && seq.kind != .Null {
+                let binding = entry.field("binding")
+                if seq.kind != .Int || seq.i() < 1 || seq.i() > 9007199254740991 || !hash_string("sha256:$binding") {
+                    fail store_failure("Invalid local attachment publication")
+                }
+                owner.binding = move binding
+                owner.seq = seq.i().to_u64()
+            }
+            found.insert(move key,move owner)
         }
     }
     move found
@@ -99,8 +126,12 @@ priv fn bind_installed_asset(root: str,mut delta: Value) needs { std.sys.Fs,std.
 }
 priv fn finish_asset(db: IdentityDb,delta: Value) needs { LocalSql } fails { CliError } {
     let group = asset_group(delta.get("asset"))
+    // Allocate in the same transaction as the new identity. AUTOINCREMENT
+    // prevents a deleted publication from donating its position to a retry.
+    db.execute("CREATE TABLE IF NOT EXISTS client_publications(seq INTEGER PRIMARY KEY AUTOINCREMENT CHECK(seq BETWEEN 1 AND 9007199254740991),id TEXT UNIQUE NOT NULL,binding TEXT NOT NULL) STRICT")?
     for asset in group.items {
         check_asset_delta(asset)?
+        let _ = db.write("DELETE FROM client_publications WHERE id=?",[asset.get("id")])?
         let _ = db.write("DELETE FROM client_assets WHERE id=?",[asset.get("id")])?
     }
     let bindings = delta.get("asset_native")
@@ -109,5 +140,8 @@ priv fn finish_asset(db: IdentityDb,delta: Value) needs { LocalSql } fails { Cli
         let key = bindings.field(asset.field("id"))
         if key.is_empty() { fail invalid_pending() }
         let _ = db.write("INSERT INTO client_assets(native,id) VALUES(?,?)",[string(key),asset.get("id")])?
+        let hash = asset.field("after")
+        let binding = asset_publication(key,asset.field("id"),asset.field("to"),"sha256:$hash")
+        let _ = db.write("INSERT INTO client_publications(id,binding) VALUES(?,?)",[asset.get("id"),string(binding)])?
     }
 }
