@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {openNativeSession, wasmSessions, plan, nativeEngine} from '../lib/node.mjs';
 import {instantiate,reserveSessionPages} from '../lib/wasm.mjs';
-import {sessionFactory} from '../lib/session.mjs';
+import {sessionFactory,initialHistory,folderColumns} from '../lib/session.mjs';
 
 const binary = process.env.MDBASE_DEV ? 'build/dev' : 'build/mdbase';
 const wasm = readFileSync(binary + '.wasm');
@@ -125,6 +125,25 @@ test('WASM session sizing leaves small snapshots alone and handles refused growt
   memory.buffer.byteLength=5120*65536;
   reserveSessionPages(memory,1e7);
   assert.equal(pages.length,2);
+  memory.buffer.byteLength=65536*20;
+  reserveSessionPages(memory,2047,true);
+  reserveSessionPages(memory,2048,true);
+  reserveSessionPages(memory,1e7,true);
+  assert.deepEqual(pages.slice(2),[64+320-20,5120-20]);
+});
+
+test('folder history can reserve enough space for a second index without changing plain opens',async()=>{
+  const files=Object.fromEntries(Array.from({length:2048},(_,i)=>['n/'+i+'.md','# Note']));
+  for(const folder of [false,true]){
+    const runtime=await instantiate(wasm);
+    const create=sessionFactory(runtime);
+    const opened=await create(files,folder?{admission:'local',[initialHistory]:{files,[folderColumns]:true}}:{});
+    try{
+      const pages=runtime.e.memory.buffer.byteLength/65536;
+      if(folder)assert(pages>=384);
+      else assert(pages>=256&&pages<384);
+    }finally{await opened.close();}
+  }
 });
 
 test('WASM reuses the working set after normal closes and rejected opens',async t=>{

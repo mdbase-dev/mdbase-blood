@@ -52,6 +52,21 @@ The two Node hosts saved sooner in every pair. Standalone Blood gained more on r
 
 The [compiler comparison](compiler-upgrade.md) keeps the revised folder code on both sides. Its Rust control was also remeasured. Compare the arms within a run, since other work on this 16-thread machine affects both disk and CPU time.
 
+### Wasm memory on first sort
+
+This follow-up changed only the JavaScript memory reservation. Both sides used the same Wasm binary within each pair. The table above and the compiler comparison keep the original setting throughout. The change below is separate.
+
+On one 10,000-note history with 0.0.26, the revised folder host started with 62.75 MiB of linear memory. A direct read and the first lookup stayed within that budget. The first sorted page brought it to 90.44 MiB, the next lookup to 92.38 MiB. The folder session retains both history and the read index. Letting V8 see the expected total at open avoided much of the cost of growing the heap during the first sort.
+
+I repeated the same alternating visits with the previous reservation of 6 KiB per file and a new setting of 10 KiB for folder sessions. Both add 4 MiB, start at 2,048 files, stop at 320 MiB and can fall back to normal growth. A small collection, a plain snapshot or a client using the raw ABI gets no extra reservation. A large folder that only does direct reads can now keep a larger linear memory until its worker exits.
+
+| Blood | Load | Time through first page at 6 KiB | At 10 KiB | Faster with 10 KiB | Reopen | Save |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.0.26 | 9.8–10.8 | 1,016.45 | 789.91 | 12/12 | 512.07 → 507.35 | 68.42 → 67.10 |
+| 0.0.28 | 10.4–11.4 | 976.59 | 738.86 | 12/12 | 487.84 → 476.72 | 69.53 → 64.97 |
+
+Times are milliseconds. [All 48 visits](measurements/wasm-reserve.csv) exclude warmups. An interrupted run on 0.0.28 was discarded and restarted. To repeat, run the same-folder command below for Wasm with the same build in two directories. In one copy of `lib/session.mjs` omit the third argument of `reserveSessionPages`. Keep the other copy unchanged.
+
 ## Earlier paired runs
 
 The default whole-folder check became faster in all four rounds for both Node hosts. The native host saved a title in 74 ms, down from 173 ms. Wasm went from 147 to 80 ms. Opening an existing store was about 30% faster for both. Readiness for a single query improved more than readiness for a sorted page. Rust storage was still the fastest way to save and reopen, including with the embedded Blood planner.
