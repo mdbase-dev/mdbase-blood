@@ -42,7 +42,7 @@ priv fn data_ok(reply: Value) -> Value fails { CliError } {
     fail CliError {code:code.clone(),message:move message,reason:e.field("reason")}
 }
 
-priv fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+pub fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails { CliError } {
     if words.is_empty() { say_data(data_help())?;return 0u8 }
     let c = data_arguments(words)?
     if c.name == "help" { say_data(data_help())?;return 0u8 }

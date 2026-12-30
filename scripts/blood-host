@@ -44,6 +44,10 @@ fi
 cd "$target"
 case "${1:-build}" in
   commands) "$compiler" build mdbase.main -o ../mdbase-data ;;
+  commands-probe)
+    cp "$root/test/journal_probe.blood" "$root/bindings/host/test/data_probe.blood" src/
+    cat "$root/bindings/host/test/host_probe.h" "$root/bindings/host/sqlite.c" >sqlite.c
+    "$compiler" build mdbase.data_probe.main --dev -o ../data-probe ;;
   commands-dev) "$compiler" build mdbase.main --dev -o ../data-dev ;;
   check|commands-check) "$compiler" check; "$compiler" lint "${files[@]}" ;;
   test) "$compiler" test -k 'local host' ;;
@@ -81,5 +85,5 @@ case "${1:-build}" in
     "$compiler" build mdbase.host_probe.main --dev -o ../host-probe ;;
   dev) "$compiler" build mdbase.main --dev -o ../local-dev ;;
   build) "$compiler" build mdbase.main -o ../mdbase-local ;;
-  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client|shared|abi-check|commands|commands-check|commands-dev]' >&2;exit 2;;
+  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client|shared|abi-check|commands|commands-check|commands-probe|commands-dev]' >&2;exit 2;;
 esac

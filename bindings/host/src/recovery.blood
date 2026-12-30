@@ -11,6 +11,7 @@ priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliErr
     let delta = data.get("delta")
     if files.kind != .List || files.items.is_empty() || files.items.len() > 100000 ||
        delta.get("put").kind != .List || delta.get("remove").kind != .List { fail invalid_pending() }
+    if delta.has("client_receipt") { check_client_row(delta.get("client_receipt"))? }
     let names: Set<str> = Set.new()
     for entry in files.items {
         let name = entry.field("name")

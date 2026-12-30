@@ -88,7 +88,7 @@ priv fn wire_problem(e: CliError) -> Cbor {
     }
     let recovery = match code {
         "conflict" | "not_found" => 1u64
-        "permission_denied" | "read_only" => 3u64
+        "forbidden" | "permission_denied" | "read_only" => 3u64
         "unavailable" => 5u64
         "upgrade_required" => 7u64
         "internal" => 10u64

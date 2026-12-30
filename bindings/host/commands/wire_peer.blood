@@ -5,6 +5,8 @@ priv struct WirePeer {
     apply: bool = false
     timezone: str = ""
     version: u64 = 0
+    witnesses: Vec<ClientWitness> = []
+    bytes: u64 = 0
 }
 
 // Path-scoped local identity for the SDK's reconnect check. A different
@@ -74,11 +76,18 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         peer.timezone = folder.timezone.clone()
         return client_hello(folder.root(),mut peer,params,folder.state.holds.items.len())?
     }
+    if !folder.state.fault.is_empty() { fail store_failure(folder.state.fault) }
     match method {
         "hello" => { fail bad_argument("Already connected") }
         "get" | "query" | "backlinks" | "resolve_links" => {
             let _ = data_ok(folder.types())?
             wire_read(mut folder.state.engine,peer,method,params,hosted_now())?
+        }
+        "submit" => wire_submit(mut folder,mut peer,params)?
+        "receipt" | "await" => {
+            assert_ownership(folder)?
+            let stored = client_row(folder.db,client_id(params.field(0))?)?
+            prior_result(peer,stored)?
         }
         "get_status" => {
             assert_ownership(folder)?

@@ -109,7 +109,7 @@ priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: 
     if names.is_empty() {
         // Keeping the outside version can be an identity-only transaction.
         // Check that the user is still accepting the exact version shown.
-        if resolving {
+        if resolving || delta.has("client_receipt") {
             let checked = observe_host(folder.lease,folder.db,missing(),false)?
             compare_live(folder.state.live,checked,"")?
         }
@@ -205,7 +205,15 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     let effects = reply.get("effects")
     let resolving = resolution.kind is .Object
     let delta = identity_delta(effects,reply.get("aliases"))
+    if reply.has("client_receipt") { delta.put("client_receipt",reply.get("client_receipt")) }
     if effects.items.is_empty() && !resolving {
+        if delta.has("client_receipt") {
+            assert_ownership(folder)?
+            let checked = observe_host(folder.lease,folder.db,missing(),false)?
+            compare_live(folder.state.live,checked,"")?
+            assert_ownership(folder)?
+            finish_bindings(folder.db,"",delta,folder.state.live.disk,[])?
+        }
         append_feed(mut folder.state.feed,folder.state.records,delta,reply.get("ok"))
         return
     }
@@ -273,7 +281,7 @@ priv fn hold_conflict(mut folder: LocalFolder,error: CliError,reply: Value,input
 }
 priv fn publish_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {
     if (try commit_hosted(mut folder,reply,resolution,input)) is .Err(e) {
-        if resolution.kind is .Object || !hold_conflict(mut folder,e,reply,input)? { fail e }
+        if reply.has("client_receipt") || resolution.kind is .Object || !hold_conflict(mut folder,e,reply,input)? { fail e }
     }
 }
 priv fn deliver_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {

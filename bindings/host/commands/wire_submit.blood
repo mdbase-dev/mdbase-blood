@@ -1,0 +1,95 @@
+namespace mdbase
+
+priv struct ClientDraft { reply: Value, receipt: Cbor, witness: Vec<u8> }
+
+priv fn client_batch(h: RecordHistory,change: Value) -> LocalBatch {
+    let batch = LocalBatch {change:change.clone()}
+    for op in change.get("ops").items {
+        let path = match op.field("op") {
+            "create" => op.field("path")
+            "document" => op.get("new").field("path")
+            "rename" => op.field("to")
+            _ => h.holder(op.field("id")).path.clone()
+        }
+        batch.paths.push(move path)
+    }
+    move batch
+}
+
+priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,digest: str)
+    -> ClientDraft fails { CliError } {
+    if s.version == std.i64.MAX { fail cli_error("Session version exhausted") }
+    let batch = client_batch(h,write.change)
+    h.begin_change()
+    errdefer h.restore()
+    let planned = match try s.plan_step(mut h,write.change,true) {
+        .Ok(done) => move done
+        .Err(e) => {
+            let error = batch.failure(h.undo.position,e,true)
+            fail CliError {code:error.field("code"),message:error.field("message"),reason:error.field("reason")}
+        }
+    }
+    if !planned.get("conflicts").items.is_empty() {
+        // A local folder has no replicated conflict log. Never publish a
+        // losing side we could not show or resolve after a restart.
+        fail CliError {code:"conflict",message:"Resolve conflicting edits before submitting",reason:"field"}
+    }
+    let reply = h.local_result(batch,planned)
+    client_check(reply)?
+    let applied = client_witness(h,write,planned)?
+    // Validate the full response envelope before crossing the commit point.
+    // A committed reply must fit even with an eight-byte request ID.
+    let raw = client_wire_bytes(applied)?
+    let _ = client_wire_bytes(client_reply(std.u64.MAX,Cbor {kind:.Array,items:[applied.clone()]},false))?
+    if write.dry {
+        h.restore()
+    } else {
+        let info = single("mutation",string(write.mutation)).with("digest",string(digest))
+        info.put("outcome",planned.get("status"))
+        reply.put("client_receipt",move info)
+        s.accept_local(mut h)
+    }
+    ClientDraft {reply:move reply,receipt:move applied,witness:move raw}
+}
+
+priv fn client_plan(mut s: Session,write: ClientWrite,digest: str) -> ClientDraft fails { CliError } {
+    let .Some(history) = s.history.take() else { fail cli_error("The collection is not open") }
+    let attempt = try client_draft(mut s,mut history,write,digest)
+    s.history = .Some(move history)
+    match attempt {
+        .Ok(draft) => move draft
+        .Err(e) => fail e
+    }
+}
+priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> Cbor
+    needs { LibraryHost } fails { CliError } {
+    assert_ownership(folder)?
+    let write = client_write(peer,params,hosted_now())?
+    let fingerprint = write.change.only(["ops","timezone","validation","source","conflict_mode"])
+    let digest = journal_hash(fingerprint.json())
+    if !write.dry {
+        let prior = client_row(folder.db,write.mutation)?
+        if prior.kind != .Missing {
+            if prior.field("digest") != digest {
+                fail CliError {code:"conflict",reason:"mutation_reused",message:"This mutation ID was already used for another write"}
+            }
+            return Cbor {kind:.Array,items:[prior_result(peer,prior)?]}
+        }
+        if !folder.state.holds.items.is_empty() {
+            fail CliError {code:"conflict",reason:"unresolved_hold",message:"Resolve the folder holds before publishing edits"}
+        }
+        enable_receipts(folder.db)?
+    }
+    let _ = data_ok(folder.types())?
+    let draft = client_plan(mut folder.state.engine,write,digest)?
+    if !write.dry {
+        if (try deliver_draft(mut folder,draft.reply,write.change,missing())) is .Err(error) {
+            // A rejected publication refreshes the accepted reader.
+            peer.version += 4294967296
+            if error.code == "conflict" && error.reason.is_empty() { error.reason = "concurrent_modification" }
+            fail error
+        }
+        remember_client(mut peer,write.mutation,move draft.witness)
+    }
+    Cbor {kind:.Array,items:[move draft.receipt]}
+}

@@ -10,7 +10,7 @@ import {openStdioFolder} from '../../lib/stdio.mjs';
 
 const binary=process.env.MDBASE_DATA??resolve(import.meta.dirname,'../../build/mdbase-data');
 const root=process.env.MDBASE_TEST_DIR??dirname(binary);
-const test=(name,fn)=>nodeTest(name,{timeout:25000},fn);
+const test=(name,fn)=>nodeTest(name,{timeout:60000},fn);
 const include={document:true,body:true,links:true,effective:true,diagnostics:true};
 const byPath={path:'a.md'};
 const source='---\r\ntitle: One\r\nrank: 8\r\n---\r\nLine 1\r\n';
@@ -197,3 +197,241 @@ test('refuses unsupported versions and requests before hello without touching th
     assert.equal(f.read('a.md'),source);
   }
 });
+
+test('preflights report precise rewrites and broken links while leaving the source untouched',async t=>{
+  const f=fixture(t);
+  const {client:c}=await f.open({apply:true});
+  const a=await c.get(byPath);
+  const b=await c.get({path:'b.md'});
+  const rename=await c.preflightRename(a,'new.md');
+  assert.deepEqual(rename.rewrites,[
+    {record:b.id,path:'b.md',from:'[[a]]',to:'[[new]]'},
+    {record:b.id,path:'b.md',from:'[[a|here]]',to:'[[new|here]]'},
+  ]);
+  assert.deepEqual((await c.preflightDelete(a)).broken,['[[a]]','[[a|here]]'].map(raw=>
+    ({record:b.id,path:'b.md',raw,target:a.id})));
+  assert.equal((await c.get(a.id,{include})).document,source);
+  assert.equal(f.read('a.md'),source);
+  assert.equal(f.read('b.md'),link);
+});
+
+test('writes by UUID, previews link repair, journals referrers and retires deleted IDs',async t=>{
+  const f=fixture(t);
+  const host=await f.open({apply:true});
+  const c=host.client;
+  const a=await c.get(byPath,{include});
+  const b=await c.get({path:'b.md'});
+  const create=await c.create({path:'Notes/日本.md',frontmatter:{title:'🌿',tags:['a','b'],details:{flag:true}},
+    body:'Link [[a]].\n'},{wait:'published',include});
+  const made=(await create.published).records[0];
+  assert.equal(made.frontmatter.title,'🌿');
+  assert.equal(made.id,(await c.get({path:'Notes/日本.md'})).id);
+  const page=await c.query({limit:1});
+  const updated=await c.update(a,{bodyEdits:[[0,4,'Changed']],bodyBaseText:a.body,
+    ifRevision:a.revision,patch:{title:'Edited'}},{include});
+  const applied=(await updated.confirmed).records[0];
+  assert.equal(applied.body,'Changed 1\r\n');
+  assert.equal(applied.document,f.read('a.md'));
+  assert.equal(applied.frontmatter.title,'Edited');
+  assert.equal(applied.id,a.id);
+  await assert.rejects(()=>c.query({limit:1,cursor:page.cursor}),{reason:'cursor_stale'});
+  await assert.rejects(()=>c.update(a,{patch:{rank:0},ifRevision:a.revision}),{code:'conflict',reason:'revision'});
+  const preflight=await c.preflightRename(applied,'New.md');
+  assert.equal(preflight.rewrites.length,3);
+  assert.equal((await c.get(b.id,{include})).document,link);
+  const moved=await c.rename(applied,'New.md',{updateRefs:true});
+  assert.equal((await moved.published).records[0].path,'New.md');
+  assert.equal((await c.get(b.id,{include})).document,link.replaceAll('[[a','[[New'));
+  assert.equal(f.read('Notes/日本.md').includes('[[New]]'),true);
+  assert.equal((await c.receipt(updated.mutationId)).records[0].path,'a.md');
+  assert.equal((await c.awaitReceipt(updated.mutationId)).records[0].revision,applied.revision);
+  const removed=await c.delete(made.id);
+  assert.deepEqual((await removed.confirmed).records,[]);
+  assert.equal(await c.find(made.id),null);
+  await host.close();
+  const next=(await f.open()).client;
+  assert.equal((await next.get(a.id)).path,'New.md');
+  assert.equal((await next.get(b.id,{include})).links[0].resolution.target,a.id);
+  assert.equal(await next.find(made.id),null);
+  await assert.rejects(()=>next.receipt(sdk.uuidv7()),{code:'not_found'});
+});
+
+test('an accepted ID is retry-safe even when the next call comes from a fresh process',async t=>{
+  const f=fixture(t);
+  const first=await f.open({apply:true});
+  const c=first.client;
+  const a=await c.get(byPath);
+  const mutationId=sdk.uuidv7();
+  const ops=[{kind:'update',id:a.id,patch:new Map([['title','First']]),ifRevision:a.revision}];
+  const preview=await c.submit(ops,{mutationId,dryRun:true,include});
+  assert.equal(preview.receipt.records[0].frontmatter.title,'First');
+  assert.equal(f.read('a.md'),source);
+  await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
+  const committed=await (await c.submit(ops,{mutationId,include})).published;
+  assert.equal(committed.state,'confirmed');
+  assert.equal(committed.published,'published');
+  assert.equal(committed.records[0].document,f.read('a.md'));
+  const current=(await c.get(a.id,{include}));
+  const tx=await c.submit([{kind:'document',id:a.id,base:{path:'a.md',doc:current.document},
+    new:{path:'a.md',doc:current.document+'More\n'},ifRevision:current.revision}]);
+  await tx.confirmed;
+  const original=await c.receipt(mutationId);
+  assert.equal(original.records[0].document,current.document);
+  assert.deepEqual((await c.submit(ops,{mutationId})).receipt,original);
+  const latest=f.read('a.md');
+  assert.equal(latest,current.document+'More\n');
+  await first.close();
+  const next=(await f.open({apply:true})).client;
+  const compact=await next.receipt(mutationId);
+  assert.deepEqual(compact,{state:'confirmed',mutation:mutationId,seq:0,status:'applied',published:'published'});
+  assert.deepEqual((await next.submit(ops,{mutationId})).receipt,compact);
+  await assert.rejects(()=>next.submit([{kind:'delete',id:a.id}],{mutationId}),{code:'conflict',reason:'mutation_reused'});
+  assert.equal(f.read('a.md'),latest);
+  assert.equal((await next.get(a.id,{include})).document,latest);
+});
+
+function sendRaw(f,requests,apply){
+  const input=Buffer.concat([hello([{major:1,minor:3}]),...requests]);
+  const child=spawnSync(binary,[...f.args,...apply?['--apply']:[]],{input,timeout:8000,maxBuffer:4*1024*1024});
+  assert.equal(child.status,0,String(child.stderr));
+  const responses=new sdk.RecordReader().push(child.stdout).map(b=>sdk.wire.clientFrame.dec(sdk.decode(b)));
+  assert.equal(responses.length,requests.length+1);
+  assert.ok(responses[0].result);
+  return responses.slice(1);
+}
+
+test('the binary enforces viewer grants and never ignores unknown preconditions',async t=>{
+  const f=fixture(t);
+  const first=await f.open();
+  const a=await first.client.get(byPath);
+  await assert.rejects(()=>first.client.delete(a),{code:'forbidden'});
+  await first.close();
+  const make=()=>sdk.wire.submitParams.enc({mutationId:sdk.uuidv7(),ops:[{kind:'delete',id:a.id}]});
+  const dry=make();
+  dry.set(6,true);
+  const [preview,refused]=sendRaw(f,[request(1,'submit',dry),request(2,'submit',make())],false);
+  assert.equal(sdk.wire.submitResult.dec(preview.result)[0].preflight.broken.length,2);
+  assert.equal(refused.problem.code,'forbidden');
+  assert.equal(refused.problem.reason,'read_only');
+  const mistakes=[p=>p.set(21,true),p=>p.get(0)[0].set(4,true),p=>p.get(0)[0].set(3,'wrong'),
+    p=>p.get(0)[0].set(3,new Uint8Array(31)),p=>p.set(1,new Uint8Array(32)),
+    p=>p.set(0,[]),p=>p.set(4,true),p=>p.set(11,new Uint8Array(64)),p=>p.set(6,'false'),p=>p.set(9,99)];
+  const bad=sendRaw(f,mistakes.map((corrupt,i)=>{
+    const p=make();
+    corrupt(p);
+    return request(i+1,'submit',p);
+  }),true);
+  for(const reply of bad)assert.ok(['invalid_request','upgrade_required'].includes(reply.problem?.code),String(reply.id));
+  assert.equal(f.read('a.md'),source);
+  assert.equal(f.read('b.md'),link);
+});
+
+test('a later stale guard rolls back earlier operations, and clients can safely retry the whole batch',async t=>{
+  const f=fixture(t);
+  const {client:c}=await f.open({apply:true});
+  const a=await c.get(byPath);
+  const b=await c.get({path:'b.md'});
+  const id=sdk.uuidv7(),mutationId=sdk.uuidv7();
+  const ops=[
+    {kind:'create',id,path:'New.md',body:'A new note.'},
+    {kind:'update',id:a.id,patch:new Map([['rank',17]]),ifRevision:a.revision},
+    {kind:'delete',id:b.id,ifRevision:a.revision},
+  ];
+  await assert.rejects(()=>c.submit(ops,{mutationId}),{code:'conflict',reason:'revision'});
+  await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
+  assert.equal(await c.find(id),null);
+  assert.equal((await c.get(a.id)).frontmatter.rank,8);
+  assert.equal(f.read('a.md'),source);
+  assert.equal(f.read('b.md'),link);
+  assert.throws(()=>f.read('New.md'),{code:'ENOENT'});
+  ops[2].ifRevision=b.revision;
+  const committed=await (await c.submit(ops,{mutationId})).published;
+  assert.deepEqual(committed.records.map(r=>r.id),[id,a.id]);
+  assert.equal(committed.records[1].frontmatter.rank,17);
+  assert.equal((await c.get(id)).path,'New.md');
+  assert.equal((await c.get(a.id)).frontmatter.rank,17);
+  assert.equal(await c.find(b.id),null);
+  assert.throws(()=>f.read('b.md'),{code:'ENOENT'});
+});
+
+test('full-folder protection rejects edited targets, other files, and no-op saves without holding the draft',async t=>{
+  const f=fixture(t);
+  const {client:c}=await f.open({apply:true});
+  const a=await c.get(byPath);
+  for(const [path,patch,edit] of [
+    ['b.md',{title:'One'},'Unrelated edit'],
+    ['b.md',{rank:0},'Another edit'],
+    ['a.md',{rank:0},'Updated outside'],
+  ]){
+    const prior=await c.query({limit:1});
+    f.write(path,edit);
+    const mutationId=sdk.uuidv7();
+    const ops=[{kind:'update',id:a.id,patch:new Map(Object.entries(patch))}];
+    await assert.rejects(()=>c.submit(ops,{mutationId}),{code:'conflict',reason:'concurrent_modification'});
+    await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
+    assert.equal(f.read(path),edit);
+    if(path==='b.md')assert.equal(f.read('a.md'),source);
+    assert.equal((await c.get({path},{include})).document,edit);
+    await assert.rejects(()=>c.query({limit:1,cursor:prior.cursor}),{reason:'cursor_stale'});
+    assert.equal((await c.getStatus()).holds,0);
+  }
+});
+
+const probe=process.env.MDBASE_DATA_PROBE;
+if(probe)for(const recovery of ['stdio','wasm']){
+  test('kill a real SDK submit at each journal boundary, recover with '+recovery+' and retry once',async t=>{
+    const {LocalFolder}=await import('../../lib/local-folder.mjs');
+    const {DatabaseSync}=await import('node:sqlite');
+    const before=['before-prepare','prepared','published','backup-0','backup-1','install-1','install-2','backup-3'];
+    const after=['committed','release-new','retired','before-identity','during-identity','before-commit','identity'];
+    for(const point of before.concat(after)){
+      const f=fixture(t,{'d.md':'To delete.'});
+      const setup=await f.open();
+      const a=await setup.client.get(byPath);
+      const b=await setup.client.get({path:'b.md'});
+      const d=await setup.client.get({path:'d.md'});
+      const params={mutationId:sdk.uuidv7(),ops:[
+        {kind:'rename',id:a.id,from:'a.md',to:'c.md',updateRefs:true,ifRevision:a.revision},
+        {kind:'delete',id:d.id,ifRevision:d.revision},
+      ]};
+      await setup.close();
+      const input=Buffer.concat([hello([{major:1,minor:3}]),request(3,'submit',sdk.wire.submitParams.enc(params))]);
+      const child=spawnSync(probe,[...f.args,'--apply'],{
+        input,timeout:15000,env:{...process.env,MDBASE_TEST_KILL_AFTER:point},
+      });
+      assert.equal(child.signal,'SIGKILL',point+': '+child.stderr);
+      const db=new DatabaseSync(join(f.folder,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
+      try{
+        const pending=db.prepare('SELECT payload FROM pending').get();
+        if(!['before-prepare','identity'].includes(point)){
+          assert.equal(JSON.parse(pending.payload).delta.client_receipt.mutation,params.mutationId,point);
+          assert.doesNotMatch(pending.payload,/Line 1|To delete|See \[\[a/);
+        }
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM client_receipts').get().n,point==='identity'?1:0,point);
+      }finally{db.close()}
+      if(recovery==='wasm'){
+        const other=await LocalFolder.open(f.folder,null,{backend:'wasm'});
+        await other.close();
+      }
+      const next=await f.open({apply:true});
+      const c=next.client;
+      if(before.includes(point)){
+        assert.equal((await c.get(a.id)).path,'a.md',point);
+        assert.equal((await c.get(d.id)).path,'d.md',point);
+        assert.equal(f.read('b.md'),link,point);
+        await assert.rejects(()=>c.receipt(params.mutationId),{code:'not_found'});
+      }else{
+        assert.equal((await c.get(a.id)).path,'c.md',point);
+        assert.equal(await c.find(d.id),null,point);
+        assert.equal(f.read('b.md'),link.replaceAll('[[a','[[c'),point);
+        assert.equal((await c.receipt(params.mutationId)).state,'confirmed',point);
+      }
+      const retried=await c.submit(params.ops,{mutationId:params.mutationId});
+      assert.equal((await retried.published).status,'applied',point);
+      assert.equal((await c.get(a.id)).path,'c.md',point);
+      assert.equal(await c.find(d.id),null,point);
+      assert.equal((await c.get(b.id,{include})).document,link.replaceAll('[[a','[[c'),point);
+      await next.close();
+    }
+  });
+}

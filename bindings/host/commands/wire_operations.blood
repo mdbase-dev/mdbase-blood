@@ -1,0 +1,146 @@
+namespace mdbase
+
+// Never drop an unrecognized field on a write. In particular, a newer
+// revision or merge precondition must never turn into an unguarded edit.
+priv fn client_fields(v: Cbor,max: u64) fails { CliError } {
+    if v.kind != .Map { fail bad_argument("Expected a protocol map") }
+    let i = 0u64
+    while i < v.items.len() {
+        if v.items[i].kind != .Uint || v.items[i].arg > max {
+            fail host_failure("upgrade_required","Unsupported field on this write")
+        }
+        i += 2
+    }
+}
+priv fn client_enum(v: Cbor,names: Vec<str>) -> str fails { CliError } {
+    if v.kind != .Uint || v.arg >= names.len() { fail bad_argument("Invalid enum value") }
+    names[v.arg].clone()
+}
+priv fn client_hash(v: Cbor) -> str fails { CliError } {
+    if v.kind != .Bytes || v.bytes.len() != 32 { fail bad_argument("Expected a 32-byte revision") }
+    let hex = std.enc.hex_str(v.bytes)
+    "sha256:$hex"
+}
+priv fn client_document(v: Cbor) -> Value fails { CliError } {
+    if v.kind == .Missing { return nil() }
+    client_fields(v,1)?
+    let path = client_string(v.field(0))?
+    single("path",string(path)).with("document",string(client_string(v.field(1))?))
+}
+priv fn client_edits(v: Cbor) -> Value fails { CliError } {
+    if v.kind != .Array || v.items.is_empty() { fail bad_argument("Expected body edits") }
+    let out = list()
+    for edit in v.items {
+        if edit.items.len() != 3 || edit.at(0).kind != .Uint || edit.at(1).kind != .Uint {
+            fail bad_argument("Expected [start,end,insert]")
+        }
+        let entry = single("start",client_value(edit.at(0))?)
+        entry.put("end",client_value(edit.at(1))?)
+        entry.put("insert",string(client_string(edit.at(2))?))
+        out.items.push(move entry)
+    }
+    move out
+}
+priv fn client_base(v: Cbor) -> Value fails { CliError } {
+    if v.kind != .Array || v.items.is_empty() { fail bad_argument("Expected base fields") }
+    let out = list()
+    for field in v.items {
+        if field.items.is_empty() || field.items.len() > 2 { fail bad_argument("Expected one base field") }
+        let entry = single("key",string(client_string(field.at(0))?))
+        if field.items.len() == 2 { entry.put("observed",client_value(field.at(1))?) }
+        out.items.push(move entry)
+    }
+    move out
+}
+
+priv fn client_op(raw: Cbor) -> Value fails { CliError } {
+    let tag = raw.field(0)
+    if tag.kind != .Uint { fail bad_argument("Expected an operation tag") }
+    let kind = match tag.arg {
+        1 => "create"
+        2 | 19 => "update"
+        3 => "document"
+        4 => "delete"
+        5 => "rename"
+        _ => { fail host_failure("upgrade_required","Unsupported operation on this folder") }
+    }
+    let keys: Vec<str> = match kind {
+        "create" => ["path","type","frontmatter","body","document"]
+        "update" => ["patch","unset","add","remove","body","body_edits","body_base","body_base_text",
+                     "base","if_revision","update_refs"]
+        "document" => ["base","new","if_revision"]
+        "delete" => ["base_revision","if_revision"]
+        _ => ["from","to","update_refs","if_revision"]
+    }
+    client_fields(raw,keys.len()+1)?
+    let op = single("op",string(kind)).with("id",string(client_id(raw.field(1))?))
+    if tag.arg == 19 { op.put("require_live",boolean(true)) }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let value = raw.field(i+2)
+        if kind == "document" && (key == "base" || key == "new") {
+            op.put(key,client_document(value)?)
+            continue
+        }
+        if value.kind == .Missing {
+            if kind == "rename" && key != "if_revision" { fail bad_argument("Incomplete rename request") }
+            continue
+        }
+        let arg = match key {
+            "base_revision" | "body_base" | "if_revision" => string(client_hash(value)?)
+            "update_refs" => boolean(client_flag(value)?)
+            "body_edits" => client_edits(value)?
+            "base" => client_base(value)?
+            "patch" | "frontmatter" | "add" | "remove" | "unset" => client_value(value)?
+            _ => string(client_string(value)?)
+        }
+        op.put(key,move arg)
+    }
+    move op
+}
+
+priv struct ClientWrite {
+    mutation: str
+    change: Value
+    include: Value
+    dry: bool
+}
+priv fn client_write(peer: WirePeer,params: Cbor,now: i64) -> ClientWrite
+    needs { std.sys.Random } fails { CliError } {
+    client_fields(params,11)?
+    let dry = client_flag(params.field(6))?
+    if !peer.apply && !dry {
+        fail CliError {code:"forbidden",reason:"read_only",message:"Open the folder with --apply to enable writes"}
+    }
+    if client_flag(params.field(4))? || params.field(5).kind != .Missing || params.field(11).kind != .Missing {
+        fail host_failure("upgrade_required","Partial batches and rooms require a different host")
+    }
+    if params.field(8).kind != .Missing { let _ = client_enum(params.field(8),["pending","confirmed","published"])? }
+    let raw = params.field(0)
+    if raw.kind != .Array || raw.items.is_empty() { fail bad_argument("Expected a non-empty batch") }
+    if raw.items.len() > 1000 { fail host_failure("too_large","The limit is 1000 operations") }
+    let ops = list()
+    for item in raw.items { ops.items.push(client_op(item)?) }
+    let id = if params.field(1).kind == .Missing {
+        let ids = id_stream(single("seed",string(cli_seed()?)))
+        ids.uuid_v7(now)
+    } else { client_id(params.field(1))? }
+    let change = single("ops",move ops).with("source",string("api"))
+    if params.field(10).kind != .Missing {
+        let source = client_enum(params.field(10),["api","external"])?
+        if source != "api" { fail host_failure("upgrade_required","External ingestion is handled by the folder scanner") }
+    }
+    let timezone = if params.field(3).kind == .Missing { peer.timezone.clone() } else { client_string(params.field(3))? }
+    if !timezone.is_empty() { change.put("timezone",string(timezone)) }
+    if params.field(2).kind != .Missing {
+        change.put("conflict_mode",string(client_enum(params.field(2),["record","reject"])?))
+    }
+    if params.field(9).kind != .Missing {
+        change.put("validation",string(client_enum(params.field(9),["off","warn","error"])?))
+    }
+    change.put("clock_ms",integer(now))
+    change.put("stage",string("submit"))
+    change.put("details",boolean(dry))
+    change.put("seed",string(cli_seed()?))
+    ClientWrite {mutation:move id,change:move change,dry,include:client_include(params.field(7))?}
+}

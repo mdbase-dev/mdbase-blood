@@ -129,7 +129,7 @@ priv fn Session.commit_plan_reads(mut s: Session,h: RecordHistory) {
 
 // Lend the read indexes only when this edit is the first and only
 // operation. A second operation could already see changed names or values.
-priv fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alone: bool)
+pub fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alone: bool)
     -> Value fails { WriteError } {
     if !alone || change.field("source") != "api" { return h.apply(change,s.admission)? }
     let .Some(ops) = change.peek("ops") else { return h.apply(change,s.admission)? }
@@ -153,6 +153,14 @@ pub fn RecordHistory.begin_change(mut h: RecordHistory) {
     h.undo = HistoryUndo {active:true,count:h.records.len(),bodies:move bodies,inclusion:h.inclusion.clone(),check_roles:h.check_roles}
 }
 
+// The folder host also validates the client's projected receipt before
+// accepting this draft. A failed or read-only preview calls h.restore().
+pub fn Session.accept_local(mut s: Session,mut h: RecordHistory) {
+    s.commit_plan_reads(h)
+    h.undo = HistoryUndo {}
+    s.version += 1
+}
+
 priv fn Session.local_write(mut s: Session,mut h: RecordHistory,args: Value) -> Value {
     let batch = match try h.prepare_local(args) {
         .Ok(value) => value
@@ -166,9 +174,7 @@ priv fn Session.local_write(mut s: Session,mut h: RecordHistory,args: Value) -> 
         .Err(e) => invalid(batch.failure(h.undo.position,e,args.get("wire_errors").yes()))
     }
     if result.get("valid").yes() {
-        s.commit_plan_reads(h)
-        h.undo = HistoryUndo {}
-        s.version += 1
+        s.accept_local(mut h)
     } else { h.restore() }
     result
 }

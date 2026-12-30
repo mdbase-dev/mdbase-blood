@@ -1,0 +1,83 @@
+namespace mdbase
+
+// Keep the optional record projection only for recent writes on this pipe.
+// It may contain the full document. The replay key and the commit outcome
+// live with the folder and do not depend on this cache.
+priv struct ClientWitness { mutation: str, raw: Vec<u8> }
+priv fn remember_client(mut peer: WirePeer,id: str,move raw: Vec<u8>) {
+    if raw.len() > 4194304 { return }
+    if peer.witnesses.len() >= 128 || peer.bytes+raw.len() > 4194304 {
+        peer.witnesses = []
+        peer.bytes = 0
+    }
+    peer.bytes += raw.len()
+    peer.witnesses.push(ClientWitness {mutation:id.clone(),raw:move raw})
+}
+priv fn client_result(id: str,status: str,dry: bool,move records: Cbor) -> Cbor fails { CliError } {
+    let out = cb_map()
+    out.add(0,wire_id(id)?)
+    out.add(1,cb_uint(1))
+    out.add(2,cb_uint(0))
+    out.add(3,cb_uint(if status == "merged" { 1 } else { 0 }))
+    if records.kind != .Missing { out.add(5,move records) }
+    out.add(7,cb_uint(if dry { 2 } else { 1 }))
+    move out
+}
+priv fn prior_result(peer: WirePeer,stored: Value) -> Cbor fails { CliError } {
+    if stored.kind == .Missing { fail host_failure("not_found","No receipt for that mutation") }
+    let id = stored.field("mutation")
+    for item in peer.witnesses {
+        if item.mutation == id {
+            if (try decode_cbor(item.raw.view_of())) is .Ok(out) { return move out }
+        }
+    }
+    client_result(id,stored.field("outcome"),false,Cbor {})?
+}
+priv fn client_changes(changes: Value,broken: bool) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for link in changes.items {
+        let row = cb_map()
+        row.add(0,wire_id(link.field("id"))?)
+        row.add(1,cb_text(link.field("path")))
+        if broken {
+            row.add(2,cb_text(link.field("value")))
+            row.add(3,wire_id(link.field("target"))?)
+        } else {
+            row.add(2,cb_text(link.field("old_value")))
+            row.add(3,cb_text(link.field("new_value")))
+        }
+        if link.get("field").kind is .Text { row.add(4,cb_text(link.field("field"))) }
+        out.items.push(move row)
+    }
+    move out
+}
+priv fn client_preview(details: Value) -> Cbor fails { CliError } {
+    let out = cb_map()
+    out.add(0,client_changes(details.get("link_rewrites"),false)?)
+    out.add(1,client_changes(details.get("broken_links"),true)?)
+    move out
+}
+priv fn client_witness(h: RecordHistory,write: ClientWrite,receipt: Value) -> Cbor fails { CliError } {
+    let rows = cb_array()
+    let include = write.include
+    let full = include.get("links").yes() || include.get("diagnostics").yes()
+    let snapshot = if full { h.text_snapshot() } else { Collection {} }
+    let index = if full { snapshot.record_index() } else { RecordIndex {} }
+    for op in write.change.get("ops").items {
+        let id = op.field("id")
+        if id.is_empty() { continue }
+        let holder = h.holder(id)
+        if !holder.live || holder.file() { continue }
+        let row = if full {
+            let slot = index.refs.paths.get(holder.path) ?? { fail cli_error("Missing committed record") }
+            client_record(index,snapshot,index.records[slot],include)
+        } else {
+            client_record(index,h.catalog,h.catalog.record(holder.path,holder.document),include)
+        }
+        if row.has("error") { client_check(row)? }
+        rows.items.push(wire_record(h,row)?)
+    }
+    let out = client_result(write.mutation,receipt.field("status"),write.dry,move rows)?
+    if write.dry { out.add(8,client_preview(receipt.get("details"))?) }
+    move out
+}

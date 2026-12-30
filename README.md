@@ -21,6 +21,8 @@ The [native CLI](docs/native.md) can validate files, evaluate CEL, execute views
 
 For scripts that use the current mdbase CLI, run `make data-cli` and try [the local data commands](docs/data-cli.md) in a disposable folder. `build/mdbase-data` supports init, read, query, types, validate, create, update, rename, delete and batch. Its writes **apply by default**. Pass `--dry-run` for a preview.
 
+The [SDK folder server](docs/stdio.md) lets the stock Connect thin client read and edit a real directory through `build/mdbase-data serve --stdio`. It starts read-only. Opt in with `--apply` to publish guarded batches and keep retry receipts across restarts.
+
 With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.
 
 ```sh

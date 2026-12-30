@@ -334,6 +334,12 @@ sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)
 sdk-stdio: data-cli
 	scripts/sdk-tests stdio
+.PHONY: sdk-stdio-interrupt
+build/data-probe: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood bindings/wire/cbor*.blood) bindings/host/test/data_probe.blood test/journal_probe.blood bindings/host/test/host_probe.h | build
+	BLOOD="$(BLOOD)" scripts/blood-host commands-probe
+	touch $@
+sdk-stdio-interrupt: data-cli all build/data-probe
+	MDBASE_DATA_PROBE="$(CURDIR)/build/data-probe" scripts/sdk-tests stdio
 sdk-tests: all
 	scripts/sdk-tests test
 sdk-editor: all

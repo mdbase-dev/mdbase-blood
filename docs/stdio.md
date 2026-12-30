@@ -1,0 +1,47 @@
+# A local folder through the Connect SDK
+
+`make data-cli` builds a Linux process that speaks the Connect SDK's framed CBOR protocol. Each process has one peer, a single folder and the same exclusive lease as the [folder library](library.md). No daemon, network listener or account is involved. Use it only with a trusted local caller and a disposable copy of a collection.
+
+```js
+import * as sdk from '@mdbase-dev/sdk/thin-client';
+import { openStdioFolder } from 'mdbase-blood/stdio';
+
+const session = await openStdioFolder(sdk, './notes', { apply: true });
+try {
+  const c = session.client;
+  const page = await c.query({ limit: 10 }, { include: { body: true } });
+  const note = page.records[0];
+  if (note) {
+    const w = await c.update(note, {
+      ifRevision: note.revision,
+      patch: { reviewed: true }
+    });
+    console.log((await w.published).records[0].revision);
+  }
+} finally {
+  await session.close();
+}
+```
+
+The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` adds `--apply`. Without it both the SDK and the binary enforce a viewer grant. The SDK also disallows preflights for viewers. Set `binary` for a different executable or `stateDir` for the profile used to check daemon registrations. Folder state stays in `.mdbase/blood`. The adapter pipes bytes between the SDK and the process. Blood decodes, plans, journals and answers each request. The frame format is a four-byte big-endian length followed by one `mdb-cbor/1` message, up to 16 MiB.
+
+## Supported operations
+
+- API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.
+- Atomic create, update, live update, document replacement, delete and rename operations, including body edit triples, revision guards, list edits and link repair. Raw `submit` uses SDK wire values, including `Map` for frontmatter. High-level methods take ordinary JS objects.
+- A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
+- An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The normal folder library can inspect and resolve holds.
+
+## Retries and recovery
+
+Supply the **same mutation ID and operations** on retry. Keep the same timezone, validation and conflict options. Presentation options such as `include` and `wait` may differ. The host verifies the request digest and returns the original outcome even if a later edit has changed the document. Reusing an accepted key with different inputs returns `conflict/mutation_reused`. A preview or refusal does not reserve the ID.
+
+The first enabled submit upgrades the side database to format 4 before staging files. Earlier binaries cannot open a format 4 folder. The existing Markdown and host lock formats are unchanged. The file journal carries a mutation UUID, request digest and result alongside the pending identity update. Both the native and Node/Wasm recovery paths commit the receipt in the transaction that installs the recovered identities. Deleting the side database destroys that retry protection and the stable IDs.
+
+`receipt` and `awaitReceipt` return the compact result after reopening. The optional records are available only while cached on the original connection, up to 128 results or 4 MiB of encoded data. The receipt table keeps one compact row per accepted mutation. It does not keep historical document bytes. The separate accepted-view cache still holds current content for recovery.
+
+## Checks
+
+`make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. No crash controls are compiled into the release command.
+
+The local server rejects unsupported operations, partial batches and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).
