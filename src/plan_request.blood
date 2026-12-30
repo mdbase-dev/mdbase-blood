@@ -46,9 +46,16 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
         checked_arg(selector.kind is .Text)?
         let key = selector.text
         let parts = reference_keys(key,false) ?? {
-            let array = key.contains("[") && key.contains("]") && !key.starts_with("/")
+            let array = false
+            if !key.starts_with("/") && key.contains("[]") {
+                array = true
+                for name in key.split(".") {
+                    let stem = if name.ends_with("[]") { part(name,0,name.len()-2) } else { name.clone() }
+                    if !field_name(stem) { array = false;break }
+                }
+            }
             if key.starts_with("/") {
-                for part in selector_parts(key) { if digits_base(part,10) is .Some { array = true } }
+                for part in selector_parts(key) { if pointer_index(part) is .Some { array = true } }
             }
             if array {
                 fail request_problem("`unset` cannot address array items (`$key`)")

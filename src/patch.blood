@@ -26,7 +26,7 @@ pub fn reference_keys(selector: str, arrays: bool) -> Vec<str> fails { WriteErro
     checked_arg(!parts.is_empty() && parts.len() <= 100)?
     for k in parts {
         if pointer {
-            if !arrays && digits_base(k,10) is .Some { fail rejection("invalid_request") }
+            if !arrays && pointer_index(k) is .Some { fail rejection("invalid_request") }
         } else if !field_name(k) { fail rejected_field("invalid_request",selector) }
     }
     parts
@@ -40,8 +40,8 @@ pub fn assign_path(mut root: Value, keys: Vec<str>, i: u64, value: Value) fails 
     if root.kind is .List {
         let removal = i+1 == keys.len() && value.kind is .Missing
         let why = if removal { "cannot remove an array item" } else { "no such array item" }
-        let index = digits_base(k,10) ?? { fail explained(rejected_field("invalid_request",k),why) }
-        if index >= root.items.len() || k != std.text.show(index) { fail explained(rejection("invalid_request"),why) }
+        let index = pointer_index(k) ?? { fail explained(rejected_field("invalid_request",k),why) }
+        if index >= root.items.len() { fail explained(rejection("invalid_request"),why) }
         if i+1 == keys.len() {
             // An assignment may replace a slot. A field reference cannot
             // delete it and silently change the meaning of later indexes.
@@ -148,7 +148,7 @@ pub fn edit_body(d: Document, args: Value) -> str fails { WriteError } {
     result.field("body")
 }
 pub fn reassemble(d: Document, fields: Value, body: str) -> str fails { WriteError } {
-    if d.yaml_file && !body.is_empty() { fail rejection("invalid_request") }
+    if d.yaml_file && !body.is_empty() { fail explained(rejection("invalid_request"),"a YAML document record has no body") }
     let changes = document_delta(d.fields,fields)
     let yaml = if changes.keys.is_empty() { d.yaml.clone() } else {
         patch_yaml(d,Patch {fields:move changes},fields) ?? {
@@ -158,6 +158,19 @@ pub fn reassemble(d: Document, fields: Value, body: str) -> str fails { WriteErr
         }
     }
     d.assemble(d.bom,yaml,body)
+}
+test "pointer mapping keys keep leading zeros and do not alias list indices" {
+    let root = flow("{nest:{'01':yes,'1':other},list:[a,b]}")?
+    let keys = reference_keys("/nest/01",false)?
+    assign_path(mut root,keys,0,missing())?
+    assert !root.get("nest").has("01")
+    assert root.get("nest").field("1") == "other"
+    assert (try reference_keys("/nest/1",false)) is .Err
+    assert select_fields(root,"/list/01").items.is_empty()
+    assert select_fields(root,"/list/1").items[0].text == "b"
+    assert pointer_index("0") is .Some
+    assert pointer_index("18446744073709551615") is .Some
+    assert pointer_index("18446744073709551616") is .None
 }
 test "list edits, null and nested unset are distinct operations" {
     let fields = flow("{meta:{x:2,y:3},tags:[x,y]}")?

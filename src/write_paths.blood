@@ -55,7 +55,7 @@ pub fn Collection.normalize_assigned(c: Collection, names: Vec<str>, fields: Val
         for key in policy.fields {
             if values.get(key).strict(normalized.get(key)) { continue }
             let details = single("written",normalized.get(key)).with("stored",values.get(key))
-            let d = record_issue("path_value_normalized","warning",name,key,"Normalized a filename field")
+            let d = record_issue("path_value_normalized","warning",name,key,"`$key` is stored in its path-safe form")
             d.put("details",move details)
             warnings.items.push(move d)
         }

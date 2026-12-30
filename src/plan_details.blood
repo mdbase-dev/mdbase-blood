@@ -10,9 +10,9 @@ pub fn Receipt.warn(mut r: Receipt,id: str,code: str) {
             note.put("tier",string("request"))
             let description = match code {
                 "type_membership_changed" => "lifecycle changed the record's type membership"
-                "record_missing" => "The record and its tombstone are gone. The update has nothing to apply to."
-                "unindexed_kind_transition_requires_capture" => "Capture the change of file kind against the current holder."
-                "ordinary_file_promotion_requires_setup" => "Reapply setup against the current file to promote it."
+                "record_missing" => "the record and its tombstone are gone; the update has nothing to apply to"
+                "unindexed_kind_transition_requires_capture" => "kind transition is not resurrected; capture against the current holder"
+                "ordinary_file_promotion_requires_setup" => "ordinary promotion is not resurrected; re-apply setup against the current file"
                 _ => code.replace("_"," ")
             }
             note.put("message",string(description))
@@ -37,7 +37,7 @@ pub fn Receipt.relocated(mut r: Receipt,id: str,requested: str,path: str) {
     if !r.verbose { r.warn(id,"record_renamed"); return }
     let location = single("from",string(requested)).with("path",string(path))
     let note = issue("record_renamed").with("details",move location)
-    r.request_issue(id,note.with("message",string("`$requested` is taken. The restored record is at `$path`.")))
+    r.request_issue(id,note.with("message",string("`$requested` is taken; the restored record is at `$path`")))
 }
 pub fn Receipt.cross_warning(mut r: Receipt,id: str,item: Value) {
     if r.verbose { r.report_issue(id,item.with("severity",string("warning")).with("tier",string("cross_record"))) }

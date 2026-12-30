@@ -67,7 +67,7 @@ pub fn duplicate_field(field: str) -> str {
 }
 pub fn duplicate_issue(name: str,field: str,paths: Vec<str>) -> Value {
     let field_path = duplicate_field(field)
-    let d = record_issue("duplicate_value","error",name,field_path,"Another record has the same $field")
+    let d = record_issue("duplicate_value","error",name,field_path,"another record holds the same `$field`")
     d.put("details",single("paths",texts(paths)))
     d
 }

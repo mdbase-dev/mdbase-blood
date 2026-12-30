@@ -361,7 +361,7 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
         let line = lines[n].text
         if at(line,offset) == '\t' { fail YamlError {} }
         if dash(line,offset) != sequence { break }
-        if !first && offset == 0 && document_marker(line,"...") { break }
+        if !first && offset == 0 && (document_marker(line,"...") || document_marker(line,"---")) { break }
         row = n+1
         if sequence {
             let begin = spaces_before(line,offset+1)
@@ -448,8 +448,23 @@ pub fn parse_yaml_with(s: str,mut layout: Vec<Entry>,mut anchors: Anchors) -> Va
     let v = block(lines,mut row,mut anchors,0,offset,mut layout)?
     row = next_data(lines,row)
     if row < lines.len() && document_marker(lines[row].text,"...") { row = next_data(lines,row+1) }
+    if row < lines.len() && document_marker(lines[row].text,"---") {
+        fail YamlError {description:"more than one YAML document at line ${row+1}, column 1"}
+    }
     if row != lines.len() { fail YamlError {} }
     v
+}
+
+test "a second document reports the marker after skipped blank and comment lines" {
+    let entries: Vec<Entry> = []
+    let result = try parse_yaml("---\nname: trip\n\n# next\n---\nname: second\n",mut entries)
+    assert result is .Err
+    if result is .Err(error) {
+        assert error.description == "more than one YAML document at line 5, column 1"
+    }
+    let other: Vec<Entry> = []
+    let literal = parse_yaml("body: |\n  ---\n",mut other)?
+    assert literal.field("body") == "---\n"
 }
 
 test "block mapping, compact sequence, unindented list, aliases, folding" {

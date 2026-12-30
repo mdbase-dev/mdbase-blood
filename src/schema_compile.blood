@@ -10,8 +10,7 @@ pub fn schema_pointer(root: Value,pointer: str) -> Value {
         let key = pointer_key(token)
         if v.kind is .Object { v = v.get(key) }
         else if v.kind is .List {
-            if key.len() > 1 && key.starts_with("0") { return missing() }
-            let i = std.num.parse_u64(key) ?? { return missing() }
+            let i = pointer_index(key) ?? { return missing() }
             if i >= v.items.len() { return missing() }
             v = v.items[i].clone()
         } else { return missing() }

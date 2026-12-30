@@ -45,21 +45,21 @@ make upstream-planner
 
 ## What matched
 
-All figures below use the pinned Connect revision and Blood 0.0.26 on Linux x86-64. The comparisons cover overlapping sets of fixtures.
+All figures below use the pinned Connect revision on Linux x86-64. The first two rows use Blood 0.0.28. The remaining rows were first measured on 0.0.26. The comparisons cover overlapping sets of fixtures.
 
 | Check | Native subprocess | Embedded | WASM |
 | --- | --- | --- | --- |
-| Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 | 20,663 / 20,663 |
-| Decisions including diagnostic wording | 18,668 / 20,663 | 18,668 / 20,663 | 18,668 / 20,663 |
-| Generated boundary decisions, excluding diagnostic wording | 8,004 / 8,004 | 8,004 / 8,004 | 8,004 / 8,004 |
-| Boundary decisions including diagnostic wording | 7,694 / 8,004 | 7,694 / 8,004 | 7,694 / 8,004 |
+| Typed decisions in 11,226 histories, including diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 | 20,663 / 20,663 |
+| Generated boundary decisions, including diagnostic wording | 8,058 / 8,058 | 8,058 / 8,058 | 8,058 / 8,058 |
 | Core integration tests in eight modules | 151 / 151 | 151 / 151 | 151 / 151 |
 | Replica tests which call the planner | 464 / 464 | 464 / 464 | 464 / 464 |
 | Original record preserved after an injected pre-commit read failure | 11 / 11 | 11 / 11 | 11 / 11 |
 
-The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history. Blood includes the field, conflicting path, missing type or failing lifecycle expression when available. Use the code, reason and typed details for decisions. For example, Blood explains an unavailable Markdown base in prose where Core returns a machine label. These messages are specific to the verbose planner interface. Compact history receipts retain only the codes.
+The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. The 3,737 rejections count toward both comparisons. The structured comparison checks diagnostic order, locations, tiers, severity, the operation index and typed detail values. The second comparison also requires every message to match. Final observations matched for every history.
 
-The boundary run covered 4,442 rejections and 3,562 accepted plans. The extra storage role check blocked 54 of these proposals. It does not change the raw decision or affect the comparison. They include deliberately misclassified inputs. This exercise makes no claim about which operations an application or service would admit.
+Previously 18,668 of these history decisions and 7,694 of the first 8,004 boundary cases matched including wording. For example, a field conflict now names the field while keeping the conflicting identity in structured details. Multi-document configuration failures include the marker position. Exact wording is a regression check against this pinned revision. Applications should branch on the code, reason and typed details. Compact history receipts retain only codes. Set `MDBASE_PLAN_MESSAGES` to a private output path to inspect a mismatch on synthetic data. This trace can include record contents.
+
+The boundary run covered 4,454 rejections and 3,604 accepted plans. It includes 54 new cases covering JSON Pointer tokens such as `01`, an object property distinct from the array index `1`. The extra storage role check blocked 54 of these proposals. It does not change the raw decision or affect the comparison. They include deliberately misclassified inputs. This exercise makes no claim about which operations an application or service would admit.
 
 Of the Core tests, 120 actually invoked the planner, making 18,306 calls per backend. All 1,527 replica tests passed with the original Rust planner. The 464 which called it made 27,929 calls per backend. The checks matched the number of submissions, head calls and recoveries **within each test**. The same pre-commit fault experiment also passed against Rust at all ten reads before its pending commit.
 

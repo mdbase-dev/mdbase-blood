@@ -41,7 +41,7 @@ pub fn RecordHistory.stage_resources(h: RecordHistory,ops: Value,mode: HistoryMo
         if !active {
             groups += 1
             if mode.submit && groups > 8 {
-                let e = rejection("too_large")
+                let e = explained(rejection("too_large"),"at most 8 resource write groups per mutation")
                 e.resource_path = op.field("path")
                 fail e
             }

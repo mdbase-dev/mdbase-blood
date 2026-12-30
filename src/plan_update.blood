@@ -45,7 +45,7 @@ priv fn apply_lists(doc: Document,op: Value) -> str fails { WriteError } {
     reassemble(doc,fields,doc.body)?
 }
 priv fn update_text(doc: Document,op: Value,h: RecordHistory,mut r: Receipt) -> str fails { WriteError } {
-    if doc.yaml_file { fail request_problem("a YAML file has no Markdown body") }
+    if doc.yaml_file { fail request_problem("a YAML document record has no body") }
     let incoming = op.field("body")
     if !op.has("body_base") { return incoming }
     let token = op.field("body_base")

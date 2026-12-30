@@ -186,6 +186,13 @@ for(const spelling of links){
     emit('rewrite',[op],state,'external');
   }
 }
+// JSON Pointer array tokens must be canonical decimal u64 values. Numeric
+// strings with leading zeros can still name independent mapping properties.
+const pointers={files:{'file.md':"---\nnest: {'00': before, '01': other, '0': zero, '1': first, '10': second}\n---\nText\n"},ids:{key:'file.md'}};
+for(const token of ['00','01','0000000000000000000000000000','0','-0','1','-1','10','18446744073709551615',
+    '18446744073709551616','999999999999999999999','١','1x','~1','foo.bar','foo[]','foo[1]','']){
+  emit('pointer',[{op:'update',id:'key',unset:['/nest/'+token]}],pointers);
+}
 // These low-level Core decisions trust the operation's declared role.
 // Guard applications that materialize a plan in a one-ID/one-file store.
 for(const [roles,op] of [[false,{...blob,id:'lake'}],[false,{...changed,new:{path:'mdbase.yaml',document:'configuration'}}],
@@ -231,6 +238,7 @@ if(!options.includes('--capture')){
     const stats=JSON.parse(run.stderr.trim());
     assert.equal(stats.histories,rows.length);
     assert.equal(stats.structured,rows.length);
+    assert.equal(stats.exact,stats.structured,'inspect diagnostic wording with MDBASE_PLAN_MESSAGES');
     assert(stats.targeted>0&&stats.incoming>0&&stats.rejected>0);
     assert(stats.role_blocked>=3&&stats.role_ok>=3);
     assert.equal(stats.role_ok+stats.role_blocked+stats.rejected,rows.length);

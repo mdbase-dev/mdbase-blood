@@ -58,7 +58,7 @@ pub fn Collection.resolve(c: Collection, link: Link, origin: str) -> Resolution 
 }
 
 priv fn ambiguous_issue(link: Link, match_result: Resolution) -> Value {
-    let d = record_issue("ambiguous_link","error","",link.field,"Link matches several records")
+    let d = record_issue("ambiguous_link","error","",link.field,"`${link.raw}` matches several records")
     d.put("details",single("candidates",texts(match_result.candidates)))
     d
 }

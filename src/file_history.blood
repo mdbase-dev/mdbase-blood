@@ -46,7 +46,7 @@ pub fn RecordHistory.file_target(h: RecordHistory,path: str,id: str,mode: Histor
     if mode.recover {
         if r.verbose {
             r.merged = true
-            r.request_issue(id,issue("record_renamed").with("message",string("`$path` is taken. The restored file is at `$chosen`.")))
+            r.request_issue(id,issue("record_renamed").with("message",string("`$path` is taken; the restored file is at `$chosen`")))
         } else { r.note(id,"record_renamed") }
     }
     chosen

@@ -41,6 +41,7 @@ if(!options.includes('--capture')){
     const stats=JSON.parse(run.stderr.trim());
     assert(stats.histories>=8986&&stats.targeted>0&&stats.indexed>0&&stats.incoming>0&&stats.expanded>0&&stats.rejected>0);
     assert.equal(stats.structured,stats.submit+stats.head+stats.recovery);
+    assert.equal(stats.exact,stats.structured,'inspect diagnostic wording with MDBASE_PLAN_MESSAGES');
     assert.equal(readFileSync(diffs).length,0);
   }
   if(!options.includes('--keep'))rmSync(input);

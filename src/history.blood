@@ -219,7 +219,7 @@ priv fn RecordHistory.check_ops(mut h: RecordHistory,ops: Value,mode: HistoryMod
     if ops.kind != .List || ops.items.is_empty() { fail rejection("empty_mutation") }
     if ops.items.len() > 1000 {
         let n = ops.items.len()
-        fail explained(rejection("too_large"),"$n operations exceed the limit of 1000")
+        fail explained(rejection("too_large"),"$n operations; the limit is 1000")
     }
     let names: Set<str> = Set.new()
     let ids: Set<str> = Set.new()
@@ -336,7 +336,15 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     h.undo.position = start
     h.finish_resources(mut stage,mode,mut receipt)?
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() {
-        fail planner_error(file_conflict_error("field"),receipt.conflicts.items[0].get("id"))
+        let first = receipt.conflicts.items[0]
+        let error = planner_error(file_conflict_error("field"),first.get("id"))
+        // The typed conflict details carry the owner ID. The message names
+        // the field if there is one, never the ID of the affected record.
+        if first.get("field").kind == .Text {
+            let field = first.field("field")
+            error.explanation = "a concurrent change conflicts with this write (`$field`)"
+        }
+        fail move error
     }
     if guard { admit_effects(receipt.effects,synced)? }
     h.keep_bodies()

@@ -36,7 +36,7 @@ priv fn RecordHistory.revision_message(h: RecordHistory,op: Value) -> str {
         "file_put" | "file_attach" | "file_move" | "file_delete" => "the file changed since it was read"
         "unindexed_markdown_put" => if h.holder(id).file() { "the file changed since it was read" } else { "the file no longer exists" }
         "ordinary_file_to_record" => if h.holder(id).path != op.field("path") { "the file moved since assessment" }
-            else { "the file changed since assessment" }
+            else { "the file descriptor changed since assessment" }
         "unindexed_markdown_to_record" => "the file changed since it was read"
         _ => "the record changed since it was read"
     }
@@ -57,10 +57,13 @@ pub fn RecordHistory.reason_text(h: RecordHistory,e: WriteError,op: Value) -> st
         let file = e.resource_path
         return "`$file` would leave the configuration or a type invalid"
     }
-    if code == "invalid_record" { return "the proposed record would be invalid" }
+    if code == "invalid_record" {
+        if action == "ordinary_file_to_record" && reason == "invalid_frontmatter" { return "promotion requires a valid record mapping" }
+        return "the proposed record would be invalid"
+    }
     match reason {
-        "body" => "the edits to the Markdown body conflict"
-        "body_base_unavailable" => "the original Markdown body is unavailable for a three-way merge"
+        "body" => "concurrent_modification: body_conflict"
+        "body_base_unavailable" => "concurrent_modification: body_base_unavailable"
         "duplicate_value" => "another record holds the same `$field`"
         "duplicate_batch_path" => "a batch names one path more than once"
         "revision" => h.revision_message(op)
@@ -74,23 +77,22 @@ pub fn RecordHistory.reason_text(h: RecordHistory,e: WriteError,op: Value) -> st
             if action == "update" { return "the path-stored value changed since it was read" }
             let current = h.holder(id).path
             if action == "file_move" { return "the file is at `$current`" }
-            "the record has moved to `$current`"
+            let from = op.field("from")
+            "the record is at `$current`, not `$from`"
         }
         "ordinary_attachment_holder_changed" => "continuation requires the same Ordinary holder, exact path and full prior content"
-        "field" => if e.context.kind is .Text {
-            let owner = e.context.text
-            "a concurrent change conflicts with this write ($owner)"
-        } else { "a concurrent change conflicts with this write" }
+        "field" => "a concurrent change conflicts with this write"
         "unknown_type" => {
             let name = op.field("type")
             "unknown type `$name`"
         }
-        "invalid_frontmatter" => if action == "update" {
-            "a structured update needs a valid frontmatter mapping"
-        } else { "the frontmatter is invalid" }
-        "path_value_missing" => "missing the required path field `$field`"
+        "invalid_frontmatter" => "the record's frontmatter is not a mapping; a structured update cannot change it"
+        "path_value_missing" | "path_value_invalid" => "cannot encode a path value"
         "path_value_too_long" => "the encoded path value is too long"
-        "path_required" => "supply a path or choose a type with a path pattern"
+        "path_required" => "no path and no path policy"
+        "record_frontmatter_limit_exceeded" => if action == "ordinary_file_to_record" {
+            "promotion source exceeds frontmatter structural limits"
+        } else { "record frontmatter limit exceeded" }
         "record_too_large" => "a record cannot exceed 1048576 bytes"
         "id_exists" => "record $id already exists"
         "external_op" => "`$action` cannot have source external"
@@ -99,6 +101,7 @@ pub fn RecordHistory.reason_text(h: RecordHistory,e: WriteError,op: Value) -> st
         "nesting" => "frontmatter nesting is limited to 64 levels"
         "not_a_record_path" => {
             if action == "create" || action == "rename" { return "`$path` is not a record path" }
+            if action == "ordinary_file_to_record" { return "promotion path must be an admitted record path" }
             "`$path` is not a record-extension path"
         }
         "not_a_file_path" => "`$path` is a record or resource path, or excluded"
@@ -109,21 +112,24 @@ pub fn RecordHistory.reason_text(h: RecordHistory,e: WriteError,op: Value) -> st
         }
         "excluded" => "`$path` is excluded from sync"
         "promotion_source_mismatch" => "promotion source does not match the captured plaintext"
-        "id_is_record" => "$id is a live record. Use record_to_unindexed_markdown to change its role."
+        "id_is_record" => "$id is a live record; use record_to_unindexed_markdown"
         "kind_mismatch" => {
             if action == "ordinary_file_to_record" { return "promotion requires an Ordinary file" }
-            if action == "file_put" || action == "file_attach" { return "$id is unindexed Markdown. Use unindexed_markdown_put." }
-            "`$path` holds an ordinary file. This operation requires unindexed Markdown."
+            if action == "file_put" || action == "file_attach" { return "$id is unindexed Markdown; use unindexed_markdown_put" }
+            "$id is an ordinary file, not unindexed Markdown"
         }
-        "path_value_invalid" => "cannot encode a path value"
         "type_membership_changed" => "lifecycle changed the record's type membership"
         "invalid_request" => {
             if field != "" { return "`$field` is not a list" }
-            if action == "file_put" || action == "file_attach" { return "a replace must name the file's current path" }
-            if action == "unindexed_markdown_put" || action == "unindexed_markdown_to_record" || action == "record_to_unindexed_markdown" {
-                let current = h.holder(id).path
-                return "the current path for $id is `$current`"
+            if action == "file_put" || action == "file_attach" || action == "unindexed_markdown_put" {
+                return "a replace must name the file's current path"
             }
+            if action == "unindexed_markdown_to_record" || action == "record_to_unindexed_markdown" {
+                let current = h.holder(id).path
+                let role = if action == "record_to_unindexed_markdown" { "record" } else { "file" }
+                return "the $role is at `$current`, not `$path`"
+            }
+            if e.context.field("reason") == "path_value_mismatch" { return "explicit path disagrees with the stored field value" }
             if action == "file_move" || action == "rename" { return "`from` and `to` are the same path" }
             if action == "document" { return "`document` needs `base` or `new`" }
             if action == "resource_put" { return "`must_not_exist` cannot be combined with `base_revision`" }

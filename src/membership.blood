@@ -13,6 +13,13 @@ pub fn field_name(s: str) -> bool {
 }
 pub fn pointer_key(s: str) -> str { s.replace("~1","/").replace("~0","~") }
 
+// Only the canonical unsigned decimal form is an index. A leading zero
+// makes "01" a distinct mapping key, including below a named property.
+pub fn pointer_index(key: str) -> Option<u64> {
+    if key.len() > 1 && key.starts_with("0") { return .None }
+    digits_base(key,10)
+}
+
 pub fn select_fields(fields: Value, selector: str) -> Value {
     let out = list()
     let pointer = selector.starts_with("/")
@@ -29,8 +36,8 @@ pub fn select_fields(fields: Value, selector: str) -> Value {
         } else {
             for item in out.items {
                 if pointer && item.kind is .List {
-                    let j = digits_base(k,10) ?? { continue }
-                    if j < item.items.len() && k == std.text.show(j) { next.items.push(item.items[j].clone()) }
+                    let j = pointer_index(k) ?? { continue }
+                    if j < item.items.len() { next.items.push(item.items[j].clone()) }
                 } else if item.kind is .Object && item.has(k) { next.items.push(item.get(k)) }
             }
         }
