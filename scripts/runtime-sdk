@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Build and run Connect's own TypeScript SDK against the linked artifact.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+root="$PWD"
+base="$root/.reference/runtime-sdk"
+dir="$base/runtime/packages/sdk"
+mkdir -p "$base" "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$base/.build-lock"
+  flock 8
+fi
+git -C "${CONNECT:-$root/../mdbase-connect}" archive "$rev" runtime/packages/sdk | tar xf - -C "$base"
+cd "$dir"
+if ! cmp -s package-lock.json "$base/.installed" || [[ ! -x node_modules/.bin/vitest ]]; then
+  npm ci --legacy-peer-deps --no-audit --no-fund --ignore-scripts
+  cp package-lock.json "$base/.installed"
+fi
+test_runtime(){
+  export MDBN_RUNTIME_WASM="$1"
+  echo "SDK runtime tests with $1"
+  node_modules/.bin/vitest run --no-file-parallelism --maxWorkers=1 --testTimeout=60000 \
+    test/{record-capture-runtime,record-follow-runtime,record-room-runtime,record-follow-cases,wasm-runtime}.test.ts
+}
+target="${1:-default}"
+if [[ "$target" == default || "$target" == all ]]; then
+  test_runtime "$root/build/connect-runtime-reference.wasm"
+  test_runtime "$root/build/connect-runtime.wasm"
+fi
+if [[ "$target" == app || "$target" == all ]]; then
+  for wasm in "$root"/build/connect-app-runtime{-reference,}.wasm; do
+    echo "SDK app runtime checks with $wasm"
+    node --no-warnings scripts/app-runtime-smoke.mjs "$wasm"
+  done
+fi
+if [[ "$target" == switch || "$target" == all ]]; then
+  cp "$root/scripts/linker/switch.mjs" blood-switch.mjs
+  cp "$root/scripts/linker/switch-node.mjs" blood-node.mjs
+  node_modules/.bin/esbuild blood-node.mjs --bundle --platform=node --format=esm \
+    --external:@sqlite.org/sqlite-wasm --outfile=blood-sqlite.mjs
+  node --no-warnings blood-sqlite.mjs "$root/build"
+fi
+if [[ "$target" == worker ]]; then
+  cp "$root/scripts/linker/switch.mjs" blood-switch.mjs
+  cp "$root/scripts/linker/switch-worker.mjs" blood-worker.mjs
+  cp "$root/scripts/linker/commit.mjs" blood-commit.mjs
+  node_modules/.bin/esbuild blood-worker.mjs --bundle --platform=browser --format=esm \
+    --outfile="$root/build/linked-worker.mjs" --minify
+  cp node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm "$root/build/linked-sqlite.wasm"
+fi
+case "$target" in
+  all|default|app|switch|worker|install) ;;
+  *) echo 'usage: scripts/runtime-sdk [install|default|app|switch|worker|all]' >&2; exit 2 ;;
+esac

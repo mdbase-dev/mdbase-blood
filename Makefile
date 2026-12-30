@@ -255,6 +255,25 @@ planner-tests: shared
 upstream-planner: all shared
 	node scripts/test-upstream.mjs
 
+.PHONY: planner-host-tests host-planner connect-wasm connect-app-wasm link-connect-wasm runtime-sdk runtime-worker
+planner-host-tests: shared
+	scripts/build-planner-tests hosts
+host-planner: all shared
+	node scripts/test-host-planner.mjs $(HOST_PLANNER_ARGS)
+connect-wasm: wasm
+	scripts/build-connect-wasm
+	scripts/link-runtime-wasm
+connect-app-wasm: wasm
+	scripts/build-connect-wasm app
+	scripts/link-runtime-wasm app
+link-connect-wasm: wasm
+	scripts/link-runtime-wasm
+	scripts/link-runtime-wasm app
+runtime-sdk:
+	scripts/runtime-sdk $(or $(RUNTIME_SUITE),all)
+runtime-worker:
+	scripts/runtime-sdk worker
+
 .PHONY: editor editor-tests editor-storage editor-planner editor-reference editor-integration
 editor: wasm
 	scripts/editor build

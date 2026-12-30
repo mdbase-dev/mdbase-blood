@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Shared hook for native fixtures and the two-module Wasm test.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+case "$PWD" in
+  "$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime)
+    kind=native; source_file=upstream-planner.rs ;;
+  "$root"/.reference/connect-wasm/runtime)
+    kind=wasm; source_file=upstream-wasm-planner.rs ;;
+  *) echo 'Expected an isolated planner test workspace' >&2; exit 2 ;;
+esac
+cp "$root/scripts/$source_file" crates/core/src/experiment.rs
+mkdir -p crates/core/src/blood
+cp "$root"/bindings/connect-planner/src/{input,output}.rs crates/core/src/blood/
+# Avoid a cyclic crate dependency. The host's try_plan is used directly.
+sed '/^use mdbn_replica::Planner;/d; /^pub use input::check_storage_roles;/d; /^impl Planner for BloodPlanner/,$d' \
+  "$root/bindings/connect-planner/src/lib.rs" >crates/core/src/blood/mod.rs
+cat >>crates/core/src/lib.rs <<'RUST'
+
+extern crate self as mdbn_core;
+#[allow(dead_code)]
+mod blood;
+mod experiment;
+RUST
+python3 - "$kind" <<'PY'
+import sys
+from pathlib import Path
+def edit(file,old,new):
+    p=Path(file)
+    s=p.read_text()
+    assert s.count(old)==1,old
+    p.write_text(s.replace(old,new))
+edit("crates/core/Cargo.toml","[dependencies]\n",'''[dependencies]
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+serde = { version = "1", features = ["derive"] }
+''')
+anchor="    check_request(mutation)?;"
+edit("crates/core/src/plan/mod.rs",anchor,'''    if let Some(decision) = crate::experiment::invoke(mutation, state, opts) {
+        return decision;
+    }
+'''+anchor)
+
+if sys.argv[1] == "native":
+    edit("crates/core/Cargo.toml","[dependencies]\n",'[dependencies]\nmdbase-blood = { path = "../blood-native" }\n')
+PY

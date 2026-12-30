@@ -187,6 +187,8 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 
 An optional [Connect planner](docs/connect-planner.md) feeds typed mutations and a read-only state view to Blood. You can run Connect’s own Rust replica with Blood linked into Rust, a native subprocess, WASM or a mixture of devices. This is an isolated integration experiment using a local test log.
 
+The [linked WebAssembly runtime](docs/linked-runtime.md) tests a gradual migration. Connect keeps its original SDK, replica and SQLite database while Blood plans writes. The two builds took turns opening the same browser database, including interrupted renames with linked notes.
+
 The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services and device integrations remain separate. See [architecture and limits](docs/architecture.md).
 
 ## Check the port
@@ -207,6 +209,9 @@ make connect-parity
 # Replay typed decisions and run Connect’s planner tests.
 make history-bridge typed-plans planner-boundaries
 make planner-tests upstream-planner
+# Exercise upstream runtime tests and the SDK with the linked Wasm builds.
+make planner-host-tests host-planner
+make connect-wasm connect-app-wasm runtime-sdk
 # Optional verification package from the pinned Blood release.
 make models
 # Check the v0.1 event and action API against the upstream package.

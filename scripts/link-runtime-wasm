@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-default}" in
+  default) variant=runtime ;;
+  app) variant=app-runtime ;;
+  *) echo 'Usage: scripts/link-runtime-wasm [default|app]' >&2; exit 2 ;;
+esac
+tool=.reference/linker
+mkdir -p "$tool"
+if command -v flock >/dev/null; then
+  exec 8>"$tool/.build-lock"
+  flock 8
+fi
+if ! cmp -s scripts/linker/package-lock.json "$tool/installed.lock" || [[ ! -x "$tool/node_modules/.bin/wasm-merge" ]]; then
+  cp scripts/linker/package{,-lock}.json "$tool/"
+  npm --prefix "$tool" ci --ignore-scripts --no-audit --no-fund
+  cp "$tool/package-lock.json" "$tool/installed.lock"
+fi
+bin="$tool/node_modules/.bin"
+runtime="build/connect-$variant"
+"$bin/wasm-as" scripts/linker/planner.wat --all-features --disable-compact-imports -o "$tool/bridge.wasm"
+"$bin/wasm-merge" "$runtime-blood.wasm" runtime "$tool/bridge.wasm" env \
+    build/mdbase.wasm blood --rename-export-conflicts --all-features --disable-compact-imports -o "$tool/merged.wasm"
+node scripts/linker/seal.mjs "$runtime-reference.wasm" "$tool/merged.wasm" "$runtime.wasm" "$runtime-measured.wasm"

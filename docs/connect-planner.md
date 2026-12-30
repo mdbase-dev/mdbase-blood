@@ -67,6 +67,31 @@ The [additional fault test](../scripts/replica-faults.rs) blocks pending publica
 
 The separate device exercise compared 2,012 observations over 275 scenarios per run. All three single-engine runs and all 24 mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
 
+## Upstream runtime tests
+
+The same pinned checkout supplies four Connect host crates. Run their tests on Linux.
+
+```sh
+make planner-host-tests
+make host-planner
+# A short repeat for just the hosted worker and the Wasm crate’s native tests
+make host-planner HOST_PLANNER_ARGS="--suites=hosted-worker-,wasm- --targets=rust,embedded"
+```
+
+The [build script](../scripts/build-planner-tests) runs Cargo in a temporary extraction. It changes the dispatch in Core and [resolves temporary directories and a helper executable](../scripts/planner-hosts.py) on the test machine. Connect's assertions, test data and storage code remain intact. Test cases run serially. The [runner](../scripts/test-host-planner.mjs) compares names, outcomes and per-thread counts against Rust for each backend. It writes each runner's output and counts under `build/planner-hosts`.
+
+The following results are for one pass of all 22 executables, repeated with the same totals on Rust, linked Blood, a Blood process and Blood Wasm.
+
+| Upstream crate | Passed | Ignored | Tests calling the planner | Submit | Head replay | Recovery |
+|---|---:|---:|---:|---:|---:|---:|
+| hosted-worker | 108 | 0 | 20 | 207 | 206 | 0 |
+| local-host | 72 | 0 | 19 | 209 | 208 | 0 |
+| platform-native | 360 | 11 | 179 | 3,914 | 7,318 | 5 |
+| wasm | 70 | 0 | 1 | 3 | 3 | 0 |
+| **All** | **610** | **11** | **219** | **4,333** | **7,735** | **5** |
+
+A direct call means the name of the test thread appeared in the planner log. Helper threads can also call it. The other passing tests give context on the host behavior. The Wasm crate here is a native Rust test executable. Running the actual WebAssembly client requires the [linked runtime and SDK checks](linked-runtime.md).
+
 ## Indexed edits
 
 An ordinary edit can start from one current record, explicit path holders and the catalog. Blood runs lifecycle logic before deciding which other documents may affect the draft. The adapter can answer a request for `candidates` with `StateView.link_targets`, `at_path_key` and `with_value`. Blood recomputes the required keys against the same view, verifies the returned query list and checks the actual candidates. A new write-enforced unique value requires this check even when validation is off. A separate response requests the whole collection when necessary. An intermediate request carries neither an accepted nor a rejected decision.

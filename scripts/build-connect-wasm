@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Produce reference and Blood-planned variants from the exact same runtime.
+# The reference is built before the hook is installed. No patched checkout
+# is used as an input to the next build.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+work="$root/.reference/connect-wasm"
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+profile=wasm-release
+variant=runtime
+features=()
+case "${1:-default}" in
+  default) ;;
+  app) variant=app-runtime; features=(--features app-runtime) ;;
+  *) echo 'usage: scripts/build-connect-wasm [default|app]' >&2; exit 2 ;;
+esac
+mkdir -p "$root/build" "$work"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+git -C "${CONNECT:-$root/../mdbase-connect}" archive "$rev" runtime/{Cargo.lock,Cargo.toml,crates/core,crates/replica,crates/wire,crates/store-file,crates/wasm} |
+  tar xf - -C "$work"
+cd "$work/runtime"
+git init -q
+sed -i 's/"crates\/\*", "xtask"/"crates\/*"/' Cargo.toml
+file=wasm32-unknown-unknown/$profile/mdbn_wasm.wasm
+runner=(cargo)
+if command -v rcargo >/dev/null; then runner=(rcargo --pull "$file"); fi
+for planner in reference blood; do
+  if [[ "$planner" == blood ]]; then "$root/scripts/stage-planner"; fi
+  "${runner[@]}" build --profile "$profile" --target wasm32-unknown-unknown -p mdbn-wasm "${features[@]}"
+  out="$root/build/connect-$variant-$planner.wasm"
+  cp "target/$file" "$out.new"
+  mv "$out.new" "$out"
+  node --input-type=module - "$out" "$planner" <<'NODE'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const [file,target]=process.argv.slice(2);
+const bytes=fs.readFileSync(file);
+const m=await WebAssembly.compile(bytes);
+const names=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith('host_blood_')).map(i=>i.name).sort();
+assert.deepEqual(names,target==='blood'?['host_blood_plan','host_blood_reply']:[]);
+console.log(file,bytes.length,'bytes',names);
+NODE
+done
