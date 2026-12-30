@@ -8,6 +8,8 @@ This is separate from the [folder changes](folder-performance.md). Those were ma
 
 The [round data](measurements/README.md) includes individual build times, hot queries, saves and reopens, the order in which the versions ran and machine load.
 
+The hybrid rows here use the benchmark adapter as built for the upgrade. It enabled ordered JSON maps in Connect too, which can change frontmatter order on creation. Both compilers used the same adapter. See [the corrected hybrid comparison](folder-performance.md#corrected-hybrid-on-blood-0028) for a comparison to stock Rust with the original Node serialization.
+
 ## What changed
 
 The trial started on 30 December 2026 (UTC) from `821aef2`, including the folder optimizations through `d7f0a93`. Both builds have the same engine source files, manifest, C helpers, Clang workaround and runtime adapters. The installed compiler and standard library, their pin and release checksums, plus the verification package in the model harness, are the version-specific inputs. After the run, the combined SHA-256 of the engine source, manifest and C helper in the two directories matched (`1a2dcbfb2e0e762d1e1bc921d578bf878b8edb46145ea838667a9b939197ab6b`). Each build of the CLI and freestanding Wasm also matched the [artifacts used for timings](measurements/artifacts.csv).

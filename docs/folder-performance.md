@@ -1,5 +1,30 @@
 # Saving and reopening 10,000 notes
 
+## Corrected hybrid on Blood 0.0.28
+
+For the decision about keeping Connect storage, use this comparison. Earlier hybrid builds below and in the upgrade report included the adapter's ordered JSON feature in the Node facade. This could change key order in documents it created. Both versions here preserve the original facade's serialization. [The corrected adapter](connect-planner.md#connects-node-package-with-blood-planning) matched the Rust client on all 2,303 operations, including the files on disk. Only the planning code differs. Both use Connect's reader, index, change detection and SQLite history.
+
+[Six alternating rounds](measurements/catalog-rounds.csv) used independent copies of the same 10,018-file vault with 4,200 tasks. Each row below shows median times in ms. Per copy we measured 19 title saves, three reopens and 101 runs of each warm query. After the benchmark process was terminated in the last round, I retained only the first five complete rounds and repeated round six in full. All 18 result digests agree. Load ranged from 13.77 to 16.78 on 16 logical CPUs.
+
+| Planner | Save | Planning within save | Reopen | Reopen through sorted page | ID filter | Sorted page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Blood, full catalog | 11.50 | 7.01 | 358.47 | 372.30 | 4.58 | 12.26 |
+| Blood, reuse unchanged catalog | 11.45 | 6.31 | 317.23 | 329.33 | 3.73 | 10.38 |
+| Stock Rust | 6.19 | | 367.64 | 405.73 | 4.38 | 12.09 |
+
+Each measured Blood save made one submission and one commit-time decision. Timing includes requests for evidence from Rust, state conversion and the Blood session. Every group of 19 saves used 57 catalog references, no misses and 180,438 request bytes with reuse. The catalog optimization has a modest effect on planning, with little separation on total save time in this run. Reopen and query times varied substantially even with the same storage. The two Blood builds each won three of the six reopen comparisons.
+
+[Another 24 pairs](measurements/catalog-visits.csv) alternated the two Blood versions on **one SQLite history** at load 17.11–19.49. Each visit starts a new process and checks the previous writer's ID, revision and document. First save improved from 19.24 to 17.47 ms (15/24 wins). The next 14 saves per visit went from 12.29 to 11.63 ms (17/24) and their CPU time went from 11.98 to 11.40 ms. Mean time in planning per save fell from 7.93 to 7.25 ms (20/24). Reopen went from 661 to 630 ms (13/24) while CPU time rose from 428 to 437 ms. There is no convincing reopen win here. This test has different history and process lifetimes from the first table.
+
+Both builds used Blood 0.0.28. `full` used `5db10c8` with the JSON isolation fix from `688e232` in `scripts/stage-planner`. `compact` used `688e232`. Use the same benchmark scripts from `688e232` in both trees, with separate builds of `make all shared node-hybrid`. The current folder also needs `make node-oracle` and the Node client from `scripts/package-tests --compare --backend hybrid-control --filter '^basics$'`.
+
+```sh
+node scripts/bench-pair.mjs --rounds 6 --runs 19 --reopens 3 --query-runs 101 --warmups 16 \
+  full:hybrid:../full compact:hybrid rust:rust
+node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
+  --rounds 24 --writes 15 --queries 11 ../full .
+```
+
 ## All folder changes together
 
 I repeated the original comparison on 0.0.26 using the completed host changes through `d7f0a93`. Both sides used the same benchmark scripts from `4351dcf`. The [round data](measurements/README.md) includes the load samples and per-operation timings. Each of the four rounds reversed the previous order. Each host had a fresh process and folder, seven saves, three reopens, 16 warmups and 101 measured requests per query. The table gives the median of the round medians in ms. The last row is the independent Rust control.
