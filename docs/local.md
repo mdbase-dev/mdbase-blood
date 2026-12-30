@@ -77,11 +77,15 @@ The [adapter](../lib/local-adapter.mjs) implements the open, init, attach and ca
 ```sh
 make node-oracle
 make local-parity
+make local-race
+node --no-warnings scripts/local-race.mjs --reference
 node scripts/bench-local.mjs --size 1000 --reference --runs 5
 node scripts/bench-local.mjs --vault --reference --runs 3
 node scripts/bench-local.mjs --vault --targets --runs 3
 ```
 
 The optional oracle build uses the pinned Connect checkout. The vault commands read the sibling test vault, migrate in memory and write fresh temporary copies. `make local-parity` runs the unmodified upstream tests and differential traces. It also checks staged app declarations when `build/apps/*.json` exists.
+
+The race test launches both Blood backends in separate processes on one disposable directory. In each of 12 rounds, a single host opens the directory, the loser retries with takeover enabled, and eight saves on the winner compete with the same revision. The test checks the one accepted edit, seven conflicts, change cursor, stable ID and exact bytes. Four winning processes die by SIGKILL before close. The optional `--reference` run adds the Rust client as a contender, then holds its lock while both Blood hosts try to open. Rust and Blood each keep their own database.
 
 The current hosts have a few known differences. Blood can expose a collision hold immediately while Connect can surface it after scanning and settling. Blood refuses writes to blocked external files even in cases where the pinned Rust library can report success without changing their disk bytes. When an identical rejected schema reappears after repair, Blood defers the entire round again. The reference can admit an unrelated note edit against its previous registry. The comparison checks both outcomes explicitly and reports them separately.
