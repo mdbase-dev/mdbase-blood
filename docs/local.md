@@ -86,6 +86,8 @@ node scripts/bench-local.mjs --vault --reference --runs 3
 node scripts/bench-local.mjs --vault --targets --runs 3
 ```
 
+The [paired performance report](folder-performance.md) includes the standalone host and a test of Blood planning inside Rust storage. It times both reopening and the first read and queries after that reopen.
+
 The optional oracle build uses the pinned Connect checkout. The vault commands read the sibling test vault, migrate in memory and write fresh temporary copies. `make local-parity` runs the unmodified upstream tests and differential traces. It also checks staged app declarations when `build/apps/*.json` exists.
 
 The race test launches both Blood backends in separate processes on one disposable directory. In each of 12 rounds, a single host opens the directory, the loser retries with takeover enabled, and eight saves on the winner compete with the same revision. The test checks the one accepted edit, seven conflicts, change cursor, stable ID and exact bytes. Four winning processes die by SIGKILL before close. The optional `--reference` run adds the Rust client as a contender, then holds its lock while both Blood hosts try to open. Rust and Blood each keep their own database.
