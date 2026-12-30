@@ -105,6 +105,7 @@ priv fn client_notify(mut folder: LocalFolder,mut peer: WirePeer)
         client_send(peer.snapshot)?
         peer.snapshot = []
     }
+    notify_client_state(folder.state,mut peer)?
     send_changes(folder.state.feed,mut peer)?
     let version = peer.version + folder.state.engine.version.to_u64()
     if version != peer.seen {
@@ -114,7 +115,7 @@ priv fn client_notify(mut folder: LocalFolder,mut peer: WirePeer)
 }
 priv fn wait_for_client(mut folder: LocalFolder,mut peer: WirePeer,buffered: bool)
     needs { LibraryHost,std.sys.Stdio } fails { CliError } {
-    while !peer.subs.is_empty() || !peer.follow.is_empty() {
+    while !peer.subs.is_empty() || !peer.follow.is_empty() || peer.hold_watch && !peer.held.keys.is_empty() {
         let now = std.sys.Clock.now()
         if now >= peer.next_scan {
             observe_client(mut folder,mut peer)?

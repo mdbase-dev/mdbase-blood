@@ -13,6 +13,12 @@ priv struct WirePeer {
     follow: str = ""
     next_scan: u64 = 0
     seen: u64 = 0
+    status_watch: bool = false
+    status_seen: str = ""
+    hold_watch: bool = false
+    holds_seen: str = ""
+    held: Value = obj()
+    reviewed: str = ""
 }
 
 // Path-scoped local identity for the SDK's reconnect check. A different
@@ -26,20 +32,29 @@ priv fn client_collection(root: str) -> Cbor {
     cb_bytes(move bytes)
 }
 
-priv fn client_status(holds: u64) -> Cbor {
+priv fn client_status(state: FolderState) -> Cbor {
     let s = cb_map()
     s.add(0,cb_uint(0))
     s.add(1,cb_uint(0))
     s.add(2,cb_uint(0))
     s.add(3,cb_uint(0))
-    s.add(5,cb_uint(holds))
+    s.add(5,cb_uint(state.holds.items.len()))
     s.add(6,cb_uint(0))
     s.add(7,cb_uint(2))
-    s.add(9,cb_array())
+    let incidents = cb_array()
+    if state_blocked(state) {
+        let issue = cb_map()
+        issue.add(0,cb_uint(5))
+        let details = cb_map()
+        details.pair("reason",cb_text("catalog_rejected"))
+        issue.add(1,move details)
+        incidents.items.push(move issue)
+    }
+    s.add(9,move incidents)
     move s
 }
 
-priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,holds: u64) -> Cbor fails { CliError } {
+priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,state: FolderState) -> Cbor fails { CliError } {
     let versions = params.field(0)
     if versions.kind != .Array || params.field(1).kind != .Text || params.field(2).kind != .Text {
         fail bad_argument("Expected hello parameters")
@@ -68,7 +83,7 @@ priv fn client_hello(root: str,mut peer: WirePeer,params: Cbor,holds: u64) -> Cb
     hello.add(2,wire_pair(1,0))
     hello.add(3,client_collection(root))
     hello.add(4,move grant)
-    hello.add(5,client_status(holds))
+    hello.add(5,client_status(state))
     let features = cb_array()
     for feature in params.field(3).items {
         if feature.text == "validate-page-v1" {
@@ -87,7 +102,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         if method != "hello" { fail bad_argument("Expected hello as the first request") }
         peer.version = hosted_now().to_u64()*1024
         peer.timezone = folder.timezone.clone()
-        return client_hello(folder.root(),mut peer,params,folder.state.holds.items.len())?
+        return client_hello(folder.root(),mut peer,params,folder.state)?
     }
     if !folder.state.fault.is_empty() { fail store_failure(folder.state.fault) }
     match method {
@@ -126,9 +141,22 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         }
         "get_status" => {
             observe_client(mut folder,mut peer)?
-            client_status(folder.state.holds.items.len())
+            client_status(folder.state)
         }
-        "subscribe_status" | "cancel" => cb_null()
+        "subscribe_status" => { peer.status_watch = true;cb_null() }
+        "list_holds" => {
+            observe_client(mut folder,mut peer)?
+            list_client_holds(folder.state,mut peer)?
+        }
+        "subscribe_holds" => { peer.hold_watch = true;cb_null() }
+        "resolve_hold" => client_resolve(mut folder,mut peer,params)?
+        "list_pending" => {
+            let out = cb_map()
+            out.add(0,cb_array())
+            move out
+        }
+        "list_conflicts" => cb_array()
+        "subscribe_conflicts" | "cancel" => cb_null()
         _ => { fail host_failure("upgrade_required","Unsupported local folder method") }
     }
 }

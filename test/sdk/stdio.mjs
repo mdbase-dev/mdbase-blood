@@ -670,3 +670,104 @@ if(probe)test('a definition and its first typed note recover together in either 
     await next.close();
   }
 });
+
+async function heldFixture(t){
+  const {Collection}=await import('../../lib/local.mjs');
+  const f=fixture(t);
+  const local=await Collection.open(f.folder,{backend:'wasm'});
+  try{
+    const a=await local.get('a.md');
+    f.write('a.md','outside\n');
+    await local.replace(a,'accepted\n',{ifRevision:a.revision});
+    assert.equal((await local.holds()).length,1);
+    return {f,a};
+  }finally{await local.close()}
+}
+
+test('the SDK sees both sides of a Wasm hold and publishes all five resolution choices',async t=>{
+  for(const how of ['keep_mine','take_theirs','use','delete','keep_both']){
+    const {f,a}=await heldFixture(t);
+    const h=await f.open({apply:true});
+    const c=h.client;
+    assert.deepEqual(await c.pendingWrites(),[]);
+    assert.deepEqual(await c.listConflicts(),[]);
+    assert.equal((await c.getStatus()).holds,1);
+    const [held]=await c.listHolds();
+    assert.equal(held.id,a.id);
+    assert.equal(held.mine,'outside\n');
+    assert.equal(held.theirs,'accepted\n');
+    const record=await c.get(a.id,{include});
+    assert.equal(record.document,held.theirs);
+    assert.deepEqual(record.state.hold,{id:a.id,reason:'unknown_provenance'});
+    await assert.rejects(()=>c.update(a.id,{body:'skips hold'}),{code:'conflict',reason:'unresolved_hold'});
+    const changes=[];
+    const off=c.onHolds(rows=>changes.push(rows));
+    try{
+      await until(()=>changes.some(rows=>rows.length===1),'hold subscription');
+      const w=await c.resolveHold(a.id,how,how==='use'?'chosen\n':undefined);
+      assert.equal((await w.published).state,'confirmed');
+      assert.equal((await c.receipt(w.mutationId)).published,'published');
+      await until(()=>changes.at(-1)?.length===0,'hold resolution');
+      assert.equal((await c.getStatus()).holds,0);
+      assert.deepEqual(await c.listHolds(),[]);
+    }finally{off()}
+    await h.close();
+    const next=(await f.open()).client;
+    const expected=how==='keep_mine'?held.mine:how==='use'?'chosen\n':held.theirs;
+    if(how==='delete'){
+      assert.equal(await next.find(a.id),null);
+      assert.throws(()=>f.read('a.md'),{code:'ENOENT'});
+    }else{
+      assert.equal((await next.get(a.id,{include})).document,expected,how);
+      assert.equal(f.read('a.md'),expected,how);
+    }
+    if(how==='keep_both'){
+      const {records}=await next.query({},{include});
+      assert.equal(records.length,3);
+      assert.ok(records.some(r=>r.document===held.mine&&r.id!==a.id));
+    }
+  }
+});
+
+test('resolving a hold cannot overwrite an unseen outside revision, even after another read caused a rescan',async t=>{
+  const {f,a}=await heldFixture(t);
+  const viewer=await f.open();
+  await assert.rejects(()=>viewer.client.resolveHold(a.id,'take_theirs'),{code:'forbidden'});
+  await viewer.close();
+  const h=await f.open({apply:true});
+  const c=h.client;
+  const [held]=await c.listHolds();
+  assert.equal(held.mine,'outside\n');
+  f.write('a.md','outside again\n');
+  await assert.rejects(()=>c.resolveHold(a.id,'take_theirs'),{code:'conflict'});
+  assert.equal(f.read('a.md'),'outside again\n');
+  await h.refresh();
+  await assert.rejects(()=>c.resolveHold(a.id,'take_theirs'),{code:'conflict',reason:'hold_changed'});
+  assert.equal(f.read('a.md'),'outside again\n');
+  assert.equal((await c.listHolds())[0].mine,'outside again\n');
+  await (await c.resolveHold(a.id,'keep_mine')).published;
+  assert.equal((await c.get(a.id,{include})).document,'outside again\n');
+});
+
+test('invalid definitions from another editor keep the last good catalog and report a read-only incident',async t=>{
+  const f=fixture(t,{'_types/task.md':taskDoc});
+  const h=await f.open({apply:true});
+  const c=h.client;
+  const a=await c.get(byPath);
+  f.write('_types/task.md','---\nnot: a definition\n---\n');
+  const reports=[];
+  const off=c.onStatus(s=>reports.push(s));
+  t.after(off);
+  const blocked=await h.refresh();
+  await until(()=>reports.some(s=>s.incidents[0]?.kind==='read_only'),'catalog incident');
+  assert.equal(blocked.incidents[0].kind,'read_only');
+  assert.equal(blocked.incidents[0].details.reason,'catalog_rejected');
+  assert.equal((await c.describe()).types[0].name,'task');
+  await assert.rejects(()=>c.update(a.id,{body:'no'}),{code:'collection_invalid',reason:'catalog_rejected'});
+  assert.equal(f.read('a.md'),source);
+  f.write('_types/task.md',taskDoc);
+  assert.deepEqual((await h.refresh()).incidents,[]);
+  await until(()=>reports.at(-1)?.incidents.length===0,'catalog recovery');
+  await (await c.update(a.id,{body:'repaired'})).published;
+  assert.ok(f.read('a.md').endsWith('repaired'));
+});

@@ -61,6 +61,11 @@ priv fn client_plan(mut s: Session,write: ClientWrite,digest: str) -> ClientDraf
         .Err(e) => fail e
     }
 }
+priv fn state_blocked(state: FolderState) -> bool { state.issues.kind is .List }
+priv fn rejected_catalog() -> CliError {
+    CliError {code:"collection_invalid",reason:"catalog_rejected",message:"Repair the rejected definitions before publishing"}
+}
+
 priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> Cbor
     needs { LibraryHost } fails { CliError } {
     assert_ownership(folder)?
@@ -75,6 +80,7 @@ priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> 
             }
             return Cbor {kind:.Array,items:[prior_result(peer,prior)?]}
         }
+        if state_blocked(folder.state) { fail rejected_catalog() }
         if !folder.state.holds.items.is_empty() {
             fail CliError {code:"conflict",reason:"unresolved_hold",message:"Resolve the folder holds before publishing edits"}
         }

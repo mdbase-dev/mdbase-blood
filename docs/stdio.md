@@ -32,7 +32,7 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 - Type creation and guarded resource replacement or deletion. Definitions and ordinary record edits can share one atomic batch. The host rejects removal of `mdbase.yaml`, changes that would reclassify existing files, invalid catalogs, unsafe paths and a set of definitions outside the folder's reopening limits.
 - Atomic create, update, live update, document replacement, delete and rename operations, including body edit triples, revision guards, list edits and link repair. Raw `submit` uses SDK wire values, including `Map` for frontmatter. High-level methods take ordinary JS objects.
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
-- An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The normal folder library can inspect and resolve holds.
+- An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The SDK can inspect and resolve holds left by the folder library.
 
 ## Following a folder
 
@@ -41,6 +41,12 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 `client.changes({cursor, limit})` pages through the in-memory folder feed. A page can end partway through a commit. Keep the returned cursor, including its offset. The feed retains 10,000 events from the current host. An expired or foreign cursor returns `reset: true` and requires a fresh read. A new host can have an empty feed even when the folder contains records. `client.watchChanges` follows the feed from a cursor.
 
 The host checks for external edits while it has live queries or a change-feed follower. The interval starts at 350 ms and adapts to scan time, up to 10 seconds. The SDK stops listening locally when a change watch is cancelled. Its protocol keeps that feed active until disconnect. A missing file gets the folder host's existing three-second grace period for saves by replacement. Use `await session.refresh()` for an immediate scan before a point read. Rescans preserve the last accepted catalog after an invalid external edit.
+
+## Holds and status
+
+`client.listHolds()` and `client.onHolds` show the outside editor's file as `mine` and the accepted API version as `theirs`. The record carries a hold reference. If the outside version is gone the reason is `deleted_elsewhere`. To resolve one, call `await (await client.resolveHold(id, 'keep_both')).published` on a writable session. The other choices are `keep_mine`, `take_theirs`, `delete` and `use` with replacement text as a third argument. A changed file fails the publication check. If a refresh has already picked up a newer version, read the hold again before choosing. An active watch receives the updated versions.
+
+A rejected external catalog appears as a `read_only` incident in `getStatus` and `onStatus`. Repair it and refresh the folder to resume writes. Status updates follow observations. A status listener by itself does not schedule scans. The local journal finishes each request before confirming it, so there is no pending replication queue or replicated conflict log.
 
 ## Retries and recovery
 

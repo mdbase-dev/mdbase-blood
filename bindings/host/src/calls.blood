@@ -23,7 +23,7 @@ pub fn library_failure(error: CliError) -> Value {
 }
 priv fn library_writes(name: str) -> bool { name == "apply" || name == "batch" || name == "resolve_hold" }
 
-priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value) -> Value needs { LibraryHost } fails { CliError } {
+priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value,receipt: Value = missing()) -> Value needs { LibraryHost } fails { CliError } {
     if !folder.state.fault.is_empty() { fail store_failure(folder.state.fault) }
     assert_ownership(folder)?
     match name {
@@ -64,6 +64,7 @@ priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value) -> Value nee
     let reply = folder.state.engine.command(args)
     if reply.has("error") { return single("error",reply.get("error")) }
     if !reply.get("valid").yes() || !reply.has("ok") { fail observation_error(reply) }
+    if receipt.kind == .Object { reply.put("client_receipt",receipt.clone()) }
     if reply.has("effects") { deliver_draft(mut folder,reply,input,resolution)? }
     let answer = reply.get("ok")
     if name == "validate" && !folder.state.rejected.items.is_empty() {

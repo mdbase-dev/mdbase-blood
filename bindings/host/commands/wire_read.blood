@@ -48,9 +48,9 @@ priv fn client_query(v: Cbor,version: u64,now: i64) -> Value fails { CliError } 
     move query
 }
 
-priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64) -> Cbor fails { CliError } {
+priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64,held: Value) -> Cbor fails { CliError } {
     let page = cb_map()
-    page.add(0,wire_records(h,answer.get("records"))?)
+    page.add(0,wire_records(h,answer.get("records"),held)?)
     let meta = answer.get("meta")
     let next = meta.get("next_cursor")
     if next.kind == .Object { page.add(1,wire_cursor(move next,"$version")) }
@@ -67,7 +67,7 @@ priv fn wire_page(h: RecordHistory,answer: Value,query: Value,version: u64) -> C
     move page
 }
 
-priv fn wire_backlinks(h: RecordHistory,answer: Value,args: Value,params: Cbor,version: u64) -> Cbor fails { CliError } {
+priv fn wire_backlinks(h: RecordHistory,answer: Value,args: Value,params: Cbor,version: u64,held: Value) -> Cbor fails { CliError } {
     let n = params.field(2)
     if n.kind != .Missing && (n.kind != .Uint || n.arg == 0 || n.arg > 1024) {
         fail bad_argument("Expected a backlink limit from 1 to 1024")
@@ -88,7 +88,7 @@ priv fn wire_backlinks(h: RecordHistory,answer: Value,args: Value,params: Cbor,v
     while stop < rows.items.len() && stop-start < size {
         let row = rows.items[stop]
         let entry = cb_map()
-        entry.add(0,wire_record(h,row.get("record"))?)
+        entry.add(0,wire_record(h,row.get("record"),held)?)
         entry.add(1,wire_links(h,row.get("links"))?)
         results.items.push(move entry)
         stop += 1
@@ -120,9 +120,9 @@ priv fn wire_read(mut s: Session,peer: WirePeer,name: str,params: Cbor,now: i64)
     let answer = s.current.client_read(args,mut s.index,mut s.pages,s.version)
     client_check(answer)?
     match name {
-        "get" => wire_record(h,answer.get("record"))?
-        "query" => wire_page(h,answer,args.get("query"),version)?
-        "backlinks" => wire_backlinks(h,answer,args,params,version)?
+        "get" => wire_record(h,answer.get("record"),peer.held)?
+        "query" => wire_page(h,answer,args.get("query"),version,peer.held)?
+        "backlinks" => wire_backlinks(h,answer,args,params,version,peer.held)?
         _ => {
             let items = cb_array()
             for item in answer.get("resolutions").items { items.items.push(wire_resolution(h,item)?) }

@@ -69,7 +69,7 @@ priv fn wire_links(h: RecordHistory,links: Value) -> Cbor fails { CliError } {
     move out
 }
 
-priv fn wire_record(h: RecordHistory,row: Value) -> Cbor fails { CliError } {
+priv fn wire_record(h: RecordHistory,row: Value,held: Value = missing()) -> Cbor fails { CliError } {
     let path = row.field("path")
     let id = h.local_id(path)
     let out = cb_map()
@@ -84,6 +84,12 @@ priv fn wire_record(h: RecordHistory,row: Value) -> Cbor fails { CliError } {
     let state = cb_map()
     state.add(0,cb_uint(0))
     state.add(1,cb_uint(0))
+    if held.has(id) {
+        let ref = cb_map()
+        ref.add(0,wire_id(id)?)
+        ref.add(1,cb_uint(held.get(id).i().to_u64()))
+        state.add(2,move ref)
+    }
     out.add(8,move state)
     if row.has("diagnostics") { out.add(9,wire_issues(row.get("diagnostics"))?) }
     if row.has("values") { out.add(10,wire_value(row.get("values"))?) }
@@ -92,9 +98,9 @@ priv fn wire_record(h: RecordHistory,row: Value) -> Cbor fails { CliError } {
     move out
 }
 
-priv fn wire_records(h: RecordHistory,rows: Value) -> Cbor fails { CliError } {
+priv fn wire_records(h: RecordHistory,rows: Value,held: Value) -> Cbor fails { CliError } {
     let out = cb_array()
-    for row in rows.items { out.items.push(wire_record(h,row)?) }
+    for row in rows.items { out.items.push(wire_record(h,row,held)?) }
     move out
 }
 

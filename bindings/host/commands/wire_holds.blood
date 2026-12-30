@@ -1,0 +1,88 @@
+namespace mdbase
+
+// For a folder hold, mine is the outside editor's file and theirs is the
+// accepted document. Both sides come from the same observation.
+priv fn client_hold_views(state: FolderState) -> Cbor fails { CliError } {
+    let out = cb_array()
+    for held in state.holds.items {
+        let path = held.field("path")
+        let .Some(theirs) = view_file(state.accepted,path) else { fail store_failure("Missing held document") }
+        let mine = view_file(state.live.disk,path)
+        let row = cb_map()
+        row.add(0,wire_id(held.field("id"))?)
+        row.add(1,cb_text(path))
+        row.add(2,cb_uint(if mine.is_some() { 1 } else { 2 }))
+        row.add(3,cb_int(held.get("since").i()))
+        row.add(5,cb_text(if mine is .Some(file) { file.text.clone() } else { "" }))
+        row.add(6,cb_text(theirs.text))
+        row.add(7,cb_uint(1))
+        out.items.push(move row)
+    }
+    move out
+}
+priv fn refresh_hold_refs(state: FolderState,mut peer: WirePeer) {
+    if state.holds.items.is_empty() && peer.held.keys.is_empty() { return }
+    let keys = obj()
+    for held in state.holds.items {
+        let found = view_file(state.live.disk,held.field("path")).is_some()
+        keys.put(held.field("id"),integer(if found { 1 } else { 2 }))
+    }
+    peer.held = move keys
+}
+priv fn list_client_holds(state: FolderState,mut peer: WirePeer) -> Cbor fails { CliError } {
+    let result = client_hold_views(state)?
+    peer.reviewed = wire_digest(result)?
+    move result
+}
+
+priv fn client_resolve(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    if !peer.apply { fail CliError {code:"forbidden",reason:"read_only",message:"Resolution requires --apply"} }
+    if state_blocked(folder.state) { fail rejected_catalog() }
+    client_fields(params,2)?
+    let id = client_id(params.field(0))?
+    let how = client_enum(params.field(1),["keep_mine","take_theirs","use","delete","keep_both"])?
+    let input = single("id",string(id)).with("how",string(how))
+    if how == "use" { input.put("text",string(client_string(params.field(2))?)) }
+    else if params.field(2).kind != .Missing { fail bad_argument("Only the use resolution accepts text") }
+    if !peer.held.has(id) { fail host_failure("not_found","No open hold with that ID") }
+    assert_ownership(folder)?
+    if !peer.reviewed.is_empty() && peer.reviewed != wire_digest(client_hold_views(folder.state)?)? {
+        fail CliError {code:"conflict",reason:"hold_changed",message:"Refresh the held versions before resolving"}
+    }
+    enable_receipts(folder.db)?
+    let ids = id_stream(single("seed",string(cli_seed()?)))
+    let mutation = ids.uuid_v7(hosted_now())
+    let marker = single("mutation",string(mutation)).with("outcome",string("applied"))
+    marker.put("digest",string(journal_hash(input.json())))
+    let result = try hosted_call(mut folder,"resolve_hold",input,marker)
+    peer.version += 1
+    match result {
+        .Err(e) => fail e
+        .Ok(reply) => { let _ = data_ok(reply)? }
+    }
+    peer.reviewed = ""
+    client_result(mutation,"applied",false,cb_array())?
+}
+
+priv fn notify_client_state(state: FolderState,mut peer: WirePeer)
+    needs { std.sys.Stdio } fails { CliError } {
+    refresh_hold_refs(state,mut peer)
+    if peer.status_watch {
+        let status = client_status(state)
+        let signature = wire_digest(status)?
+        if signature != peer.status_seen {
+            client_send(client_push("status",move status)?)?
+            peer.status_seen = move signature
+        }
+    }
+    if peer.hold_watch {
+        let holds = client_hold_views(state)?
+        let signature = wire_digest(holds)?
+        if signature != peer.holds_seen {
+            client_send(client_push("holds",move holds)?)?
+            peer.holds_seen = signature.clone()
+            peer.reviewed = move signature
+        }
+    }
+}
