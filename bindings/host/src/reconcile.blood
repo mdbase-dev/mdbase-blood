@@ -16,7 +16,7 @@ priv struct FolderState {
     feed: FolderFeed
 }
 priv fn records_by_id(bindings: Value) -> Map<str,Value> {
-    let out: Map<str,Value> = Map.new()
+    let out: Map<str,Value> = Map.with_capacity(bindings.items.len())
     for row in bindings.items { out.insert(row.field("id"),row.clone()) }
     out
 }
@@ -44,35 +44,38 @@ priv fn reopen_bindings(mut engine: Session,viewed: FolderView,previous: Value) 
     if result.get("retry").yes() { return .None }
     if result.get("rebound").yes() {
         let bindings = list()
+        let replaced = list()
+        let originals = list()
         for row in prior.items {
             let path = row.field("path")
             let .Some(source) = view_file(viewed,path) else { fail store_failure("Missing source at $path") }
             let id = viewed.ids.get(path) ?? { fail store_failure("Missing observation at $path") }
-            let next = single("path",string(path)).with("id",row.get("id"))
-            next.put("file_id",string(id))
-            next.put("revision",string(revision(source.text)))
-            bindings.items.push(move next)
+            let rev = revision(source.text)
+            if row.field("file_id") == id && row.field("revision") == rev {
+                bindings.items.push(row.clone())
+            } else {
+                let next = single("path",string(path)).with("id",row.get("id"))
+                next.put("file_id",string(id))
+                next.put("revision",string(rev))
+                originals.items.push(row.clone())
+                replaced.items.push(next.clone())
+                bindings.items.push(move next)
+            }
         }
         result.put("bindings",move bindings)
+        result.put("replaced",move replaced)
+        result.put("originals",move originals)
     }
     .Some(move result)
 }
 
 priv fn host_candidate(mut engine: Session,viewed: FolderView,previous: Value) -> Value
     needs { std.sys.Random,std.sys.Clock } fails { CliError } {
-    let times = obj()
-    for path in viewed.files.keys {
-        if (try viewed.times.get(path)) is .Ok(ms) {
-            times.keys.push(path.clone())
-            times.items.push(integer(ms))
-        }
+    let history = match try folder_history(viewed.files,viewed.times) {
+        .Ok(h) => h
+        .Err(e) => fail observation_error(e.result())
     }
-    let state = single("files",viewed.files.clone())
-    state.put("mtimes",move times)
-    let open = single("action",string("history_open")).with("policy",string("local"))
-    open.put("state",move state)
-    let begun = engine.command(open)
-    if !begun.get("valid").yes() { fail observation_error(begun) }
+    accept_history(mut engine,move history,"local")
     if reopen_bindings(mut engine,viewed,previous)? is .Some(reply) { return move reply }
     let ids = obj()
     for path in viewed.files.keys {
@@ -179,13 +182,25 @@ priv fn announce_scan(mut state: FolderState,delta: Value) {
     let updates = single("put",move changed).with("remove",delta.get("remove"))
     append_feed(mut state.feed,state.records,updates,list())
 }
+// With the same exact record and resource paths there are no removals
+// or reclassifications. The joined read located stale cache entries,
+// including missing rows, and rebinding compared every observed identity
+// and revision. Reuse both results on a fresh open with no held files.
+priv fn same_resources(previous: Value,candidate: Value) -> bool {
+    let resources = candidate.get("resources")
+    let .Some(prior) = previous.peek("previous_resources") else { return false }
+    if resources.items.len() != prior.keys.len() { return false }
+    for path in resources.items { if !prior.has(path.text) { return false } }
+    true
+}
+
 priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db: IdentityDb,discard: bool)
     needs { LibraryHost } fails { CliError } {
     if !discard && refresh_existing(mut state,lease,file,db)? { return }
     let live = observe_host(lease,db,missing(),false)?
     if !discard && state.ready && state.missing.is_empty() && state.issues.kind is .Missing &&
        scan_unchanged(state.live,live) { return }
-    let previous = previous_bindings(db)?
+    let (previous,stale) = previous_bindings(db,live.disk)?
     let viewed = live.disk.clone()
     let holds = restore_held(db,mut viewed,live.skipped.keys())?
     let engine = Session {}
@@ -215,10 +230,22 @@ priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db:
         refuse_hosted(mut state,db,move live,previous,move refusal,move holds,discard)?
         return
     }
-    let delta = sync_bindings(db,previous,candidate,viewed)?
+    let rebound = !state.ready && holds.items.is_empty() && candidate.has("replaced") && same_resources(previous,candidate)
+    let delta = if rebound {
+        let put = candidate.get("replaced")
+        let .Some(before) = candidate.peek("originals") else { fail store_failure("Missing old bindings") }
+        for i in 0..put.items.len() {
+            if put.items[i].field("revision") != before.items[i].field("revision") {
+                let _ = stale.insert(put.items[i].field("path"))
+            }
+        }
+        save_bindings(db,previous,candidate,viewed,stale.items(),move put,list())?
+    } else { sync_bindings(db,previous,candidate,viewed)? }
     let .Some(put) = delta.peek("put") else { fail store_failure("Missing record delta") }
     if !put.items.is_empty() || !delta.get("remove").items.is_empty() {
-        if !state.ready {
+        if rebound {
+            state.records = records_by_id(candidate.get("originals"))
+        } else if !state.ready {
             let .Some(prior) = previous.peek("prior") else { fail store_failure("Missing previous records") }
             state.records = records_by_id(prior)
         }

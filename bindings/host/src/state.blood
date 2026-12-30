@@ -54,24 +54,30 @@ priv fn require_settled(db: IdentityDb) needs { LocalSql } fails { CliError } {
         fail store_failure("An interrupted write needs recovery. Close and reopen the collection")
     }
 }
-priv fn previous_bindings(db: IdentityDb) -> Value needs { LocalSql } fails { CliError } {
+priv fn previous_bindings(db: IdentityDb,observed: FolderView) -> (Value,Set<str>) needs { LocalSql } fails { CliError } {
     require_settled(db)?
-    let records = db.rows("SELECT id,path,revision,file_id FROM records ORDER BY path",[])?
+    let (records,stale) = previous_records(db,observed)?
     let aliases = obj()
     for row in db.rows("SELECT name,id FROM aliases ORDER BY name",[])?.items {
         aliases.keys.push(row.field("name"))
         aliases.items.push(row.get("id"))
     }
     let previous = obj()
-    let rows = db.rows("SELECT a.path,a.digest,a.content FROM accepted a LEFT JOIN records r ON a.path=r.path WHERE r.id IS NULL ORDER BY a.path",[])?
+    let rows = db.rows("SELECT a.path,a.digest,a.content,a.modified FROM accepted a LEFT JOIN records r ON a.path=r.path WHERE r.id IS NULL ORDER BY a.path",[])?
     for row in rows.items {
-        previous.keys.push(row.field("path"))
-        previous.items.push(Value {kind:.Text,text:cached_record(row)?})
+        let path = row.field("path")
+        let text = cached_record(row)?
+        if !(view_file(observed,path) is .Some(file) && file.text == text &&
+             row.get("modified").strict(view_time(observed,path))) {
+            let _ = stale.insert(path.clone())
+        }
+        previous.keys.push(move path)
+        previous.items.push(Value {kind:.Text,text:move text})
     }
     let out = single("prior",move records)
     out.put("aliases",move aliases)
     out.put("previous_resources",move previous)
-    out
+    (move out,move stale)
 }
 
 // A failed definition scan may require the entire previous collection.
@@ -233,8 +239,13 @@ priv fn sync_bindings(db: IdentityDb,previous: Value,reply: Value,viewed: Folder
         changed.push(move path)
     }
     for name in cache.keys() { changed.push(name.clone()) }
-    let delta = single("remove",texts(known.keys()))
-    let needed = !put.items.is_empty() || !known.is_empty() || !changed.is_empty()
+    save_bindings(db,previous,reply,viewed,move changed,move put,texts(known.keys()))?
+}
+priv fn save_bindings(db: IdentityDb,previous: Value,reply: Value,viewed: FolderView,
+                      move changed: Vec<str>,move put: Value,move removed: Value) -> Value
+    needs { LocalSql } fails { CliError } {
+    let needed = !put.items.is_empty() || !removed.items.is_empty() || !changed.is_empty()
+    let delta = single("remove",move removed)
     delta.put("put",move put)
     let aliases = reply.get("aliases")
     if !previous.get("aliases").strict(aliases) { delta.put("aliases",move aliases) }

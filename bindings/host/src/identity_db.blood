@@ -115,3 +115,39 @@ pub fn IdentityDb.one(db: IdentityDb,sql: str,values: Vec<Value>) -> Value needs
     rows.items.try_pop() ?? missing()
 }
 priv fn stored_bytes(text: str) -> Value { Value {kind:.Bytes,text:text.clone()} }
+
+// Read the fixed shape once. The optional time is evidence about the
+// accepted cache only when its digest agrees with the stored revision.
+// The caller still checks the bytes just read from every file, together
+// with its physical identity, classification, aliases and definition set.
+priv fn previous_records(db: IdentityDb,observed: FolderView) -> (Value,Set<str>)
+    needs { LocalSql } fails { CliError } {
+    let sql = "SELECT r.id,r.path,r.revision,r.file_id,CASE WHEN r.revision='sha256:'||a.digest THEN a.modified END "
+    sql.push("FROM records r LEFT JOIN accepted a ON a.path=r.path ORDER BY r.path")
+    db.prepare(sql)?
+    db.bind([])?
+    let rows = list()
+    rows.items.reserve(observed.files.keys.len())
+    let stale: Set<str> = Set.new()
+    let remaining = 134217728u64
+    while true {
+        let code = LocalSql.step(db.key)
+        if code == 101 { break }
+        if code != 100 { fail store_failure("Cannot read folder identities ($code)") }
+        if rows.items.len() >= 200000 { fail store_failure("Too many rows in local store") }
+        let id = db.cell(0,0)?
+        let path = db.cell(1,0)?
+        let rev = db.cell(2,0)?
+        let file = db.cell(3,0)?
+        let size = id.text.len()+path.text.len()+rev.text.len()+file.text.len()
+        if size > remaining { fail store_failure("Local query exceeds size limit") }
+        remaining -= size
+        let time = db.cell(4,0)?
+        if time.kind != .Int || !((try observed.times.get(path.text)) is .Ok(ms) && time.i() == ms) {
+            let _ = stale.insert(path.text.clone())
+        }
+        rows.items.push(Value {kind:.Object,keys:["id","path","revision","file_id"],
+            items:[move id,move path,move rev,move file]})
+    }
+    (move rows,move stale)
+}

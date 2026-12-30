@@ -306,6 +306,13 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
         _ => reject("invalid_request")
     }
 }
+priv fn accept_history(mut s: Session,move h: RecordHistory,policy: str) {
+    s.invalidate_plan_reads()
+    s.history = .Some(move h)
+    s.admission = policy.clone()
+    s.version = 0
+}
+
 pub fn Session.history_request(mut s: Session,args: Value) -> Value {
     if args.field("action") == "history_open" {
         let policy = args.field("policy")
@@ -315,10 +322,7 @@ pub fn Session.history_request(mut s: Session,args: Value) -> Value {
             .Ok(value) => value
             .Err(e) => return e.result()
         }
-        s.invalidate_plan_reads()
-        s.history = .Some(move history)
-        s.admission = move policy
-        s.version = 0
+        accept_history(mut s,move history,policy)
         return valid_result(true)
     }
     let .Some(history) = s.history.take() else { return reject("collection_not_open") }

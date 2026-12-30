@@ -142,9 +142,10 @@ priv fn canonical_local_id(id: str) -> bool {
 pub fn RecordHistory.bind_exact(mut h: RecordHistory,paths: Value,aliases: Value) -> Value {
     let retry = valid_result(true).with("retry",boolean(true))
     if paths.kind != .Object || paths.keys.len() != h.records.len() || aliases.kind != .Object { return retry }
-    let index: Map<str,u64> = Map.new()
-    let order: Vec<u64> = []
-    let seen: Set<u64> = Set.new()
+    let n = h.records.len()
+    let index: Map<str,u64> = Map.with_capacity(n)
+    let order: Vec<u64> = Vec.with_capacity(n)
+    let seen: Set<u64> = Set.with_capacity(n)
     for i in 0..paths.keys.len() {
         let path = paths.keys[i]
         let id = paths.items[i]

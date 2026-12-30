@@ -268,3 +268,139 @@ test('an observation whose SQLite transaction failed cannot expose a speculative
   try { assert.equal((await reopened.get(record)).body,'edited'); }
   finally { await reopened.close(); }
 });
+
+test('large-folder reopen verifies bytes, identities, cache times, resources and alias ownership',async t=>{
+  const root=folder(t);
+  const name=i=>'Note'+String(i).padStart(3,'0')+'.md';
+  const path=i=>join(root,name(i));
+  const original=i=>'Initial '+i+'\n';
+  await (await Collection.init(root,{timezone:'UTC'},options)).close();
+  const fixed=new Date(1720000000000);
+  const setTime=(i,at=fixed)=>fs.utimesSync(path(i),at,at);
+  for(let i=0;i<160;i++){
+    fs.writeFileSync(path(i),original(i));
+    setTime(i);
+  }
+  const open=()=>assert.ok(run(root,'root').ok);
+  const inspect=fn=>{
+    const db=new DatabaseSync(database(root));
+    try{return fn(db)}finally{db.close()}
+  };
+  const state=i=>inspect(db=>db.prepare(
+    'SELECT r.id,r.file_id,r.revision,a.modified,a.digest,a.content FROM records r LEFT JOIN accepted a ON a.path=r.path WHERE r.path=?'
+  ).get(name(i)));
+  open();
+  const start=[0,1,2,3,4].map(state);
+  open();
+  assert.deepEqual(start,[0,1,2,3,4].map(state));
+
+  fs.writeFileSync(path(0),'Changed 0\n');
+  setTime(0);
+  open();
+  const edited=state(0);
+  assert.equal(edited.id,start[0].id);
+  assert.equal(edited.modified,start[0].modified);
+  assert.notEqual(edited.revision,start[0].revision);
+  assert.equal(edited.revision,'sha256:'+edited.digest);
+  assert.equal(Buffer.from(edited.content).toString(),'Changed 0\n');
+
+  fs.writeFileSync(join(root,'swap'),original(1));
+  fs.renameSync(join(root,'swap'),path(1));
+  setTime(1);
+  open();
+  const replaced=state(1);
+  assert.equal(replaced.id,start[1].id);
+  assert.equal(replaced.revision,start[1].revision);
+  assert.equal(replaced.modified,start[1].modified);
+  assert.notEqual(replaced.file_id,start[1].file_id);
+
+  const later=new Date(+fixed+3600000);
+  setTime(2,later);
+  open();
+  assert.equal(state(2).modified,+later);
+  assert.equal(state(2).revision,start[2].revision);
+  inspect(db=>db.prepare("UPDATE accepted SET digest='bad' WHERE path=?").run(name(3)));
+  open();
+  assert.deepEqual(state(3),start[3]);
+  inspect(db=>db.prepare('DELETE FROM accepted WHERE path=?').run(name(4)));
+  open();
+  assert.deepEqual(state(4),start[4]);
+
+  // A stale alias that now names a live record must disappear even if
+  // every file on disk still matches the previous snapshot.
+  inspect(db=>db.prepare('INSERT INTO aliases(name,id) VALUES(?,?)').run(name(0).toLowerCase(),start[1].id));
+  open();
+  assert.equal(inspect(db=>db.prepare('SELECT count(*) AS n FROM aliases').get().n),0);
+  const config=join(root,'mdbase.yaml');
+  const text=fs.readFileSync(config,'utf8')+'# observed definition\n';
+  fs.writeFileSync(config,text);
+  open();
+  assert.equal(Buffer.from(inspect(db=>db.prepare("SELECT content FROM accepted WHERE path='mdbase.yaml'").get().content)).toString(),text);
+
+  const reopenEvents=async()=>{
+    const db=await Collection.open(root,options);
+    try{
+      const {cursor}=await db.changes();
+      const page=await db.changes(cursor.split(':')[0]+':0');
+      assert.equal(page.reset,false);
+      return page.changes.map(({id,path,kind})=>({id,path,kind})).sort((a,b)=>a.path.localeCompare(b.path));
+    }finally{await db.close()}
+  };
+  // Simultaneously change content, metadata, an alias and a definition.
+  // The opening feed reports only the two actual document changes.
+  const before=[5,6,7,8,9].map(state);
+  for(const i of [5,8]){
+    fs.writeFileSync(path(i),'Changed '+i+'\n');
+    setTime(i,i===5?fixed:later);
+  }
+  fs.writeFileSync(join(root,'swap'),original(6));
+  fs.renameSync(join(root,'swap'),path(6));
+  setTime(6);
+  setTime(7,later);
+  const updated=text+'# fresh config\n';
+  fs.writeFileSync(config,updated);
+  inspect(db=>{
+    db.prepare("UPDATE accepted SET digest='bad' WHERE path=?").run(name(5));
+    db.prepare('DELETE FROM accepted WHERE path=?').run(name(9));
+    db.prepare('INSERT INTO aliases(name,id) VALUES(?,?)').run(name(5).toLowerCase(),before[1].id);
+  });
+  assert.deepEqual(await reopenEvents(),[5,8].map(i=>({id:before[i-5].id,path:name(i),kind:'put'})));
+  for(const i of [5,6,7,8,9]){
+    const saved=state(i);
+    assert.equal(saved.id,before[i-5].id);
+    assert.equal(saved.revision,'sha256:'+saved.digest);
+    assert.equal(saved.modified,i===7||i===8?+later:+fixed);
+    assert.equal(Buffer.from(saved.content).toString(),fs.readFileSync(path(i),'utf8'));
+  }
+  assert.notEqual(state(6).file_id,before[1].file_id);
+  assert.equal(inspect(db=>db.prepare('SELECT count(*) AS n FROM aliases').get().n),0);
+  assert.equal(Buffer.from(inspect(db=>db.prepare("SELECT content FROM accepted WHERE path='mdbase.yaml'").get().content)).toString(),updated);
+  assert.deepEqual(await reopenEvents(),[]);
+
+  // A rename or a deletion and addition with equal record counts must
+  // return to identity matching and find the removed cache entries.
+  const old=state(10);
+  fs.renameSync(path(10),path(160));
+  open();
+  assert.equal(state(160).id,old.id);
+  assert.equal(state(10),undefined);
+  assert.equal(inspect(db=>db.prepare('SELECT count(*) AS n FROM accepted WHERE path=?').get(name(10)).n),0);
+  fs.writeFileSync(path(161),'Brand new record\n');
+  fs.unlinkSync(path(11));
+  open();
+  assert.equal(state(11),undefined);
+  assert.equal(Buffer.from(state(161).content).toString(),'Brand new record\n');
+
+  // Refusing a different catalog must restore the most recently admitted
+  // bytes, including the edit whose timestamp was deliberately restored.
+  fs.writeFileSync(config,'bad: [\n');
+  fs.writeFileSync(path(0),'Another 0\n');
+  setTime(0);
+  const db=await Collection.open(root,options);
+  try{
+    const row=await db.get(name(0));
+    assert.equal(row.id,edited.id);
+    assert.equal(row.body,'Changed 0\n');
+  }finally{await db.close()}
+  assert.equal(fs.readFileSync(path(0),'utf8'),'Another 0\n');
+});
