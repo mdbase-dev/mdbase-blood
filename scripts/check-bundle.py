@@ -121,7 +121,7 @@ def check(rebuild):
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="mdbase-blood-check-", dir=base.resolve()) as empty:
             env["BLOOD_CACHE_DIR"] = empty
-            subprocess.run(["make", "all", "shared", "test", "playground"], check=True, env=env, cwd=here)
+            subprocess.run(["make", "all", "shared", "test", "playground", "models"], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
         for output in ["mdbase", "mdbase.wasm", "playground.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:

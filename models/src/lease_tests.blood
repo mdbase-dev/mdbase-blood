@@ -1,0 +1,424 @@
+namespace mdbase
+
+// The model has one admitted run and one single-item action. Its two
+// workers can reclaim even their own expired lease (the ABA case). Time
+// advances once. A provider may or may not support request deduplication.
+// None of the model transitions use an implementation type or function.
+
+@derive(Copy, Eq, Hash)
+priv enum LeaseStage { Queue, Work, Pending, Success, Failed, Cancelled, Unknown, Invalid }
+@derive(Copy, Eq, Hash)
+priv enum LeaseOp {
+    ClaimA, ClaimB, AdvanceTime, Deny, Cancel, Start, Redeliver,
+    Complete, Late, WrongWorker, WrongAttempt,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LeaseWorld {
+    phase: LeaseStage = .Queue
+    owner: u8 = 0
+    later: bool = false
+    expired: bool = false
+    recovered: bool = false
+    denied: bool = false
+    cancelled: bool = false
+    attempts: u64 = 0
+}
+@derive(Copy)
+priv struct LeaseRules { replay: bool }
+
+priv fn lease_final(s: LeaseWorld) -> bool {
+    s.phase is .Success | .Failed | .Unknown | .Cancelled
+}
+priv fn end_lease(input: LeaseWorld, phase: LeaseStage) -> LeaseWorld {
+    let s = input
+    s.phase = phase
+    s.owner = 0
+    s.recovered = false
+    s.expired = false
+    s
+}
+priv fn lease_rule(input: LeaseWorld, a: LeaseOp, replay: bool) -> (LeaseWorld, str) {
+    let s = input
+    match a {
+        .ClaimA | .ClaimB => {
+            if lease_final(s) { return (s,"invalid_run_transition") }
+            if s.owner != 0 && !s.expired { return (s,"no_work") }
+            if s.phase is .Queue { s.phase = .Work }
+            s.owner = if a is .ClaimA { 1u8 } else { 2u8 }
+            s.recovered = s.phase is .Pending
+            s.expired = false
+            return (s,"claim")
+        }
+        .AdvanceTime => {
+            s.later = true
+            s.expired = true
+            return (s,"expired")
+        }
+        .Deny => {
+            s.denied = true
+            return (s,"revoked")
+        }
+        .Cancel => {
+            if !lease_final(s) {
+                s.cancelled = true
+                if s.phase != .Pending { s = end_lease(s,.Cancelled) }
+            }
+            return (s,"cancel")
+        }
+        .Late | .WrongWorker => return (s,"stale_lease")
+        _ => ()
+    }
+    if s.owner == 0 || s.expired { return (s,"stale_lease") }
+    if a is .Complete | .WrongAttempt {
+        if s.phase != .Pending { return (s,"no_pending_attempt") }
+        if s.recovered { return (s,"recovery_required") }
+        if a is .WrongAttempt { return (s,"outcome_evidence_mismatch") }
+        return (end_lease(s,.Success),"succeeded")
+    }
+    if s.phase is .Pending {
+        if !s.recovered { return (s,"attempt_pending") }
+        if !replay || s.cancelled || s.denied { return (end_lease(s,.Unknown),"indeterminate") }
+        s.recovered = false
+        if a is .Redeliver { return (s,"retained") }
+        s.attempts += 1
+        return (s,"retry")
+    }
+    if a is .Redeliver { return (s,"no_pending_attempt") }
+    if s.denied { return (end_lease(s,.Failed),"failed") }
+    s.phase = .Pending
+    s.attempts = 1
+    (s,"dispatch")
+}
+
+impl verify.Named<LeaseOp> for LeaseRules {
+    fn action_name(_m: Self, op: LeaseOp) -> str {
+        match op {
+            .ClaimA => "claim-alice", .ClaimB => "claim-bob", .AdvanceTime => "expire",
+            .Deny => "revoke", .Cancel => "cancel", .Start => "next", .Redeliver => "redeliver",
+            .Complete => "complete", .Late => "late", .WrongWorker => "wrong-worker",
+            .WrongAttempt => "wrong-attempt",
+        }
+    }
+}
+
+impl verify.Model<LeaseWorld, LeaseOp> for LeaseRules {
+    fn init(_m: Self, mut out: Vec<LeaseWorld>) { out.push(LeaseWorld {}) }
+    fn actions(_m: Self, s: LeaseWorld, mut out: Vec<LeaseOp>) {
+        for a in [LeaseOp.ClaimA,.ClaimB,.Start,.Redeliver,.Complete,.Cancel,.WrongWorker,.WrongAttempt] {
+            out.push(a)
+        }
+        if s.later { out.push(.Late) }
+        if s.owner != 0 && !s.later { out.push(.AdvanceTime) }
+        if !s.denied && !lease_final(s) { out.push(.Deny) }
+    }
+    fn step(m: Self, s: LeaseWorld, a: LeaseOp) -> Option<LeaseWorld> {
+        if a is .Late && !s.later { return .None }
+        if a is .AdvanceTime && (s.later || s.owner == 0) { return .None }
+        if a is .Deny && (s.denied || lease_final(s)) { return .None }
+        let (next,_) = lease_rule(s,a,m.replay)
+        .Some(next)
+    }
+    fn check(m: Self, s: LeaseWorld, mut broken: Vec<verify.FailureId>) {
+        if (s.owner != 0) != (s.phase is .Work | .Pending) || (s.expired && !s.later) {
+            broken.push(verify.FailureId.invariant("holder",.Custom("invalid-lease")))
+        }
+        if (s.phase is .Pending | .Success | .Unknown) != (s.attempts > 0) {
+            broken.push(verify.FailureId.invariant("attempt",.Custom("response-without-intent")))
+        }
+        if s.attempts > 1 && (!m.replay || !s.later || s.attempts > 2) {
+            broken.push(verify.FailureId.invariant("retry",.Custom("unexpected-retry")))
+        }
+        if s.recovered && (s.phase != .Pending || !s.later || s.expired) {
+            broken.push(verify.FailureId.invariant("recovery",.Custom("no-pending-intent")))
+        }
+    }
+}
+
+priv struct LeaseFixture {
+    context: Value
+    initial: Value
+    id: str
+    replay: bool
+}
+
+priv fn admitted_lease(replay: bool) -> LeaseFixture fails { YamlError, WriteError } {
+    let ctx = flow("{scope: model, now: '1970-01-01T00:00:01Z', policy: {host: {actions: [model.add]}}}")?
+    ctx.put("clients",flow("{host:{identity:{application:app, implementation:local, version: '1.0.0'}, allow:{register_contract:true, register_provider:true, register_source:true, publish:true, subscribe:true, invoke:true}}}")?)
+    let rt = open_runtime(ctx)?
+    let event = flow("{kind: mdbase.contract, contract_type: event, id: model.change, version: '1.0.0', data_schema:{dialect: json-schema-2020-12, value:{type: object}}}")?
+    let action = flow("{kind: mdbase.contract, contract_type: action, id: model.add, version: '1.0.0', behavior:{idempotency:optional,cancellation:cooperative}}")?
+    let schema = flow("{dialect: json-schema-2020-12, value:{type:object}}")?
+    action.put("input_schema",schema.clone())
+    action.put("output_schema",move schema)
+    let artifacts = list()
+    artifacts.items.push(move event)
+    artifacts.items.push(move action)
+    let register = flow("{op: register_contracts, client: host}")?.with("artifacts",move artifacts)
+    let source = flow("{op: register_source, client: host, id: src, source: 'urn:model:tasks', contract:{id:model.change,version:'1.0.0'}}")?
+    let provider = flow("{op: register_provider, client: host, id: p, handler_id: add, cancellation:cooperative, contract:{id:model.add,version:'1.0.0'}}")?
+    provider.put("idempotency",string(if replay { "request" } else { "none" }))
+    for cmd in [register,source,provider] {
+        let result = rt.bridge.command(cmd)?
+        if !result.get("valid").yes() { fail rejection("model_declaration") }
+    }
+    let row = rt.admit_event(flow("{client:host, publication:{client:host,source_id:src,id:evt,data:{}}, workflows:[{type:runtime_workflow, id:w, enabled:true,triggers:[{id:t,event:{id:model.change,version:'^1.0.0'}}],steps:[{id:a,action:{id:model.add,version:'^1.0.0'},input:{}}]}]}")?)?
+    let ids = row.get("run_ids").strings()
+    if ids.len() != 1 { fail rejection("model_admission") }
+    LeaseFixture {context:move ctx,initial:rt.state(),id:ids[0].clone(),replay}
+}
+
+// Snapshots include all persisted state, plus the concrete worker's ability
+// to present a stale token after a restart. The model never sees this data.
+@derive(Eq)
+priv struct LeaseSnap {
+    bytes: str
+    stale: str
+    later: bool
+    denied: bool
+}
+@derive(Copy, Eq)
+priv enum LeaseMutation { None, BypassFence, InventRetry, DropRevocation }
+priv struct LeaseHost {
+    fixture: LeaseFixture
+    disk: Value = missing()
+    stale: Value = missing()
+    later: bool = false
+    denied: bool = false
+    result: str = ""
+    mutation: LeaseMutation = .None
+}
+
+priv fn lease_observation(code: LeaseHost) -> LeaseWorld {
+    let runs = code.disk.get("runs")
+    if runs.items.len() != 1 { return LeaseWorld {phase:.Invalid} }
+    let r = runs.get(code.fixture.id)
+    let pending = r.has("pending")
+    let lease = r.get("lease")
+    let now = if code.later { 3000i64 } else { 1000i64 }
+    let phase: LeaseStage = match r.field("status") {
+        "queued" => .Queue
+        "running" => if pending { LeaseStage.Pending } else { LeaseStage.Work }
+        "succeeded" => .Success
+        "failed" => .Failed
+        "cancelled" => .Cancelled
+        "indeterminate" => .Unknown
+        _ => .Invalid
+    }
+    let who = match lease.field("owner") {
+        "alice" => 1u8
+        "bob" => 2u8
+        "" => 0u8
+        _ => 3u8
+    }
+    LeaseWorld {
+        phase,owner:who,later:code.later,expired:r.has("lease") && lease.get("expires_ms").i() <= now,
+        recovered:pending && r.field("dispatch_token") != lease.field("token"),
+        denied:code.denied,cancelled:r.get("cancel_requested").yes(),
+        attempts:r.get("attempts").items.len()+if pending { 1u64 } else { 0u64 }
+    }
+}
+priv fn lease_answer(dispatch: Value) -> Value {
+    let evidence = dispatch.only(["request_id","invocation_id","attempt_id","contract","provider","declaration_digest","handler_id"])
+    evidence.with("status",string("succeeded")).with("output",obj())
+}
+priv fn lease_command(run: Value, action: LeaseOp) -> Value {
+    let lease = run.get("lease")
+    let cmd = single("run_id",run.get("id"))
+    if action is .ClaimA | .ClaimB {
+        return cmd.with("op",string("claim")).with("lease_ms",integer(1000))
+            .with("worker",string(if action is .ClaimA { "alice" } else { "bob" }))
+    }
+    if action is .Cancel { return cmd.with("op",string("cancel")) }
+    let who = lease.field("owner")
+    let other = if who == "alice" { "bob" } else { "alice" }
+    cmd.put("worker",string(if action is .WrongWorker { other } else { who }))
+    cmd.put("token",lease.get("token"))
+    if action is .Start { return cmd.with("op",string("next")) }
+    if action is .Redeliver { return cmd.with("op",string("redeliver")) }
+    let pending = run.get("pending")
+    let result = lease_answer(pending)
+    if action is .WrongAttempt { result.put("attempt_id",string("changed")) }
+    cmd.with("op",string("complete")).with("provider_client",pending.get("provider_client")).with("outcome",move result)
+}
+
+priv fn lease_reply(old: Value, cmd: Value, row: Value) -> str {
+    if !row.get("valid").yes() { return row.get("error").field("code") }
+    if cmd.field("op") == "claim" {
+        let lease = row.get("lease")
+        if lease.field("token").is_empty() || lease.field("token") == old.get("lease").field("token") ||
+            lease.field("owner") != cmd.field("worker") || row.get("recovered").yes() != old.has("lease") {
+            return "invalid-claim"
+        }
+        return "claim"
+    }
+    if cmd.field("op") == "cancel" { return "cancel" }
+    if !row.has("dispatch") { return row.field("status") }
+    let before = old.get("pending")
+    let after = row.get("dispatch")
+    if after.field("attempt_id").is_empty() || after.field("invocation_id").is_empty() { return "no-identity" }
+    if !old.has("pending") { return "dispatch" }
+    if row.get("redelivery").yes() {
+        return if before.strict(after) { "retained" } else { "altered" }
+    }
+    let evidence: Vec<str> = ["request_id","invocation_id","input","idempotency_key","provider","handler_id","contract","declaration_digest"]
+    if !before.only(evidence).strict(after.only(evidence)) || before.field("attempt_id") == after.field("attempt_id") {
+        return "altered"
+    }
+    "retry"
+}
+
+impl verify.Snapshot<LeaseSnap> for LeaseHost {
+    fn save(c: Self) -> LeaseSnap {
+        LeaseSnap {bytes:c.disk.json(),stale:c.stale.json(),later:c.later,denied:c.denied}
+    }
+    fn restore(mut c: Self, move snap: LeaseSnap) {
+        c.disk = strict_json(snap.bytes) ?? missing()
+        c.stale = strict_json(snap.stale) ?? missing()
+        c.later = snap.later
+        c.denied = snap.denied
+        c.result = ""
+    }
+}
+impl verify.Sut<LeaseWorld, LeaseOp> for LeaseHost {
+    fn reset(mut c: Self) {
+        c.disk = c.fixture.initial.clone()
+        c.stale = obj()
+        c.later = false
+        c.denied = false
+        c.result = ""
+    }
+    fn observe(c: Self) -> LeaseWorld { lease_observation(c) }
+    fn apply(mut c: Self, a: LeaseOp) fails { verify.Refused } {
+        let before = c.disk.get("runs").get(c.fixture.id)
+        // Bound the external stimuli. Runtime commands, including every
+        // invalid completion and claim, still reach the real dispatcher.
+        if a is .Late && !c.stale.has("run_id") { fail verify.Refused {} }
+        if a is .Deny {
+            if c.denied || terminal(before.field("status")) { fail verify.Refused {} }
+            c.denied = true
+            c.result = "revoked"
+            return
+        }
+        if a is .AdvanceTime {
+            if c.later || !before.has("lease") { fail verify.Refused {} }
+            c.later = true
+            c.stale = lease_command(before,.Complete)
+            c.result = "expired"
+            return
+        }
+        let cmd = if a is .Late { c.stale.clone() } else { lease_command(before,a) }
+        if a is .Late && c.mutation is .BypassFence && before.has("pending") && c.stale.get("outcome").has("attempt_id") &&
+            before.field("dispatch_token") == before.get("lease").field("token") &&
+            before.get("pending").field("attempt_id") == c.stale.get("outcome").field("attempt_id") {
+            // Simulate a host forwarding a stale result with a replacement
+            // lease's credentials after an ownership change.
+            cmd.put("token",before.get("lease").get("token"))
+            cmd.put("worker",before.get("lease").get("owner"))
+        }
+        if c.mutation is .InventRetry && a is .Redeliver && before.has("pending") {
+            cmd.put("op",string("next"))
+        }
+        let request = c.fixture.context.with("state",c.disk.clone()).with("command",cmd.clone())
+        if c.later { request.put("now",string("1970-01-01T00:00:03Z")) }
+        if c.denied && c.mutation != .DropRevocation { request.put("policy",obj()) }
+        let reply = run_runtime(request)
+        let next = reply.get("state")
+        if !reply.get("valid").yes() && !next.strict(c.disk) { fail verify.Refused {} }
+        c.result = lease_reply(before,cmd,reply)
+        c.disk = move next
+    }
+}
+
+priv fn check_lease_codes(s: LeaseWorld, a: LeaseOp, code: LeaseHost) -> bool {
+    let (_,expected) = lease_rule(s,a,code.fixture.replay)
+    code.result == expected
+}
+
+priv fn prove_lease(replay: bool) needs { std.test.Asserts,std.sys.Stdio } fails { YamlError, WriteError, std.sys.IoError } {
+    let model = verify.spec<LeaseRules,LeaseWorld,LeaseOp>(LeaseRules {replay})
+    let g = model.explore(.{name:"lease",max_states:.Some(4096u64)})
+    let host = LeaseHost { fixture:admitted_lease(replay)? }
+    let p = model.try_refine_out(g,mut host,.{name:"runtime"},
+        |s:LeaseWorld| -> LeaseWorld { s },
+        |s:LeaseWorld, a:LeaseOp, code:LeaseHost| -> bool { check_lease_codes(s,a,code) })
+    p.assert_proved()
+    if p is .Proved { stats } {
+        if stats is .Graph { states,edges,depth,.. } {
+            assert states >= 100 && edges >= 900
+            let abstract = g.states_len()
+            let transitions = g.generated_edges()
+            std.sys.Stdio.write_out("lease replay=$replay model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+        }
+    }
+}
+
+test "model: recover request-idempotent work after a lease expires" { provide { std.sys.SystemStdio } { prove_lease(true)? } }
+test "model: reconcile uncertain non-idempotent work without a new effect" { provide { std.sys.SystemStdio } { prove_lease(false)? } }
+
+test "model: broken worker integrations must produce specific counterexamples" {
+    let rules = LeaseRules {replay:true}
+    let model = verify.spec<LeaseRules,LeaseWorld,LeaseOp>(rules)
+    let g = model.explore(.{name:"lease",max_states:.Some(4096u64)})
+    for bug in [LeaseMutation.BypassFence,.InventRetry,.DropRevocation] {
+        let host = LeaseHost {fixture:admitted_lease(true)?,mutation:bug}
+        let p = model.try_refine_out(g,mut host,.{name:"fault"},
+            |s:LeaseWorld| -> LeaseWorld { s },
+            |s:LeaseWorld, a:LeaseOp, code:LeaseHost| -> bool { check_lease_codes(s,a,code) })
+        if p is .Violated { id, witness,.. } {
+            let expected = match bug {
+                .BypassFence => "late"
+                .InventRetry => "redeliver"
+                .DropRevocation => "next"
+                .None => ""
+            }
+            assert id.op == expected
+            if witness is .Edge {steps,..} {
+                let ops: Vec<str> = []
+                for action in steps { ops.push(verify.Named.action_name(rules,action)) }
+                let path = join_text(ops," -> ")
+                provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("worker counterexample: $path\n")? }
+            } else { assert false }
+        } else { assert false }
+    }
+}
+
+// The worker pool eventually gets time to claim an available lease, start
+// an eligible step and return a provider response. Redelivery is optional.
+// Remove any one of these scheduling assumptions and the model must expose
+// an infinite nonterminal execution.
+@derive(Copy,Eq)
+priv enum LeaseLaw { Claim, Start, Respond }
+@derive(Copy,Eq)
+priv enum LeasePredicate { Finished }
+impl verify.Temporal<LeaseWorld,LeaseOp,LeasePredicate,LeaseLaw> for LeaseRules {
+    fn holds(_m: Self, _p: LeasePredicate, s: LeaseWorld) -> bool { lease_final(s) }
+    fn law(_m: Self, a: LeaseOp) -> Option<LeaseLaw> {
+        match a {
+            .ClaimA | .ClaimB => .Some(.Claim)
+            .Start => .Some(.Start)
+            .Complete => .Some(.Respond)
+            _ => .None
+        }
+    }
+    fn law_bit(_m: Self, law: LeaseLaw) -> u8 {
+        match law { .Claim => 0, .Start => 1, .Respond => 2 }
+    }
+}
+test "model: a fair worker with a responding provider eventually settles the run" {
+    for replay in [true,false] {
+        let model = verify.spec<LeaseRules,LeaseWorld,LeaseOp>(LeaseRules {replay})
+        let graph = model.explore(.{name:"fair-lease",max_states:.Some(4096u64)})
+        let props: Vec<verify.Property<LeasePredicate>> = [.EventuallyAlways {pred:.Finished}]
+        let all: Vec<verify.Fairness<LeaseLaw>> = [.Weak {law:.Claim},.Weak {law:.Start},.Weak {law:.Respond}]
+        model.liveness_of(graph,props,all,.{name:"worker-progress"})
+        for absent in [LeaseLaw.Claim,.Start,.Respond] {
+            let assumptions: Vec<verify.Fairness<LeaseLaw>> = []
+            for law in [LeaseLaw.Claim,.Start,.Respond] {
+                if law != absent { assumptions.push(.Weak {law}) }
+            }
+            let verdict = model.try_liveness_of(graph,props,assumptions,.{})
+            assert verdict is .Violated {witness,..} && witness is .Lasso {..}
+        }
+    }
+}

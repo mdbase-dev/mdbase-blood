@@ -22,6 +22,10 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Finite refinement checks
+
+[Blood verification](models.md) compares three finite model graphs with the production runtime and session code. The checks reached 771 distinct implementation states across the three configurations and replayed 4,383 transitions. The independent public session runner exercised all 180 complete editor orders through both transports.
+
 ## Official black-box testbed
 
 `make testbed` runs the independently published mdbase-spec runner. All 16 scenarios passed on each backend, covering two data contract, eleven event/action and three runtime scenarios. See [scope, failure model and evidence checks](testbed.md).

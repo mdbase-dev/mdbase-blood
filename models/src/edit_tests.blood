@@ -1,0 +1,302 @@
+namespace mdbase
+
+// An editor sees a version once and can send its change once. Other edits
+// interleave arbitrarily. A preview or failed batch may repeat at any point.
+@derive(Copy, Eq, Hash)
+priv enum EditOp { ReadA, ReadB, SaveA, SaveB, Move, External, Preview, Abort, StaleSync }
+
+@derive(Copy, Eq, Hash)
+priv struct EditWorld {
+    version: i64 = 1
+    alice: i64 = 0
+    bob: i64 = 0
+    done: bool = false
+    renamed: bool = false
+    synced: bool = false
+    rename_version: i64 = 0
+    sync_version: i64 = 0
+    valid: bool = true
+}
+@derive(Copy)
+priv struct EditRules {}
+
+priv fn editor_available(s: EditWorld, a: EditOp) -> bool {
+    match a {
+        .ReadA => s.alice == 0
+        .ReadB => s.bob == 0
+        .SaveA => s.alice > 0
+        .SaveB => s.bob > 0
+        .Move => !s.renamed
+        .External => !s.synced
+        _ => true
+    }
+}
+
+priv fn editor_effect(before: EditWorld, a: EditOp) -> (EditWorld,str) {
+    let s = before
+    match a {
+        .ReadA => { s.alice = s.version; return (s,"read") }
+        .ReadB => { s.bob = s.version; return (s,"read") }
+        .Preview => return (s,"preview")
+        .Abort => return (s,"path_conflict")
+        .StaleSync => return (s,"concurrent_modification")
+        .Move => { s.renamed = true; s.rename_version = s.version+1 }
+        .External => { s.synced = true; s.done = !s.done; s.sync_version = s.version+1 }
+        .SaveA | .SaveB => {
+            let ticket = if a is .SaveA { s.alice } else { s.bob }
+            if a is .SaveA { s.alice = -1 } else { s.bob = -1 }
+            if ticket != s.version { return (s,"concurrent_modification") }
+            s.done = !s.done
+        }
+    }
+    s.version += 1
+    (s,"commit")
+}
+
+impl verify.Model<EditWorld,EditOp> for EditRules {
+    fn init(_m: Self, mut out: Vec<EditWorld>) { out.push(EditWorld {}) }
+    fn actions(_m: Self, s: EditWorld, mut out: Vec<EditOp>) {
+        for a in [EditOp.ReadA,.ReadB,.SaveA,.SaveB,.Move,.External,.Preview,.Abort,.StaleSync] {
+            if editor_available(s,a) { out.push(a) }
+        }
+    }
+    fn step(_m: Self, s: EditWorld, a: EditOp) -> Option<EditWorld> {
+        if !editor_available(s,a) { return .None }
+        let (next,_) = editor_effect(s,a)
+        .Some(next)
+    }
+    fn check(_m: Self, s: EditWorld, mut broken: Vec<verify.FailureId>) {
+        let changes = s.version - 1 - if s.renamed { 1i64 } else { 0i64 }
+        if s.done != (changes % 2 == 1) || changes < 0 || changes > 3 || s.version > 5 {
+            broken.push(verify.FailureId.invariant("edit",.Custom("lost-or-duplicated-change")))
+        }
+        if s.alice > s.version || s.bob > s.version {
+            broken.push(verify.FailureId.invariant("read",.Custom("future-version")))
+        }
+    }
+}
+impl verify.Named<EditOp> for EditRules {
+    fn action_name(_m: Self, a: EditOp) -> str {
+        match a {
+            .ReadA => "read-alice", .ReadB => "read-bob", .SaveA => "save-alice", .SaveB => "save-bob",
+            .Move => "move", .External => "external-edit", .Preview => "preview", .Abort => "rollback",
+            .StaleSync => "stale-sync",
+        }
+    }
+}
+
+// Preserve the whole warmed implementation in save/restore. The identity
+// includes the precise order of the six one-shot operations that reached it.
+// Rejected and speculative commands must leave the observed state unchanged.
+priv struct EditSnap {
+    session: Session = Session {}
+    trail: Vec<EditOp> = []
+    alice: Value = missing()
+    bob: Value = missing()
+    rename_version: i64 = 0
+    sync_version: i64 = 0
+    valid: bool = true
+}
+impl std.Eq for EditSnap {
+    fn eq(x: Self, y: Self) -> bool {
+        x.trail == y.trail && x.valid == y.valid && x.rename_version == y.rename_version &&
+        x.sync_version == y.sync_version && x.alice.strict(y.alice) &&
+        x.bob.strict(y.bob) && x.session.version == y.session.version &&
+        x.session.current.snapshot(obj()).equal(y.session.current.snapshot(obj()))
+    }
+}
+@derive(Copy,Eq)
+priv enum EditFault { None, Unguarded, PublishPlan, Prefix, SkipReferences }
+priv struct EditHost {
+    state: EditSnap = EditSnap {}
+    reply: str = ""
+    fault: EditFault = .None
+}
+
+priv fn editor_note(done: bool) -> str {
+    "---\n# Fieldwork\ndone: $done # preserve this\n---\nCafé survey\n"
+}
+priv fn editor_path(s: Session) -> str {
+    if s.current.files.has("Moved.md") { "Moved.md" } else { "Task.md" }
+}
+priv fn editor_version(ticket: Value) -> i64 {
+    if ticket.kind is .Missing { 0i64 } else if ticket.kind is .Null { -1i64 } else { ticket.get("if_version").i() }
+}
+priv fn inspect_edit(snapshot: EditSnap) -> EditWorld {
+    let s = snapshot.session
+    let path = editor_path(s)
+    let moved = path == "Moved.md"
+    let done = s.current.files.field(path) == editor_note(true)
+    let link = if moved { "See [[Moved]].\n" } else { "See [[Task]].\n" }
+    let expected = single(path,string(editor_note(done))).with("List.md",string(link))
+    EditWorld {
+        version:s.version,alice:editor_version(snapshot.alice),bob:editor_version(snapshot.bob),
+        done,renamed:moved,synced:snapshot.sync_version != 0,
+        rename_version:snapshot.rename_version,sync_version:snapshot.sync_version,
+        valid:snapshot.valid && s.current.snapshot(obj()).equal(expected)
+    }
+}
+
+priv fn one_operation(s: Value) -> Value {
+    let ops = list()
+    ops.items.push(s.clone())
+    single("action",string("run")).with("operations",move ops)
+}
+priv fn session_probe(mut db: Session) -> bool {
+    let path = editor_path(db)
+    let done = db.current.files.field(path) == editor_note(true)
+    let query = single("op",string("query")).with("where",string("done == false"))
+    let links = single("op",string("evaluate_cel")).with("path",string(path)).with("expression",string("file.backlinks"))
+    let open = db.command(one_operation(query)).get("results")
+    let inbound = db.command(one_operation(links)).get("results")
+    if open.items.len() != 1 || inbound.items.len() != 1 { return false }
+    let expect = if done { list() } else { texts([path.clone()]) }
+    open.items[0].get("paths").strict(expect) && inbound.items[0].get("value").strict(texts(["[[/List]]"]))
+}
+priv fn edit_request(mut session: Session) -> Value fails { verify.Refused } {
+    let path = editor_path(session)
+    let read = single("op",string("read")).with("path",string(path))
+    let row = session.command(one_operation(read))
+    let results = row.get("results")
+    if !row.get("valid").yes() || results.items.len() != 1 { fail verify.Refused {} }
+    let done = results.items[0].get("frontmatter").get("done")
+    if done.kind != .Bool { fail verify.Refused {} }
+    let change = single("op",string("update")).with("path",string(path)).with("patch",single("done",boolean(!done.yes())))
+    one_operation(change).with("if_version",row.get("version"))
+}
+
+priv fn send_edit(mut s: EditSnap, a: EditOp, bug: EditFault) -> str fails { verify.Refused } {
+    if a is .ReadA {
+        if s.alice.kind != .Missing { fail verify.Refused {} }
+        s.alice = edit_request(mut s.session)?
+        return "read"
+    }
+    if a is .ReadB {
+        if s.bob.kind != .Missing { fail verify.Refused {} }
+        s.bob = edit_request(mut s.session)?
+        return "read"
+    }
+    let path = editor_path(s.session)
+    let args = obj()
+    match a {
+        .Move => {
+            if path == "Moved.md" { fail verify.Refused {} }
+            let rename = single("op",string("rename")).with("from",string(path)).with("to",string("Moved.md"))
+            args = one_operation(rename.with("update_refs",boolean(bug != .SkipReferences)))
+        }
+        .External | .StaleSync => {
+            if a is .External && s.sync_version != 0 { fail verify.Refused {} }
+            let next = s.session.current.files.field(path) == editor_note(false)
+            args = single("action",string("sync")).with("changes",single(path,string(editor_note(next))))
+            if a is .StaleSync { args.put("if_version",integer(0)) }
+        }
+        .SaveA | .SaveB => {
+            args = if a is .SaveA { s.alice.clone() } else { s.bob.clone() }
+            if !args.has("if_version") { fail verify.Refused {} }
+            if a is .SaveA { s.alice = nil() } else { s.bob = nil() }
+            if bug is .Unguarded && args.get("operations").items[0].field("path") == path {
+                args = args.without("if_version")
+            }
+        }
+        .Preview => {
+            args = edit_request(mut s.session)?
+            if bug != .PublishPlan { args.put("action",string("plan")) }
+        }
+        .Abort => {
+            args = edit_request(mut s.session)?
+            if bug is .Prefix { let _ = s.session.command(args.without("if_version")) }
+            let ops = args.get("operations")
+            ops.items.push(single("op",string("rename")).with("from",string(path)).with("to",string("List.md")))
+            args = args.without("if_version").with("operations",move ops)
+        }
+        _ => fail verify.Refused {}
+    }
+    let answer = s.session.command(args)
+    if a is .Move { s.rename_version = answer.get("version").i() }
+    if a is .External { s.sync_version = answer.get("version").i() }
+    if answer.get("version").i() != s.session.version { return "inconsistent-stamp" }
+    if a is .Abort {
+        let results = answer.get("results")
+        if answer.get("valid").yes() || results.items.len() != 2 || results.items[0].has("error") { return "inconsistent-batch" }
+        return results.items[1].get("error").field("code")
+    }
+    if !answer.get("valid").yes() { return answer.get("error").field("code") }
+    if a is .Preview {
+        if !answer.get("changes").has(path) { return "missing-draft" }
+        return "preview"
+    }
+    "commit"
+}
+
+impl verify.Sut<EditWorld,EditOp> for EditHost {
+    fn reset(mut host: Self) {
+        host.state = EditSnap {}
+        host.reply = ""
+        let files = single("Task.md",string(editor_note(false))).with("List.md",string("See [[Task]].\n"))
+        let ack = host.state.session.command(single("action",string("open")).with("files",move files))
+        host.state.valid = ack.get("valid").yes() && session_probe(mut host.state.session)
+    }
+    fn observe(host: Self) -> EditWorld { inspect_edit(host.state) }
+    fn apply(mut host: Self, a: EditOp) fails { verify.Refused } {
+        host.reply = send_edit(mut host.state,a,host.fault)?
+        if !(a is .Preview | .Abort | .StaleSync) { host.state.trail.push(a) }
+        host.state.valid = session_probe(mut host.state.session)
+    }
+}
+impl verify.Snapshot<EditSnap> for EditHost {
+    fn save(host: Self) -> EditSnap { host.state.clone() }
+    fn restore(mut host: Self, move snap: EditSnap) { host.state = move snap; host.reply = "" }
+}
+
+test "model: compare every editor order, source, query and backlink after each session command" {
+    let spec = verify.spec<EditRules,EditWorld,EditOp>(EditRules {})
+    let g = spec.explore(.{name:"edit",max_states:.Some(4096u64)})
+    let host = EditHost {}
+    let verdict = spec.try_refine_out(g,mut host,.{name:"session"},
+        |s:EditWorld| -> EditWorld { s },
+        |s:EditWorld,a:EditOp,h:EditHost| -> bool {
+            let (_,wanted) = editor_effect(s,a)
+            wanted == h.reply
+        })
+    verdict.assert_proved()
+    if verdict is .Proved {stats} {
+        if stats is .Graph {states,edges,depth,..} {
+            assert states == 523 && edges == 2091
+            let abstract = g.states_len()
+            let transitions = g.generated_edges()
+            provide { std.sys.SystemStdio } {
+                std.sys.Stdio.write_out("edits model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+            }
+        }
+    }
+}
+
+test "model: edits must expose a missing guard, committed preview, partial batch or lost reference" {
+    let rules = EditRules {}
+    let spec = verify.spec<EditRules,EditWorld,EditOp>(rules)
+    let g = spec.explore(.{name:"edit",max_states:.Some(4096u64)})
+    for fault in [EditFault.Unguarded,.PublishPlan,.Prefix,.SkipReferences] {
+        let host = EditHost {fault}
+        let verdict = spec.try_refine_out(g,mut host,.{name:"bad-editor"},
+            |s:EditWorld| -> EditWorld { s },
+            |s:EditWorld,a:EditOp,h:EditHost| -> bool {
+                let (_,wanted) = editor_effect(s,a)
+                wanted == h.reply
+            })
+        if verdict is .Violated {id,witness,..} {
+            match fault {
+                .Unguarded => assert id.op == "save-alice" || id.op == "save-bob"
+                .PublishPlan => assert id.op == "preview"
+                .Prefix => assert id.op == "rollback"
+                .SkipReferences => assert id.op == "move"
+                .None => assert false
+            }
+            if witness is .Edge {steps,..} {
+                let ops: Vec<str> = []
+                for action in steps { ops.push(verify.Named.action_name(rules,action)) }
+                let path = join_text(ops," -> ")
+                provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("editor counterexample: $path\n")? }
+            } else { assert false }
+        } else { assert false }
+    }
+}

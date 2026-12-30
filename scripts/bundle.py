@@ -14,6 +14,8 @@ import sys
 import tarfile
 import tempfile
 
+import models
+
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 
@@ -31,7 +33,7 @@ def sources():
     paths = output("git", "ls-files", "-z").rstrip("\0").split("\0")
     items = {}
     allowed_dirs = {"bin", "bindings", "docs", "examples", "fixtures", "lib",
-                    "profiles", "scripts", "src", "templates", "test"}
+                    "models", "profiles", "scripts", "src", "templates", "test"}
     allowed_files = {".blood-version", ".gitignore", "Makefile", "LICENSE", "README.md",
                      "package.blood", "package.json", "BLOOD-LICENSE.txt",
                      "PORT-LICENSE.txt", "UNICODE-LICENSE.txt"}
@@ -99,6 +101,9 @@ def build(frozen):
         compiler = ROOT / output("scripts/toolchain", "--archive")
         files["vendor/" + compiler.name] = compiler
         details["compiler_sha256"] = digest(compiler)
+        for name, source in models.verify_files(models.cache / models.verify_key()).items():
+            files["vendor/verify/" + name] = source
+        details["verify_sources_sha256"] = models.source_digest
     epoch = int(output("git", "log", "-1", "--format=%ct"))
     with tempfile.TemporaryDirectory(prefix="package-", dir=BUILD) as temp:
         dest = Path(temp) / (prefix + ".tar.gz")

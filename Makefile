@@ -131,7 +131,10 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: testbed standalone
+.PHONY: testbed standalone models
+models: all
+	python3 scripts/models.py
+	node scripts/model-sessions.mjs
 testbed: all
 	node --no-warnings scripts/testbed-run.mjs
 standalone: all
@@ -172,5 +175,5 @@ package: all
 .PHONY: bundle offline-kit
 bundle: package shared playground
 	python3 scripts/bundle.py
-offline-kit: package shared playground
+offline-kit: package shared playground models
 	python3 scripts/bundle.py --offline
