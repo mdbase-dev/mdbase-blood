@@ -6,6 +6,8 @@ This is an **experimental implementation**. Use a disposable copy of a collectio
 
 ## Try it
 
+With a [local archive](docs/releases.md), use the included `build/mdbase` or open `build/playground.html` in Chrome. `make bundle` produces the small source and binary archive. `make offline-kit` includes the pinned Blood distribution and checks a rebuild from an empty compiler cache.
+
 Build a standalone command with Make, Clang and a system linker. The native executable reads local collections without Node.js, a Rust runtime or an installed Blood compiler. `make setup` downloads and checks the pinned Blood 0.0.26 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
 
 ```sh
