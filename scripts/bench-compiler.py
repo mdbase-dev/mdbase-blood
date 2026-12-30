@@ -99,18 +99,27 @@ def run(root, target, version, round_no, cache, jobs, edit):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--rounds', default=2, type=int)
-    p.add_argument('--jobs', default=1, type=int, help='BLOOD_JOBS value for both compilers')
+    p.add_argument('--jobs', default='1',
+                   help='common BLOOD_JOBS limit or comma-separated values, one per root')
     p.add_argument('--edit', action='store_true', help='also rebuild after changing one diagnostic')
     p.add_argument('--target', choices=['native', 'wasm', 'both'], default='both')
     p.add_argument('roots', nargs='+', type=Path)
     a = p.parse_args()
-    if a.jobs < 1 or a.rounds < 1:
+    try:
+        limits = [int(item) for item in a.jobs.split(',')]
+    except ValueError:
+        p.error('jobs must be positive integers')
+    if min(limits) < 1 or a.rounds < 1:
         p.error('rounds and jobs must be positive')
+    if len(limits) == 1:
+        limits *= len(a.roots)
+    if len(limits) != len(a.roots):
+        p.error('please specify a common worker limit or one per root')
     cache = Path(os.environ.get('BLOOD_CACHE_DIR', 'build')).resolve()
     cache.mkdir(exist_ok=True, parents=True)
     targets = ['native', 'wasm'] if a.target == 'both' else [a.target]
     arms = []
-    for candidate in a.roots:
+    for candidate, jobs in zip(a.roots, limits, strict=True):
         root = candidate.resolve()
         tool = root / '.tools/blood'
         version = (root / '.blood-version').read_text().strip()
@@ -121,20 +130,20 @@ def main():
             raise SystemExit('compiler mismatch: ' + version + ' vs ' + info)
         if not (root / 'scripts/clang-safe').is_file():
             raise SystemExit('missing compiler wrapper for ' + str(root))
-        arms.append((root, version))
+        arms.append((root, version, jobs))
     samples = []
     for i in range(a.rounds):
         for target in targets:
-            for root, version in arms[::1 if i % 2 == 0 else -1]:
-                samples.extend(run(root, target, version, i + 1, cache, a.jobs, a.edit))
+            for root, version, jobs in arms[::1 if i % 2 == 0 else -1]:
+                samples.extend(run(root, target, version, i + 1, cache, jobs, a.edit))
     for target in targets:
-        for root, version in dict.fromkeys(arms):
+        for root, version, jobs in dict.fromkeys(arms):
             for mode in ['clean', 'edit'] if a.edit else ['clean']:
                 rows = [s for s in samples if s['root'] == str(root)
-                        and s['target'] == target and s['mode'] == mode]
+                        and s['target'] == target and s['mode'] == mode and s['jobs'] == jobs]
                 median = {k: statistics.median(s[k] for s in rows)
                           for k in ('seconds', 'cpuSeconds', 'bytes', 'gzipBytes')}
-                emit(type='median', mode=mode, jobs=a.jobs, root=str(root),
+                emit(type='median', mode=mode, jobs=jobs, root=str(root),
                      target=target, version=version,
                      differentOutputs=len({s['sha256'] for s in rows}), **median)
 
