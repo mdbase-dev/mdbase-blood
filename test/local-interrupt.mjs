@@ -1,6 +1,7 @@
 import {test} from 'node:test';
-import {spawnSync} from 'node:child_process';
-import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,lstatSync} from 'node:fs';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,lstatSync,utimesSync,mkdirSync,appendFileSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -145,5 +146,59 @@ for(const [backend,other] of pairs) {
       } finally { rmSync(root,{recursive:true,force:true}); }
     }
     t.diagnostic((resolveBefore.length+post.length)+' interruptions with a live hold');
+  });
+}
+
+if(process.env.MDBASE_TEST_STANDALONE) {
+  test('the default save compares fresh bytes and the complete set of names after publication',async t=>{
+    for(const kind of ['replace','introduce','remove','type','boundary','config']) {
+      const root=folder(),name=p=>join(root,p);
+      try {
+        const [a,b]=await initial(root,'native');
+        mkdirSync(name('Child'));
+        writeFileSync(name('Child/Note.md'),'real note');
+        const victim=name('D.md');
+        const operation=JSON.stringify({ops:[{op:'rename',target:a,to:'C.md'}]});
+        const worker=spawn('build/host-probe',[root,'batch',operation],
+          {env:{...process.env,MDBASE_TEST_PAUSE:'published'},timeout:30000});
+        worker.stdin.on('error',()=>{});
+        const close=once(worker,'close');
+        let log='';
+        worker.stderr.setEncoding('utf8').on('data',chunk=>log+=chunk);
+        try {
+          const result=await Promise.race([once(worker.stdout,'data'),close]);
+          assert.equal(String(result[0]),'paused\n',kind+' '+log);
+          switch(kind) {
+            case 'replace': {
+              const before=lstatSync(victim);
+              writeFileSync(victim,'my change\n');
+              utimesSync(victim,before.atime,before.mtime);
+              break;
+            }
+            case 'introduce': writeFileSync(name('New.md'),'new'); break;
+            case 'remove': unlinkSync(victim); break;
+            case 'type':
+              mkdirSync(name('_mdbase/types'));
+              writeFileSync(name('_mdbase/types/task.md'),'new schema');
+              break;
+            case 'boundary': writeFileSync(name('Child/mdbase.yaml'),''); break;
+            case 'config': appendFileSync(name('mdbase.yaml'),'\n# edited\n'); break;
+          }
+        } finally {
+          worker.stdin.end('check\n');
+          await close;
+        }
+        assert.equal(worker.exitCode,0,log);
+        assert.equal(JSON.parse(log).error.code,'conflict',kind);
+        assert.deepEqual(inspect(root),[]);
+        assert.equal(existsSync(name('.mdbase-blood-txn')),false);
+        assert.equal(existsSync(name('C.md')),false);
+        assert.equal(readFileSync(name(a.path),'utf8'),a.body);
+        assert.equal(readFileSync(name(b.path),'utf8'),b.body);
+        if(kind==='replace')assert.equal(readFileSync(victim,'utf8'),'my change\n');
+        if(kind==='remove')assert.equal(existsSync(victim),false);
+        if(kind==='introduce')assert.equal(readFileSync(name('New.md'),'utf8'),'new');
+      } finally {rmSync(root,{recursive:true,force:true});}
+    }
   });
 }

@@ -96,8 +96,7 @@ priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str
         for path in folder.state.resources { verify_host_target(root,folder.state.live.disk,path)? }
         for path in changes.keys { verify_host_target(root,folder.state.live.disk,path)? }
     } else {
-        let checked = observe_host(folder.lease,folder.db,missing(),true)?
-        compare_live(folder.state.live,checked,"")?
+        confirm_published(folder.lease,folder.db,folder.state.live)?
     }
     assert_ownership(folder)?
     install_staged(mut tx)?

@@ -186,3 +186,85 @@ test('a pending decision with damaged metadata cannot be consumed by reopening',
     }
   } finally {db.close();}
 });
+
+test('rescan covers simultaneous outside edits, same-byte file replacement, boundaries and paged changes',async t=>{
+  const root=folder(t);
+  const put=(file,text)=>fs.writeFileSync(join(root,file),text);
+  const names=Array.from({length:1001},(_,i)=>'Doc'+String(i).padStart(4,'0')+'.md');
+  const note=(i,text)=>'---\nseq: '+i+'\ntitle: '+text+'\n---\n'+text+'\n';
+  const replace=(name,data)=>{
+    put('.tmp',data);
+    fs.renameSync(join(root,'.tmp'),join(root,name));
+  };
+  await (await Collection.init(root,{timezone:'UTC'},options)).close();
+  for(const [i,name] of names.entries()) put(name,note(i,'first'));
+  fs.mkdirSync(join(root,'child'));
+  put('child/mdbase.yaml','spec_version: "0.3.0"\n');
+  put('child/Private.md','in another collection');
+  const db=await Collection.open(root,options);
+  t.after(()=>db.close());
+  const initial=await db.get(names[0]),last=await db.get(names.at(-1));
+  const {cursor}=await db.changes();
+  replace(names[0],note(0,'first'));
+  await db.rescan();
+  assert.deepEqual((await db.changes(cursor)).changes,[]);
+  assert.equal((await db.get(names[0])).id,initial.id);
+  const ready='changed\n';
+  const q={where:'title == "second"',order_by:[{field:'seq',direction:'desc'}],limit:2};
+  assert.deepEqual((await db.query(q)).records,[]);
+  put(names[0],note(0,'second')+'[[Doc1000]]');
+  replace(names[1000],note(1000,'second')+ready);
+  await db.rescan();
+  assert.deepEqual((await db.query(q)).records.map(r=>r.id),[last.id,initial.id]);
+  assert.deepEqual((await db.links(last)).backlinks,[initial.id]);
+  assert.equal(await db.get('child/Private.md'),null);
+  const edit=await db.changes(cursor);
+  assert.deepEqual(edit.changes.map(c=>c.path).sort(),[names[0],names.at(-1)]);
+  for(let i=0;i<1000;i++)put(names[i],note(i,'third'));
+  await db.rescan();
+  const thousand=await db.changes(edit.cursor);
+  assert.equal(thousand.changes.length,1000);
+  assert.equal(thousand.reset,false);
+  assert.deepEqual((await db.query(q)).records.map(r=>r.id),[last.id]);
+  assert.deepEqual((await db.links(last)).backlinks,[]);
+  for(const [i,name] of names.entries())put(name,note(i,'fourth'));
+  await db.rescan();
+  const page1=await db.changes(thousand.cursor);
+  const page2=await db.changes(page1.cursor);
+  assert.deepEqual([page1.changes.length,page2.changes.length],[1000,1]);
+  assert.deepEqual(page1.changes.concat(page2.changes).map(c=>c.path).sort(),names);
+  assert.deepEqual((await db.changes(page2.cursor)).changes,[]);
+  fs.unlinkSync(join(root,'child/mdbase.yaml'));
+  await db.rescan();
+  assert.equal((await db.get('child/Private.md')).body,'in another collection');
+  const first=await db.get(initial);
+  assert.equal(first.frontmatter.title,'fourth');
+  await db.close();
+  const other=await Collection.open(root,{backend:'wasm'});
+  try {
+    assert.equal((await other.get(names[0])).id,initial.id);
+    assert.equal((await other.get(last)).frontmatter.title,'fourth');
+  } finally { await other.close(); }
+});
+
+test('an observation whose SQLite transaction failed cannot expose a speculative version',async t=>{
+  const root=folder(t);
+  const old=await Collection.init(root,{},options);
+  t.after(()=>old.close());
+  const record=await old.create({path:'R.md',body:'accepted'});
+  const sql=new DatabaseSync(database(root));
+  try {
+    sql.exec("CREATE TRIGGER stop BEFORE INSERT ON accepted BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    fs.writeFileSync(join(root,'R.md'),'edited');
+    await assert.rejects(old.rescan(),{code:'store'});
+    sql.exec('DROP TRIGGER stop');
+    await assert.rejects(old.get(record),{code:'store'});
+    await assert.rejects(old.replace(record,'unsafe'),{code:'store'});
+    assert.equal(sql.prepare('SELECT revision FROM records WHERE id=?').get(record.id).revision,record.revision);
+    assert.equal(fs.readFileSync(join(root,'R.md'),'utf8'),'edited');
+    await old.close();
+  } finally {sql.close();}
+  const reopened=await Collection.open(root,options);
+  try { assert.equal((await reopened.get(record)).body,'edited'); }
+  finally { await reopened.close(); }
+});

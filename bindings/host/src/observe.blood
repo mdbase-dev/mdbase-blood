@@ -1,0 +1,70 @@
+namespace mdbase
+
+// Keep the admitted view, platform identity and query indexes in step.
+// These patches contain only existing paths. Add/remove, changes to
+// catalog files and unsupported record kinds use ordinary reconciliation.
+priv fn observation_input(patch: HostScan) -> Value {
+    let files = patch.disk.files
+    let edits = list()
+    for i in 0..files.keys.len() {
+        let path = files.keys[i]
+        let entry = single("path",string(path)).with("document",files.items[i].clone())
+        entry.put("mtime",view_time(patch.disk,path))
+        entry.put("file_id",string(patch.disk.ids.get(path) ?? ""))
+        edits.items.push(move entry)
+    }
+    single("action",string("local_observe")).with("edits",move edits)
+}
+priv fn apply_observation(mut state: FolderState,lease: HostLease,file: StoreFile,db: IdentityDb,
+                         patch: HostScan,bindings: Value) needs { std.sys.Fs,LocalSql } fails { CliError } {
+    let disk = patch.disk
+    if bindings.items.len() != disk.files.keys.len() { fail store_failure("Incomplete observation result") }
+    for i in 0..bindings.items.len() {
+        let row = bindings.items[i]
+        let path = disk.files.keys[i]
+        let .Some(old) = state.records.get_view(row.field("id")) else { fail store_failure("Unknown observed record") }
+        if row.field("path") != path || old.field("path") != path { fail store_failure("Observed path changed") }
+    }
+    verify_lease(lease)?
+    check_store(file)?
+    let delta = single("put",bindings.clone()).with("remove",list())
+    finish_bindings(db,"",delta,disk,disk.files.keys)?
+    announce_scan(mut state,delta)
+    // Two simultaneous replacements can together fit the budget even
+    // when the first on its own would temporarily exceed it.
+    for path in disk.files.keys {
+        view_remove(mut state.live.disk,path)
+        view_remove(mut state.accepted,path)
+    }
+    for i in 0..bindings.items.len() {
+        let path = disk.files.keys[i]
+        let stamp = patch.stamps.get(path) ?? { fail store_failure("Missing observed file stamp") }
+        let text = disk.files.items[i].text
+        let row = bindings.items[i]
+        let id = row.field("file_id")
+        let time = view_time(disk,path)
+        view_put(mut state.live.disk,path,text.clone(),id,time)?
+        view_put(mut state.accepted,path,text.clone(),id,time)?
+        state.live.stamps.insert(path.clone(),stamp)
+        state.records.insert(row.field("id"),row.clone())
+    }
+}
+priv fn refresh_existing(mut state: FolderState,lease: HostLease,file: StoreFile,db: IdentityDb)
+    -> bool needs { LibraryHost } fails { CliError } {
+    if !state.ready || !state.missing.is_empty() || !state.holds.items.is_empty() ||
+        state.issues.kind != .Missing || !state.live.skipped.is_empty() ||
+        state.live.stamps.len() != state.live.disk.index.len() || state.live.stamps.is_empty() { return false }
+    let .Some(patch) = scan_host(lease,db,missing(),false,state.live)? else { return false }
+    if patch.disk.files.keys.is_empty() { return true }
+    verify_budget(state.live.disk,patch.disk.files)?
+    let reply = state.engine.command(observation_input(patch))
+    if !reply.get("valid").yes() { fail observation_error(reply) }
+    if !reply.get("applied").yes() { return false }
+    // The planner has accepted the edit. If anything else fails, discard
+    // the resident state before another read or write can be served.
+    if (try apply_observation(mut state,lease,file,db,patch,reply.get("bindings"))) is .Err(e) {
+        state.fault = e.message.clone()
+        fail e
+    }
+    true
+}

@@ -69,7 +69,7 @@ priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityD
     if over_budget(scan.disk.constrained,0,scan.disk.bytes+stamp.bytes) { fail host_failure("too_large","Collection exceeds the local snapshot limit") }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(absolute,stamp.bytes) ?? { fail journal_conflict(path) }
     if bytes.len() != stamp.bytes || file_stamp(absolute)? != stamp { fail journal_conflict(path) }
-    let text = bytes.to_str() ?? { skip_hosted(mut scan,path,"invalid_utf8"); return }
+    let text = bytes.into_str() ?? { skip_hosted(mut scan,path,"invalid_utf8"); return }
     if stamp.bytes > 1048576 && !allowed.contains(journal_hash(text)) {
         skip_hosted(mut scan,path,"oversized")
         return
@@ -79,9 +79,42 @@ priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityD
     view_put(mut scan.disk,path,move text,id,integer(floor_div(stamp.modified,1000000)))?
 }
 
+// A save never trusts the cached stamp. While the journal is published,
+// compare each source to the corresponding accepted *disk* bytes. Check
+// the name on both sides of the bounded read. This avoids constructing a
+// second copy of the whole collection or computing unneeded record IDs.
+priv fn compare_host_source(root: str,prior: HostScan,path: str) needs { std.sys.Fs } fails { CliError } {
+    let .Some(old) = view_file(prior.disk,path) else { fail journal_conflict(path) }
+    let name = "$root/$path"
+    let stamp = file_stamp(name)?
+    if stamp.bytes != old.text.len() { fail journal_conflict(path) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(name,stamp.bytes) ?? { fail journal_conflict(path) }
+    if !std.bytes.eq(bytes.view_of(),old.text) || file_stamp(name)? != stamp { fail journal_conflict(path) }
+}
+
+priv fn confirm_published(lease: HostLease,db: IdentityDb,prior: HostScan) needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    if prior.skipped.is_empty() && prior.stamps.len() == prior.disk.index.len() &&
+       prior.stamps.get_view("mdbase.yaml").is_some() {
+        if scan_host(lease,db,missing(),true,prior)? is .Some { return }
+    }
+    let current = observe_host(lease,db,missing(),true)?
+    compare_live(prior,current,"")?
+}
+
 priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: bool)
     -> HostScan needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    scan_host(lease,db,pending,publishing,HostScan {})? ?? { fail cli_error("Incomplete folder observation") }
+}
+
+// With a complete admitted cache and no outstanding issues, walk the same
+// boundaries but collect only changed inputs. A changed name or layout
+// requires a full observation and identity reconciliation. A write or a
+// recovery always rereads every original source byte, regardless of stamps.
+priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: bool,cache: HostScan)
+    -> Option<HostScan> needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     verify_lease(lease)?
+    let warm = !cache.stamps.is_empty()
+    let visited = 0u64
     let root = lease.root
     let before = root_stat(root)?
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot open the collection") }
@@ -89,12 +122,22 @@ priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: 
     let scan = HostScan {disk:FolderView {constrained:lease.constrained}}
     if !publishing && journal_stat("$root/.mdbase-blood-txn")?.is_some() { fail journal_busy() }
     if require_regular("$root/mdbase.yaml")? is .None { fail journal_conflict("mdbase.yaml") }
-    read_hosted(mut scan,root,dir,db,"mdbase.yaml",pending)?
-    let catalog = open_collection(single("files",scan.disk.files.clone())).discovery()
-    for ext in catalog.extensions { add_unique(mut scan.layout.extensions,ext) }
-    let types = catalog.types_folder
-    let contracts = catalog.contracts_folder
-    scan.layout.definitions = ["$types/","$contracts/"]
+    if warm {
+        if publishing { compare_host_source(root,cache,"mdbase.yaml")? }
+        else {
+            let prior = cache.stamps.get("mdbase.yaml") ?? { return .None }
+            if prior != file_stamp("$root/mdbase.yaml")? { return .None }
+        }
+        scan.layout = cache.layout.clone()
+        visited += 1
+    } else {
+        read_hosted(mut scan,root,dir,db,"mdbase.yaml",pending)?
+        let catalog = open_collection(single("files",scan.disk.files.clone())).discovery()
+        for ext in catalog.extensions { add_unique(mut scan.layout.extensions,ext) }
+        let types = catalog.types_folder
+        let contracts = catalog.contracts_folder
+        scan.layout.definitions = ["$types/","$contracts/"]
+    }
     let folders: Vec<str> = [""]
     while !folders.is_empty() {
         let prefix = folders.try_pop() ?? { break }
@@ -110,19 +153,33 @@ priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: 
             let nested = for entry in entries { if entry.name == "mdbase.yaml" { break true } } else { false }
             if nested {
                 let marker = "${prefix}mdbase.yaml"
-                view_put(mut scan.disk,marker,"","",nil())?
-                scan.stamps.insert(marker.clone(),FileStamp {})
+                if warm {
+                    let prior = cache.stamps.get(marker) ?? { return .None }
+                    if prior.regular { return .None }
+                    visited += 1
+                } else {
+                    view_put(mut scan.disk,marker,"","",nil())?
+                    scan.stamps.insert(marker.clone(),FileStamp {})
+                }
                 continue
             }
         }
-        entries.sort_by(dir_entry_order)
+        if !warm { entries.sort_by(dir_entry_order) }
         for entry in entries {
             let name = entry.name
             if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
             let key = "$prefix$name"
             if entry.kind is .Dir { folders.push("$key/") }
             else if entry.kind is .File && key != "mdbase.yaml" && discovered_path(scan.layout,key) {
+                if warm {
+                    visited += 1
+                    if publishing { compare_host_source(root,cache,key)?; continue }
+                    let prior = cache.stamps.get(key) ?? { return .None }
+                    if prior == file_stamp("$root/$key")? { continue }
+                    if scan.seen >= 1000 { return .None }
+                }
                 read_hosted(mut scan,root,dir,db,key,pending)?
+                if warm && !scan.skipped.is_empty() { return .None }
             }
         }
         let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
@@ -131,7 +188,8 @@ priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: 
     if !publishing && journal_stat("$root/.mdbase-blood-txn")?.is_some() { fail journal_busy() }
     if before.changed.ns != root_stat(root)?.changed.ns { fail journal_conflict(root) }
     verify_lease(lease)?
-    scan
+    if warm && visited != cache.stamps.len() { return .None }
+    .Some(move scan)
 }
 priv fn scan_skipped(scan: HostScan) -> Value {
     let names = scan.skipped.keys()

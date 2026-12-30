@@ -138,6 +138,7 @@ priv fn announce_scan(mut state: FolderState,delta: Value) {
 }
 priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db: IdentityDb,discard: bool)
     needs { LibraryHost } fails { CliError } {
+    if !discard && refresh_existing(mut state,lease,file,db)? { return }
     let live = observe_host(lease,db,missing(),false)?
     if !discard && state.ready && state.missing.is_empty() && state.issues.kind is .Missing &&
        scan_unchanged(state.live,live) { return }
