@@ -1,0 +1,149 @@
+namespace mdbase
+
+priv fn client_error(code: str,reason: str) -> Value {
+    invalid(issue(code).with("reason",string(reason)))
+}
+
+// Resolve a public sort key to a single orderable field across all
+// implementations. Sorting each type separately would invalidate keysets.
+priv fn client_field(fields: Value,requested: str) -> str fails { WriteError } {
+    let parts = selector_parts(requested)
+    for i in 0..fields.keys.len() {
+        let path = selector_parts(fields.keys[i])
+        if parts.len() < path.len() { continue }
+        let matches = true
+        for j in 0..path.len() {
+            if parts[j] != path[j] { matches = false; break }
+        }
+        if !matches { continue }
+        let dest = selector_parts(fields.items[i].text)
+        for j in path.len()..parts.len() { dest.push(parts[j].clone()) }
+        for item in dest {
+            if item.is_empty() || item.contains(".") || item.contains("[]") { fail rejection("invalid_request") }
+        }
+        return join_text(dest,".")
+    }
+    ""
+}
+
+priv fn client_order(terms: Value,implementations: Value) -> Value fails { WriteError } {
+    let order = list()
+    for term in terms.items {
+        let name = term.field("field")
+        if name.starts_with("file.") { order.items.push(term.clone()); continue }
+        if name.is_empty() || name.starts_with("projection.") || name.starts_with("raw.") { fail rejection("invalid_request") }
+        let key = ""
+        for i in 0..implementations.items.len() {
+            let mapped = client_field(implementations.items[i].get("fields"),name)?
+            if i > 0 && key != mapped { fail rejection("invalid_request") }
+            key = move mapped
+        }
+        if !key.is_empty() { order.items.push(term.with("field",string(key))) }
+    }
+    move order
+}
+
+priv fn client_projection(choice: ContractChoice,r: Record,filter: QueryPlan,c: Collection,index: RecordIndex,clock: EvalClock) -> Value {
+    let issues = list()
+    let fields = match try choice.inspect_fields(r.effective(),mut issues) {
+        .Ok(values) => values
+        .Err(e) => { issues = e.issues.clone(); obj() }
+    }
+    if filter.predicate is .Some {
+        // A filter sees only the public projection, with the source path
+        // and capture time. Unmapped fields and the body are unavailable.
+        let doc = RecordContents {yaml_file:false,body:"",fields:fields.clone(),problem:""}
+        let projected = Record {path:r.path.clone(),source:"",doc:move doc,mtime:r.mtime}
+        let diagnostics = list()
+        if c.query_row(filter,projected,clock,nil(),mut diagnostics,index) is .None { return missing() }
+    }
+    single("typeName",choice.binding.get("type")).with("fields",move fields).with("issues",move issues)
+}
+
+pub fn Collection.client_contract_page(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,head: i64) -> Value {
+    let id = args.field("contract")
+    let ver = parse_version(args.field("version")) ?? { return reject("invalid_request") }
+    let version = ver.normalized()
+    let key = "$id@$version"
+    let definition = c.contracts.get(key)
+    if definition.field("contract_type") != "record" { return client_error("not_found","data_contract_not_found") }
+    let sources = c.contract_documents.get(key)
+    let input = args.get("query")
+    let filter = match try compile_query(input.only(["where"])) {
+        .Ok(plan) => plan
+        .Err(e) => return e.result()
+    }
+    let candidates = list()
+    let names: Vec<str> = []
+    for binding in c.implementors.items {
+        if binding.field("contract") == id && binding.field("version") == version {
+            candidates.items.push(binding.clone())
+            names.push(binding.field("type"))
+        }
+    }
+    let answer = valid_result(true).with("digest",string(digest(definition)))
+    if names.is_empty() {
+        let meta = single("total_count",integer(0)).with("has_more",boolean(false))
+        return answer.with("records",list()).with("meta",move meta).with("diagnostics",list())
+    }
+    let query = input.only(["clock","limit","after","timezone"]).with("types",texts(names))
+    let order = client_order(input.get("order_by"),candidates) ?? { return client_error("invalid_request","contract_order_unsupported") }
+    if !order.items.is_empty() { query.put("order_by",move order) }
+    let page = pages.next_page(c,query,mut index,head)
+    if !page.get("valid").yes() { return move page }
+    let clock = c.continuation_clock(query) ?? { return reject("invalid_clock") }
+    let rows = list()
+    let budget = 8388608u64
+    for row in page.get("results").items {
+        let pos = index.refs.paths.get(row.field("path")) ?? { return reject("not_found") }
+        let r = index.records[pos]
+        let projections = list()
+        for binding in candidates.items {
+            if !r.names.contains(binding.field("type")) { continue }
+            let choice = ContractChoice {definition:definition.clone(),binding:binding.clone(),sources:sources.clone()}
+            let projected = client_projection(choice,r,filter,c,index,clock)
+            if projected.kind == .Missing { continue }
+            let charge = projected.json().len()
+            if charge > budget { return client_error("too_large","contract_projection_budget") }
+            budget -= charge
+            projections.items.push(move projected)
+        }
+        if projections.items.is_empty() { continue }
+        let record = client_record(index,c,r,obj())
+        record.put("implementations",move projections)
+        rows.items.push(move record)
+    }
+    let meta = page.get("meta")
+    if input.has("where") { meta = meta.without("total_count") }
+    answer.put("meta",move meta)
+    answer.put("diagnostics",page.get("diagnostics"))
+    answer.put("records",move rows)
+    answer
+}
+
+test "contract pages sort nested mappings and retain diagnostics for invalid projections" {
+    let files = example_contract_sources()
+    files.put("z.md",string("---\ntype: card\nmeta: {label: After, shelf: elm}\n---\n"))
+    files.put("broken.md",string("---\ntype: card\n---\n"))
+    let c = open_collection(single("files",move files))
+    let index = RecordIndex {}
+    let pages = QueryIndex {}
+    let args = flow("{method:query_contract,contract:acme.note,version:2.1.0,query:{order_by:[{field:title,direction:asc}]}}")?
+    let page = c.client_read(args,mut index,mut pages,1)
+    assert page.get("valid").yes()
+    let names: Vec<str> = []
+    let found = false
+    for row in page.get("records").items {
+        let projection = row.get("implementations").items[0]
+        assert projection.field("typeName") == "card"
+        if row.field("path") == "broken.md" {
+            assert projection.get("issues").items[0].field("code") == "data_contract_record_invalid"
+            found = true
+        } else { names.push(projection.get("fields").field("title")) }
+    }
+    assert found && names.len() == 2 && names[0] == "After" && names[1] == "Before"
+    let query = single("where",string("title == 'After'"))
+    let filtered = c.client_read(args.with("query",move query),mut index,mut pages,1)
+    assert filtered.get("records").items.len() == 1
+    assert filtered.get("records").items[0].field("path") == "z.md"
+}

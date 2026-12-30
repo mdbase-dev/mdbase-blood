@@ -69,6 +69,19 @@ priv fn ContractChoice.metadata(choice: ContractChoice,target: ContractTarget) -
 // The view projected after a write must satisfy the contract even when the
 // underlying collection's general validator is configured to warn only.
 pub fn ContractChoice.view_fields(choice: ContractChoice,effective: Value) -> Value fails { WriteError } {
+    let diagnostics = list()
+    let fields = choice.inspect_fields(effective,mut diagnostics)?
+    if !diagnostics.items.is_empty() {
+        let failure = contract_reason("invalid_record","data_contract_record_invalid")
+        failure.issues = move diagnostics
+        fail failure
+    }
+    move fields
+}
+
+// Inspection retains invalid projections with diagnostics so clients can
+// still locate the source. A single-record get or a write remains strict.
+pub fn ContractChoice.inspect_fields(choice: ContractChoice,effective: Value,mut diagnostics: Value) -> Value fails { WriteError } {
     let schema = contract_schema(choice.definition,choice.sources,"record_schema")
     let name = choice.binding.field("type")
     let fields = choice.binding.get("fields")
@@ -85,9 +98,8 @@ pub fn ContractChoice.view_fields(choice: ContractChoice,effective: Value) -> Va
     }
     for e in schema.validate(view,name).items {
         let detail = e.with("code",string("data_contract_record_invalid")).without("details")
-        failed.issues.items.push(move detail)
+        diagnostics.items.push(move detail)
     }
-    if !failed.issues.items.is_empty() { fail failed }
     view
 }
 

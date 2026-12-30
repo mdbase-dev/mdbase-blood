@@ -56,8 +56,9 @@ pub fn RecordIndex.replace_record(mut idx: RecordIndex,pos: u64,move r: Record) 
     idx.records[pos] = move r
 }
 
-pub fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64) -> Option<Value> {
+pub fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Value,mut remaining: u64,tiers: bool = false) -> Option<Value> {
     let issues = c.single_issues(r)
+    let singles = issues.items.len()
     if (try idx.collisions.get(r.path)) is .Ok(i) {
         let diag = diagnostic("path_collision","warning","Several records have the same normalized path")
         diag.put("details",single("paths",idx.duplicates.items[i].clone()))
@@ -66,6 +67,12 @@ pub fn RecordIndex.issues(idx: RecordIndex,c: Collection,r: Record,mut links: Va
     issues.extend(c.link_issues_in(r,mut links,idx.refs))
     let duplicates = idx.unique.issues(r,c.files,mut remaining) ?? { return .None }
     issues.extend(duplicates)
+    if tiers {
+        for i in 0..issues.items.len() {
+            let tier = if i < singles { "single_record" } else { "cross_record" }
+            issues.items[i].put("tier",string(tier))
+        }
+    }
     .Some(move issues)
 }
 

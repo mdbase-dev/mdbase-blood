@@ -1,0 +1,148 @@
+namespace mdbase
+
+// Read a projection in one accepted view. Path resolution, query ordering,
+// validation, backlinks and field values all use this exact RecordIndex.
+// Only the transport attaches replica UUIDs, queue state and sequence numbers.
+priv fn client_resolution(result: Resolution) -> Value {
+    if !result.path.is_empty() { return single("kind",string("record")).with("path",string(result.path)) }
+    if !result.candidates.is_empty() {
+        let paths = result.candidates.clone()
+        paths.sort()
+        return single("kind",string("ambiguous")).with("candidates",texts(paths))
+    }
+    single("kind",string(if result.invalid { "invalid" } else { "not_found" }))
+}
+
+priv fn client_links(index: RecordIndex,c: Collection,source: Record,only: str) -> Value {
+    let links = list()
+    for link in c.record_links(source) {
+        let result = c.resolve_in(link,source.path,index.refs)
+        if !only.is_empty() && result.path != only { continue }
+        let item = single("raw",string(link.raw)).with("embed",boolean(link.embed))
+        if !link.field.is_empty() { item.put("field",string(link.field)) }
+        item.put("resolution",client_resolution(result))
+        links.items.push(move item)
+    }
+    move links
+}
+
+priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value) -> Value {
+    let out = single("path",string(r.path))
+    out.put("frontmatter",r.doc.fields.clone())
+    out.put("revision",string(revision(r.source)))
+    out.put("types",texts(r.names))
+    if r.mtime is .Some(ms) { out.put("mtime",integer(ms)) }
+    if include.get("body").yes() { out.put("body",string(r.doc.body)) }
+    if include.get("document").yes() { out.put("document",string(r.source)) }
+    if include.get("effective").yes() { out.put("effective",r.effective().to_owned()) }
+    if include.get("links").yes() { out.put("links",client_links(index,c,r,"")) }
+    if include.get("diagnostics").yes() {
+        let budget = 16777216u64
+        let fields = obj()
+        let issues = index.issues(c,r,mut fields,mut budget,include.get("tiers").yes()) ?? { return reject("too_large") }
+        out.put("diagnostics",move issues)
+    }
+    move out
+}
+
+priv fn client_records(index: RecordIndex,c: Collection,include: Value,move page: Value) -> Value {
+    if !page.get("valid").yes() { return move page }
+    let selected = page.get("results")
+    let records = list()
+    for row in selected.items {
+        let i = index.refs.paths.get(row.field("path")) ?? { return reject("not_found") }
+        let view = client_record(index,c,index.records[i],include)
+        if view.has("error") { return move view }
+        if row.has("values") { view.put("values",row.get("values")) }
+        records.items.push(move view)
+    }
+    let answer = page.only(["meta","diagnostics","valid","columns","groups","view"])
+    answer.put("records",move records)
+    move answer
+}
+
+priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value) -> Value {
+    let incoming: Vec<str> = []
+    for pos in index.graph.incoming[at] {
+        if pos != at { incoming.push(index.records[pos].path.clone()) }
+    }
+    incoming.sort()
+    let rows = list()
+    for path in incoming {
+        let i = index.refs.paths.get(path) ?? { return reject("not_found") }
+        let r = index.records[i]
+        let view = client_record(index,c,r,include)
+        if view.has("error") { return move view }
+        let links = client_links(index,c,r,index.records[at].path)
+        rows.items.push(single("record",move view).with("links",move links))
+    }
+    valid_result(true).with("backlinks",move rows)
+}
+
+pub fn Collection.client_read(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64) -> Value {
+    let name = args.field("method")
+    if name == "describe" { return c.client_catalog(args.get("definitions").yes()) }
+    if name == "describe_typing" { return c.client_typing(args) }
+    let path = args.field("path")
+    let include = args.get("include")
+    index.prepare_links(c,LinkNeeds {records:true,edges:name == "backlinks"})
+    if name == "query_contract" { return c.client_contract_page(args,mut index,mut pages,version) }
+    if name == "resolve_links" {
+        let raw = args.get("links")
+        if raw.kind != .List || raw.items.len() > 4096 { return reject("invalid_request") }
+        let results = list()
+        for item in raw.items {
+            if item.kind != .Text { return reject("invalid_request") }
+            let result = if parse_link(item.text,true) is .Some(link) { c.resolve_in(link,path,index.refs) }
+                         else { Resolution {invalid:true} }
+            results.items.push(client_resolution(result))
+        }
+        return valid_result(true).with("resolutions",move results)
+    }
+    if name == "get" || name == "backlinks" {
+        let pos = index.refs.paths.get(path) ?? { return reject("not_found") }
+        if name == "backlinks" { return client_backlinks(index,c,pos,include) }
+        let row = client_record(index,c,index.records[pos],include)
+        if row.has("error") { return move row }
+        return valid_result(true).with("record",move row)
+    }
+    let input = args.get("query")
+    if name == "query" && input.kind == .Object {
+        let q = input.with("op",string("query_page"))
+        let page = pages.next_page(c,q,mut index,version)
+        return client_records(index,c,include,move page)
+    }
+    if name == "many" {
+        let paths = args.get("paths")
+        if paths.kind != .List || paths.items.len() > 4096 { return reject("invalid_request") }
+        let rows = list()
+        for p in paths.items { rows.items.push(single("path",p.clone())) }
+        return client_records(index,c,include,valid_result(true).with("results",move rows))
+    }
+    reject("invalid_request")
+}
+
+test "wire reads use real links and ordered keyset pages with optional projections" {
+    let files = single("a.md",string("---\nrank: 2\n---\n[[b]] [[b#heading]]"))
+    files.put("b.md",string("---\nrank: 1\n---\nBody"))
+    let c = open_collection(single("files",move files))
+    let index = RecordIndex {}
+    let pages = QueryIndex {}
+    let request = flow("{method:query,query:{limit:1,select:[rank],order_by:[{field:rank,direction:asc}]},include:{body:true}}")?
+    let first = c.client_read(request,mut index,mut pages,1)
+    assert first.get("valid").yes()
+    assert first.get("records").items[0].field("body") == "Body"
+    assert first.get("records").items[0].get("values").get("rank").i() == 1
+    assert !first.get("records").items[0].has("document")
+    let query = request.get("query").with("after",first.get("meta").get("next_cursor"))
+    let more = c.client_read(request.with("query",move query),mut index,mut pages,1)
+    assert more.get("records").items[0].field("path") == "a.md"
+    let entry = c.client_read(flow("{method:backlinks,path:b.md}")?,mut index,mut pages,1)
+    assert entry.get("backlinks").items.len() == 1
+    assert entry.get("backlinks").items[0].get("links").items.len() == 2
+    let batch = flow("{method:resolve_links,path:a.md,links:['[[b]]','[[missing]]','https://example.com']}")?
+    let matches = c.client_read(batch,mut index,mut pages,1).get("resolutions")
+    assert matches.items[0].field("path") == "b.md"
+    assert matches.items[1].field("kind") == "not_found"
+    assert matches.items[2].field("kind") == "invalid"
+}

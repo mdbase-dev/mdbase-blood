@@ -43,6 +43,10 @@
       "types": "./lib/replica-store.d.mts",
       "import": "./lib/replica-store.mjs"
     },
+    "./sdk": {
+      "types": "./lib/sdk.d.mts",
+      "import": "./lib/sdk.mjs"
+    },
     "./replica": {
       "types": "./lib/replica.d.mts",
       "import": "./lib/replica.mjs"
@@ -83,6 +87,7 @@
   "types": "./lib/index.d.mts",
   "files": [
     "lib/*.mjs",
+    "lib/sdk/*.mjs",
     "lib/*.d.mts",
     "bin/mdbase-blood.mjs",
     "build/mdbase",

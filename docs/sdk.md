@@ -1,0 +1,62 @@
+# Using the mdbase SDK with Blood
+
+The optional [connector](../lib/sdk.mjs) lets an application use the public `@mdbase-dev/sdk/thin-client` against a local Blood device. The SDK supplies the real client, request codecs, write tracker, live query and reconnect logic. Blood loads the catalog, resolves paths, projects contract fields, validates, plans edits, merges offline work and replays receipts. The host is an in-process adapter for **trusted local clients**.
+
+## Run the example
+
+From a built checkout with Node.js 22.18 or later and a copy of mdbase-connect, run the following.
+
+```sh
+CONNECT=../mdbase-connect make sdk-demo
+CONNECT=../mdbase-connect make sdk-tests
+```
+
+[The demo](../test/sdk/demo.mjs) opens two ordinary folders with a shared local SQLite log. It saves a property offline, closes the device and log, and accepts a separate text edit on the second device. On reopening with a different engine, a new SDK client finds the queued operation, watches its confirmation, previews a rename, and verifies that both folders contain identical documents and updated links. It runs in both directions and removes its temporary folders.
+
+The test harness reads the named Connect commit with `git archive` and `git show`. It checks the SHA-256 of the SDK archive vendored by Editor and uses an isolated npm lockfile with install scripts disabled. The first installation needs registry access or a populated npm cache. No checkout, SDK archive, credentials or application source is bundled into the engine package. The reference checkout is read-only. `MDBASE_SDK_BACKENDS=wasm` or `native` selects one engine.
+
+## Use an existing application
+
+Supply the SDK module from the application. The engine never imports a second copy. This example assumes the caller has installed the matching production SDK and the local mdbase-blood package.
+
+```js
+import * as sdk from '@mdbase-dev/sdk/thin-client';
+import {loadEngine} from 'mdbase-blood/node';
+import {Replica, ReplicaLog} from 'mdbase-blood/replica';
+import {openSdkHost} from 'mdbase-blood/sdk';
+
+const engine = await loadEngine('wasm');
+const source = {collection:'books', initial:{files:{'A.md':'---\ndone: false\n---\nRead me.\n'}}};
+const log = new ReplicaLog(engine, source);
+const peer = new Replica(engine, {...source, device:'desk'});
+const host = await openSdkHost(sdk, engine, peer, {log, online:false});
+const client = await sdk.connect({connector:host, app:{name:'Shelf', version:'1'}, reconnect:false});
+try {
+  const a = await client.get({path:'A.md'}, {include:{document:true}});
+  const write = await client.update(a, {patch:{done:true}});
+  console.log(write.state, (await client.pendingWrites()).length);
+  await host.sync();
+  console.log((await write.confirmed).seq);
+} finally {
+  await client.close();
+  await host.close();
+}
+```
+
+For a browser, replace the Node loader with `await wasmEngine(bytes)` from `mdbase-blood`. Use a saved or folder-backed device for persistence. A `Replica` and `ReplicaLog` alone are in memory. The caller owns the device and log and closes them after the host.
+
+## Behavior
+
+- `host.client(options)` is a convenience for `sdk.connect`. It supplies the connector, an app label and a default of no reconnect. `host.disconnect()` closes open ports and permits a fresh handshake. `host.close()` stops accepting work.
+- `host.goOffline()` suspends automatic exchange. The local queue remains usable. With a log, `host.sync()` explicitly exchanges and resumes automatic sync. An exchange failure leaves `lastSyncError` and turns automatic exchange off. A lost append reply does not prove rejection.
+- Use `await host.refresh()` after the owner changes a device outside this host. A folder owner should first call `capture()` to queue outside files. There is no filesystem watcher or background network poll. Keep a single owner for a device. A separate device can independently append to the same log.
+- Query pages use Blood keysets. A changed snapshot can refuse a continuation. Live queries publish record diffs. The change feed holds up to 8,192 changes and 1,024 batches in memory. Old cursors request a reset. A new host starts a new feed. Refresh full inventories when their cursor resets.
+- UUID identifiers survive renames. Non-UUID local identities receive deterministic, collection-scoped UUIDs. Collisions fail. Confirmation metadata is recovered by [replaying the acknowledged write](replica.md#recovering-an-interrupted-write). Read the document again and compare revisions before using newer source as the bytes for an earlier receipt.
+- A contract write is mapped by Blood into ordinary edits. A nested replacement retains unmapped siblings and carries the observed base. A contract page filters projected fields and can return an empty page with a continuation. Continue until the cursor is absent.
+- Local data operations include get, query, validation, links, rename and deletion previews, contract selection and write mapping, type creation, definition resources, atomic record edits, subscriptions, pending write recovery and conflict resolution. Type and field hints come from the accepted catalog.
+
+## Evidence and limits
+
+`make sdk-client` checks TypeScript declarations against the actual SDK and runs tests with in-memory, process and Wasm devices. `make sdk-editor` runs the original Editor `next-editor-records` and `native-note-observation` suites with the production SDK 0.9.138 from Connect `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. Only the testing helper import is redirected. The [fixture](../test/sdk/editor-fixture.mjs) seeds and edits a real Blood replica. One held-record condition is simulated at the SDK read boundary. These are application module tests. They cover neither the complete UI nor a deployed service.
+
+This is a local connector with a fixed editor grant. Do not expose it to other users, untrusted frames or a network. It provides no identity, grant enforcement, private collection protocol, remote publication, attachment service, collaborative rooms or hold resolution. Unsupported methods fail. The local exchange archive and the production Connect store have different formats. Keep the original collection and a backup when experimenting.

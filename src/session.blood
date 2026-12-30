@@ -125,6 +125,7 @@ priv fn Session.lookup(mut s: Session,args: Value) -> Option<Value> {
         "index_manifest" | "index_rows" | "index_plan" => .Some(s.projection.request(c,args,s.index))
         "index_select" => .Some(c.index_select(args,s.index))
         "query_profile" => .Some(c.query_profile(args))
+        "client_read" => .Some(c.client_read(args,mut s.index,mut s.pages,s.version))
         "query_page" => .Some(s.pages.next_page(c,args,mut s.index,s.version))
         "query_candidates" => .Some(c.candidate_paths(args,s.index))
         "read" | "validate" => .Some(s.index.read(c,args))

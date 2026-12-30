@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Use the exact production client from the pinned Editor tree. Never install
+# SDK packages into the engine or modify the reference repository.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+work=$root/.reference/sdk
+connect=${CONNECT:-"$root/../mdbase-connect"}
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+vendor=apps/editor/vendor/sdk-2a11a6a0-production-0.9.138.tgz
+digest=d1fb8387fdca2aaf1775f07c0b57a45f42ec5cf6d6ae8c7c4d612493354caf82
+mode=${1:-test}
+mkdir -p "$work/src" "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+git -C "$connect" cat-file -e "$rev^{commit}" || {
+  echo "Set CONNECT to the mdbase-connect checkout containing $rev" >&2
+  exit 1
+}
+git -C "$connect" show "$rev:$vendor" > "$work/editor-sdk.tgz"
+echo "$digest  $work/editor-sdk.tgz" | sha256sum -c -
+git -C "$connect" archive "$rev:apps/editor/src" \
+  next-editor-records{,.test}.ts native-note-observation{,.test}.ts \
+  gateway.ts connect-types.ts note.ts field-reference.ts i18n/format.ts model.ts \
+  | tar -xf - -C "$work/src"
+cp test/sdk/* "$work/"
+cd "$work"
+fingerprint=$(sha256sum package.json package-lock.json editor-sdk.tgz | sha256sum)
+if [[ ! -x node_modules/.bin/vitest || ! -s .installed || $(cat .installed) != "$fingerprint" ]]; then
+  npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefer-offline
+  echo "$fingerprint" > .installed
+fi
+export RAYON_NUM_THREADS=1 VITEST_MAX_THREADS=1
+export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
+case "$mode" in
+  setup) exit 0 ;;
+  test|client|editor|demo) ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|client|editor|demo]' >&2;exit 2 ;;
+esac
+if [[ "$mode" == client || "$mode" == test ]]; then
+  node_modules/.bin/tsc -p tsconfig.json
+  node --no-warnings --test --test-concurrency=1 client.mjs
+fi
+for backend in ${MDBASE_SDK_BACKENDS:-wasm native}; do
+  export MDBASE_EDITOR_BACKEND="$backend"
+  if [[ "$mode" == demo || "$mode" == test ]]; then
+    node --no-warnings demo.mjs "$backend"
+  fi
+  if [[ "$mode" == editor || "$mode" == test ]]; then
+    echo "Editor records and observation with $backend ($rev)"
+    node_modules/.bin/vitest run src/next-editor-records.test.ts src/native-note-observation.test.ts \
+      --no-file-parallelism --maxWorkers=1
+  fi
+done

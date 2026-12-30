@@ -1,0 +1,19 @@
+{
+  "name": "mdbase-blood-sdk-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mdbase-dev/sdk": "file:editor-sdk.tgz"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.7",
+    "@babel/plugin-syntax-typescript": "7.28.6",
+    "@lingui/babel-plugin-lingui-macro": "6.9.0",
+    "@lingui/core": "6.9.0",
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "vite": "8.3.7",
+    "vitest": "4.1.11"
+  }
+}

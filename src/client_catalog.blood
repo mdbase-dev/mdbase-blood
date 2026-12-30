@@ -1,0 +1,97 @@
+namespace mdbase
+
+// Expose the catalog of the same effective layer as a client query. Include
+// source documents only on request. Resolve schema pointers here so the
+// transport never parses YAML or independently guesses a field's type.
+pub fn Collection.client_catalog(c: Collection,definitions: bool) -> Value {
+    let info = c.helper_catalog()
+    let types = list()
+    for t in info.get("types").items {
+        let row = t.only(["name","path"])
+        let version = t.get("version")
+        if version.kind == .Int || version.kind == .UInt { row.put("version",move version) }
+        row.put("revision",string(revision(c.resources.field(t.field("path")))))
+        let implementations = list()
+        for entry in c.implementors.items {
+            if entry.field("type") != t.field("name") { continue }
+            let binding = entry.only(["contract","version","fields","digest"])
+            if !entry.get("binding").keys.is_empty() { binding.put("binding",entry.get("binding")) }
+            implementations.items.push(move binding)
+        }
+        row.put("implements",move implementations)
+        if definitions {
+            row.put("definition",t.get("raw"))
+            let schema = t.get("schema")
+            row.put("schema",schema_pointer(schema.get("document"),schema.field("entry")))
+        }
+        types.items.push(move row)
+    }
+    let contracts = list()
+    for def in info.get("contracts").items {
+        let row = def.only(["id","version","path","digest"])
+        row.put("contractType",def.get("contract_type"))
+        let names: Vec<str> = []
+        for entry in c.implementors.items {
+            if entry.field("contract") == def.field("id") && entry.field("version") == def.field("version") {
+                names.push(entry.field("type"))
+            }
+        }
+        row.put("implementedBy",texts(names))
+        if definitions {
+            let schemas = obj()
+            let entries = def.get("schemas")
+            for i in 0..entries.keys.len() {
+                let member = entries.items[i]
+                schemas.put(entries.keys[i],schema_pointer(member.get("value"),member.field("entry")))
+            }
+            row.put("schemas",move schemas)
+        }
+        contracts.items.push(move row)
+    }
+    let answer = valid_result(true).with("specVersion",string(c.config.field("spec_version")))
+    answer.put("contracts",move contracts)
+    answer.put("types",move types)
+    answer.put("settings",info.get("settings"))
+    answer.put("issues",c.diagnostics.clone())
+    answer
+}
+
+pub fn Collection.client_typing(c: Collection,args: Value) -> Value {
+    let paths = args.get("paths")
+    let types = args.get("types")
+    if paths.kind != .List || types.kind != .List { return reject("invalid_request") }
+    if paths.items.len() > 256 || types.items.len() > 64 { return reject("too_large") }
+    let names = types.strings()
+    if names.len() != types.items.len() { return reject("invalid_request") }
+    let fields = list()
+    for field in paths.items {
+        if field.kind != .Text || field.text.is_empty() { return reject("invalid_request") }
+        let format = if field.text.contains(".") { CalendarType {} } else { c.date_formats(names,[field.text.clone()]) }
+        let hint = if format.date { "date" } else if format.offset || format.local { "date_time" } else { "none" }
+        fields.items.push(single("path",field.clone()).with("hint",string(hint)))
+    }
+    valid_result(true).with("fields",move fields)
+}
+
+test "client discovery reads actual definitions and temporal hints are unanimous and top-level" {
+    let a = "---\nkind: mdbase.type\nname: event\nversion: 7\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object,properties: {due: {type: string,format: date},at: {type: string,format: date-time}}}\n---\n"
+    let b = "---\nkind: mdbase.type\nname: thing\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object}\n---\n"
+    let docs = single("_types/a.md",string(a)).with("_types/b.md",string(b))
+    let c = open_collection(single("files",move docs))
+    assert c.client_catalog(true).get("types").items.len() == 2
+    for row in c.client_catalog(true).get("types").items {
+        assert row.get("schema").field("type") == "object"
+        if row.field("name") == "event" {
+            assert row.field("revision") == revision(a)
+            assert row.get("version").i() == 7
+        }
+    }
+    assert !c.client_catalog(false).get("types").items[0].has("definition")
+    let request = flow("{types:[event],paths:[due,at,child.due]}")?
+    let hints = c.client_typing(request).get("fields")
+    assert hints.items[0].field("hint") == "date"
+    assert hints.items[1].field("hint") == "date_time"
+    assert hints.items[2].field("hint") == "none"
+    let union = request.with("types",texts(["event","thing"]))
+    assert c.client_typing(union).get("fields").items[0].field("hint") == "none"
+}

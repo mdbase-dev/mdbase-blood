@@ -249,6 +249,16 @@ planner-tests: shared
 upstream-planner: all shared
 	node scripts/test-upstream.mjs
 
+.PHONY: sdk-tests sdk-editor sdk-demo sdk-client
+sdk-tests: all
+	scripts/sdk-tests test
+sdk-editor: all
+	scripts/sdk-tests editor
+sdk-demo: all
+	scripts/sdk-tests demo
+sdk-client: all
+	scripts/sdk-tests client
+
 .PHONY: testbed standalone models interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs

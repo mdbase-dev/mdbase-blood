@@ -1,0 +1,34 @@
+import type {Engine} from './index.mjs';
+import type {Replica,Transport,SyncResult,SyncOptions} from './replica.mjs';
+import type {ReplicaSession} from './replica-session.mjs';
+import type {ReplicaFolder} from './replica-folder.mjs';
+
+export interface LocalOptions {
+  /** Caller-owned local log. Without one all writes stay pending. */
+  log?:Transport;
+  online?:boolean;
+}
+
+/**
+ * The SDK is supplied by the app. Infer the exact Connector, client and
+ * option types from its connect function, with no SDK import for other users.
+ */
+export type LocalHost<Options extends {connector:object},Client> =
+  Options['connector'] & {
+    readonly collection:string;
+    readonly online:boolean;
+    readonly lastSyncError:unknown;
+    client(options?:Omit<Partial<Options>,'connector'>):Promise<Client>;
+    /** Re-read the peer after out-of-band edits, issuing change notifications. */
+    refresh():Promise<void>;
+    goOffline():Promise<void>;
+    sync(options?:SyncOptions):Promise<SyncResult>;
+    /** Close active ports, allowing SDK reconnect. */
+    disconnect():void;
+    /** Close all ports permanently. The caller retains the engine, peer and log. */
+    close():Promise<void>;
+  };
+export function openSdkHost<Options extends {connector:object},Client>(
+  sdk:{connect:(options:Options)=>Promise<Client>;wire:object;portPair:unknown;revisionOf:unknown},
+  engine:Engine,peer:Replica|ReplicaSession|ReplicaFolder,options?:LocalOptions
+):Promise<LocalHost<Options,Client>>;

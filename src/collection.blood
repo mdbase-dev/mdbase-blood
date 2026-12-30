@@ -219,6 +219,11 @@ pub fn Collection.execute(mut c: Collection, args: Value) -> Value {
         "index_plan" => c.index_plan(args)
         "index_select" => c.index_select(args,RecordIndex {})
         "query_profile" => c.query_profile(args)
+        "client_read" => {
+            let index = RecordIndex {}
+            let pages = QueryIndex {}
+            c.client_read(args,mut index,mut pages,1)
+        }
         "query_page" => c.query_page(args)
         "query_candidates" => c.candidate_paths(args,RecordIndex {})
         "resolve_link" => c.resolve_link(args)

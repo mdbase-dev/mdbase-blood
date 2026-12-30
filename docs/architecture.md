@@ -42,6 +42,8 @@ A named mdbase view and a `.base` document have different grammars. The [Bases a
 
 ### Other entry points
 
+- The [SDK connector](sdk.md) uses public request and response codecs over in-process ports. A single device owns pending writes. Blood serves catalog and record snapshots and plans submissions. The host maps identities, publishes query changes and handles local log exchange. There is no network listener.
+
 - [Contract records](contracts.md) resolve an exact contract version and one implementing type. Reads expose the schema-checked projection. Mapped writes preserve unmentioned local siblings and use the record planner, with a second projection after lifecycle processing.
 - [Catalog edits](resources.md) stage complete resource documents. The engine checks revisions, loads the final registry and classifies paths against the old and new catalogs. Registered contract references and managed schemas have separate status from ordinary JSON files.
 - [Legacy collection migration](migration.md) has a separate `migration` entry point. It resolves inheritance, audits every proposed target record and prepares a reversible change set. Disk hosts verify the re-opened directory before marking the journal committed.
