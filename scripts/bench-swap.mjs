@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
 import {hash} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdirSync,mkdtempSync,realpathSync,readFileSync,readdirSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,readFileSync,readdirSync,writeFileSync,rmSync,utimesSync} from 'node:fs';
 import {loadavg} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -20,6 +20,7 @@ const cpuMs=start=>{
 };
 const digest=path=>hash('sha256',readFileSync(path),'hex');
 const target='tasks/tsk-000001.md';
+const neighbor='tasks/tsk-000002.md';
 const query={types:['task'],where:'id == "tsk-000001"',limit:25,order_by:[{field:'file.path',direction:'asc'}]};
 const page={...query,where:'status == "open"',order_by:[{field:'title',direction:'asc'},...query.order_by]};
 const fields=['reopen','throughRead','throughLookup','throughPage','lookup','filter','save'];
@@ -55,7 +56,7 @@ function hostCpu(){
   };
 }
 
-async function visit({directory,backend,expected,title,alternate,runs,trace,profile,writes}){
+async function visit({directory,backend,expected,title,alternate,runs,trace,profile,writes,peer}){
   const hybrid=backend==='hybrid';
   if(hybrid){
     process.env.MDBASE_PLANNER_TARGET='embedded';
@@ -82,6 +83,10 @@ async function visit({directory,backend,expected,title,alternate,runs,trace,prof
     sample.throughLookup=elapsed();
     const firstPage=await db.query(page);
     sample.throughPage=elapsed();
+    if(clock){
+      sample.throughPageCpu=+clock().toFixed(3);
+      sample.pageAfterOpenCpu=+(sample.throughPageCpu-sample.reopenCpu).toFixed(3);
+    }
     assert.equal(rows.records.length,1);
     assert.deepEqual(view(rows.records[0]),view(record));
     if(expected)assert.deepEqual(view(record),expected,'previous write did not survive reopening');
@@ -126,6 +131,11 @@ async function visit({directory,backend,expected,title,alternate,runs,trace,prof
     if(writes>1){
       sample.repeatedSave=median(saves.slice(1));
       sample.repeatedSaveCpu=median(cpu.slice(1));
+    }
+    if(peer){
+      const observed=await db.get(neighbor);
+      assert.equal(observed.revision,peer,'reopen missed a same-time edit');
+      assert.equal('sha256:'+digest(join(directory,neighbor)),peer,'save overwrote an outside edit');
     }
     next=view(updated);
     const source=readFileSync(join(directory,target),'utf8');
@@ -174,7 +184,7 @@ async function run(client,message){
 
 async function compare(){
   const {positionals,values}=parseArgs({allowPositionals:true,options:{
-    'standalone-cpu':{type:'boolean'},'compare-adapters':{type:'boolean'},writes:{type:'string',default:'1'},
+    outside:{type:'boolean'},'standalone-cpu':{type:'boolean'},'compare-adapters':{type:'boolean'},writes:{type:'string',default:'1'},
     size:{type:'string',default:'1000'},vault:{type:'boolean'},queries:{type:'string',default:'21'},
     rounds:{type:'string',default:'8'},backend:{type:'string',default:'standalone'},
   }});
@@ -188,8 +198,9 @@ async function compare(){
   }
   if(profile){
     assert(backend==='standalone'&&process.platform==='linux','--standalone-cpu requires standalone Blood on Linux');
-    fields.push('reopenCpu','saveCpu');
+    fields.push('reopenCpu','saveCpu','throughPageCpu','pageAfterOpenCpu');
   }
+  if(values.outside)assert(backend==='standalone','--outside expects the standalone folder host');
   const shared=process.platform==='darwin'?'libmdbase.dylib':'libmdbase.so';
   const binaries={native:'mdbase',wasm:'mdbase.wasm',standalone:'mdbase-local',hybrid:shared};
   assert(Object.hasOwn(binaries,backend));
@@ -215,7 +226,17 @@ async function compare(){
   let expected,step=0;
   async function measure(client,round){
     const title=titles[step++%2],alternate=titles[step%2];
-    const {sample,next,pageDigest,previous,markdown}=await run(client,{directory,backend,expected,title,alternate,runs,trace,profile,writes});
+    let peer;
+    if(values.outside){
+      // Replace body text without changing the length, inode or mtime.
+      // Each client must observe both values over the two round orders.
+      const path=join(directory,neighbor);
+      assert(Object.hasOwn(files,neighbor));
+      writeFileSync(path,files[neighbor]+'\nOutside edit '+title+'\n');
+      utimesSync(path,1700000000,1700000000);
+      peer='sha256:'+digest(path);
+    }
+    const {sample,next,pageDigest,previous,markdown}=await run(client,{directory,backend,expected,title,alternate,runs,trace,profile,writes,peer});
     if(texts.has(title))assert.equal(markdown,texts.get(title),'same title produced different Markdown');
     if(pages.has(previous))assert.equal(pageDigest,pages.get(previous),'query changed between opens');
     pages.set(previous,pageDigest);
@@ -226,7 +247,7 @@ async function compare(){
     if(round)results.push(row);
   }
   try{
-    log({type:'settings',clients,backend,n,runs,writes,profile,tasks,files:Object.keys(files).length});
+    log({type:'settings',clients,backend,n,runs,writes,profile,outside:!!values.outside,tasks,files:Object.keys(files).length});
     for(const d of new Set(Object.keys(files).map(dirname)))mkdirSync(join(directory,d),{recursive:true});
     for(const [name,text] of Object.entries(files))writeFileSync(join(directory,name),text);
     // Both clients see both titles equally often. Include migration

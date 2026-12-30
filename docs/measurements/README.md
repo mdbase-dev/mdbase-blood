@@ -1,5 +1,7 @@
 # Individual measurements
 
+[Reopen visits](reopen-visits.csv) records every timed process for the [reopen study](../folder-performance.md#reopening-a-protected-folder). `changed` and `repeat` inject equal-length body edits between processes. `stable` leaves the last saved bytes in place. `position` is the visit number within a run, `round` pairs the clients and `sha256` identifies the executable. The `Cpu` columns use the standalone main thread's Linux scheduling counters. These builds were single-threaded. `pageAfterOpenCpu` covers the read, lookup and first sort after opening. `repeatedSave` and `repeatedSaveCpu` are medians over the final four writes of each visit. Values are milliseconds except load, identifiers and counters.
+
 The [host comparison](../folder-performance.md) and [upgrade report](../compiler-upgrade.md) describe the setup, checks, limitations and commands. Times are real elapsed milliseconds except for builds and the CPU measurements described below. Load is the one-minute load average on 16 logical CPUs with other jobs running. Each probe samples load outside the timed operations.
 
 - [Planner optimization rounds](draft-rounds.csv) use the previous hybrid (`original`), reuse of definition reads within a decision (`cached`), both optimizations (`current`) and stock Connect (`rust`). `both` includes all evidence retries for submit and head. [Artifact hashes](draft-artifacts.csv) identify the two shared libraries and two adapters.

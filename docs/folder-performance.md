@@ -56,6 +56,36 @@ node scripts/bench-swap.mjs --vault --backend hybrid --compare-adapters \
   --rounds 24 --writes 15 --queries 11 ../full .
 ```
 
+## Reopening a protected folder
+
+A Linux CPU profile pointed to two costs that a read can avoid. The host was reading SQLite metadata for a second time and building another table to match the same records. The query index was constructing editing information such as indentation, comments and key spelling for every field.
+
+The host now reads the previous identities and their cache timestamps together. It passes the observed times directly into the engine. On a fresh open with a complete set of matching record and resource paths, it uses the differences found during rebinding to refresh the cache and announce changes. Moved records, holds and changed membership still go through the full reconciliation path. Both paths read the files and compare byte revisions. The index retains the original source and constructs an editable layout on demand. The write admission limits still use the full parser.
+
+[All 84 measured visits](measurements/reopen-visits.csv) compare `df887fd` and `f5c1a26` on Blood 0.0.28. Each visit opened a new standalone process on the same 10,018-file folder within its run, read a task, looked up its ID, read the first 25 sorted open tasks, then ran warm queries and changed the title five times. The two executables traded places every round. Each checked the previous writer's identity, revision and title, the saved Markdown and the query results. In the outside-edit runs another task's body changed before each visit with the same size, inode and mtime. Each client verified that the change was present and survived the saves. Durations are median milliseconds. The last column counts paired wins for the revised implementation.
+
+| Run | Measurement | Earlier | Revised | Faster |
+|---|---|---:|---:|---:|
+| Outside edit | Reopen | 253.00 | 215.47 | 11/12 |
+| | Through first sorted page | 412.34 | 343.93 | 11/12 |
+| | CPU after open through page | 149.15 | 131.70 | 12/12 |
+| | First save | 58.93 | 62.71 | 2/12 |
+| | Repeat save | 58.70 | 58.24 | 6/12 |
+| Unchanged | Reopen | 431.86 | 396.96 | 10/12 |
+| | Through first sorted page | 700.43 | 623.56 | 11/12 |
+| | CPU after open through page | 248.98 | 197.81 | 11/12 |
+| | First save | 81.95 | 85.48 | 6/12 |
+| | Repeat save | 86.42 | 84.96 | 7/12 |
+| Outside edit, repeat | Reopen | 404.10 | 339.01 | 18/18 |
+| | Through first sorted page | 622.23 | 520.56 | 18/18 |
+| | CPU after open through page | 219.09 | 185.91 | 18/18 |
+| | First save | 83.97 | 77.80 | 12/18 |
+| | Repeat save | 78.78 | 77.39 | 12/18 |
+
+One-minute load on the shared 16-CPU machine ranged from 14.66–17.61, 13.27–17.19 and 13.90–15.74 in run order. All three used tmpfs. Compare clients within a run. The first run's slower initial save prompted the repeat. Save times moved both ways. Reopen was faster in 39 of 42 pairs, time through the first page in 40 and CPU after open through that page in 41.
+
+Run `node scripts/bench-swap.mjs --vault --standalone-cpu --rounds 12 --writes 5 --queries 21 --outside OLD NEW` with each checkout's `build/mdbase-local` and `lib` present. Omit `--outside` for a stable folder. The repeat used 18 rounds and 11 warm queries. The [large-folder check](../test/native-library.mjs) combines restored timestamps, byte-identical replacements, missing or inconsistent cache rows, alias changes and a definition edit. It verifies the change feed, rename, removal and recovery of the accepted view after a later invalid definition.
+
 ## Checking a whole folder with fewer path lookups
 
 On Linux the standalone host opens each file relative to its root directory descriptor, checks the open descriptor before reading and checks the name against the still-open descriptor afterward. The closing `statx` verifies the device, inode, size, change and modification times and supplies the birth time for identity recovery. Saves still walk the names and compare every source byte, including at matching timestamps. Reopen uses the same reader for ordinary notes up to 1 MiB. Larger files still go through the existing admission rules. This change applies to `mdbase-local` and the native SQLite library and stdio host.
