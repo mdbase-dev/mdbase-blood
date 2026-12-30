@@ -27,7 +27,18 @@ def emit(**fields):
     print(json.dumps(fields, separators=(',', ':')), flush=True)
 
 
+def source_digest(root):
+    # Keep the pin separate so that two compilers can run the same inputs.
+    h = hashlib.sha256()
+    for item in [root / 'package.blood', root / 'bindings/wasm/helpers.c',
+                 *sorted((root / 'src').rglob('*.blood'))]:
+        h.update(item.relative_to(root).as_posix().encode() + bytes(1))
+        h.update(hashlib.sha256(item.read_bytes()).digest())
+    return h.hexdigest()
+
+
 def build(inputs, cmd, output, env, marker, **metadata):
+    metadata['sourceSha256'] = source_digest(inputs)
     # Source copies, compiler installation, compression and verification
     # are outside the timer. Count the compiler and its children, including
     # the linker, even if a tool ignores the requested worker limit.
@@ -115,7 +126,8 @@ def main():
         limits *= len(a.roots)
     if len(limits) != len(a.roots):
         p.error('please specify a common worker limit or one per root')
-    cache = Path(os.environ.get('BLOOD_CACHE_DIR', 'build')).resolve()
+    # The compiler refuses an object cache inside its own Git checkout.
+    cache = Path(os.getenv('BLOOD_CACHE_DIR') or os.getenv('XDG_CACHE_HOME') or Path.home() / '.cache').resolve()
     cache.mkdir(exist_ok=True, parents=True)
     targets = ['native', 'wasm'] if a.target == 'both' else [a.target]
     arms = []
@@ -126,7 +138,7 @@ def main():
         info = subprocess.check_output(
             [str(tool), '--version'], cwd=root,
             env=dict(os.environ, BLOOD_TOOLCHAIN='local'), text=True).strip()
-        if version not in info.split():
+        if info.split()[:2] != ['blood', version]:
             raise SystemExit('compiler mismatch: ' + version + ' vs ' + info)
         if not (root / 'scripts/clang-safe').is_file():
             raise SystemExit('missing compiler wrapper for ' + str(root))
@@ -145,6 +157,7 @@ def main():
                           for k in ('seconds', 'cpuSeconds', 'bytes', 'gzipBytes')}
                 emit(type='median', mode=mode, jobs=jobs, root=str(root),
                      target=target, version=version,
+                     differentInputs=len({s['sourceSha256'] for s in rows}),
                      differentOutputs=len({s['sha256'] for s in rows}), **median)
 
 
