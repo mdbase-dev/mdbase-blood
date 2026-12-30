@@ -344,7 +344,7 @@ sdk-views-bench: all
 	scripts/sdk-tests views $(BENCH_ARGS)
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)
-sdk-stdio-bench: data-cli
+sdk-stdio-bench: data-cli $(if $(filter vault,$(BENCH_ARGS)),native)
 	scripts/sdk-tests folder-bench $(BENCH_ARGS)
 sdk-stdio: data-cli wasm
 	scripts/sdk-tests stdio
@@ -450,11 +450,16 @@ local-parity: all
 
 .PHONY: package
 package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library) \
+    $(if $(or $(wildcard build/mdbase-data),$(filter 1,$(HOST_LIBRARY))),data-cli) \
     $(if $(or $(wildcard build/mdbase-engine.node),$(filter 1,$(NODE_BINDING))),node-binding)
 	node scripts/check-package.mjs
 
+.PHONY: sdk-installed
+sdk-installed:
+	$(MAKE) HOST_LIBRARY=1 package
+	scripts/sdk-tests installed
+
 .PHONY: bundle offline-kit
-bundle offline-kit: $(if $(or $(wildcard build/mdbase-data),$(filter 1,$(HOST_LIBRARY))),data-cli)
 bundle offline-kit: $(if $(or $(wildcard build/libmdbase_local.so),$(filter 1,$(HOST_LIBRARY))),library-shared)
 bundle: package shared playground
 	BLOOD="$(BLOOD)" python3 scripts/bundle.py

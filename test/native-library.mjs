@@ -24,6 +24,25 @@ function run(root,...args) {
   assert.equal(reply.status,value.error?1:0);
   return value;
 }
+test('standalone thread budgets are per child and never change the parent', async t=>{
+  const parent=process.env.BLOOD_THREADS;
+  const root=folder(t);
+  for(const threads of [3,0,'4',null]) {
+    await assert.rejects(Collection.init(root,{}, {...options,threads}),{code:'invalid_input'});
+  }
+  for(const backend of ['native','wasm']) {
+    await assert.rejects(Collection.init(root,{}, {backend,threads:2}),{code:'invalid_input'});
+  }
+  for(const threads of [2,1,4]) {
+    const db=threads===2?await Collection.init(root,{}, {...options,threads})
+      :await Collection.open(root,{...options,threads});
+    try {
+      assert.equal((await db.query()).records[0].path,'_mdbase/README.md');
+      assert.equal(process.env.BLOOD_THREADS,parent);
+    } finally { await db.close(); }
+  }
+});
+
 const database=root=>join(root,'.mdbase','blood','blood-v1.sqlite');
 const metadata=root=>join(root,'.mdbase','host.json');
 

@@ -16,6 +16,18 @@ const link='---\ntitle: Two\nrank: 2\n---\nSee [[a]] and [[a|here]]\n';
 const initial={'mdbase.yaml':'spec_version: "0.3.0"\nname: Folder\n','a.md':source,'b.md':link};
 const fixture=(t,extra={})=>folderFixture(t,{...initial,...extra});
 
+test('each SDK process gets its own thread budget', async t=>{
+  const parent=process.env.BLOOD_THREADS;
+  const f=fixture(t);
+  for(const threads of [0,3,'4',null])await assert.rejects(f.open({threads}),{code:'invalid_input'});
+  for(const threads of [1,2,4]){
+    const host=await f.open({threads});
+    assert.equal((await host.client.get(byPath,{include})).document,source);
+    assert.equal(process.env.BLOOD_THREADS,parent);
+    await host.close();
+  }
+});
+
 test('negotiates a read-only session and follows a record by UUID across processes',async t=>{
   const f=fixture(t);
   const first=await f.open();

@@ -83,6 +83,8 @@ export interface InitOptions { name?:string; timezone?:string }
 export interface OpenOptions {
   /** standalone runs the entire folder host inside mdbase-local (make native-library). */
   backend?:'native'|'wasm'|'standalone';
+  /** Standalone host on Linux. Inherits BLOOD_THREADS when omitted. */
+  threads?:1|2|4;
   /** Defaults to a private .mdbase/blood directory under the root. */
   stateDir?:string;
   timezone?:string;

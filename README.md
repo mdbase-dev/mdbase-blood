@@ -97,6 +97,8 @@ build/blood/notes-cli examples/tasks '{"op":"query","where":"status == \"open\""
 
 Run `make package` with npm and TypeScript 6 available. This builds a private, machine-local `build/mdbase-blood-0.1.0.tgz`, installs it in a disposable project offline, compiles a [strict TypeScript client](test/consumer.mts) and runs it against each backend. Use `npm install /absolute/path/to/mdbase-blood-0.1.0.tgz` in a local application. The archive includes the native binary for the build machine and a portable WASM binary.
 
+For a Linux SDK application, use `make package HOST_LIBRARY=1` to include both folder processes. `make sdk-installed` also launches the [SDK connector](docs/stdio.md) from the installed archive and checks a guarded edit after reopening. This uses the SDK fixture from the pinned Connect checkout.
+
 - Import `mdbase-blood` in browsers and workers. The `mdbase-blood/mdbase.wasm` export locates the asset for your bundler.
 - Import `mdbase-blood/browser` for [persistent browser collections](docs/browser.md) backed by WASM and IndexedDB, including guards against stale edits from another tab.
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.

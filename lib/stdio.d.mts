@@ -4,6 +4,8 @@ export interface StdioOptions {
   apply?:boolean;
   /** Path to mdbase-data, defaulting to the adjacent build. */
   binary?:string;
+  /** Linux host thread budget. Inherits BLOOD_THREADS when omitted. */
+  threads?:1|2|4;
   /** Location of the local profile used for the daemon ownership check. */
   stateDir?:string;
   signal?:AbortSignal;

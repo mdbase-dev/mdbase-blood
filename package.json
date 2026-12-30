@@ -104,6 +104,7 @@
     "bin/mdbase-blood.mjs",
     "build/mdbase",
     "build/mdbase-local",
+    "build/mdbase-data",
     "build/mdbase-engine.node",
     "build/libmdbase.so",
     "build/mdbase.wasm",

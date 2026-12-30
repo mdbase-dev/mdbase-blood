@@ -3,6 +3,7 @@ import { Collection, migrationPlan, RecordHistory, openWasmSession, type Query, 
 import { openReplica, openReplicaLog, loadEngine, loadTypePack, openDirectory, openHistory, openSession, recoverDirectory, watchDirectory } from 'mdbase-blood/node';
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
+import { openStdioFolder, type StdioOptions } from 'mdbase-blood/stdio';
 import { RuntimeStore } from 'mdbase-blood/runtime';
 import {openEmbedded,type Embedded} from 'mdbase-blood/embedded';
 import { openBackup,packBackup,zipBackup,type Backup } from 'mdbase-blood/backup';
@@ -188,6 +189,8 @@ const edit = history.append({id:path,base:original,new:{path:'Tasks/Moved.md',do
 if (edit.status !== 'applied') throw Error('move');
 const resumed = RecordHistory.replay(engine,history.serialize());
 if (resumed.lookup(path)?.path !== 'Tasks/Moved.md') throw Error('alias');
+const budget={threads:4} satisfies StdioOptions;
+if(typeof openStdioFolder!=='function' || budget.threads!==4)throw Error('missing SDK transport');
 const folder=await Local.init('hosted',{name:'Offline',timezone:'UTC'},{backend:'native'});
 let saved:Note;
 try {

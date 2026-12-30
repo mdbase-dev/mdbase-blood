@@ -23,6 +23,10 @@ try {
 }
 ```
 
+For an installed application, build the archive with `make package HOST_LIBRARY=1` and install `build/mdbase-blood-0.1.0.tgz` alongside the SDK. This includes the host for the build machine. `make sdk-installed` tests an offline npm installation in a disposable directory, writes a note through the pinned SDK and reopens it with the default executable. A source-only build can supply its own executable via `binary`.
+
+Set `threads: 2` or `threads: 4` to opt into [parallel indexing](folder-performance.md#first-sorted-page) and [protected folder checks](folder-performance.md#concurrent-checks-before-a-save) on Linux. `threads: 1` forces serial execution. The choice applies only to that session's process. Omit it to inherit `BLOOD_THREADS`.
+
 The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` adds `--apply`. Without it both the SDK and the binary enforce a viewer grant. The SDK also disallows preflights for viewers. Set `binary` for a different executable or `stateDir` for the profile used to check daemon registrations. Folder state stays in `.mdbase/blood`. The adapter pipes bytes between the SDK and the process. Blood decodes, plans, journals and answers each request. The frame format is a four-byte big-endian length followed by one `mdb-cbor/1` message, up to 16 MiB.
 
 ## Supported operations
@@ -218,6 +222,24 @@ The first enabled submit upgrades the side database to format 4 before staging f
 On a 1,000-note folder with one linked image, borrowing the folder's name index reduced the median warm `get` with links from 15.46 ms to 0.70 ms. Reading the second 100-record page fell from 26.33 ms to 9.21 ms and resolving one link fell from 17.01 ms to 0.96 ms. All six pairs improved in each operation at one-minute load 25.57–25.76. The [measurements](measurements/attachment-linked.csv) compare two `--dev` binaries from the same SDK port. The earlier implementation rebuilt the record index on each call. These timings exclude folder open and first discovery, and do not measure the production Rust runtime.
 
 In a separate [four-visit run](measurements/attachment-10k.csv) at load 12.99–13.47, the optimized native binary opened a folder with 10,000 linked notes. After file discovery it took a median 0.67 ms for a warm linked record read and 4.97 ms for the second 100-record page. The first sorted page took 19.70 ms.
+
+### Time to the first SDK results
+
+A [10,000-note task run](measurements/sdk-first-task.csv) used the migrated test vault. A real SDK process opened the folder, fetched task 1 by path and requested the first 25 open tasks ordered by title and path. The driver checked the first two pages against a separate full scan, each document revision against the original Markdown, and identity across sessions. A second [10,000-note run](measurements/sdk-first-linked.csv) used short notes sharing an image, requested that file first and projected links on 100 records per page.
+
+Each row compares one worker with four in the same Blood 0.0.28 executable at `bd1e72a`. Each fixture had a warmup pair, then ten alternating pairs with one folder on tmpfs. All times are medians in ms, including the SDK and framing. Open includes process start and handshake. The first data call was `get` on the task run and `files.get` on the linked run. It pays for building the read index. The last column counts faster trips from startup through the first page.
+
+| Fixture | Load | Open | First data call | From start through page | Warm next page | Faster trips |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Migrated tasks | 24.12–25.27 | 330 → 328 | 162 → 135 | 534 → 492 | 2.48 → 2.78 | 8/10 |
+| Short linked notes | 25.08–25.64 | 274 → 285 | 48 → 50 | 350 → 360 | 4.81 → 5.05 | 5/10 |
+
+Four workers improved the first task read in every pair. With short notes there was no consistent gain. An [earlier eight-pair run](measurements/sdk-first-linked-pilot.csv) also saw a slower median through the first page with four workers (303 → 320 ms). The default is serial. These measurements use a busy shared Linux host with 16 logical CPUs.
+
+```sh
+make sdk-stdio-bench BENCH_ARGS="vault 10 4"
+make sdk-stdio-bench BENCH_ARGS="10000 10 4"
+```
 
 ## Checks
 

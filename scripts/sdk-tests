@@ -36,6 +36,7 @@ export RAYON_NUM_THREADS=1 VITEST_MAX_THREADS=1
 export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
 case "$mode" in
   setup) exit 0 ;;
+  installed) exec node --no-warnings --test installed.mjs ;;
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
     export MDBASE_SDK_BACKENDS=stdio
@@ -50,10 +51,13 @@ case "$mode" in
     fi
     exec node --no-warnings --test --test-concurrency=1 receipts.mjs partial.mjs external.mjs ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
-  folder-bench) shift;exec node --no-warnings bench-folder.mjs "$@" ;;
+  folder-bench)
+    shift
+    export MDBASE_TEST_VAULT=${MDBASE_TEST_VAULT:-"$root/../mdbase-test-vault"}
+    exec node --no-warnings bench-folder.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|stdio|receipts|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|installed|stdio|receipts|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json
