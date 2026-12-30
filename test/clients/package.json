@@ -1,0 +1,11 @@
+{
+  "name": "mdbase-blood-client-compatibility",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mdbase-dev/sdk": "file:sdk.tgz",
+    "@noble/hashes": "2.4.0",
+    "esbuild": "0.28.2",
+    "yjs": "13.6.33"
+  }
+}

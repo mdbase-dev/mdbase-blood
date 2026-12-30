@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Exercise actual production SDK clients without modifying their repositories.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mode=${1:-test}
+work="$root/.reference/clients"
+obsidian=${OBSIDIAN:-"$root/../mdbase-obsidian"}
+reader=${READER:-"$root/../mdbase-reader"}
+writer=${WRITER:-"$root/../mdbase-writer"}
+o=209625c00fd9bd9a5bb8d0bd45a81cc95a4b2be0
+r=598d110dcf51a0bba5ed3ccc1a6a3e6a52c7179f
+w=7912d9230ec113923835ac534e37044fffc72292
+artifact=vendor/sdk-244dfcb8-production-0.9.153.tgz
+mkdir -p "$root/build" "$work/reader" "$work/writer" "$work/obsidian"
+stage(){
+  local label=$1 checkout=$2 rev=$3 dest=$4 path=$5 source=$6
+  shift 6
+  git -C "$checkout" cat-file -e "$rev^{commit}" || {
+    echo "Set $label to a checkout containing $rev" >&2; exit 1
+  }
+  # All three applications must use the identical production tarball.
+  [[ $(git -C "$checkout" rev-parse "$rev:$path") == de3bda7f9a32322a18004ffd430e48cff1468e54 ]]
+  git -C "$checkout" archive "$rev:$source" "$@" | tar -xf - -C "$work/$dest"
+}
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+obsidian=$(realpath "$obsidian")
+stage OBSIDIAN "$obsidian" "$o" obsidian "$artifact" src/sync/native \
+  declaration.ts downloadPull.ts encoding.ts mdbase-app.json page.ts pageRooms.ts protocol.ts upload.ts
+stage READER "$reader" "$r" reader "packages/connect/$artifact" packages/connect/src/native \
+  borrowed-records.ts native-files.ts
+stage WRITER "$writer" "$w" writer "$artifact" apps/writer/src/backend next-records.ts
+git -C "$writer" show "$w:$artifact" > "$work/sdk.tgz"
+echo "c2399ff778f8fafec9c15d2324afdd406c8628fcc94a0a5680242c121a2bd960  $work/sdk.tgz" | sha256sum -c -
+cp test/clients/* test/sdk/stdio-fixture.mjs "$work/"
+cd "$work"
+if [[ "$mode" == stage ]]; then exit 0; fi
+fingerprint=$(sha256sum package.json package-lock.json sdk.tgz | sha256sum)
+if [[ ! -x node_modules/.bin/esbuild || ! -s .installed || $(cat .installed) != "$fingerprint" ]]; then
+  npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefer-offline
+  echo "$fingerprint" > .installed
+fi
+export GOMAXPROCS=1
+node build.mjs
+export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
+case "$mode" in
+  vault|vault-compare|vault-setup|vault-replay)
+    if [[ $(node -p 'process.versions.node.split(".")[0]') -lt 24 ]]; then
+      for bin in "${FNM_DIR:-$HOME/.local/share/fnm}"/node-versions/v24.*/installation/bin; do
+        if [[ -x "$bin/node" ]]; then export PATH="$bin:$PATH"; break; fi
+      done
+    fi
+    if [[ $(node -p 'process.versions.node.split(".")[0]') -lt 24 ]]; then
+      echo 'Use Node 24 or later for the optional Obsidian vault fixture.' >&2; exit 1
+    fi
+    plugin="$work/vault"
+    mkdir -p "$plugin"
+    git -C "$obsidian" archive "$o" src scripts/lingui-macros.mjs scripts/i18n-dev-compile.mjs \
+      test/native/sync-fixture.mjs test/native/sync.test.mjs "$artifact" package.json package-lock.json lingui.config.mjs \
+      | tar -xf - -C "$plugin"
+    cd "$plugin"
+    fingerprint=$(printf '%s\n' "$o" "$fingerprint" | sha256sum)
+    if [[ ! -x node_modules/.bin/esbuild || ! -s .installed || $(cat .installed) != "$fingerprint" ]]; then
+      npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
+      node scripts/i18n-dev-compile.mjs
+      echo "$fingerprint" > .installed
+    fi
+    if [[ "$mode" == vault-setup ]]; then exit 0; fi
+    if [[ "$mode" == vault-replay ]]; then
+      # Pin the counterexample, then exercise only the candidate in a throwaway
+      # copy of the staged application. The upstream checkout stays read-only.
+      MDBASE_UPLOAD_CASE=original node --no-warnings --test --test-name-pattern='resume before' ../vault.test.mjs
+      candidate=$(mktemp -d "$work/candidate-XXXXXXXX")
+      trap 'rm -rf -- "$candidate"' EXIT
+      cp -R src scripts test lingui.config.mjs package.json "$candidate/"
+      ln -s "$plugin/node_modules" "$candidate/node_modules"
+      git -C "$root" apply --directory="${candidate#"$root"/}" "$work/obsidian-replay.patch"
+      cd "$candidate"
+      MDBASE_UPLOAD_CASE=candidate node --no-warnings --test --test-concurrency=1 ../vault.test.mjs
+      node --no-warnings --test --test-concurrency=1 test/native/upload-baseline.test.mjs test/native/sync.test.mjs
+      exit 0
+    fi
+    unset MDBASE_UPLOAD_CASE
+    if [[ "$mode" == vault-compare ]]; then export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio"; fi
+    exec node --no-warnings --test --test-concurrency=1 ../vault.test.mjs ;;
+  setup) exit 0 ;;
+  test) ;;
+  compare) export MDBASE_REFERENCE_STDIO="$root/build/reference-stdio" ;;
+  *) echo 'usage: scripts/sdk-clients [stage|setup|test|compare|vault-setup|vault|vault-compare|vault-replay]' >&2; exit 2 ;;
+esac
+exec node --no-warnings --test --test-concurrency=1 clients.test.mjs

@@ -89,6 +89,8 @@ The [offline Editor checks](offline-editor.md#application-checks) run a broader 
 
 The [native folder comparison](workspace.md#native-folder-tests) uses TaskNotes 1.0.12 and SDK 0.9.143 with each host in its own process. Eight direct cases passed on each. The unmodified upstream assertions passed 35/39 per host. The remaining four failures on both hosts concern inherited settings, timestamp order, skipped occurrences and invalid statuses. The separate [SDK check](stdio.md#checks) compares complete problems for eleven rejected submissions with the Rust dispatcher, including retries and restart.
 
+The [Reader, Writer and Obsidian comparison](clients.md) ran three paired client checks and nine paired vault checks with SDK 0.9.153. All passed on both hosts. Separate checks cover local attachments on Blood and the pinned Rust host's unenrolled upload refusal. The [interrupted upload test](clients.md#interrupted-attachment-upload) also reproduced two failure modes in the pinned plugin and tested a candidate change in isolation.
+
 The [combined workspace](workspace.md) passed 21 Chrome checks, including a draft that blocked switching, a new task, an attachment, Editor and phone views, a native command extending the backup, byte-identical browser re-export and adding all five TaskNotes packs to an empty Editor collection. Editor passed another 32 checks alone. The TaskNotes 1.0.12 run with SDK 0.9.143 used six direct repository cases and 119 upstream baseline cases. Only the six direct cases use the Blood engine in that suite.
 
 ## Local application rehearsal

@@ -1,0 +1,61 @@
+diff --git a/src/sync/native/transfers.ts b/src/sync/native/transfers.ts
+--- a/src/sync/native/transfers.ts
++++ b/src/sync/native/transfers.ts
+@@ -139,4 +139,5 @@ export async function push(sync: NativeSync, p: string, l: LocalFile, r?: Remote, forcedKind?: ItemKind) {
+   if (clearedSending) delete sync.data.sending![p];
+-  // Only identity and revision are kept; a note's reply may omit its text.
+-  sync.remember(p, remote, l.hash);
++  // finishUpload already persisted the file baseline. Its readback can
++  // describe a later edit that this vault still needs to receive.
++  if (kind !== "file") sync.remember(p, remote, l.hash);
+   if (clearedSending) sync.persistSoon();
+@@ -154,4 +155,7 @@ export async function finishUpload(sync: NativeSync, p: string) {
+   const next = await retryUpload(() => sync.call("upload", p, bytes, intent.fileId, intent.revision, intent));
+-  sync.remember(p, sync.remote(next, "file"), intent.hash);
++  // The confirmed upload published these exact bytes. A different device
++  // may have replaced them before readback or while this vault was offline.
++  // Compare the next inventory against the upload that actually succeeded.
++  sync.remember(p, { ...sync.remote(next, "file"), revision: intent.hash }, intent.hash);
+   await sync.clearUpload(p);
+   return next;
+diff --git a/test/native/upload-baseline.test.mjs b/test/native/upload-baseline.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/test/native/upload-baseline.test.mjs
+@@ -0,0 +1,36 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { fixture, digest } from "./sync-fixture.mjs";
++
++for (const resume of [false, true]) {
++  test((resume ? "resuming an upload" : "uploading") + " remembers the bytes accepted before a newer readback", async t => {
++    const f = fixture(t);
++    const p = "scan.png";
++    const sent = "saved source", edited = "changed elsewhere";
++    f.put(p, sent);
++    if (resume) {
++      const transferId = f.native.host.uuid();
++      f.put(".mdbase/uploads/" + transferId, sent);
++      f.native.data.uploads = { [p]: { transferId, mutationId: f.native.host.uuid(), hash: digest(sent) } };
++      await f.native.persist();
++    }
++    let accepted = 0;
++    f.native.call = async (method, path, bytes) => {
++      if (method === "uploadForget") return true;
++      assert.equal(method, "upload");
++      assert.equal(path, p);
++      assert.equal(digest(bytes), digest(sent));
++      accepted++;
++      // The page gets the current file after awaiting the upload receipt.
++      return { id: "file-id", path, digest: digest(edited), size: edited.length, confirmed: true };
++    };
++    if (resume) await f.native.resumeUploads();
++    else await f.native.push(p, await f.native.local(p));
++    assert.equal(accepted, 1);
++    const saved = await f.native.readData();
++    assert.equal(saved.paths[p].id, "file-id");
++    assert.equal(saved.paths[p].revision, digest(sent));
++    assert.equal(saved.paths[p].hash, digest(sent));
++    assert.equal(saved.uploads?.[p], undefined);
++  });
++}

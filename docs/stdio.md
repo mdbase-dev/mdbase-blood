@@ -221,6 +221,8 @@ In a separate [four-visit run](measurements/attachment-10k.csv) at load 12.99–
 
 ## Checks
 
+[Reader, Writer and Obsidian](clients.md) use production SDK 0.9.153 against the folder process. The tests include two vaults, offline conflicts, attachment recovery and a reproducible client-side retry bug.
+
 `make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. It also exercises the pinned Editor's production `NextEditorRecords` and `NativeNoteObservation` modules. They read and change a real temporary folder, including a three-page inventory, a rename with a backlink, an outside edit, an atomic batch, deletion and restoration, and a lost create reply followed by changes to the form. Only the lost reply is simulated after the file is already published.
 
 `make sdk-receipt-parity` builds [a test-only stdio adapter](../scripts/reference-stdio.rs) around Connect's original `LocalReplica` and `Frames`, from the pinned checkout with no planner substitution. The [receipt suite](../test/sdk/receipts.mjs) sends the same invalid creates, edits, definition and stale batch to both engines. It checks problem categories and messages, recovery guidance, diagnostic details including schema locations, conflicting paths, revisions, preview behavior, retries with and without changed operations, and a fresh process. The adapter relies on an explicit `get_status` rescan barrier for outside writes. It serves one trusted local SDK and has no background watcher.

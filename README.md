@@ -23,6 +23,8 @@ For scripts that use the current mdbase CLI, run `make data-cli` and try [the lo
 
 The [SDK folder server](docs/stdio.md) lets the stock Connect thin client read and edit a real directory through `build/mdbase-data serve --stdio`. It starts read-only. Opt in with `--apply` to publish guarded batches and keep retry receipts across restarts. The [file API](docs/stdio.md#attachments-in-a-real-folder) can stream attachments, upload and replace bytes, or move an image and repair its links in the same transaction.
 
+[Reader, Writer and Obsidian tests](docs/clients.md) run production SDK clients against a folder and pass edits between two vaults. They also reproduce an interrupted attachment retry and test a client-side fix in isolation.
+
 With sibling TaskNotes and Connect checkouts, `make tasknotes-folder` exercises the production TaskNotes repository on disk. [Eight direct tests passed](docs/workspace.md#native-folder-tests). On the original storage suites Blood and Connect each passed 35 of 39, with the same four differences from the in-memory fixture.
 
 With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo through Node and generate the offline browser app.

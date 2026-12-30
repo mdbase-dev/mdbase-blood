@@ -347,6 +347,17 @@ sdk-stdio-bench: data-cli
 	scripts/sdk-tests folder-bench $(BENCH_ARGS)
 sdk-stdio: data-cli wasm
 	scripts/sdk-tests stdio
+.PHONY: sdk-clients sdk-clients-compare sdk-vault sdk-vault-compare sdk-vault-replay
+sdk-vault: data-cli
+	scripts/sdk-clients vault
+sdk-vault-compare: data-cli reference-stdio
+	scripts/sdk-clients vault-compare
+sdk-vault-replay: data-cli
+	scripts/sdk-clients vault-replay
+sdk-clients: data-cli
+	scripts/sdk-clients test
+sdk-clients-compare: data-cli reference-stdio
+	scripts/sdk-clients compare
 .PHONY: reference-stdio sdk-receipt-parity
 reference-stdio: build/reference-stdio
 build/reference-stdio: scripts/build-reference-stdio scripts/reference-stdio.rs | build
