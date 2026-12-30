@@ -31,7 +31,11 @@ button.icon {padding:5px;width:34px;flex:none;color:var(--dim)}
 .brand svg {width:33px;margin-right:10px}
 .brand strong {font-weight:740}
 .brand span {padding-left:5px;color:var(--berry);font-weight:560}
-.memory {font-size:12px;color:var(--dim);gap:7px;margin-left:21px;padding-top:3px}
+.memory {font-size:12px;color:var(--dim);gap:7px;margin-left:14px;padding-inline:7px}
+.memory .glyph {width:13px;height:13px}
+.memory.saved {color:var(--ok);background:var(--ok-bg)}
+.saved-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.saved-row button.option {overflow-wrap:anywhere;min-width:0}
 .memory i {width:7px;height:7px;border-radius:50%;background:#318468}
 nav {margin-left:auto;gap:3px}
 .divider {background:var(--line);width:1px;height:18px;margin:0 8px}

@@ -275,3 +275,7 @@ Times below are milliseconds on a shared Linux x86-64 machine. The temporary fol
 | Reopen | 516.97 | 589.34 | 181.87 |
 
 Blood's default save checks the folder for outside edits. A separate run with `--vault --targets --runs 3` measured 9.30 ms for native saves and 4.33 ms for WASM saves. This opt-in mode narrows the check for eligible edits. It can miss changes in unrelated files until the next scan. See [folder write checks](local.md).
+
+## Offline browser
+
+[The browser suite](../scripts/test-browser.mjs) ran 49 named checks on the generated HTML over a local file URL in desktop Chrome, including 390 and 320 pixel layouts. It covered folder import, JSON export, input escaping, typed filters, renames, merges, saved Bases views, 10,000 generated records, saved collections across reloads, stale drafts and deletion followed by name reuse. A second tab injected a synchronous exception after requesting both IndexedDB puts. The pending file and metadata changes were absent on reload. The run recorded no page errors or HTTP requests. The separate [storage adapter tests](../test/browser-library.test.mjs) exercise queued operations, time-only changes, rollback, reordering, collection identity and restoration with real WASM. See [browser setup](../examples/browser/README.md).

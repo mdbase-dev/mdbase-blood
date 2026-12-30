@@ -140,6 +140,7 @@ function ask(title,label,value) {
 }
 function canChange() { return !dirty || confirm('Discard unsaved edits to this note?'); }
 function canOpen() {
+  if(status.saved) return canChange();
   return !(dirty||changed) || confirm('Replace this in-memory copy? Export it first if you want to keep changes.');
 }
 
@@ -431,7 +432,7 @@ function editState() {
   $('discard').hidden=!dirty;
   $('save').disabled=!dirty;
   $('state').textContent=!file?'No note selected':dirty?'Unsaved changes':
-    file.valid?'Saved in memory':'Check validation issues';
+    file.valid?(status.saved?'Saved in browser':'Saved in memory'):'Check validation issues';
   $('more').disabled=!file;
   $('properties').disabled=!file || dirty;
   $('properties').title=dirty?'Save or discard edits to inspect properties':'Effective properties and defaults';
@@ -506,10 +507,14 @@ function updateState(state) {
   $('undo').disabled=!status.undo;
   $('redo').disabled=!status.redo;
   const n=status.catalog.records;
-  $('subtitle').textContent=number(n)+(n===1?' record':' records')+' in '+(sample==='custom'?'your local copy':'the example collection');
+  const label=status.saved?'saved in this browser':sample==='custom'?'in your local copy':'in the example collection';
+  $('subtitle').textContent=number(n)+(n===1?' record ':' records ')+label;
+  $('storage').textContent=status.saved?'Saved locally':'In memory';
+  $('browser').classList.toggle('saved',!!status.saved);
+  $('browser').title=status.saved?'Manage browser copies · version '+number(status.version):'Save a copy in this browser';
 }
 async function afterWrite(state,noticeText,path) {
-  changed = true;
+  changed = !state.saved;
   dirty = false;
   updateState(state);
   if(modal.open) modal.close();
@@ -533,7 +538,7 @@ on('save',async()=>{
     op:'save',path:file.path,document:editorSource(),if_revision:file.revision,update_refs:true,
     base:{path:file.path,document:file.document,revision:file.revision}
   }});
-  await afterWrite(result,'Note saved in memory',result.path);
+  await afterWrite(result,result.saved?'Note saved in browser':'Note saved in memory',result.path);
 },'save-error');
 for(const key of ['undo','redo']) on(key,async()=>{
   if(!canChange()) return;
@@ -769,7 +774,7 @@ async function previewMerge(context) {
     $('actions').append(button('Back',back),button('Close',()=>modal.close(),'solid'));
     return;
   }
-  box.append(el('p','The following changes will be applied to the in-memory copy.'));
+  box.append(el('p',status.saved?'The following changes will be saved in this browser.':'The following changes will be applied to the in-memory copy.'));
   box.append(el('pre',result.changes[result.path],'merge-result'));
   for(const path of paths) {
     if(path===result.path) continue;
@@ -780,7 +785,7 @@ async function previewMerge(context) {
   }
   mergeActions(back,'Apply merge',async()=>{
     const saved=await call('apply',{version:result.version});
-    await afterWrite(saved,'Merge applied in memory',saved.path);
+    await afterWrite(saved,saved.saved?'Merge saved in browser':'Merge applied in memory',saved.path);
   });
 }
 
@@ -827,8 +832,8 @@ async function listBases() {
   $('view').value = String(bases.indexOf(view));
   setFilters();
 }
-async function load(key,uploaded,label) {
-  const state = await call('open',uploaded?{files:uploaded}:{sample:key});
+async function load(key,uploaded,label,saved) {
+  const state = await call('open',saved?{saved}:uploaded?{files:uploaded}:{sample:key});
   modal.close();
   file=view=lastSearch=undefined;
   $('rows').replaceChildren();
@@ -850,9 +855,69 @@ async function load(key,uploaded,label) {
   }
   await search(0,key==='survey'?'Tasks/Print maps.md':undefined);
 }
+function savedState(state) {
+  changed=false;
+  updateState(state);
+  editState();
+  notice('save-error');
+}
+function saveCopy() {
+  const label=$('name').textContent;
+  const field=ask('Save in this browser','Collection name',status.saved?label+' copy':label);
+  field.maxLength=120;
+  $('content').append(el('p','Notes and settings are stored as plain text in this browser. Future saves update this copy. Your original folder stays untouched.'),
+    el('p','Browser data can be cleared. Export JSON for a separate backup.'));
+  if(dirty) $('content').append(el('p','Your draft will stay in the editor. Use Save note to add it to the new copy.'));
+  submit('Save copy',async()=>{
+    const next=await call('copy',{name:field.value,version:status.version});
+    $('name').textContent=next.saved.name;
+    savedState(next);
+    modal.close();
+    message(dirty?'Copy saved. Your draft still needs saving.':'Collection saved in this browser');
+  });
+}
+function removeCopy(info) {
+  const active=status.saved?.id===info.id;
+  const box=dialog('Remove browser copy?');
+  box.append(el('p','Remove “'+info.name+'” from this browser? This deletes all '+number(info.count)+' files in the saved copy. Your original folder stays untouched.'));
+  if(active)box.append(el('p','The open copy will stay in memory until you leave this tab.'));
+  submit('Remove copy',async()=>{
+    const next=await call('remove',{info});
+    if(active){
+      savedState(next);
+      changed=true;
+    }
+    modal.close();
+    message('Browser copy removed');
+  },'danger');
+}
+async function browserCopies() {
+  const box=dialog('Browser copies');
+  option(status.saved?'Save as a new copy':'Save in this browser',
+    'Keep this collection across reloads on this device.',saveCopy);
+  box.append(el('h3','Saved collections'));
+  const list=await call('saved');
+  if(!list.length)box.append(el('p','Your saved collections will appear here.'));
+  for(const info of list) {
+    const active=info.id===status.saved?.id;
+    const row=el('div',undefined,'saved-row');
+    const open=button(info.name,async()=>{
+      if(canOpen())await load('custom',undefined,info.name,info);
+    },'option');
+    const stamp=active?(status.version===info.version?'Open here':'Newer version'):'';
+    open.append(el('small',[stamp,number(info.count)+(info.count===1?' file':' files'),
+      new Date(info.updated).toLocaleString()].filter(Boolean).join(' · ')));
+    const remove=button('Remove',()=>removeCopy(info),'danger');
+    remove.setAttribute('aria-label','Remove '+info.name+' from this browser');
+    row.append(open,remove);
+    box.append(row);
+  }
+}
+on('browser',browserCopies);
 function openDialog() {
   const box=dialog('Open a collection');
-  box.append(el('p','This tab works offline. Edits stay in memory until you export a copy. Your original folder is never changed.'));
+  box.append(el('p','This tab works offline. Imported folders stay untouched. Export JSON or save a browser copy to keep your changes.'));
+  option('Browser copies','Save this collection or reopen one you saved earlier.',browserCopies);
   option('Choose a folder','Read Markdown, YAML, JSON and Bases files. Hidden folders are skipped.',()=>$('folder').click());
   option('Import a JSON copy','Reopen a collection exported by this page.',()=>$('json').click());
   box.append(el('h3','Examples'));
@@ -906,7 +971,7 @@ $('json').onchange = ()=>guard(async()=>{
 
 on('help',()=>{
   const box = dialog('Using mdbase blood');
-  box.append(el('p','Blood runs in a WebAssembly worker. Files stay in this tab. Save note updates the in-memory copy. Export JSON keeps the entire collection, including its types and configuration.'),
+  box.append(el('p','Blood runs in a WebAssembly worker. Save note updates the open collection. Use Open → Browser copies to save across reloads on this device. Export JSON keeps all files, including types and configuration.'),
     el('h3','Try a CEL filter'));
   for(const code of ['status == "open" && priority <= 2','file.body.contains("route")','file.tags.exists(t, t == "equipment")']) {
     option(code,'',()=>{modal.close();return startQuery(code);});

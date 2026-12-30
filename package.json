@@ -10,6 +10,10 @@
       "types": "./lib/index.d.mts",
       "import": "./lib/index.mjs"
     },
+    "./browser": {
+      "types": "./lib/browser.d.mts",
+      "import": "./lib/browser.mjs"
+    },
     "./node": {
       "types": "./lib/node.d.mts",
       "import": "./lib/node.mjs"

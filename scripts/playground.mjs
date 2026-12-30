@@ -15,7 +15,7 @@ function bundle(file) {
   const text=read(path).replace(/^import\s+\{([\w, ]+)\}\s+from\s+['"](\.[^'"]+)['"];/gm,(_,bindings,name)=>{
     const dependency=bundle(resolve(dirname(path),name));
     return 'const {'+bindings+'}='+dependency+';';
-  }).replace(/^export ((?:async )?(?:function|class|const) (\w+))/gm,(_,declaration,name)=>{
+  }).replace(/^export ((?:async )?(?:function\*?|class|const) (\w+))/gm,(_,declaration,name)=>{
     names.push(name);
     return declaration;
   });

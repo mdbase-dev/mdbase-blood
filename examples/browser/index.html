@@ -17,7 +17,7 @@
     </svg>
     <strong>mdbase</strong><span>blood</span>
   </div>
-  <div class="memory" title="Only the in-memory copy changes. Export a copy before leaving this tab."><i></i>In memory</div>
+  <button id="browser" class="memory" title="Manage browser copies" aria-label="Manage browser copies"><i></i><span id="storage">In memory</span><span data-icon="chevron"></span></button>
   <nav aria-label="Collection tools">
     <button id="undo" class="icon" disabled title="Undo last change" aria-label="Undo" data-icon="undo"></button>
     <button id="redo" class="icon" disabled title="Redo last change" aria-label="Redo" data-icon="redo"></button>
@@ -96,7 +96,7 @@
     <footer>
       <span class="state" id="state"></span>
       <button id="discard" hidden>Discard</button>
-      <button id="save" class="solid" title="Save to the in-memory collection (Ctrl or ⌘ S)" data-icon="save" disabled>Save note</button>
+      <button id="save" class="solid" title="Save to this collection (Ctrl or ⌘ S)" data-icon="save" disabled>Save note</button>
     </footer>
   </section>
 </main>

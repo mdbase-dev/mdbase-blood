@@ -11,6 +11,12 @@ Build from the repository root with `make playground`, then open `build/playgrou
 5. Switch to **Project hours**. Choose **Upcoming** to see `hours * 60` from the saved Bases formula. Open **Source** to inspect the view file.
 6. Switch to **10,000 observations** to exercise the same worker with a larger collection.
 
+## Save across reloads
+
+The initial collection lives in memory. Choose **Open → Browser copies → Save in this browser**, name the copy, then **Save copy**. Use **Save note** for any draft still open in the editor. Edits, renames, merges, undo and redo now update that named copy. Reloading starts with the example. Select **Open → Browser copies** and choose a name to reopen it. **Remove** deletes only the selected browser copy. The current copy stays available in the open tab until you leave.
+
+Storage uses [IndexedDB](../../docs/browser.md) in the current browser profile. Text is unencrypted. Browser settings, eviction, a different origin or moving the HTML file may make copies inaccessible. Export important work separately. If two tabs edit one saved collection, the second tab to save will get a warning and keep its draft. Save under another name to branch from that tab's version, or copy the draft aside and reopen the latest version.
+
 ## Merging your own edits
 
 The current side is the last saved version of the selected note. Supply two complete sources, the original the editors shared and the incoming copy, by pasting or opening local files. The original defaults to the preceding in-memory save for that path if it is still in undo history. An unsaved draft appears in the incoming box. Review both inputs before comparing. If a copy moved, expand **File paths** to supply the two collection-relative paths. The preview covers the resulting Markdown and any incoming link changes.
@@ -21,7 +27,7 @@ Cancel leaves the main editor as it was. The change goes into the local session 
 
 Open a trusted copy of a small collection or import an exported JSON snapshot. A folder import reads up to 15,000 UTF-8 files and 24 MiB, covering Markdown, YAML, JSON and Bases files. It skips dot paths and `node_modules`. Other extensions, attachments and filesystem metadata are outside this example. Export includes every imported text file, including schemas and configuration, as a path-to-text JSON map. Keep the export as private as the original collection.
 
-All edits are in memory. Undo and redo retain up to 40 changes subject to a text budget. Reloading drops unsaved data and history. A tab is not a persistent database. **Export JSON** saves a portable copy. For a single note, use **Download source** in its menu. Use the [directory adapter](../../docs/recovery.md) to plan actual file edits.
+Undo and redo retain up to 40 changes subject to a text budget. Reloading drops unsaved drafts and undo history. **Export JSON** saves a portable copy. For a single note, use **Download source** in its menu. Use the [directory adapter](../../docs/recovery.md) to plan actual file edits.
 
 ## Implementation
 

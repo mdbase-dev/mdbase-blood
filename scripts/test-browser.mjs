@@ -30,7 +30,7 @@ const row = async name=>{
 const txt = sel=>locator(sel).textContent();
 const read = ()=>locator('#doc').inputValue();
 const fill = (sel,str)=>locator(sel).fill(str);
-const snap = name=>page.screenshot({path:screenshots+name+'.png'});
+const snap = name=>page.screenshot({path:screenshots+name+'.png',timeout:18000});
 const check = (name,ok)=>{assert.ok(ok,name);console.log('ok',name);};
 try {
   await page.setViewportSize({width:1440,height:900});
@@ -187,6 +187,7 @@ try {
   assert.equal(await read(),body);
   assert.equal(await locator('#highlight script,#rows b').count(),0);
   check('text import and rendering',!(await page.evaluate(()=>window.bad)));
+  await checkStorage(path,body);
   await click('#import');
   await click('#content button:has-text("Field survey")');
   for(const width of [390,320]) {
@@ -232,4 +233,132 @@ try {
 } finally {
   await page.close();
   await browser.close();
+}
+
+// Reopen in a separate tab. Inject one exception at the metadata put,
+// after a file write has been requested in the same real IDB transaction.
+// The primary page is the unmodified offline artifact throughout.
+async function checkStorage(path,body) {
+  const name='Notes 🦋 '+crypto.randomUUID();
+  const other=await page.context().newPage();
+  other.setDefaultTimeout(9000);
+  other.on('pageerror',e=>errors.push(e.message));
+  other.on('console',e=>{if(e.type()==='error')errors.push(e.text());});
+  other.on('request',req=>{if(/^https?:/.test(req.url()))requests.push(req.url());});
+  const version=()=>txt('#storage');
+  const copies=async p=>{
+    await p.locator('#browser').click();
+    await p.waitForFunction(()=>!document.body.hasAttribute('aria-busy'));
+    const reason=await p.locator('#dialog-error').textContent();
+    if(reason)throw Error(reason);
+  };
+  const pick=async (p,label)=>{
+    await copies(p);
+    await p.locator('.saved-row .option').filter({hasText:label}).click();
+    await p.waitForFunction(()=>!document.body.hasAttribute('aria-busy'));
+    assert.equal(await p.locator('#name').textContent(),label);
+    assert.equal(await p.locator('#filename').textContent(),path);
+    assert.equal(await p.locator('#storage').textContent(),'Saved locally');
+  };
+  async function edit(p,text) {
+    await p.fill('#doc',text);
+    await p.click('#save');
+    await p.waitForFunction(()=>!document.body.hasAttribute('aria-busy'));
+    return p.locator('#save-error').textContent();
+  }
+  async function saveAs(label) {
+    await copies(page);
+    await click('#content > button.option');
+    await fill('#answer',label);
+    await click('#actions .solid');
+  }
+  async function remove(label) {
+    await copies(page);
+    await page.locator('.saved-row').filter({hasText:label}).locator('.danger').click();
+    await click('#actions .danger');
+  }
+  try {
+    await saveAs(name);
+    check('opt-in storage keeps source text',await version()==='Saved locally' && await read()===body);
+    await saveAs(name);
+    check('no duplicate browser overwrite',(await txt('#dialog-error')).includes('another name'));
+    await click('#cancel');
+    await other.addInitScript(()=>{
+      window.Blob=class Blob extends window.Blob {
+        constructor(parts,opts) {
+          if(opts?.type==='text/javascript')parts=[`
+            (() => {
+              const put=IDBObjectStore.prototype.put;
+              let interrupt=false;
+              IDBObjectStore.prototype.put=function(row,...args){
+                if(this.name==='files' && row?.text?.endsWith('simulate failure'))interrupt=true;
+                const result=put.call(this,row,...args);
+                if(this.name==='collections' && interrupt){
+                  interrupt=false;
+                  throw new DOMException('Injected transaction failure','QuotaExceededError');
+                }
+                return result;
+              };
+            })();
+          `,...parts];
+          super(parts,opts);
+        }
+      };
+    });
+    await other.goto(url);
+    await other.locator('#main:not([inert])').waitFor();
+    await pick(other,name);
+    const aborted=body+'simulate failure';
+    check('abort after file and head puts',(await edit(other,aborted)).includes('Injected transaction failure'));
+    assert.equal(await other.inputValue('#doc'),aborted);
+    await other.click('#discard');
+    assert.equal(await other.inputValue('#doc'),body);
+    await page.reload();
+    await locator('#main:not([inert])').waitFor();
+    check('reload starts in memory',await version()==='In memory');
+    await pick(page,name);
+    check('aborted transaction left no partial writes',await read()===body);
+    const written=body+'from main tab\n';
+    const stale=body+'alternative\n';
+    assert.equal(await edit(page,written),'');
+    await click('#undo');
+    assert.equal(await read(),body);
+    await click('#redo');
+    assert.equal(await read(),written);
+    check('stale tab retains its draft',(await edit(other,stale)).includes('Another tab') && await other.inputValue('#doc')===stale);
+    await other.click('#discard');
+    await pick(other,name);
+    check('committed undo and redo survive reopen',await other.inputValue('#doc')===written);
+    await page.bringToFront();
+    await copies(page);
+    await snap('browser-copies');
+    await page.setViewportSize({width:320,height:640});
+    check('saved collections fit on phone',await page.evaluate(()=>{
+      const modal=document.getElementById('modal');
+      return modal.scrollWidth<=modal.clientWidth+1 && modal.getBoundingClientRect().width<=innerWidth;
+    }));
+    await snap('browser-copies-phone');
+    await click('#cancel');
+    await page.setViewportSize({width:1440,height:900});
+    // Delete the current copy. A new copy may reuse its name but must
+    // not accept a write from the old generation even at the same version.
+    const replacement=name+' v2';
+    await saveAs(replacement);
+    await pick(other,replacement);
+    await remove(replacement);
+    check('removing active copy keeps working bytes',await version()==='In memory' && await read()===written);
+    await saveAs(replacement);
+    check('a reused name rejects the old generation',(await edit(other,stale)).includes('Another tab'));
+    await other.click('#discard');
+    await pick(other,replacement);
+    assert.equal(await other.inputValue('#doc'),written);
+    await remove(replacement);
+    await remove(name);
+    await copies(page);
+    check('test copies removed',await locator('.saved-row').filter({hasText:name}).count()===0);
+    await click('#cancel');
+  } finally {
+    await other.close();
+    await page.bringToFront();
+  }
 }

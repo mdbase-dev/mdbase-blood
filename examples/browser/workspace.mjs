@@ -1,17 +1,24 @@
 import {wasmSessions} from '../../lib/session.mjs';
+import {hostedSessions} from '../../lib/saved-session.mjs';
+import {openDatabase} from '../../lib/browser-idb.mjs';
 import {sampleFiles} from './samples.mjs';
 
 const limit = 24 * 1024 * 1024;
-function checked(files) {
+const encoder = new TextEncoder();
+function allowed(count,size) {
+  if(count>15000) throw Error('Choose a collection with at most 15,000 files.');
+  if(size>limit) throw Error('This example accepts up to 24 MiB of text.');
+}
+function checked(files,allowEmpty=false) {
   if (!files || typeof files!=='object' || Array.isArray(files)) throw Error('Expected a JSON object mapping paths to text.');
   const paths = Object.keys(files);
-  if(!paths.length) throw Error('There are no readable files here. Choose a folder with Markdown files.');
-  if(paths.length>15000) throw Error('Choose a collection with at most 15,000 files.');
+  if(!paths.length&&!allowEmpty) throw Error('There are no readable files here. Choose a folder with Markdown files.');
+  allowed(paths.length,0);
   let size = 0;
   for(const name of paths) {
     if(typeof files[name]!=='string') throw Error('Expected text for '+name);
-    size += name.length + files[name].length;
-    if(size>limit) throw Error('This example accepts up to 24 MiB of text.');
+    size += encoder.encode(name).length + encoder.encode(files[name]).length;
+    allowed(paths.length,size);
   }
   return Object.assign(Object.create(null),files);
 }
@@ -29,10 +36,29 @@ function requireValid(result) {
 
 // Keep the file bytes only for exact undo/redo and export. Record parsing,
 // mutation, validation, query and Bases execution all run in Blood.
-export async function createWorkspace(bytes,samples) {
+export async function createWorkspace(bytes,samples,storage=openDatabase) {
   const open = await wasmSessions(bytes);
   let db, files, preview, history = [], cursor = 0, retained = 0;
-  const state = ()=>({catalog:db.catalog,version:db.version,undo:cursor>0,redo:cursor<history.length});
+  const state = ()=>({catalog:db.catalog,version:db.version,undo:cursor>0,redo:cursor<history.length,saved:db.info});
+  let library;
+  async function copies() {
+    if(!library) {
+      const store = await storage('playground');
+      library = hostedSessions(open,{
+        ...store,
+        publish(prior,head,rows,removed) {
+          allowed(head.count,head.bytes);
+          return store.publish(prior,head,rows,removed);
+        }
+      });
+    }
+    return library;
+  }
+  async function replace(next) {
+    await db?.close();
+    db=next;
+    preview=undefined;
+  }
 
   function remember(changes) {
     const paths = Object.keys(changes);
@@ -60,11 +86,37 @@ export async function createWorkspace(bytes,samples) {
 
   return async (kind,args={})=>{
     switch(kind) {
+      case 'saved': return (await copies()).list();
+      case 'copy': {
+        if(args.version!==db.version) throw Error('Check the current collection before saving again.');
+        const next=await (await copies()).create(args.name,files);
+        await replace(next);
+        return state();
+      }
+      case 'remove': {
+        const active=args.info.id===db.info?.id;
+        if(active&&args.info.version!==db.version) throw Error('Reopen the latest version before removing it.');
+        // Keep a working in-memory copy of the active collection even when
+        // the user removes it from storage.
+        const memory=active?await open(files):undefined;
+        try {await (await copies()).remove(args.info);}
+        catch(e){await memory?.close();throw e;}
+        if(active)await replace(memory);
+        return state();
+      }
       case 'open': {
-        const input = checked(Object.hasOwn(args,'files')?args.files:sampleFiles(samples,args.sample));
-        const next = await open(input);
-        await db?.close();
-        db = next;
+        let input,next;
+        if(args.saved) {
+          next=await (await copies()).open(args.saved.name);
+          try {
+            if(next.info.id!==args.saved.id)throw Error('This browser copy has been replaced. Choose it again.');
+            input=checked(await next.snapshot(),true);
+          }catch(e){await next.close();throw e;}
+        }else{
+          input=checked(Object.hasOwn(args,'files')?args.files:sampleFiles(samples,args.sample));
+          next=await open(input);
+        }
+        await replace(next);
         files = input;
         history = [];
         cursor = retained = 0;
@@ -143,7 +195,10 @@ export async function createWorkspace(bytes,samples) {
         return state();
       }
       case 'export': return db.snapshot();
-      case 'close': return db.close();
+      case 'close':
+        await db?.close();
+        library?.close();
+        return;
       default: throw Error('Unknown workspace command');
     }
   };

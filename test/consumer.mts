@@ -235,3 +235,18 @@ async function typesOnly(module: WebAssembly.Module) {
   // @ts-expect-error native executables cannot be selected for WASM
   openSession(files,{backend:'wasm',executable:'dev'});
 }
+
+import {openBrowserLibrary, type SavedCollection} from 'mdbase-blood/browser';
+async function exampleIDB(source:WebAssembly.Module) {
+  const library=await openBrowserLibrary(source,{database:'example'});
+  const db=await library.create('Notes',{'A.md':'# Title\n'});
+  const saved:SavedCollection=db.info;
+  await db.query({where:'title != ""'});
+  await db.refresh();
+  await db.close();
+  const copy=await library.open(saved.name);
+  await copy.close();
+  await library.remove(saved);
+  library.close();
+}
+void exampleIDB;
