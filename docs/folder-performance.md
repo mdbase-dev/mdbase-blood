@@ -84,6 +84,6 @@ node --import ./scripts/profile-local.mjs scripts/bench-local.mjs \
 node scripts/profile-report.mjs build/folder-phases.log native wasm
 ```
 
-For two builds use `label:backend:root` arguments. Give both roots the same benchmark script, matching `lib`, `build` and `package.json` from each build, and access to the same fixture and reference. For the original hybrid use the same `hybrid.node` beside that build's `libmdbase.so`. Per-sample output includes raw durations and load, a result fingerprint and planner counts. The summaries include pooled medians as a check on the round medians.
+For two builds use `label:backend:root` arguments. Give both roots the same `scripts/bench-local.mjs` and `scripts/folder-fixture.mjs`, matching `lib`, `build` and `package.json` from each build, and access to the same fixture and reference. For the original hybrid use the same `hybrid.node` beside that build's `libmdbase.so`. Per-sample output includes raw durations and load, a result fingerprint and planner counts. The summaries include pooled medians as a check on the round medians.
 
 If an interruption leaves partial JSONL, run the same command with `--resume build/folder-runs.jsonl` and redirect to a **new** file. The harness checks the settings and artifact fingerprints, reuses only completed rounds in order and repeats the interrupted round from its first backend. Keep the source collection and machine unchanged. The result proof covers the exercised operations, so it cannot detect edits to unrelated fixture files.

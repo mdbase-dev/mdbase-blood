@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync,realpathSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,realpathSync,readdirSync} from 'node:fs';
 import {loadavg} from 'node:os';
 import {resolve,join} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -22,6 +22,7 @@ const arms=positionals.map(spec=>{
   const root=realpathSync(dir);
   const files=['build/mdbase','scripts/bench-local.mjs','package.json',
     ...readdirSync(join(root,'lib'),{recursive:true}).filter(f=>f.endsWith('.mjs')).sort().map(f=>join('lib',f))];
+  if(existsSync(join(root,'scripts/folder-fixture.mjs')))files.push('scripts/folder-fixture.mjs');
   if(backend==='wasm')files.push('build/mdbase.wasm');
   if(backend==='rust')files.push('.reference/node/rust.node');
   if(backend==='standalone')files.push('build/mdbase-local');
