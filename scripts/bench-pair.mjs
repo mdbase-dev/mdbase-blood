@@ -11,6 +11,7 @@ import {parseArgs} from 'node:util';
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
   rounds:{type:'string',default:'4'},runs:{type:'string',default:'7'},
+  'query-runs':{type:'string'},warmups:{type:'string',default:'0'},
   reopens:{type:'string',default:'3'},size:{type:'string'},targets:{type:'boolean'},
 }});
 const n=Number(values.rounds);
@@ -32,6 +33,7 @@ for(const arm of arms)arm.initial=stamp(arm);
 const env={...process.env,MDBASE_TEST_DIR:resolve(process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build'),
   MDBASE_TEST_VAULT:resolve(process.env.MDBASE_TEST_VAULT??'../mdbase-test-vault')};
 const args=['--no-warnings','scripts/bench-local.mjs','--samples','--runs',values.runs,'--reopens',values.reopens,
+  '--warmups',values.warmups,'--query-runs',values['query-runs']??values.runs,
   ...(values.size?['--size',values.size]:['--vault']),...(values.targets?['--targets']:[])];
 const results=[];
 const print=v=>console.log(JSON.stringify(v));

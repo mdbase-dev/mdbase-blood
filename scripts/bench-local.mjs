@@ -13,10 +13,14 @@ import {nativeEngine,openDirectory,migrationPlan,nextFiles} from 'mdbase-blood/n
 const {values}=parseArgs({options:{
   vault:{type:'boolean'},targets:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
   reopens:{type:'string',default:'1'},samples:{type:'boolean'},
+  'query-runs':{type:'string'},warmups:{type:'string',default:'0'},
   size:{type:'string',default:'1000'},runs:{type:'string',default:'5'},
 }});
 const privateFolder=process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build';
 const runs=Number(values.runs),reopens=Number(values.reopens);
+const queryRuns=Number(values['query-runs']??runs),warmups=Number(values.warmups);
+assert.ok(Number.isSafeInteger(queryRuns)&&queryRuns>0&&queryRuns<=1000);
+assert.ok(Number.isSafeInteger(warmups)&&warmups>=0&&warmups<=1000);
 assert.ok(Number.isSafeInteger(reopens)&&reopens>0&&reopens<=100);
 const load=()=>loadavg().map(n=>+n.toFixed(2));
 assert.ok(Number.isSafeInteger(runs)&&runs>0&&runs<=100);
@@ -127,11 +131,17 @@ for(const backend of targets) {
     assert.equal((await db.get(first)).id,first.id);
     await page(one);
     await page(subset);
+    // After the first broad query a previously selective cold lookup may
+    // still need a secondary index. Keep that cost visible by default.
+    for(let i=0;i<warmups;i++){
+      assert.equal((await page(one)).records.length,1);
+      await page(subset);
+    }
     compare('read',(await time('read',()=>db.get(first),runs)).revision);
-    const single=await time('lookup',()=>page(one),runs);
+    const single=await time('lookup',()=>page(one),queryRuns);
     assert.equal(single.records.length,1);
     compare('lookup',shape(single));
-    compare('filter',shape(await time('filter',()=>page(subset),runs)));
+    compare('filter',shape(await time('filter',()=>page(subset),queryRuns)));
     await time('unchanged',()=>db.rescan(),runs);
     const before=Date.now();
     const updated=await time('save',i=>db.update(first,{set:{title:'Via API '+i}}),runs);
