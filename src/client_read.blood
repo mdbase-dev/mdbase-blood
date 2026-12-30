@@ -81,6 +81,7 @@ priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value
 
 pub fn Collection.client_read(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64) -> Value {
     if args.field("method") == "file_page" { return client_file_page(args) }
+    if args.field("method") == "plan_type_pack" { return client_pack(c,args) }
     // A caller serving an immutable snapshot can supply out-of-band
     // attachments. Keep the alternate target set out of the resident
     // session and its cached graph. Replica sessions already carry it.

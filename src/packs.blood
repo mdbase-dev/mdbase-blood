@@ -233,6 +233,9 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
     out.put("lock_action",string(lock_action))
     out.put("lock_digest",string(revision(lock_text)))
     out.put("issues",move problems)
+    if args.field("op") == "client_read" && args.field("method") == "plan_type_pack" {
+        return client_pack_result(out,pack,plan,prior,opts,args.get("expected_digest"))
+    }
     out.put("staged_catalog",staged.describe())
     if opts.package_050 {
         let assessment = helper_assessment(out,prior,lock_text,plan.updates)

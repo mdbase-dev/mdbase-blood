@@ -35,6 +35,122 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     await work({open,own,collection});
   });
 
+  const book=read('packs/reading/v1/types/book.md');
+  const path='_types/book.md',lock='mdbase.lock.yaml',opts={installedBy:'dev.example.books'};
+  const pack=(document=book,version='1.0.0',mode='managed')=>({
+    manifest:{kind:'mdbase.type-pack',id:'dev.mdbase.reading',version,
+      resources:[{kind:'type',mode,source:'book.md',target:path,digest:sdk.revisionOf(document)}]},
+    resources:[{source:'book.md',document}]
+  });
+  const write=(client,doc,revision)=>client.submit([{kind:'resource_put',path,doc,
+    ...(revision?{baseRevision:revision}:{mustNotExist:true})}],{wait:'confirmed'});
+
+  run('reviews a type pack without a write and confirms the entire apply with one receipt',async({open})=>{
+    const {client,log}=await open({resident:true});
+    const plan=await client.typePacks.plan(pack(),opts);
+    assert.equal(plan.status,'install');
+    assert.equal(plan.canApply,true);
+    assert.deepEqual(plan.summary.create,[path]);
+    assert.equal(plan.lock.action,'create');
+    assert.equal(log.head.seq,0);
+    await assert.rejects(()=>client.resources.get(path),{code:'not_found'});
+    const result=await client.typePacks.apply(plan,{wait:'confirmed'});
+    assert.equal(result.outcome,'applied');
+    assert.equal(result.receipt.installedBy,opts.installedBy);
+    assert.equal(log.head.seq,1);
+    assert.equal((await client.resources.get(path)).text,book);
+    assert.equal((await client.resources.get(lock)).revision,plan.lock.digest);
+    const now=await client.typePacks.plan(pack(),opts);
+    assert.equal(now.status,'current');
+    assert.deepEqual(now.current,result.receipt);
+    assert.deepEqual(now.summary.unchanged,[path]);
+    assert.equal((await client.typePacks.apply(now)).outcome,'already_current');
+    assert.equal(log.head.seq,1);
+  });
+
+  run('offline seed installation is readable locally and survives confirmation',async({open})=>{
+    const {client,host,log,peer}=await open({online:false});
+    const seed=pack(book,'1.0.0','seed');
+    const plan=await client.typePacks.plan(seed,opts);
+    const local=await client.typePacks.apply(plan);
+    assert.equal(local.outcome,'pending');
+    assert.equal(local.receipt.resources[0].originDigest,sdk.revisionOf(book));
+    assert.equal((await client.resources.get(path)).state,'pending');
+    assert.equal(log.head.seq,0);
+    const other=await client.describe({definitions:true});
+    assert.equal(other.types[0].name,'book');
+    assert.equal((await client.pendingWrites()).length,1);
+    await host.sync();
+    assert.equal((await local.write.confirmed).state,'confirmed');
+    const {client:restored}=await open({peer:Replica.restore(engine,peer.serialize()),log});
+    assert.equal((await restored.typePacks.plan(seed,opts)).status,'current');
+    assert.equal((await restored.resources.get(path)).text,book);
+  });
+
+  run('an explicit type adoption is bound to the revision that was reviewed',async({open})=>{
+    const {client,log}=await open({data:{files:{[path]:book+'Changed.\n'}}});
+    const refused=await client.typePacks.plan(pack(),opts);
+    assert.equal(refused.canApply,false);
+    assert.equal(refused.refusal.code,'type_pack_conflict');
+    assert.equal(refused.adoptable[path],sdk.revisionOf(book+'Changed.\n'));
+    const adopt={...opts,adopt:refused.adoptable};
+    const plan=await client.typePacks.plan(pack(),adopt);
+    assert.equal(plan.resources[0].adoptedFromDigest,refused.adoptable[path]);
+    assert.deepEqual(plan.summary.update,[path]);
+    await write(client,book+'Other.\n',refused.adoptable[path]);
+    await assert.rejects(()=>client.typePacks.apply(plan),{code:'conflict',reason:'concurrent_modification'});
+    assert.equal((await client.resources.get(path)).text,book+'Other.\n');
+    await assert.rejects(()=>client.resources.get(lock),{code:'not_found'});
+    assert.equal(log.head.seq,1);
+    const fresh=await client.typePacks.plan(pack(),opts);
+    const reviewed=await client.typePacks.plan(pack(),{...opts,adopt:fresh.adoptable});
+    assert.equal((await client.typePacks.apply(reviewed,{wait:'confirmed'})).outcome,'applied');
+    assert.equal((await client.resources.get(path)).text,book);
+    assert.equal(log.head.seq,2);
+  });
+
+  run('the SDK sends a revision guard for matching bytes adopted into a new lock',async({open})=>{
+    const {client,log}=await open({data:{files:{[path]:book}}});
+    const reviewed=await client.typePacks.plan(pack(),opts);
+    assert.deepEqual(reviewed.summary.adopt,[path]);
+    const saved=client.submit.bind(client);
+    let submitted;
+    client.submit=(ops,options)=>{submitted=ops;return saved(ops,options);};
+    const result=await client.typePacks.apply(reviewed,{wait:'confirmed'});
+    assert.deepEqual(submitted[0],{kind:'resource_put',path,doc:book,baseRevision:sdk.revisionOf(book)});
+    assert.equal(submitted[1].mustNotExist,true);
+    assert.equal(submitted[1].path,lock);
+    assert.equal(result.outcome,'applied');
+    assert.equal(log.head.seq,1);
+  });
+
+  run('pack target overrides, upgrades, downgrade refusals and bad input survive the wire',async({open})=>{
+    const config='spec_version: "0.3.0"\nsettings:\n  types_folder: Definitions\n';
+    const {client,log}=await open({data:{files:{'mdbase.yaml':config}}});
+    const target='Definitions/book.md';
+    const first=await client.typePacks.plan(pack(),opts);
+    assert.deepEqual(first.summary.create,[target]);
+    const v2=pack(book+'Second edition.\n','2.0.0');
+    const install=await client.typePacks.plan(pack(),{...opts,targetOverrides:{[path]:target}});
+    await client.typePacks.apply(install,{wait:'confirmed'});
+    const upgrade=await client.typePacks.plan(v2,opts);
+    assert.equal(upgrade.status,'upgrade');
+    assert.deepEqual(upgrade.summary.update,[target]);
+    await client.typePacks.apply(upgrade,{wait:'confirmed'});
+    const older=await client.typePacks.plan(pack(),opts);
+    assert.equal(older.status,'downgrade');
+    assert.equal(older.refusal.code,'type_pack_downgrade');
+    await assert.rejects(()=>client.typePacks.apply(older),{code:'conflict',reason:'type_pack_downgrade'});
+    const bad=pack();
+    bad.resources[0].document+='Different';
+    await assert.rejects(()=>client.typePacks.plan(bad,opts),{code:'invalid_request'});
+    await assert.rejects(()=>client.typePacks.plan(pack(),{...opts,adopt:{[target]:'invalid'}}),
+      {code:'invalid_request',reason:'invalid_type_pack_request'});
+    await assert.rejects(()=>client.typePacks.plan(pack(),{...opts,preserveSeedTargets:Array(257).fill(target)}),
+      {code:'invalid_request',reason:'invalid_type_pack_request'});
+    assert.equal(log.head.seq,2);
+  });
+
   run('reads exact source, stable identities, projections and cursor pages',async({open})=>{
     const {client,host,peer}=await open();
     const a=await client.get(byPath,{include});

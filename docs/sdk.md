@@ -70,6 +70,21 @@ One run on a busy shared Linux machine gave these times in milliseconds. Timings
 - A contract write is mapped by Blood into ordinary edits. A nested replacement retains unmapped siblings and carries the observed base. A contract page filters projected fields and can return an empty page with a continuation. Continue until the cursor is absent.
 - Local data operations include get, query, validation, links, rename and deletion previews, contract selection and write mapping, type creation, definition resources, atomic record edits, subscriptions, pending write recovery and conflict resolution. Type and field hints come from the accepted catalog.
 
+## Review and install a type pack
+
+The SDK calls `plan_type_pack_v1` twice. The first pass evaluates the provision against the visible files. It identifies managed types, seed files, conflicts, the lock change and an assessment digest. Application asks for the writes that match that digest. A changed assessment, stale adoption revision or forbidden downgrade stops the write. The SDK submits guarded writes together, including a guard on a previously unmanaged file whose bytes already matched the provision. The lock cannot silently take ownership of a different revision.
+
+```js
+const options = {installedBy:'dev.example.books'};
+const plan = await client.typePacks.plan(provision, options);
+if (plan.canApply) {
+  const result = await client.typePacks.apply(plan, {wait:'confirmed'});
+  console.log(result.outcome);
+}
+```
+
+See the [SDK tests](../test/sdk/client.mjs) for a complete provision, an offline seed installation, an explicit adoption after review, target overrides and upgrade checks. Review the existing text before supplying its digest in `adopt`. When offline, request a local write and keep its confirmation promise for later. The [engine-level guide](packs.md) covers direct use without the SDK.
+
 ## Live editing on one device
 
 Pass `{log,rooms:true}` when opening a host. Clients that negotiate `room-v1` and `presence-v1` can join the same note on this connector. Use the SDK's room client and its matching Yjs dependency. The SDK merges the live text. The [local relay](../lib/sdk/rooms.mjs) carries binary frames between members, identifies sessions separately, excludes each session from its own presence listing and removes it on disconnect. It advertises a local link only. Keep participants in one process with the same trusted owner.

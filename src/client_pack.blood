@@ -1,0 +1,114 @@
+namespace mdbase
+
+// Convert the same assessment used by the CLI to the public client's
+// review. The only result of applying here is a list of guarded writes.
+// The caller still has to submit the list in one ordinary mutation.
+priv fn client_lower_pack(pack: TypePack,prior: Value) -> bool {
+    let next = parse_version(pack.version) ?? { return false }
+    let previous = parse_version(prior.field("version")) ?? { return false }
+    version_order(next,previous) is .Less
+}
+priv fn client_pack_line(info: Value,entry: Value,source: Value,adopt: Value) -> Value {
+    let row = info.only(["source","target","kind","mode","action"])
+    if source.kind is .Object {
+        row.put("digest",source.get("digest"))
+        row.put("source",source.get("source"))
+    } else if entry.kind is .Object {
+        row.put("digest",entry.get("digest"))
+        row.put("source",entry.get("source"))
+    } else if info.get("result").kind is .Text { row.put("digest",info.get("result")) }
+    if entry.kind is .Object { row.put("installed_digest",entry.get("digest")) }
+    if info.get("live").kind is .Text {
+        row.put("current_digest",info.get("live"))
+        if info.field("action") == "adopt" || (entry.kind is .Missing && adopt.has(info.field("target"))) {
+            row.put("adopted_from_digest",info.get("live"))
+        }
+    }
+    if info.has("upgrade_baseline_digest") {
+        let base = single("digest",info.get("upgrade_baseline_digest"))
+        if info.get("upgrade_baseline_version").kind is .Int { base.put("version",info.get("upgrade_baseline_version")) }
+        row.put("upgrade_baseline",move base)
+    }
+    if info.has("message") { row.put("reason",helper_reason(info)) }
+    row
+}
+priv fn client_pack_result(report: Value,pack: TypePack,plan: Plan,prior: Value,opts: PackOptions,expected: Value) -> Value {
+    let downgrade = !opts.downgrade && report.field("status") == "conflict" && client_lower_pack(pack,prior)
+    let apply = expected.kind != .Missing
+    if apply {
+        if expected.text != report.field("assessment_digest") { return client_error("conflict","concurrent_modification") }
+        if downgrade { return client_error("invalid_request","type_pack_downgrade") }
+        if !report.get("applicable").yes() { return client_error("conflict","type_pack_conflict") }
+    }
+    let assessment = report.only(["status","applicable","assessment_digest"])
+    assessment.put("definitions_manage",boolean(true))
+    if downgrade { assessment.put("status",string("downgrade")) }
+    let current = obj()
+    if prior.kind is .Object {
+        assessment.put("current",prior.clone())
+        for r in prior.get("resources").items { current.put(r.field("target"),r.clone()) }
+    }
+    let desired = pack.identity()
+    desired.put("installed_by",string(prior.get("installed_by").or_text(opts.installer)))
+    desired.put("resources",plan.receipts.clone())
+    assessment.put("desired",move desired)
+    let rows = list()
+    let writes = list()
+    for i in 0..plan.entries.items.len() {
+        let info = plan.entries.items[i]
+        let target = info.field("target")
+        let old = current.get(target)
+        if !info.field("source").is_empty() && info.field("source") != old.field("source") { old = missing() }
+        let source = if i < pack.resources.items.len() { pack.resources.items[i].clone() } else { missing() }
+        rows.items.push(client_pack_line(info,old,source,opts.adopt))
+        // Adoption can change only the lock. A same-byte put also guards
+        // this target if another writer edits it before submission.
+        if apply && !plan.updates.keys.is_empty() && info.field("action") == "adopt" &&
+            info.get("live").kind is .Text && source.kind is .Object {
+            writes.items.push(helper_resource_op(target,source.get("document"),info.get("live")))
+        }
+    }
+    assessment.put("resources",move rows)
+    let lock = single("target",string("mdbase.lock.yaml")).with("action",report.get("lock_action"))
+    assessment.put("lock",lock.with("digest",report.get("lock_digest")))
+    let errors = list()
+    for issue in report.get("issues").items {
+        let item = issue.only(["code","message"])
+        if issue.has("location") { item.put("location",issue.get("location")) }
+        else if issue.has("path") { item.put("location",issue.get("path")) }
+        errors.items.push(move item)
+    }
+    if !errors.items.is_empty() { assessment.put("issues",move errors) }
+    let result = valid_result(true).with("assessment",move assessment)
+    if apply {
+        for op in helper_pack_ops(plan.updates,plan.revisions).items { writes.items.push(op.clone()) }
+        result.put("writes",move writes)
+    }
+    result
+}
+priv fn client_pack_inputs(args: Value) -> bool {
+    let provision = args.get("provision")
+    if provision.get("manifest").kind != .Object || provision.get("resources").kind != .List ||
+        args.get("installed_by").kind != .Text || args.get("preserve_seed_targets").items.len() > 256 { return false }
+    if args.has("expected_digest") && !history_hash(args.get("expected_digest")) { return false }
+    for key in ["adopt","target_overrides"] {
+        let choices = args.get(key)
+        if choices.kind != .Object && choices.kind != .Missing { return false }
+        if choices.keys.len() > 256 { return false }
+        for item in choices.items {
+            if item.kind != .Text || (key == "adopt" && !history_hash(item)) { return false }
+        }
+    }
+    true
+}
+priv fn client_pack(c: Collection,args: Value) -> Value {
+    if !client_pack_inputs(args) { return client_error("invalid_request","invalid_type_pack_request") }
+    let state = c.clone()
+    match try state.type_pack(args) {
+        .Ok(answer) => move answer
+        .Err(e) => {
+            let error = e.error.only(["message"]).with("code",string("invalid_request"))
+            invalid(error.with("reason",e.error.get("code")))
+        }
+    }
+}
