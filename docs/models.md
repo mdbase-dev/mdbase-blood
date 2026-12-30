@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds three small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds four small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -13,8 +13,9 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Two editors, rename and outside change | 214 | 974 | 523 | 2,091 |
 | Disjoint offline creates | 21 | 273 | 21 | 273 |
 | Competing offline creates | 13 | 169 | 13 | 169 |
+| Atomic loans with lost acknowledgements | 120 | 840 | 249 | 1,743 |
 
-Together these five configurations reach 805 implementation states and 4,825 transitions.
+Together these six configurations reach 1,054 implementation states and 6,568 transitions.
 
 ## Workers
 
@@ -45,6 +46,26 @@ The implementation checker saves and restores all three complete JSON archives. 
 Both peers eventually agree and settle both edits under weak fairness of four actions. Each peer must continue to have delivery opportunities for both sends and reads. Send opportunities include a chance to replan and reject a conflict. With any one assumption removed, the checker requires an infinite counterexample in both configurations. This is a progress property of these two finite models.
 
 [An independent public-client walk](../scripts/model-replicas.mjs) traverses the graphs using the two packaged clients. At every edge it restores the three archives, checks the response and the new state against a short reference log, and compares exact serialized results for all equivalent paths. Native and WASM must produce identical transcript digests. The [resident walk](../scripts/model-resident.mjs) reaches each state along a shortest path from a new pair of offline devices. It keeps the clients open through retries, bad packets and duplicate deliveries, then explicitly closes all three sessions and reopens each archive. For each transition it runs a query before checking record reads, optimistic and confirmed ID lookups, receipts, version deltas, views and every serialized byte. Both builds matched the reference walk at all 442 edges, with 250 additional prefix transitions, 34 complete restarts and 796 checks of the three endpoints per build. This covers the in-memory clients. [Separate tests](replica.md) exercise the SQLite host, folder journal and competing processes.
+
+## Atomic checkout and return
+
+[The scanner model](../models/src/loan_tests.blood) starts with one available instrument on a single offline device. Alice and Bob each have one checkout request. A third request returns the instrument. Each valid operation creates an audit note and updates the scanner note conditional on its observed revision. A fourth request writes to the scanner and then attempts to create a second note at the same path. If either part fails, neither change may be visible. Every request can be repeated with its original ID, including a refusal after the scanner has become available again.
+
+Delivery sends one queued entry to a local log and loses the reply. Reading one entry back is the only way to confirm it. A restart may happen at any time. The graph checks the visible inventory, confirmed inventory, log, held status, historical revisions and receipts at each step. Different capture points and serialized rejections can yield distinct archives at the same logical state. The longest shortest path to one of the 249 archive pairs takes ten steps.
+
+With repeated opportunities to send and read, the reference model eventually stays caught up. Removing either fairness assumption produces a cycle that never catches up. Five changes to the driver each have a short counterexample.
+
+| Deliberate fault | One failing trace |
+| --- | --- |
+| Submit a prefix of a failing batch | Late path collision |
+| Drop a revision guard | Return the still available scanner |
+| Give a retry a new key | Alice checks out, then retries |
+| Confirm before readback | Alice checks out, then sends |
+| Read a receipt from the latest state | Alice checks out, then the scanner is returned |
+
+[The JavaScript walk](../scripts/model-loans.mjs) uses an independent reference journal. It compares native and Wasm transcripts including all serialized archives, replies and paths through the graph. It checks that a retry or restart leaves the archives byte-identical and that the first receipt still describes a held scanner after a return.
+
+On Linux, `make models-sqlite` also runs [the SQLite walk](../scripts/model-loans-sqlite.mjs). Every edge starts from a fresh copy of a closed pair of databases. First the Blood CLI performs the operation and Node with the Wasm engine reopens it. Then a Wasm-backed writer performs it and the native CLI reopens it. Both hosts must recover the same log and device, with the generation increasing once for each changed database. The test covers 3,486 transitions with orderly restarts. Exactly 776 transitions change a database generation. It is separate from the interruption tests.
 
 ## Interpretation
 

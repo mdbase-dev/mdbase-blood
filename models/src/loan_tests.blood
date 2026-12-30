@@ -1,0 +1,366 @@
+namespace mdbase
+
+// A field team shares a single scanner. A checkout creates an audit note,
+// then changes the scanner with a revision guard. A return has the opposite
+// guard. Users can replay any request, including a rejected one. A failed
+// batch updates the scanner first and only then hits a path collision.
+@derive(Copy,Eq,Hash)
+priv enum LoanOp { Alice, Bob, Return, Collision, Send, Read, Restart }
+@derive(Copy,Eq,Hash)
+priv struct LoanWorld {
+    // Zero means unseen. A negative number is a stable rejection.
+    // A positive number is the position in the accepted operation order.
+    a: i64 = 0
+    b: i64 = 0
+    c: i64 = 0
+    bad: i64 = 0
+    delivered: i64 = 0
+    confirmed: i64 = 0
+    valid: bool = true
+}
+@derive(Copy)
+priv struct LoanRules {}
+priv fn loan_id(op: LoanOp) -> str {
+    match op {
+        .Alice => "a", .Bob => "b", .Return => "c", .Collision => "bad",
+        .Send => "send", .Read => "read", .Restart => "restart"
+    }
+}
+priv fn loan_position(s: LoanWorld,op: LoanOp) -> i64 {
+    match op { .Alice => s.a, .Bob => s.b, .Return => s.c, .Collision => s.bad, _ => 0 }
+}
+priv fn loan_length(s: LoanWorld) -> i64 {
+    let n = 0i64
+    for pos in [s.a,s.b,s.c] { if pos > 0 { n += 1 } }
+    n
+}
+priv fn loan_status(s: LoanWorld,op: LoanOp) -> str {
+    let n = loan_position(s,op)
+    if n < 0 { return if op is .Collision { "path_taken" } else { "revision" } }
+    if n == 0 { return "missing" }
+    if n <= s.confirmed { "confirmed" } else { "pending" }
+}
+priv fn loan_effect(before: LoanWorld,op: LoanOp) -> (LoanWorld,str) {
+    let s = before
+    let n = loan_length(s)
+    match op {
+        .Send => {
+            if s.confirmed == n { return (s,"idle") }
+            if s.delivered > s.confirmed { return (s,"unchanged") }
+            s.delivered += 1
+            return (s,"applied")
+        }
+        .Read => {
+            if s.confirmed == s.delivered { return (s,"idle") }
+            s.confirmed += 1
+            return (s,"applied")
+        }
+        .Restart => return (s,"restored")
+        _ => {}
+    }
+    let old = loan_position(s,op)
+    if old != 0 {
+        let status = loan_status(s,op)
+        return (s,"retry/$status")
+    }
+    let checkout = if n % 2 == 0 { n+1 } else { -1i64 }
+    match op {
+        .Alice => { s.a = checkout }
+        .Bob => { s.b = checkout }
+        .Return => { s.c = if n % 2 == 1 { n+1 } else { -1i64 } }
+        .Collision => { s.bad = -1 }
+        _ => {}
+    }
+    (s,loan_status(s,op))
+}
+impl verify.Model<LoanWorld,LoanOp> for LoanRules {
+    fn init(_m: Self,mut out: Vec<LoanWorld>) { out.push(LoanWorld {}) }
+    fn actions(_m: Self,_s: LoanWorld,mut out: Vec<LoanOp>) {
+        for op in [LoanOp.Alice,.Bob,.Return,.Collision,.Send,.Read,.Restart] { out.push(op) }
+    }
+    fn step(_m: Self,s: LoanWorld,op: LoanOp) -> Option<LoanWorld> {
+        let (next,_) = loan_effect(s,op)
+        .Some(next)
+    }
+    fn check(_m: Self,s: LoanWorld,mut failures: Vec<verify.FailureId>) {
+        let n = loan_length(s)
+        let valid = s.valid && s.confirmed >= 0 && s.confirmed <= s.delivered &&
+            s.delivered <= n && s.delivered-s.confirmed <= 1 && s.bad <= 0
+        for i in 1i64..n+1 {
+            let count = 0i64
+            for pos in [s.a,s.b,s.c] { if pos == i { count += 1 } }
+            if count != 1 || (s.c == i) != (i % 2 == 0) { valid = false }
+        }
+        if !valid { failures.push(verify.FailureId.invariant("scanner",.Custom("split-or-duplicate-loan"))) }
+    }
+}
+impl verify.Named<LoanOp> for LoanRules {
+    fn action_name(_m: Self,op: LoanOp) -> str {
+        match op {
+            .Alice => "checkout-a", .Bob => "checkout-b", .Return => "return",
+            .Collision => "late-path-collision", .Send => "lose-ack", .Read => "read-one",
+            .Restart => "restart"
+        }
+    }
+}
+
+@derive(Copy,Eq)
+priv enum LoanLaw { Send, Read }
+@derive(Copy,Eq)
+priv enum LoanGoal { CaughtUp }
+impl verify.Temporal<LoanWorld,LoanOp,LoanGoal,LoanLaw> for LoanRules {
+    fn holds(_m: Self,_goal: LoanGoal,s: LoanWorld) -> bool { s.confirmed == loan_length(s) }
+    fn law(_m: Self,op: LoanOp) -> Option<LoanLaw> {
+        match op { .Send => .Some(.Send), .Read => .Some(.Read), _ => .None }
+    }
+    fn law_bit(_m: Self,law: LoanLaw) -> u8 { if law is .Send { 0 } else { 1 } }
+}
+test "model: scanner delivery requires both sends and readback" {
+    let spec = verify.spec<LoanRules,LoanWorld,LoanOp>(LoanRules {})
+    let graph = spec.explore(.{name:"scanner",max_states:.Some(1024u64)})
+    let props: Vec<verify.Property<LoanGoal>> = [.EventuallyAlways {pred:.CaughtUp}]
+    let fair: Vec<verify.Fairness<LoanLaw>> = [.Weak {law:.Send},.Weak {law:.Read}]
+    spec.liveness_of(graph,props,fair,.{name:"catch-up"})
+    for law in [LoanLaw.Send,.Read] {
+        let incomplete: Vec<verify.Fairness<LoanLaw>> = [.Weak {law}]
+        let verdict = spec.try_liveness_of(graph,props,incomplete,.{})
+        assert verdict is .Violated {witness,..} && witness is .Lasso {..}
+    }
+}
+
+// The implementation saves the complete durable representation. A base
+// revision and a queue position can distinguish archives even when both
+// the files on screen and the logical state have already converged.
+@derive(Eq)
+priv struct LoanSnap { device: str, log: str }
+@derive(Copy,Eq)
+priv enum LoanFault { None, NoGuard, Prefix, EarlyConfirmation, LatestWitness, NewKey }
+priv struct LoanHost {
+    device: Value = missing()
+    log: Value = missing()
+    reply: str = ""
+    fault: LoanFault = .None
+}
+priv fn loan_initial() -> Value {
+    single("files",single("Scanner.md",string("free"))).with("ids",single("item",string("Scanner.md")))
+}
+priv fn loan_open(device: bool) -> Value {
+    let req = single("action",string("open")).with("collection",string("expedition"))
+    if device { req.put("device",string("field")) }
+    replica_request(req.with("initial",loan_initial())).get("state")
+}
+priv fn loan_expected(op: LoanOp) -> str { if op is .Return { "free" } else { "held" } }
+priv fn loan_request(op: LoanOp,fault: LoanFault) -> Value {
+    let id = loan_id(op)
+    let create = single("op",string("create")).with("id",string(id))
+    create.put("document",string(id))
+    let update = single("op",string("update")).with("id",string("item"))
+    let ops = list()
+    if op is .Collision {
+        update.put("body",string("corrupt"))
+        create.put("path",string("Scanner.md"))
+        ops.items.push(move update)
+        if !(fault is .Prefix) { ops.items.push(move create) }
+    } else {
+        create.put("path",string("${id}.md"))
+        update.put("body",string(loan_expected(op)))
+        if !(fault is .NoGuard) {
+            let prior = if op is .Return { "held" } else { "free" }
+            update.put("if_revision",string(revision(prior)))
+        }
+        ops.items.push(move create)
+        ops.items.push(move update)
+    }
+    single("ops",move ops)
+}
+priv fn loan_reply(receipt: Value) -> str {
+    if receipt.field("state") == "rejected" { return receipt.get("problem").field("reason") }
+    receipt.field("state")
+}
+priv fn loan_ticket(raw: Value,id: str) -> i64 {
+    let pos = 0i64
+    for row in raw.get("entries").items {
+        pos += 1
+        if row.get("request").field("id") == id { return pos }
+    }
+    for request in raw.get("pending").items {
+        pos += 1
+        if request.field("id") == id { return pos }
+    }
+    if raw.get("rejected").has(id) { -1i64 } else { 0i64 }
+}
+priv fn loan_snapshot(s: LoanWorld,n: i64,view: Value) -> bool {
+    let files = single("Scanner.md",string(if n % 2 == 1 { "held" } else { "free" }))
+    let ids = single("item",string("Scanner.md"))
+    for op in [LoanOp.Alice,.Bob,.Return] {
+        let pos = loan_position(s,op)
+        if pos <= 0 || pos > n { continue }
+        let id = loan_id(op)
+        files.put("${id}.md",string(id))
+        ids.put(id,string("${id}.md"))
+    }
+    files.equal(view.get("files")) && ids.equal(view.get("ids")) &&
+        view.get("aliases").equal(obj()) && view.get("tombstones").equal(obj())
+}
+// Check both documents and every historical receipt, including earlier
+// revisions of the same scanner. A current read cannot replace a witness.
+priv fn loan_valid(h: LoanHost,s: LoanWorld) -> bool {
+    let device = open_replica(h.device) ?? { return false }
+    let log = open_replica(h.log) ?? { return false }
+    if !device.archive().strict(h.device) || !log.archive().strict(h.log) { return false }
+    let local = device.view()
+    let remote = log.view()
+    if !loan_snapshot(s,s.delivered,remote.get("confirmed")) ||
+        !loan_snapshot(s,s.confirmed,local.get("confirmed")) ||
+        !loan_snapshot(s,loan_length(s),local.get("visible")) { return false }
+    if !local.get("conflicts").items.is_empty() || !local.get("deferred").items.is_empty() { return false }
+    if h.device.get("pending").items.len().to_i64()+s.confirmed != loan_length(s) { return false }
+    for i in 0..h.device.get("entries").items.len() {
+        if h.log.get("entries").items.len() <= i || !h.log.get("entries").items[i].strict(h.device.get("entries").items[i]) {
+            return false
+        }
+    }
+    for op in [LoanOp.Alice,.Bob,.Return,.Collision] {
+        let id = loan_id(op)
+        let pos = loan_position(s,op)
+        if pos == 0 {
+            if (try device.witness(id)) is .Ok { return false }
+            continue
+        }
+        let witness = device.witness(id) ?? { return false }
+        let receipt = witness.get("receipt")
+        if receipt.field("mutation") != id || loan_reply(receipt) != loan_status(s,op) ||
+            !receipt.strict(local.get("receipts").get(id)) { return false }
+        if pos < 0 {
+            if witness.has("records") || receipt.get("problem").field("code") != "conflict" { return false }
+            continue
+        }
+        let records = witness.get("records")
+        if records.items.len() != 2 { return false }
+        let note = records.items[0]
+        let scanner = records.items[1]
+        if note.field("id") != id || note.field("path") != "${id}.md" || note.field("revision") != revision(id) ||
+            scanner.field("id") != "item" || scanner.field("path") != "Scanner.md" { return false }
+        let witnessed = if h.fault is .LatestWitness {
+            revision(local.get("visible").get("files").field("Scanner.md"))
+        } else { scanner.field("revision") }
+        if witnessed != revision(loan_expected(op)) { return false }
+        if pos <= s.confirmed && (receipt.get("seq").i() != pos || receipt.field("status") != "applied") {
+            return false
+        }
+    }
+    true
+}
+
+
+priv fn loan_step(mut h: LoanHost,op: LoanOp) -> str {
+    if op is .Restart {
+        let device = open_replica(h.device) ?? { return "bad-device" }
+        let log = open_replica(h.log) ?? { return "bad-log" }
+        h.device = device.archive()
+        h.log = log.archive()
+        return "restored"
+    }
+    if op is .Send {
+        let proposed = replica_request(exchange_command("offer",h.device).with("limit",integer(1)))
+        h.device = proposed.get("state")
+        let packet = proposed.get("packet")
+        if !proposed.get("valid").yes() { return "offer-error" }
+        if packet.get("entries").items.is_empty() { return "idle" }
+        let answer = replica_request(exchange_command("append",h.log).with("packet",packet.clone()))
+        h.log = answer.get("state")
+        if h.fault is .EarlyConfirmation {
+            h.device = replica_request(exchange_command("receive",h.device).with("packet",move packet)).get("state")
+        }
+        return answer.field("status")
+    }
+    if op is .Read {
+        let after = replica_request(exchange_command("verify",h.device)).get("head")
+        let read = exchange_command("read",h.log).with("after",move after)
+        let page = replica_request(read.with("limit",integer(1)))
+        if !page.get("valid").yes() { return "read-error" }
+        let packet = page.get("packet")
+        if packet.get("entries").items.is_empty() { return "idle" }
+        let answer = replica_request(exchange_command("receive",h.device).with("packet",move packet))
+        h.device = answer.get("state")
+        return answer.field("status")
+    }
+    let key = loan_id(op)
+    if h.fault is .NewKey && loan_ticket(h.device,key) != 0 { key = "another" }
+    let submit = exchange_command("submit",h.device).with("id",string(key))
+    let response = replica_request(submit.with("mutation",loan_request(op,h.fault)))
+    h.device = response.get("state")
+    let status = loan_reply(response.get("receipt"))
+    if response.get("replayed").yes() { "retry/$status" } else { status }
+}
+impl verify.Sut<LoanWorld,LoanOp> for LoanHost {
+    fn reset(mut h: Self) {
+        h.device = loan_open(true)
+        h.log = loan_open(false)
+        h.reply = ""
+    }
+    fn observe(h: Self) -> LoanWorld {
+        let s = LoanWorld {
+            a:loan_ticket(h.device,"a"),b:loan_ticket(h.device,"b"),
+            c:loan_ticket(h.device,"c"),bad:loan_ticket(h.device,"bad"),
+            confirmed:h.device.get("entries").items.len().to_i64(),
+            delivered:h.log.get("entries").items.len().to_i64()
+        }
+        s.valid = loan_valid(h,s)
+        s
+    }
+    fn apply(mut h: Self,op: LoanOp) fails { verify.Refused } {
+        let reply = loan_step(mut h,op)
+        h.reply = move reply
+    }
+}
+impl verify.Snapshot<LoanSnap> for LoanHost {
+    fn save(h: Self) -> LoanSnap { LoanSnap {device:h.device.json(),log:h.log.json()} }
+    fn restore(mut h: Self,move snap: LoanSnap) {
+        h.device = strict_json(snap.device) ?? missing()
+        h.log = strict_json(snap.log) ?? missing()
+        h.reply = ""
+    }
+}
+
+test "model: scanner transactions publish both notes or neither and retain their receipts" {
+    let rules = LoanRules {}
+    let spec = verify.spec<LoanRules,LoanWorld,LoanOp>(rules)
+    let graph = spec.explore(.{name:"loans",max_states:.Some(4096u64)})
+    for fault in [LoanFault.None,.Prefix,.NoGuard,.NewKey,.EarlyConfirmation,.LatestWitness] {
+        let h = LoanHost {fault}
+        let verdict = spec.try_refine_out(graph,mut h,.{name:"checkout"},
+            |s:LoanWorld| -> LoanWorld { s },
+            |s:LoanWorld,op:LoanOp,host:LoanHost| -> bool {
+                let (_,expected) = loan_effect(s,op)
+                expected == host.reply
+            })
+        if fault is .None {
+            verdict.assert_proved()
+            if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+                let abstract = graph.states_len()
+                let transitions = graph.generated_edges()
+                assert abstract == 120 && transitions == 840
+                assert states == 249 && edges == 1743 && depth == 10
+                provide { std.sys.SystemStdio } {
+                    std.sys.Stdio.write_out("loans model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+                }
+            } else { assert false }
+            continue
+        }
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            match fault {
+                .Prefix => assert id.op == "late-path-collision"
+                .NoGuard => assert id.op == "return"
+                .EarlyConfirmation => assert id.op == "lose-ack"
+                .NewKey => assert steps.len() == 2
+                .LatestWitness => assert steps.len() == 2 && id.op == "return"
+                .None => assert false
+            }
+            let ops: Vec<str> = []
+            for action in steps { ops.push(verify.Named.action_name(rules,action)) }
+            let path = join_text(ops," -> ")
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("loan counterexample: $path\n")? }
+        } else { assert false }
+    }
+}

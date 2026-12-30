@@ -291,7 +291,7 @@ sdk-demo: all
 sdk-client: all
 	scripts/sdk-tests client
 
-.PHONY: testbed standalone models interop workflow workflow-demo cel-host
+.PHONY: testbed standalone models models-sqlite interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs
 	node scripts/cel-compare.mjs
@@ -309,6 +309,9 @@ models: all
 	python3 scripts/models.py
 	node scripts/model-sessions.mjs
 	node scripts/model-replicas.mjs
+	node scripts/model-loans.mjs
+models-sqlite: all native-library
+	node --no-warnings scripts/model-loans-sqlite.mjs
 testbed: all
 	node --no-warnings scripts/testbed-run.mjs
 standalone: all

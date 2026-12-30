@@ -46,7 +46,7 @@ The native subprocess, embedded library and WASM each matched 20,663 typed decis
 
 ## Finite refinement checks
 
-[Blood verification](models.md) compares five finite graphs with the production runtime, editor and offline exchange code. The checks reached 805 implementation states across the five configurations and replayed 4,825 transitions. Independent client runs exercised all 180 complete editor orders and 442 exchange edges on each backend. The resident clients also replayed each edge after warming their read caches, including 34 restarts per target.
+[Blood verification](models.md) compares six finite graphs with the production runtime, editor and offline exchange code. The checks reached 1,054 implementation states and replayed 6,568 transitions. Independent client runs exercised all 180 complete editor orders, 442 exchange edges and 1,743 scanner lending edges on each backend. The resident clients also replayed each exchange edge after warming their read caches, including 34 restarts per target. The [SQLite scanner test](models.md#atomic-checkout-and-return) passed all 3,486 transitions across both write and reopen directions.
 
 ## Offline peers
 
