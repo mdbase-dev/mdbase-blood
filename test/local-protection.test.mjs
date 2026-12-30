@@ -64,6 +64,41 @@ for(const backend of process.env.MDBASE_TEST_STANDALONE?['standalone']:['native'
     assert.equal(fs.existsSync(path('.mdbase-blood-txn')),false);
     assert.equal((await db.get('inside/190.md')).body,'later 190\n');
   });
+  test(backend+' rechecks same-name replacements and uses the complete folder after a cold lookup',async t=>{
+    const {path,root}=fixture(t,513);
+    for(let i=0;i<513;i++){
+      fs.writeFileSync(path('inside/'+i+'.md'),'---\ncode: key-'+i+'\n---\nbody '+i+'\n');
+    }
+    let db=await Collection.open(root,{backend});
+    t.after(async()=>{await db?.close();});
+    const old=await db.get('inside/37.md');
+    const other=await db.get('inside/4.md');
+    const moved=await db.rename(other,'moved.md');
+    await db.close();db=undefined;
+    fs.writeFileSync(path('new'),'---\ncode: "\\x6bey-39"\n---\nchanged\n');
+    fs.renameSync(path('new'),path(old.path));
+    fs.writeFileSync(path('inside/37-other.txt'),'not a record');
+    db=await Collection.open(root,{backend});
+    const lookup={where:'code == "key-39"',order_by:[{field:'file.path',direction:'asc'}],limit:10};
+    const result=await db.query(lookup);
+    assert.deepEqual(result.records.map(r=>r.path),[old.path,'inside/39.md']);
+    const fresh=await db.get(old);
+    assert.equal(fresh.id,old.id);
+    assert.equal(fresh.body,'changed\n');
+    assert.notEqual(fresh.revision,old.revision);
+    assert.equal(result.records[0].revision,fresh.revision);
+    assert.equal((await db.get(other.path)).id,moved.id);
+    assert.equal((await db.query({where:'code == "key-37"'})).records.length,0);
+    assert.equal((await db.query({limit:10,offset:512})).records.length,1);
+    assert.deepEqual((await db.query(lookup)).records,result.records);
+    await db.update(fresh,{set:{code:'outside-edited'}});
+    assert.equal((await db.query(lookup)).records.length,1);
+    assert.equal((await db.get(other)).path,'moved.md');
+    await db.close();db=undefined;
+    db=await Collection.open(root,{backend});
+    assert.equal((await db.get(old)).frontmatter.code,'outside-edited');
+    assert.equal((await db.get(other.path)).id,other.id);
+  });
   test(backend+' reopens, rebinds and protects content after copies, replacements and a move',async t=>{
     const {path,root}=fixture(t,1031);
     let db;

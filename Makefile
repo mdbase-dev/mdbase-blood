@@ -119,7 +119,7 @@ native-peer-race: all native-library
 native-checkout-tests: all native-library build/host-probe
 	MDBASE_TEST_CHECKOUT=1 node --no-warnings --test --test-concurrency=1 test/native-checkout.mjs test/replica-folder-interrupt.mjs
 library-tests: all native-library library-check library-client library-interrupt native-peer-tests native-checkout-tests
-	MDBASE_BLOOD_BACKEND=standalone MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local.test.mjs test/local-budget.test.mjs test/native-library.mjs
+	MDBASE_BLOOD_BACKEND=standalone MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local.test.mjs test/local-budget.test.mjs test/local-protection.test.mjs test/native-library.mjs
 	node --no-warnings examples/local.mjs standalone
 library-race: all native-library
 	node --no-warnings scripts/local-race.mjs --standalone

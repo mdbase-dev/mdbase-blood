@@ -181,7 +181,8 @@ for(const backend of targets) {
       output.planner={submit,head,recovery,submitNs,headNs,recoveryNs,saveSubmit,saveHead,saveRecovery,
         saveSubmitNs,saveHeadNs,saveRecoveryNs};
     }
-    const reopen=[],firstRead=[],firstQuery=[];
+    const reopen=[],firstRead=[],firstQuery=[],broadQuery=[];
+    let reopenedPage;
     for(let i=0;i<reopens;i++){
       const started=performance.now();
       db=await open();
@@ -192,12 +193,17 @@ for(const backend of targets) {
       const justQueried=await db.query(one);
       firstQuery.push(performance.now()-started);
       assert.equal(justQueried.records[0].revision,updated.revision);
+      const firstPage=await db.query(subset);
+      broadQuery.push(performance.now()-started);
+      if(!i)compare('broad',shape(firstPage));
+      else assert.deepEqual(shape(firstPage),reopenedPage);
+      reopenedPage=shape(firstPage);
       assert.equal((await db.get(second)).revision,prior.revision);
       if(i+1<reopens)await db.close();
     }
     output.reopen=+median(reopen).toFixed(3);
     measurements.reopen=reopen.map(n=>+n.toFixed(3));
-    for(const [k,times] of Object.entries({reopenToRead:firstRead,reopenToQuery:firstQuery})){
+    for(const [k,times] of Object.entries({reopenToRead:firstRead,reopenToQuery:firstQuery,reopenToPage:broadQuery})){
       output[k]=+median(times).toFixed(3);
       measurements[k]=times.map(n=>+n.toFixed(3));
     }

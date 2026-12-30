@@ -242,7 +242,7 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
         "local_call" => {
             if args.field("name") == "apply" || args.field("name") == "batch" { return s.local_write(mut h,args) }
             let name = args.field("name")
-            if name != "get" && name != "document" { s.refresh_plan_reads(h) }
+            if name != "get" && name != "document" && name != "query" { s.refresh_plan_reads(h) }
             s.local_read(h,args)
         }
         "local_resolve" => {

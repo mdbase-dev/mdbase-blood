@@ -50,13 +50,11 @@ priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs
     for ext in rules.extensions { add_unique(mut cut.extensions,ext) }
     cut.definitions = ["${rules.types_folder}/","${rules.contracts_folder}/"]
     let root_before = root_stat(root)?
-    let pending: Vec<str> = [""]
+    let pending: Vec<(str,str)> = [("",root.clone())]
     let visited: Set<str> = Set.new()
     let scratch = std.bytes.Bytes.new()
     while !pending.is_empty() {
-        let prefix = pending.try_pop() ?? { break }
-        let child = std.text.strip_suffix(prefix,"/") ?? ""
-        let folder = if prefix.is_empty() { root.clone() } else { "$root/$child" }
+        let (prefix,folder) = pending.try_pop() ?? { break }
         let before = root_stat(folder)?
         let dir = std.os.DirFd.open_dir_nofollow(folder) ?? { return false }
         defer dir.close_quiet()
@@ -70,7 +68,7 @@ priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs
                 if !g.files.contains(path) || !visited.insert(move path) { return false }
                 break
             }
-            if entry.kind is .Dir { pending.push("$path/"); continue }
+            if entry.kind is .Dir { pending.push(("$path/","$root/$path")); continue }
             if !(entry.kind is .File) || (path != "mdbase.yaml" && !discovered_path(cut,path)) { continue }
             let .Some(bytes) = g.files.get_view(path) else { return false }
             if !guard_bytes(dir,name,bytes,mut scratch) || !visited.insert(move path) { return false }

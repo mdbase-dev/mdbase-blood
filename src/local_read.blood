@@ -93,7 +93,59 @@ priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: V
     if (try query_shape(query,false)) is .Err(e) { return invalid(local_query_error(e.result().get("error"))) }
     if !query.has("timezone") && args.has("timezone") { query.put("timezone",args.get("timezone")) }
     query.put("clock",args.get("clock"))
-    let result = s.current.query_records(query,mut s.index,mut s.pages)
+    if !s.index.refs.active {
+        if cold_lookup(h,query) is .Some(result) { return move result }
+        s.refresh_plan_reads(h)
+    }
+    local_rows(s.current,mut s.index,mut s.pages,h,query)
+}
+
+// On a cold folder an equality lookup need not parse every document.
+// Only a literal scalar that cannot span a folded line can rule a source
+// out. Quoted escapes can synthesize characters, so always admit those
+// sources. Never prune a field synthesized by path binding, defaults,
+// dates or activation. All admitted rows still use the ordinary evaluator.
+// The temporary index belongs only to this call; a later validation,
+// link traversal, or broad query must see the complete collection.
+priv fn literal_lookup(c: Collection,query: Value) -> Option<str> {
+    if query.get("x-blood-full-scan").yes() || !query.has("where") { return .None }
+    let plan = compile_query(query) ?? { return .None }
+    if !plan.plain_page() { return .None }
+    let .Some(expr) = plan.predicate else { return .None }
+    if expr.kind != .Binary || expr.name != "==" { return .None }
+    let f = c.predicate_filter(expr)
+    if !f.exact || f.kind != "compare" || f.text != "eq" || f.keys.len() != 1 ||
+       f.value.kind != .Text || f.value.text.len() < 3 || f.value.text.len() > 128 { return .None }
+    let name = f.keys[0]
+    if c.bindings.has(name) { return .None }
+    for t in c.types.items {
+        if path_policy(t) is .Some(policy) && policy.fields.contains(name) { return .None }
+    }
+    let needle = f.value.text
+    for i in 0..needle.len() {
+        let b = needle.byte(i)
+        if b < 33 || b > 126 || b == '\\' || b == '\'' || b == '"' { return .None }
+    }
+    .Some(needle.clone())
+}
+priv fn cold_lookup(h: RecordHistory,query: Value) -> Option<Value> {
+    if h.records.len() < 128 { return .None }
+    let .Some(needle) = literal_lookup(h.catalog,query) else { return .None }
+    let c = h.catalog.clone()
+    for row in h.records {
+        if !row.live || row.file() || (!row.document.contains(needle) && !row.document.contains("\\")) { continue }
+        if c.files.keys.len() >= 128 || c.files.keys.len()*4 >= h.records.len() { return .None }
+        c.files.keys.push(row.path.clone())
+        c.files.items.push(string(row.document))
+        if row.mtime is .Some(ms) { c.mtimes.insert(row.path.clone(),ms) }
+    }
+    let idx = c.record_index()
+    let pages = QueryIndex {}
+    .Some(local_rows(c,mut idx,mut pages,h,query))
+}
+
+priv fn local_rows(c: Collection,mut idx: RecordIndex,mut pages: QueryIndex,h: RecordHistory,query: Value) -> Value {
+    let result = c.query_records(query,mut idx,mut pages)
     if result.has("error") {
         let e = result.get("error")
         let name = query.field("timezone")
@@ -108,11 +160,39 @@ priv fn Session.local_query(mut s: Session,h: RecordHistory,input: Value,args: V
     let rows = list()
     let body = query.get("include_body").yes()
     for path in result.get("paths").items {
-        let slot = s.index.refs.paths.get(path.text) ?? { return reject("missing_record") }
-        rows.items.push(s.index.records[slot].local_row(h.local_id(path.text),body))
+        let slot = idx.refs.paths.get(path.text) ?? { return reject("missing_record") }
+        rows.items.push(idx.records[slot].local_row(h.local_id(path.text),body))
     }
     local_ok(single("records",move rows).with("complete",boolean(true)).with("issues",list()))
 }
+
+test "cold equality lookups retain escapes, references, all matching records and the full warm view" {
+    let files = obj()
+    for i in 0..513u64 {
+        files.keys.push("task-$i.md")
+        files.items.push(string("---\nid: item-$i\nstatus: todo\n---\n$i"))
+    }
+    files.put("other.md",string("---\nid: \"\\x69tem-123\"\n---\n[[task-123]]"))
+    files.put("double.md",string("---\nid: \"it\\\n  em-123\"\n---\nbody"))
+    files.put("alias.md",string("---\nref: &item item-123\nid: *item\n---\n"))
+    files.put("body.md",string("item-123"))
+    let h = open_history(single("files",move files))?
+    let all = h.text_snapshot()
+    let idx = all.record_index()
+    let pages = QueryIndex {}
+    for term in ["id == 'item-123'","'item-123' == id","id == 'missing'","id == 'item-1'"] {
+        let q = single("where",string(term)).with("include_body",boolean(true)).with("limit",integer(64))
+        let .Some(quick) = cold_lookup(h,q) else { assert false; return }
+        assert quick.equal(local_rows(all,mut idx,mut pages,h,q))
+    }
+    for term in ["id != 'item-123'","id == 'it em-123'","status == 'todo'","file.name == 'other.md'","id == 'item-123' || true"] {
+        assert cold_lookup(h,single("where",string(term))).is_none()
+    }
+    let typ = single("collection",single("read_defaults",single("id",string("default"))))
+    h.catalog.types.put("foo",move typ)
+    assert cold_lookup(h,single("where",string("id == 'default'"))).is_none()
+}
+
 priv fn Session.local_links(mut s: Session,h: RecordHistory,pos: u64) -> Value {
     s.index.prepare_links(s.current,LinkNeeds {records:true,edges:true})
     let r = s.index.records[pos]
