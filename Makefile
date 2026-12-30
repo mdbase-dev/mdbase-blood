@@ -27,6 +27,7 @@ oracle:
 	scripts/build-oracle
 test:
 	$(BLOOD) test
+	BLOOD="$(BLOOD)" scripts/wire-codec --test
 check:
 	$(BLOOD) check
 	$(BLOOD) lint
