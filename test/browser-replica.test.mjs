@@ -223,3 +223,18 @@ test('guarded browser queues drain before close and require valid browser storag
   await assert.rejects(library.open('Notes'),{code:'closed'});
   if(!globalThis.indexedDB)await assert.rejects(openBrowserReplicas(bytes),{code:'unavailable'});
 });
+
+test('remove peers and log together only if all three branches are current',async t=>{
+  const {library,track}=fixture(t);
+  const a=await track(library.create('Field',device));
+  const b=await track(library.create('Desk',{...device,device:'desk'}));
+  const log=await track(library.createLog('Log',seed));
+  const prior=[a.info,b.info,log.info];
+  await a.submit('a',edit(4));
+  await a.sync(log);
+  await assert.rejects(library.removeMany([b.info,a.info,prior[2]]),conflict);
+  await assert.rejects(library.removeMany([b.info,a.info,b.info]),TypeError);
+  assert.equal((await library.list()).length,3);
+  await library.removeMany([a.info,b.info,log.info]);
+  assert.deepEqual(await library.list(),[]);
+});

@@ -75,6 +75,8 @@ export interface ReplicaLibrary {
   open(name:string):Promise<SavedReplica>;
   openLog(name:string):Promise<SavedReplicaLog>;
   remove(expected:SavedReplicaInfo):Promise<void>;
+  /** Check every identity and version and remove the group atomically. */
+  removeMany(expected:readonly SavedReplicaInfo[]):Promise<void>;
   close():void;
 }
 export function openBrowserReplicas(bytes:Source,options?:{database?:string}):Promise<ReplicaLibrary>;

@@ -26,6 +26,10 @@ export function savedFixture(t,host){
       state.set(head.name,{head:structuredClone(head),rows:[...docs.values()].reverse()});
     },
     async remove(info){check(state.get(info.name)?.head,info);state.delete(info.name);},
+    async removeMany(infos){
+      for(const info of infos)check(state.get(info.name)?.head,info);
+      for(const info of infos)state.delete(info.name);
+    },
     close(){},
   };
   const library=host(store);
