@@ -2,17 +2,21 @@ import {test} from 'node:test';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,lstatSync,utimesSync,mkdirSync,appendFileSync,unlinkSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
 import {openLibraryProcess} from '../lib/library-process.mjs';
 import {LocalFolder} from '../lib/local-folder.mjs';
 
-const child=fileURLToPath(new URL('./journal-child.mjs',import.meta.url));
+// Optional upgrade/rollback test. Only the interrupted writer runs in the
+// other checkout. Setup, recovery and both subsequent opens stay here.
+const writer=resolve(process.env.MDBASE_TEST_WRITER_ROOT??fileURLToPath(new URL('..',import.meta.url)));
+const child=join(writer,'test','journal-child.mjs');
+const probe=join(writer,'build','host-probe');
 const before=['before-prepare','prepared','published','backup-0','backup-1','install-1','install-2','backup-3'];
 const after=['committed','release-new','retired','before-identity','identity'];
-const folder=()=>mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','local-crash-'));
+const folder=()=>mkdtempSync(resolve(process.env.MDBASE_TEST_DIR||'build','local-crash-'));
 const pairs=process.env.MDBASE_TEST_STANDALONE
   ? [['standalone','native'],['wasm','standalone'],['standalone','standalone']]
   : [['native','wasm'],['wasm','native']];
@@ -29,7 +33,8 @@ function kill(root,phase,backend,op='local',id) {
   ]};
   const args=hosted?[root,op==='resolve'?'resolve_hold':'batch',JSON.stringify(input)]
     :['--no-warnings',child,root,phase,op,backend];
-  const result=spawnSync(hosted?'build/host-probe':process.execPath,args,{
+  const result=spawnSync(hosted?probe:process.execPath,args,{
+    cwd:writer,
     encoding:'utf8',timeout:30000,env:{...process.env,MDBASE_TEST_KILL_AFTER:phase},
   });
   assert.equal(result.error,undefined);
@@ -159,8 +164,8 @@ if(process.env.MDBASE_TEST_STANDALONE) {
         writeFileSync(name('Child/Note.md'),'real note');
         const victim=name('D.md');
         const operation=JSON.stringify({ops:[{op:'rename',target:a,to:'C.md'}]});
-        const worker=spawn('build/host-probe',[root,'batch',operation],
-          {env:{...process.env,MDBASE_TEST_PAUSE:'published'},timeout:30000});
+        const worker=spawn(probe,[root,'batch',operation],
+          {cwd:writer,env:{...process.env,MDBASE_TEST_PAUSE:'published'},timeout:30000});
         worker.stdin.on('error',()=>{});
         const close=once(worker,'close');
         let log='';

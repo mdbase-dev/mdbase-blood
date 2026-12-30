@@ -3,6 +3,7 @@
 // module once. Change the requested keys or window each iteration.
 // Every sample, including warm-ups, must pass independent checks.
 import assert from 'node:assert/strict';
+import {loadavg} from 'node:os';
 import {parseArgs} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {openNativeSession,wasmSessions} from '../lib/node.mjs';
@@ -11,7 +12,7 @@ import {snapshot,path} from './bench-data.mjs';
 
 const {values}=parseArgs({options:{
   sizes:{type:'string',default:'1000,10000'},runs:{type:'string',default:'9'},
-  workloads:{type:'string'},dev:{type:'boolean'},binary:{type:'string'}
+  workloads:{type:'string'},dev:{type:'boolean'},binary:{type:'string'},candidate:{type:'string'}
 }});
 const sizes=values.sizes.split(',').map(Number);
 const runs=Number(values.runs);
@@ -24,6 +25,12 @@ const engines={
   native:files=>openNativeSession(files,{executable:blood}),
   wasm:await wasmSessions(readFileSync(blood+'.wasm'))
 };
+// Give both builds the same requests, adapter and independent oracle.
+// Keep paired executions adjacent and alternate which build goes first.
+if(values.candidate){
+  engines.candidateNative=files=>openNativeSession(files,{executable:values.candidate});
+  engines.candidateWasm=await wasmSessions(readFileSync(values.candidate+'.wasm'));
+}
 const label=i=>'Task '+String(i).padStart(6,'0');
 const page=25;
 const jobs={
@@ -64,13 +71,19 @@ for(const n of sizes){
     console.log(JSON.stringify({n,open_ms,reference:reference?.length??0}));
     // Time a second pass on Blood with the maintained order, posting
     // lists and scalar fast path all disabled. Use the same resident rows.
-    const modes=[...names,'nativeScan','wasmScan'];
+    const modes=values.candidate
+      ? ['rust','native','candidateNative','wasm','candidateWasm',
+         'nativeScan','candidateNativeScan','wasmScan','candidateWasmScan']
+      : [...names,'nativeScan','wasmScan'];
     for(const [index,work] of tests.entries()){
       const times=Object.fromEntries(modes.map(name=>[name,[]]));
       let rows=0,matched=0;
       for(const [i,{op,name,k,count}] of work.entries()){
         let expected=(!i&&reference)?reference[index].results[0]:undefined;
-        for(const backend of rotate(modes,index+i)){
+        const order=values.candidate
+          ? ((index+i)%2?modes.toReversed():modes)
+          : rotate(modes,index+i);
+        for(const backend of order){
           const session=db[backend.replace(/Scan$/,'')];
           const scan=backend.endsWith('Scan');
           const command=scan?{...op,'x-blood-full-scan':true,'x-blood-candidates':i===0}:op;
@@ -93,6 +106,7 @@ for(const n of sizes){
         if(i){rows+=expected.results.length;matched+=expected.meta.total_count;}
       }
       console.log(JSON.stringify({n,name:work[0].name,runs,matched,rows,
+        ...(values.candidate?{load:loadavg().map(x=>rounded(x))}:{}),
         ms:Object.fromEntries(modes.map(name=>[name,median(times[name])]))}));
     }
   }finally{for(const session of Object.values(db))await session.close();}
