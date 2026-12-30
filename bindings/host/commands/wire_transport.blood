@@ -66,6 +66,7 @@ priv fn wire_serve(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.
     let input = ClientReader {}
     let peer = WirePeer {apply:apply}
     while true {
+        wait_for_client(mut folder,mut peer,input.at < input.chunk.len())?
         let .Some(frame) = read_client(mut input)? else { break }
         let id = frame.field(1).arg
         let answer = match try wire_request(mut folder,mut peer,frame.field(2).text,frame.field(3)) {
@@ -78,5 +79,54 @@ priv fn wire_serve(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.
         }
         client_send(data)?
         if !peer.ready { break }
+        // Deliver a successful response before notifying watchers. A broken
+        // client must never turn a durable commit into an explicit refusal.
+        client_notify(mut folder,mut peer)?
+    }
+}
+
+// Poll the inherited input descriptor only while there is a live reader.
+// Scale the delay with scan cost so a large vault doesn't keep a CPU busy.
+// Every actual write still passes through full file verification.
+priv fn observe_client(mut folder: LocalFolder,mut peer: WirePeer) needs { LibraryHost } fails { CliError } {
+    let start = std.sys.Clock.now()
+    let before = folder.state.scans
+    let previous = folder.state.engine.version
+    let _ = data_ok(folder.rescan())?
+    if before != folder.state.scans { peer.version += previous.to_u64()+1 }
+    let done = std.sys.Clock.now()
+    let ratio = (done-start)*12
+    let delay = if ratio < 350000000 { 350000000u64 } else if ratio > 10000000000 { 10000000000u64 } else { ratio }
+    peer.next_scan = done+delay
+}
+priv fn client_notify(mut folder: LocalFolder,mut peer: WirePeer)
+    needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if !peer.snapshot.is_empty() {
+        client_send(peer.snapshot)?
+        peer.snapshot = []
+    }
+    send_changes(folder.state.feed,mut peer)?
+    let version = peer.version + folder.state.engine.version.to_u64()
+    if version != peer.seen {
+        update_queries(mut folder,mut peer)?
+        peer.seen = version
+    }
+}
+priv fn wait_for_client(mut folder: LocalFolder,mut peer: WirePeer,buffered: bool)
+    needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    while !peer.subs.is_empty() || !peer.follow.is_empty() {
+        let now = std.sys.Clock.now()
+        if now >= peer.next_scan {
+            observe_client(mut folder,mut peer)?
+            client_notify(mut folder,mut peer)?
+            continue
+        }
+        if buffered { return }
+        let poll = std.os.poll_batch(0,std.os.POLLIN)
+        let wait = ((peer.next_scan-now)/1000000+1).to_i32()
+        match try std.os.Libc.poll(mut poll,std.ffi.CNfds.from_u64(1),wait) {
+            .Ok(n) => { if n > 0 { return } }
+            .Err(e) => { if e.code != std.os.EINTR { fail cli_error("Cannot poll the SDK pipe") } }
+        }
     }
 }

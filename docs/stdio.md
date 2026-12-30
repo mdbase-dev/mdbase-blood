@@ -32,6 +32,14 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
 - An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The normal folder library can inspect and resolve holds.
 
+## Following a folder
+
+`client.live(query, {include})` sends a snapshot, then incremental updates to membership, records, order and metadata. Complete projected records are compared, including resolved links. `live.setQuery` replaces the window. Close subscriptions with `live.close()`. A connection allows up to 32 active queries and 4 MiB of query parameters.
+
+`client.changes({cursor, limit})` pages through the in-memory folder feed. A page can end partway through a commit. Keep the returned cursor, including its offset. The feed retains 10,000 events from the current host. An expired or foreign cursor returns `reset: true` and requires a fresh read. A new host can have an empty feed even when the folder contains records. `client.watchChanges` follows the feed from a cursor.
+
+The host checks for external edits while it has live queries or a change-feed follower. The interval starts at 350 ms and adapts to scan time, up to 10 seconds. The SDK stops listening locally when a change watch is cancelled. Its protocol keeps that feed active until disconnect. A missing file gets the folder host's existing three-second grace period for saves by replacement. Use `await session.refresh()` for an immediate scan before a point read. Rescans preserve the last accepted catalog after an invalid external edit.
+
 ## Retries and recovery
 
 Supply the **same mutation ID and operations** on retry. Keep the same timezone, validation and conflict options. Presentation options such as `include` and `wait` may differ. The host verifies the request digest and returns the original outcome even if a later edit has changed the document. Reusing an accepted key with different inputs returns `conflict/mutation_reused`. A preview or refusal does not reserve the ID.

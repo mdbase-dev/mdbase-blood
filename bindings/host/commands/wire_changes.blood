@@ -1,0 +1,55 @@
+namespace mdbase
+
+priv fn client_push(name: str,move payload: Cbor) -> Vec<u8> fails { CliError } {
+    let frame = cb_map()
+    frame.add(0,cb_uint(2))
+    frame.add(1,cb_text(name))
+    frame.add(2,move payload)
+    client_wire_bytes(frame)?
+}
+
+priv fn client_feed_end(feed: FolderFeed) -> str { "${feed.epoch}:${feed.version}" }
+priv fn client_feed_page(feed: FolderFeed,token: str,limit: u64) -> Cbor fails { CliError } {
+    let page = feed_since(feed,string(token),limit,true)
+    let rows = cb_array()
+    for item in page.get("changes").items {
+        let row = cb_map()
+        row.add(0,wire_id(item.field("id"))?)
+        row.add(1,cb_text(item.field("path")))
+        row.add(2,cb_uint(if item.field("kind") == "remove" { 1 } else { 0 }))
+        row.add(3,cb_uint(item.get("version").i().to_u64()))
+        row.add(5,cb_uint(0))
+        rows.items.push(move row)
+    }
+    let out = cb_map()
+    out.add(0,move rows)
+    out.add(1,cb_text(page.field("cursor")))
+    out.add(2,cb_bool(page.get("reset").yes()))
+    move out
+}
+priv fn wire_changes(feed: FolderFeed,mut peer: WirePeer,params: Cbor) -> Cbor fails { CliError } {
+    let arg = params.field(0)
+    let token = if arg.kind is .Null | .Missing { "${feed.epoch}:0" } else { client_string(arg)? }
+    let count = params.field(1)
+    let limit = if count.kind == .Missing { 1000u64 } else {
+        if count.kind != .Uint || count.arg < 1 || count.arg > 10000 {
+            fail bad_argument("Expected a limit between 1 and 10000")
+        }
+        count.arg
+    }
+    let page = client_feed_page(feed,token,limit)?
+    if client_flag(params.field(2))? { peer.follow = client_feed_end(feed) }
+    move page
+}
+priv fn send_changes(feed: FolderFeed,mut peer: WirePeer) needs { std.sys.Stdio } fails { CliError } {
+    if peer.follow.is_empty() { return }
+    let end = client_feed_end(feed)
+    while peer.follow != end {
+        let page = client_feed_page(feed,peer.follow,1000)?
+        let next = page.field(1).text.clone()
+        if peer.follow == next { fail cli_error("Change cursor did not advance") }
+        let data = client_push("changes",move page)?
+        client_send(data)?
+        peer.follow = move next
+    }
+}

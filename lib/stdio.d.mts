@@ -12,6 +12,8 @@ export interface StdioOptions {
 }
 export interface StdioFolder<Client> {
   readonly client:Client;
+  /** Rescan the folder and publish changes to live readers. */
+  refresh():Client extends {getStatus():infer R}?R:Promise<unknown>;
   /** Ends the SDK connection and waits for release of the folder lease. */
   close():Promise<void>;
   [Symbol.asyncDispose]():Promise<void>;

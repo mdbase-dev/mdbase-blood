@@ -435,3 +435,97 @@ if(probe)for(const recovery of ['stdio','wasm']){
     }
   });
 }
+
+async function until(predicate,name){
+  const deadline=Date.now()+10000;
+  while(!predicate()){
+    if(Date.now()>deadline)assert.fail('Missing '+name);
+    await new Promise(resolve=>setTimeout(resolve,15));
+  }
+}
+
+test('a live query follows a guarded save, outside edit, nested create and delete with no host refresh calls',async t=>{
+  const f=fixture(t);
+  const {client:c}=await f.open({apply:true});
+  const events=[],batches=[];
+  const start=await c.changes();
+  const live=c.live({order_by:[{field:'rank',direction:'asc'}]},{include});
+  const stop=c.watchChanges(page=>batches.push(page),{cursor:start.cursor});
+  live.subscribe((_,update)=>{if(update)events.push(update)});
+  try{
+    await Promise.all([live.ready,stop.ready]);
+    assert.deepEqual(live.records.map(r=>r.path),['b.md','a.md']);
+    assert.equal(events[0].kind,'snapshot');
+    const original=live.records[1];
+    const w=await c.update(original,{patch:{rank:1},ifRevision:original.revision});
+    await w.published;
+    await until(()=>events.length===2,'ordered query diff');
+    assert.deepEqual(live.records.map(r=>r.path),['a.md','b.md']);
+    assert.equal(events[1].kind,'diff');
+    assert.deepEqual(events[1].changed.map(r=>r.id),[original.id]);
+    assert.deepEqual(events[1].order,live.records.map(r=>r.id));
+    f.write('b.md','---\nrank: 7\n---\nWritten by another editor');
+    await until(()=>live.records[1]?.body==='Written by another editor','new body from outside');
+    assert.equal(events[2].order,undefined);
+    f.write('Folder/Third.md','---\nrank: 3\n---\nThird\n');
+    await until(()=>live.records.length===3,'external note');
+    const third=live.records[1];
+    assert.equal(third.path,'Folder/Third.md');
+    assert.deepEqual(events[3].added.map(r=>r.id),[third.id]);
+    await (await c.delete(third.id)).confirmed;
+    await until(()=>live.records.length===2,'removed record');
+    assert.deepEqual(events[4].removed,[third.id]);
+    await until(()=>batches.flatMap(b=>b.changes).length===4,'all feed entries');
+    assert.deepEqual(batches.flatMap(b=>b.changes).map(r=>[r.path,r.kind]),
+      [['a.md','put'],['b.md','put'],['Folder/Third.md','put'],['Folder/Third.md','remove']]);
+    await live.setQuery({where:'rank > 4'});
+    await until(()=>live.records.length===1,'replacement subscription');
+    assert.equal(live.records[0].path,'b.md');
+  }finally{stop();live.close()}
+});
+
+test('query diffs include changed resolutions, and a server-side unsubscribe stops delivery',async t=>{
+  const f=fixture(t,{'x.md':'See [[Missing]].\n'});
+  const h=await f.open({apply:true});
+  const c=h.client;
+  const events=[];
+  const live=c.live({},{include});
+  live.subscribe((_,event)=>{if(event)events.push(event)});
+  try{
+    await live.ready;
+    const x=live.records.find(r=>r.path==='x.md');
+    assert.equal(x.links[0].resolution.kind,'not_found');
+    f.write('Missing.md','Resolved');
+    await h.refresh();
+    await until(()=>events.length===2,'new resolution');
+    assert.deepEqual(events[1].changed.map(r=>r.id),[x.id]);
+    assert.equal(events[1].changed[0].revision,x.revision);
+    assert.equal(events[1].changed[0].links[0].resolution.target,events[1].added[0].id);
+    await h.refresh();
+    await h.refresh();
+    assert.equal(events.length,2);
+  }finally{live.close()}
+  await (await c.create({path:'More.md',body:'After'})).confirmed;
+  await h.refresh();
+  assert.equal(events.length,2);
+});
+
+test('the change cursor can split a rename batch and resets on a different host epoch',async t=>{
+  const f=fixture(t);
+  const h=await f.open({apply:true});
+  const c=h.client;
+  const start=await c.changes();
+  const a=await c.get(byPath);
+  await (await c.rename(a,'new.md',{updateRefs:true})).confirmed;
+  const first=await c.changes({cursor:start.cursor,limit:1});
+  const second=await c.changes({cursor:first.cursor,limit:1});
+  assert.equal(first.changes.length,1);
+  assert.equal(second.changes.length,1);
+  assert.equal(first.changes[0].version,second.changes[0].version);
+  assert.deepEqual([first.changes[0].path,second.changes[0].path].sort(),['b.md','new.md']);
+  assert.deepEqual((await c.changes({cursor:second.cursor})).changes,[]);
+  await assert.rejects(()=>c.changes({limit:0}),{code:'invalid_request'});
+  await h.close();
+  const next=(await f.open()).client;
+  assert.equal((await next.changes({cursor:second.cursor})).reset,true);
+});

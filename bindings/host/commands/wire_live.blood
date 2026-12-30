@@ -1,0 +1,115 @@
+namespace mdbase
+
+// Store a digest of the complete projected record, not just its revision.
+// Renaming another note can change a link resolution or a calculated field.
+priv struct WireWatch {
+    id: u64
+    params: Cbor
+    charge: u64
+    order: Vec<str> = []
+    rows: Map<str,str> = Map.new()
+    metadata: str = ""
+}
+
+priv fn wire_digest(value: Cbor) -> str fails { CliError } {
+    let bytes = client_wire_bytes(value)?
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn query_change(mut watch: WireWatch,page: Cbor) -> Vec<u8> fails { CliError } {
+    let initial = watch.metadata.is_empty()
+    let meta = cb_map()
+    for k in 4..10u64 {
+        let value = page.field(k)
+        if value.kind != .Missing { meta.add(k-4,move value) }
+    }
+    let signature = wire_digest(meta)?
+    let current: Map<str,str> = Map.new()
+    let names: Vec<str> = []
+    let order = cb_array()
+    let added = cb_array()
+    let changed = cb_array()
+    let removed = cb_array()
+    let reorder = initial
+    for row in page.field(0).items {
+        let key = row.field(0)
+        let id = client_id(key)?
+        let digest = wire_digest(row)?
+        let pos = names.len()
+        if pos >= watch.order.len() || watch.order[pos] != id { reorder = true }
+        if watch.rows.get_view(id) is .Some(previous) {
+            if previous != digest { changed.items.push(row.clone()) }
+        } else { added.items.push(row.clone()) }
+        names.push(id.clone())
+        current.insert(move id,move digest)
+        order.items.push(move key)
+    }
+    for id in watch.order {
+        if current.get_view(id).is_none() {
+            removed.items.push(wire_id(id)?)
+            reorder = true
+        }
+    }
+    if !reorder && changed.items.is_empty() && signature == watch.metadata { return [] }
+    let update = cb_map()
+    update.add(0,cb_uint(watch.id))
+    update.add(1,cb_uint(if initial { 0 } else { 1 }))
+    if initial || !added.items.is_empty() { update.add(2,move added) }
+    if !changed.items.is_empty() { update.add(3,move changed) }
+    if !removed.items.is_empty() { update.add(4,move removed) }
+    if reorder { update.add(5,move order) }
+    update.add(6,page.field(2))
+    update.add(7,page.field(3))
+    update.add(8,move meta)
+    let packet = client_push("query_update",move update)?
+    watch.order = move names
+    watch.rows = move current
+    watch.metadata = move signature
+    move packet
+}
+
+priv fn subscribe_query(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> Cbor
+    needs { LibraryHost } fails { CliError } {
+    if params.field(0).kind != .Map || client_value(params.field(0))?.has("cursor") {
+        fail bad_argument("Live queries need a first page")
+    }
+    let bytes = client_wire_bytes(params)?.len()
+    let size = bytes
+    for existing in peer.subs { size += existing.charge }
+    if size > 4194304 || peer.subs.len() >= 32 {
+        fail host_failure("too_large","Too many live queries on this connection")
+    }
+    let _ = data_ok(folder.types())?
+    let page = wire_read(mut folder.state.engine,peer,"query",params,hosted_now())?
+    let id = peer.serial+1
+    let watch = WireWatch {id,params:params.clone(),charge:bytes}
+    peer.snapshot = query_change(mut watch,page)?
+    peer.serial = id
+    peer.subs.push(move watch)
+    let out = cb_map()
+    out.add(0,cb_uint(id))
+    move out
+}
+priv fn unsubscribe_query(mut peer: WirePeer,params: Cbor) -> Cbor fails { CliError } {
+    let id = params.field(0)
+    if id.kind != .Uint { fail bad_argument("Expected a subscription ID") }
+    for i in 0..peer.subs.len() {
+        if peer.subs[i].id == id.arg {
+            let _ = try peer.subs.swap_remove(i)
+            break
+        }
+    }
+    cb_null()
+}
+priv fn update_queries(mut folder: LocalFolder,mut peer: WirePeer)
+    needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if peer.subs.is_empty() { return }
+    let _ = data_ok(folder.types())?
+    let subs = std.mem.replace(mut peer.subs,[])
+    for sub in move subs {
+        let page = wire_read(mut folder.state.engine,peer,"query",sub.params,hosted_now())?
+        let bytes = query_change(mut sub,page)?
+        if !bytes.is_empty() { client_send(bytes)? }
+        peer.subs.push(move sub)
+    }
+}

@@ -66,5 +66,6 @@ priv fn refresh_existing(mut state: FolderState,lease: HostLease,file: StoreFile
         state.fault = e.message.clone()
         fail e
     }
+    state.scans += 1
     true
 }

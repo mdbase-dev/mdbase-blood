@@ -7,6 +7,12 @@ priv struct WirePeer {
     version: u64 = 0
     witnesses: Vec<ClientWitness> = []
     bytes: u64 = 0
+    serial: u64 = 0
+    subs: Vec<WireWatch> = []
+    snapshot: Vec<u8> = []
+    follow: str = ""
+    next_scan: u64 = 0
+    seen: u64 = 0
 }
 
 // Path-scoped local identity for the SDK's reconnect check. A different
@@ -83,6 +89,15 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
             let _ = data_ok(folder.types())?
             wire_read(mut folder.state.engine,peer,method,params,hosted_now())?
         }
+        "subscribe" => {
+            observe_client(mut folder,mut peer)?
+            subscribe_query(mut folder,mut peer,params)?
+        }
+        "unsubscribe" => unsubscribe_query(mut peer,params)?
+        "changes" => {
+            observe_client(mut folder,mut peer)?
+            wire_changes(folder.state.feed,mut peer,params)?
+        }
         "submit" => wire_submit(mut folder,mut peer,params)?
         "receipt" | "await" => {
             assert_ownership(folder)?
@@ -90,7 +105,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
             prior_result(peer,stored)?
         }
         "get_status" => {
-            assert_ownership(folder)?
+            observe_client(mut folder,mut peer)?
             client_status(folder.state.holds.items.len())
         }
         "subscribe_status" | "cancel" => cb_null()

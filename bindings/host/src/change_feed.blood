@@ -64,7 +64,7 @@ priv fn feed_reply(cursor: str,reset: bool,move changes: Value) -> Value {
     out.put("changes",move changes)
     out
 }
-priv fn feed_since(feed: FolderFeed,cursor: Value) -> Value {
+priv fn feed_since(feed: FolderFeed,cursor: Value,limit: u64 = 1000,versions: bool = false) -> Value {
     let epoch = feed.epoch
     let end = "$epoch:${feed.version}"
     if cursor.kind != .Text { return feed_reply(end,false,list()) }
@@ -80,11 +80,13 @@ priv fn feed_since(feed: FolderFeed,cursor: Value) -> Value {
     for i in 0..feed.events.len() {
         let e = feed.events[(feed.oldest+i)%10000]
         if e.version < at || (e.version == at && (!inside || e.index <= skip)) { continue }
-        if page.items.len() >= 1000 {
+        if page.items.len() >= limit {
             let suffix = if last == e.version { ":$offset" } else { "" }
             return feed_reply("$epoch:$last$suffix",false,move page)
         }
-        page.items.push(e.change.clone())
+        let change = e.change.clone()
+        if versions { change.put("version",integer(e.version.to_i64())) }
+        page.items.push(move change)
         last = e.version
         offset = e.index
     }

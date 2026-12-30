@@ -2,6 +2,7 @@ namespace mdbase
 
 priv struct FolderState {
     ready: bool = false
+    scans: u64 = 0
     fault: str = ""
     engine: Session = Session {}
     live: HostScan = HostScan {}
@@ -223,6 +224,7 @@ priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db:
         }
         announce_scan(mut state,delta)
     }
+    state.scans += 1
     state.engine = move engine
     state.accepted = move viewed
     state.live = move live
