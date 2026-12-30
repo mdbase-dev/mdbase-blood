@@ -1,0 +1,235 @@
+namespace mdbase
+
+// Profile selection considers the highest compatible version that has a
+// live provider. The trusted host can deny individual candidates. Keys are
+// private to a registration and never reused, even for identical declarations.
+priv fn Bridge.portable_candidates(b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    let req = cmd.get("contract")
+    let name = req.field("id")
+    let selector = cmd.get("requested_provider")
+    if selector.kind != .Missing {
+        if selector.kind != .Object || selector.keys.is_empty() || !selector.except(["application","implementation","instance_id"]).keys.is_empty() {
+            fail rejection("request_rejected")
+        }
+        for key in selector.keys { if !portable_id(selector.field(key)) { fail rejection("request_rejected") } }
+    }
+    let options = list()
+    let best: Option<Version> = .None
+    for candidate in b.providers.items {
+        let ref = candidate.get("contract")
+        let owner = candidate.field("client")
+        if !compatible_ref(req,ref) || !selected_implementation(selector,candidate.get("identity")) ||
+            !b.allows(owner,"register_provider",name) || !b.identity(owner)?.strict(candidate.get("identity")) { continue }
+        let version = parse_version(ref.field("version")) ?? { continue }
+        if best is .Some(current) {
+            let cmp = version_order(version,current)
+            if cmp is .Less { continue }
+            if cmp is .Greater { options = list() }
+        }
+        best = .Some(move version)
+        options.items.push(candidate.only(["id","identity","contract","handler_id","digest"]))
+    }
+    if !options.items.is_empty() { return options }
+    let known = false
+    for def in b.contracts.items {
+        if def.field("contract_type") != "action" || def.field("id") != name { continue }
+        known = true
+        if compatible_ref(req,exact_ref(def)) {
+            if selector.kind != .Missing { fail rejection("requested_provider_unavailable") }
+            fail rejection("no_provider")
+        }
+    }
+    fail rejection(if known { "unsupported_contract_version" } else { "unknown_contract" })
+}
+priv fn profile_request_key(inv: Value) -> str {
+    digest(single("client",inv.get("caller_client")).with("id",inv.get("request_id")))
+}
+priv fn Bridge.age_results(mut b: Bridge,limit: u64) {
+    let now = rfc3339(b.now) ?? { return }
+    let oldest = ""
+    let first = std.i64.MAX
+    let count = 0u64
+    let expired: Vec<str> = []
+    for inv in b.invocations.items {
+        if !inv.has("outcome") { continue }
+        let last = rfc3339(inv.get("outcome").field("completed_at")) ?? { continue }
+        let seconds = now.seconds - last.seconds
+        let ttl = inv.get("retention").i()
+        if seconds > ttl || (seconds == ttl && std.text.cmp(now.fraction,last.fraction) != .Less) {
+            expired.push(inv.field("invocation_id"))
+            continue
+        }
+        count += 1
+        if inv.get("completed_seq").i() < first {
+            oldest = inv.field("invocation_id")
+            first = inv.get("completed_seq").i()
+        }
+    }
+    if limit > 0 && count > limit { expired.push(move oldest) }
+    if !expired.is_empty() {
+        let removed: Vec<str> = []
+        for id in expired { removed.push(profile_request_key(b.invocations.get(id))) }
+        b.requests = b.requests.except(removed)
+        b.invocations = b.invocations.except(expired)
+    }
+}
+priv fn request_shape(b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    profile_requirement(cmd.get("contract"))?
+    if !portable_id(cmd.field("request_id")) || !schema_format("date-time",cmd.field("created_at")) ||
+        (cmd.has("deadline") && !schema_format("date-time",cmd.field("deadline"))) ||
+        (cmd.has("idempotency_key") && (cmd.field("idempotency_key").is_empty() || codepoints(cmd.field("idempotency_key")).len() > 512)) {
+        fail rejection("request_rejected")
+    }
+    let request = cmd.only(["contract","input","request_id","created_at","deadline","idempotency_key","requested_provider","subject","correlation_id","causation_id"])
+    request.put("caller",b.identity(cmd.field("client"))?)
+    request.put("profile_version",string("0.1"))
+    request.put("kind",string("mdbase.action.request"))
+    portable_fields(cmd,"request_rejected")?
+    check_payload_limit(cmd,request)?
+    request
+}
+priv fn profile_action_packet(inv: Value,cmd: Value) -> Value fails { WriteError } {
+    let packet = inv.only(["request_id","contract","input","provider","caller","handler_id","admitted_at","deadline","idempotency_key","subject","correlation_id","causation_id"])
+    packet.put("kind",string("mdbase.action.invocation"))
+    packet.put("profile_version",string("0.1"))
+    packet.put("provider_declaration_digest",inv.get("declaration_digest"))
+    for name in ["invocation_id","attempt_id"] {
+        if !portable_id(cmd.field(name)) { fail rejection("request_rejected") }
+        packet.put(name,cmd.get(name))
+    }
+    if cmd.field("invocation_id") == cmd.field("attempt_id") { fail rejection("request_rejected") }
+    if cmd.has("authorization_context") { packet.put("authorization_context",cmd.get("authorization_context")) }
+    packet
+}
+pub fn Bridge.invoke_portable(mut b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    let client = cmd.field("client")
+    b.authorize(client,"invoke",cmd.get("contract").field("id"))?
+    let request = request_shape(b,cmd)?
+    b.age_results(cmd.get("limit").u())
+    let existing = false
+    for row in b.invocations.items {
+        if row.field("request_id") != request.field("request_id") { continue }
+        if row.field("caller_client") != client { fail rejection("unauthorized") }
+        existing = true
+    }
+    if existing {
+        let saved = b.admit(cmd)?.get("invocation")
+        let result = valid_result(true).with("duplicate",boolean(true)).with("key",saved.get("invocation_id"))
+        if saved.has("portable_outcome") { result.put("outcome",saved.get("portable_outcome")) }
+        return result
+    }
+    if !before_deadline(cmd.get("deadline"),b.now) { fail rejection("deadline_exceeded") }
+    let options = b.portable_candidates(cmd)?
+    if cmd.field("op") == "resolve" { return valid_result(true).with("candidates",move options) }
+    let granted = cmd.get("granted")
+    let selected = missing()
+    for row in options.items {
+        if !granted.includes(row.get("id")) { continue }
+        if selected.kind != .Missing { fail rejection("ambiguous_provider") }
+        selected = row.clone()
+    }
+    if selected.kind is .Missing { fail rejection("unauthorized") }
+    let provider = b.providers.get(selected.field("id"))
+    let limits = provider.get("limits")
+    if limits.has("max_concurrency") {
+        let active = 0u64
+        for row in b.invocations.items {
+            if row.field("provider_id") == provider.field("id") && !row.has("outcome") { active += 1 }
+        }
+        if active >= limits.get("max_concurrency").u() { fail rejection("request_rejected") }
+    }
+    let admitted = b.admit_pinned(cmd,provider)?.get("invocation")
+    let id = admitted.field("invocation_id")
+    let dispatched = b.advance(single("op",string("dispatch")).with("invocation_id",string(id)).with("client",string(client)))?
+    let inv = dispatched.get("dispatch")
+    if inv.kind is .Missing { fail rejection("deadline_exceeded") }
+    let packet = profile_action_packet(inv,cmd)?
+    inv.put("portable_invocation",packet.clone())
+    inv.put("retention",if limits.has("retention_seconds") { limits.get("retention_seconds") } else { integer(300) })
+    b.invocations.put(id,move inv)
+    valid_result(true).with("key",string(id)).with("provider_id",selected.get("id")).with("invocation",move packet)
+}
+
+priv fn declared_portable_error(def: Value,value: Value) -> bool {
+    if value.field("message").is_empty() || !value.except(["code","message","details","retryable"]).keys.is_empty() ||
+        (value.has("retryable") && value.get("retryable").kind != .Bool) { return false }
+    match value.field("code") {
+        "unknown_contract" | "unsupported_contract_version" | "contract_digest_conflict" | "invalid_event_data" |
+        "invalid_action_input" | "invalid_action_output" | "no_provider" | "ambiguous_provider" | "requested_provider_unavailable" |
+        "unauthorized" | "capability_denied" | "request_rejected" | "deadline_exceeded" | "cancellation_unsupported" |
+        "cancelled" | "handler_failure" | "outcome_indeterminate" | "transport_unavailable" | "unsupported_transport_capability" => {}
+        _ => return false
+    }
+    let details = if value.get("details").kind is .Missing | .Null { obj() } else { value.get("details") }
+    valid_payload(def,"error_schema",details)
+}
+priv fn portable_failure(code: str) -> Value {
+    let message = match code {
+        "invalid_action_output" => "The action returned invalid output."
+        "cancelled" => "The action was cancelled."
+        "deadline_exceeded" => "The action exceeded its deadline."
+        "outcome_indeterminate" => "The provider did not confirm the outcome."
+        "request_rejected" => "The action was rejected."
+        "unsupported_transport_capability" => "The outcome exceeded the transport payload limit."
+        _ => "The selected provider failed while handling the action."
+    }
+    issue(code).with("message",string(message))
+}
+pub fn Bridge.finish_portable(mut b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    let id = cmd.field("key")
+    let inv = b.invocations.get(id)
+    if inv.kind is .Missing { fail rejection("request_rejected") }
+    let packet = inv.get("portable_invocation")
+    let action = cmd.only(["op","client","status","output"]).with("invocation_id",string(id)).with("attempt_id",inv.get("attempt_id"))
+    let op = cmd.field("op")
+    if op == "cancel" {
+        let requested = b.advance(action)?
+        if requested.has("outcome") { return valid_result(true).with("outcome",inv.get("portable_outcome")) }
+        return valid_result(true).with("cancel",boolean(true))
+    }
+    if !portable_id(cmd.field("outcome_id")) { fail rejection("request_rejected") }
+    let typed = missing()
+    if op == "complete" {
+        if cmd.field("attempt_id") != packet.field("attempt_id") { fail rejection("stale_attempt") }
+        if cmd.has("error") {
+            let def = b.resolve(inv.get("contract"),"action")?
+            if (cmd.field("status") == "failed" || cmd.field("status") == "rejected" || cmd.field("status") == "outcome_indeterminate") &&
+                declared_portable_error(def,cmd.get("error")) { typed = cmd.get("error") }
+            else { action.put("status",string("failed")) }
+        }
+        if cmd.field("failure") == "deadline_exceeded" || cmd.field("failure") == "invalid_action_output" {
+            action.put("status",string("failed"))
+            typed = portable_failure(cmd.field("failure"))
+        }
+    }
+    let result = b.advance(action)?.get("outcome")
+    let outcome = packet.only(["request_id","contract","provider","invocation_id","attempt_id","provider_declaration_digest"])
+    outcome.put("kind",string("mdbase.action.outcome"))
+    outcome.put("profile_version",string("0.1"))
+    outcome.put("outcome_id",cmd.get("outcome_id"))
+    outcome.put("completed_at",result.get("completed_at"))
+    outcome.put("status",result.get("status"))
+    if result.field("status") == "succeeded" { outcome.put("output",result.get("output")) }
+    else if typed.kind != .Missing { outcome.put("error",move typed) }
+    else { outcome.put("error",portable_failure(result.get("error").field("code"))) }
+    if (try check_payload_limit(cmd,outcome)) is .Err {
+        outcome = outcome.without("output")
+        outcome.put("status",string("failed"))
+        outcome.put("error",portable_failure("unsupported_transport_capability"))
+    }
+    let saved = b.invocations.get(id)
+    saved.put("portable_outcome",outcome.clone())
+    saved.put("completed_seq",integer(b.sequence))
+    b.invocations.put(id,move saved)
+    b.age_results(cmd.get("limit").u())
+    valid_result(true).with("outcome",move outcome)
+}
+
+test "portable packet errors validate declared details and omit exception text" {
+    let def = flow("{error_schema:{type: object,required:[path]}}")?
+    let message = flow("{code:request_rejected,message:'Moved',details:{path:'Tasks/a.md'}}")?
+    assert declared_portable_error(def,message)
+    assert !declared_portable_error(def,message.without("details"))
+    assert !declared_portable_error(def,message.with("stack",string("private")))
+    assert !declared_portable_error(def,message.with("code",string("mystery")))
+}

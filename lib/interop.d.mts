@@ -1,6 +1,10 @@
 import type {Engine, Fields, Value, Diagnostic} from './index.mjs';
 
+export * from './profile.mjs';
 export class InteropError extends Error {
+  constructor(code:string,message?:string,details?:unknown);
+  readonly details?: unknown;
+  toPortableError(retryable?:boolean):{code:string;message:string;details?:unknown;retryable?:boolean};
   constructor(error: Diagnostic);
   readonly code: string;
   readonly detail: Diagnostic;

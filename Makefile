@@ -131,7 +131,10 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: testbed standalone models
+.PHONY: testbed standalone models interop
+interop: all
+	node scripts/interop-tests.mjs
+	node scripts/interop-compare.mjs
 models: all
 	python3 scripts/models.py
 	node scripts/model-sessions.mjs

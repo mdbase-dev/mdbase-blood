@@ -25,10 +25,14 @@ pub fn event_envelope(declaration: Value, cmd: Value, id: str, now: str) -> Valu
     e.put("mdbaseimplementationversion",who.get("version"))
     if cmd.has("correlation_id") { e.put("correlationid",cmd.get("correlation_id")) }
     if cmd.has("causation_id") { e.put("causationid",cmd.get("causation_id")) }
+    if declaration.field("profile_version") == "0.1" {
+        if who.has("instance_id") { e.put("mdbaseinstanceid",who.get("instance_id")) }
+    }
     for key in e.keys {
         if cmd.has(key) && !e.get(key).strict(cmd.get(key)) { fail rejection("inconsistent_event_envelope") }
     }
     e.put("data",cmd.get("data"))
+    if declaration.field("profile_version") == "0.1" { add_event_extensions(mut e,cmd.get("extensions"))? }
     e
 }
 pub fn Bridge.publish(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {

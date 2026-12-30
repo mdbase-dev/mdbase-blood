@@ -22,6 +22,10 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Existing interop clients
+
+`make interop` checks the [v0.1 client](interop.md#portable-client-api) against the mdbase-spec reference at the same revision as the standalone suite. Each engine passed all 11 unchanged package tests. The two [full traces](../scripts/interop-compare.mjs) each matched 75 reference observations including policy hooks, deterministic IDs, declaration digests, failure codes and complete envelopes. A separate set of 72 digests matched across action, event and record contracts. This includes build metadata, prereleases, UTF-16 key ordering and numeric formatting. These checks use identical clocks and compare parsed values recursively.
+
 ## Finite refinement checks
 
 [Blood verification](models.md) compares three finite model graphs with the production runtime and session code. The checks reached 771 distinct implementation states across the three configurations and replayed 4,383 transitions. The independent public session runner exercised all 180 complete editor orders through both transports.

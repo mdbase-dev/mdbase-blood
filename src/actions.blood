@@ -35,7 +35,7 @@ pub fn Bridge.admit_pinned(mut b: Bridge, cmd: Value, pinned: Value) -> Value fa
     let req = cmd.get("contract")
     b.authorize(client,"invoke",req.field("id"))?
     let caller = b.identity(client)?
-    let intent = cmd.only(["input","contract","requested_provider","idempotency_key","deadline","correlation_id","causation_id"])
+    let intent = cmd.only(["input","contract","requested_provider","idempotency_key","deadline","correlation_id","causation_id","subject"])
         .with("caller",caller.clone())
     let request_id = if cmd.has("request_id") { cmd.field("request_id") } else { b.next_id("req")? }
     checked_arg(!request_id.is_empty())?
@@ -60,7 +60,7 @@ pub fn Bridge.admit_pinned(mut b: Bridge, cmd: Value, pinned: Value) -> Value fa
     if mode == "required" && (!dedup || cmd.field("idempotency_key").is_empty()) { fail rejection("idempotency_required") }
     if cmd.has("idempotency_key") && !dedup { fail rejection("idempotency_unsupported") }
     let id = b.next_id("inv")?
-    let invocation = cmd.only(["input","idempotency_key","deadline","correlation_id","causation_id"])
+    let invocation = cmd.only(["input","idempotency_key","deadline","correlation_id","causation_id","subject"])
     invocation.put("request_id",string(request_id))
     invocation.put("caller",move caller)
     invocation.put("caller_client",string(client))

@@ -69,6 +69,7 @@ pub fn dispatch(args: Value) -> Value {
         "record_writes" => record_writes(args)
         "record_history" => record_history(args)
         "bridge" => run_bridge(args)
+        "interop" => run_interop(args)
         "runtime" => run_runtime(args)
         "cel" if args.get("expression").kind is .Text => replay_cel(args.field("expression"),args.get("record"))
         "regex_match" if args.get("pattern").kind is .Text && args.get("text").kind is .Text => regex_match(args.field("pattern"),args.field("text"))

@@ -1,0 +1,291 @@
+namespace mdbase
+
+// The v0.1 client facade runs one operation at a time. A registration may
+// introduce several contracts and handlers. On failure, none of its tentative
+// state (including the registry) escapes. Only the trusted host sets grants.
+pub fn run_interop(args: Value) -> Value {
+    let b = match try open_bridge(args) {
+        .Ok(x) => x
+        .Err(err) => return err.result()
+    }
+    match try b.interop(args.get("command")) {
+        .Ok(result) => result.with("state",b.state())
+        .Err(err) => err.result()
+    }
+}
+priv fn Bridge.interop(mut b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    let client = cmd.field("client")
+    if !b.clients.has(client) || b.closed.has(client) { fail rejection("transport_unavailable") }
+    let identity = b.identity(client)?
+    let op = cmd.field("op")
+    match op {
+        "digest" => valid_result(true).with("digest",string(digest(cmd.get("value"))))
+        "reference" => {
+            let artifact = cmd.get("contract")
+            b.authorize(client,"register_contract",artifact.field("id"))?
+            let def = profile_contract(artifact)?
+            valid_result(true).with("reference",exact_ref(def)).with("input",move def)
+        }
+        "register" => b.register_group(cmd,identity)?
+        "subscribe" => {
+            let req = cmd.get("contract")
+            profile_requirement(req)?
+            b.authorize(client,"subscribe",req.field("id"))?
+            let id = cmd.field("id")
+            if id.is_empty() || b.subscribers.has(id) { fail rejection("request_rejected") }
+            // A portable listener may precede registration of any source.
+            b.subscribers.put(id,single("client",string(client)).with("identity",move identity).with("requirement",move req))
+            valid_result(true)
+        }
+        "unregister" => {
+            for id in cmd.get("keys").strings() {
+                match cmd.field("kind") {
+                    "provider" => b.providers = remove_registration(b.providers,client,id)?
+                    "source" => b.sources = remove_registration(b.sources,client,id)?
+                    "subscription" => b.subscribers = remove_registration(b.subscribers,client,id)?
+                    _ => fail rejection("request_rejected")
+                }
+            }
+            valid_result(true)
+        }
+        "publish" => b.publish_portable(cmd)?
+        "resolve" | "invoke" => b.invoke_portable(cmd)?
+        "cancel" | "complete" | "abandon" => b.finish_portable(cmd)?
+        "dispose" => b.command(cmd)?
+        _ => fail rejection("unsupported_operation")
+    }
+}
+priv fn remove_registration(table: Value,client: str,id: str) -> Value fails { WriteError } {
+    if table.get(id).field("client") != client { fail rejection("unauthorized") }
+    table.without(id)
+}
+
+pub fn portable_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 256 { return false }
+    for i in 0..id.len() {
+        let ch = at(id,i)
+        if digit(ch) || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') { continue }
+        if i == 0 || !(ch == '.' || ch == '_' || ch == ':' || ch == '@' || ch == '/' || ch == '-') { return false }
+    }
+    true
+}
+pub fn profile_requirement(req: Value) fails { WriteError } {
+    let id = req.field("id")
+    let version = req.field("version")
+    if id.len() < 3 || id.len() > 128 || !regex_match("^[a-z][a-z0-9]*([._-][a-z0-9]+)+$$",id).yes() {
+        fail rejection("unknown_contract")
+    }
+    if version.len() > 128 || version.trim() != version || !valid_requirement(version) {
+        fail rejection("unsupported_contract_version")
+    }
+    if req.has("digest") {
+        let hash = req.field("digest")
+        if hash.len() != 71 || !hash.starts_with("sha256:") { fail rejection("contract_digest_conflict") }
+        for i in 7u64..hash.len() {
+            let ch = at(hash,i)
+            if !digit(ch) && !(ch >= 'a' && ch <= 'f') { fail rejection("contract_digest_conflict") }
+        }
+    }
+    if !req.except(["id","version","digest"]).keys.is_empty() { fail rejection("request_rejected") }
+}
+pub fn portable_fields(cmd: Value,code: str) fails { WriteError } {
+    for key in ["correlation_id","causation_id"] {
+        if cmd.has(key) && !portable_id(cmd.field(key)) { fail rejection(code) }
+    }
+    for key in ["subject","authorization_context"] {
+        if cmd.has(key) {
+            let s = cmd.field(key)
+            if s.is_empty() { fail rejection(code) }
+            for c in s.chars() { if std.text.is_whitespace(c) { fail rejection(code) } }
+        }
+    }
+}
+pub fn check_payload_limit(cmd: Value,packet: Value) fails { WriteError } {
+    if cmd.has("max_payload_bytes") && packet.json().len() > cmd.get("max_payload_bytes").u() {
+        fail rejection("unsupported_transport_capability")
+    }
+}
+priv fn profile_handler(def: Value,item: Value) fails { WriteError } {
+    let behavior = def.get("behavior")
+    let policy = item.get("idempotency")
+    let mode = policy.get("mode").or_text("none")
+    let declared = behavior.get("idempotency").or_text("none")
+    if !portable_id(item.field("handler_id")) ||
+        (item.has("max_concurrency") && !positive_portable(item.get("max_concurrency"))) ||
+        (policy.kind != .Missing && (policy.kind != .Object || !policy.except(["mode","retention_seconds"]).keys.is_empty() ||
+        (policy.field("mode") != "request" && policy.field("mode") != "none") ||
+        (policy.has("retention_seconds") && !positive_portable(policy.get("retention_seconds"))))) ||
+        (mode == "request" && declared == "none") || (declared == "required" && mode != "request") {
+        fail rejection("request_rejected")
+    }
+    if item.has("cancellation") && item.field("cancellation") != "none" &&
+        (item.field("cancellation") != "cooperative" || behavior.field("cancellation") != "cooperative") {
+        fail rejection("request_rejected")
+    }
+}
+priv fn positive_portable(n: Value) -> bool { n.kind is .Int && n.i() > 0 }
+priv fn profile_ordering(ordering: Value) fails { WriteError } {
+    if ordering.kind is .Missing { return }
+    if ordering.kind != .List { fail rejection("request_rejected") }
+    let seen: Set<str> = Set.new()
+    for item in ordering.items {
+        if item.kind != .Text || seen.contains(item.text) || (item.text != "none" && item.text != "source" && item.text != "subject") {
+            fail rejection("request_rejected")
+        }
+        seen.insert(item.text.clone())
+    }
+}
+
+priv fn Bridge.register_group(mut b: Bridge,cmd: Value,identity: Value) -> Value fails { WriteError } {
+    let client = cmd.field("client")
+    let is_action = cmd.field("kind") == "provider"
+    let items = cmd.get("items")
+    let keys = cmd.get("keys").strings()
+    let name = cmd.field("declaration_id")
+    if !portable_id(name) || items.kind != .List || items.items.is_empty() || keys.len() != items.items.len() {
+        fail rejection("request_rejected")
+    }
+    let defs = list()
+    for item in items.items {
+        let artifact = item.get("contract")
+        if artifact.field("contract_type") != (if is_action { "action" } else { "event" }) { fail rejection("request_rejected") }
+        defs.items.push(move artifact)
+    }
+    let result = b.install_contracts(single("client",string(client)).with("artifacts",move defs),true)?
+    let refs = result.get("contracts")
+    let rows = list()
+    let seen: Set<str> = Set.new()
+    for i in 0..keys.len() {
+        let item = items.items[i].clone()
+        let ref = refs.items[i].clone()
+        let req = if item.has("requirement") { item.get("requirement") } else { ref.clone() }
+        profile_requirement(req)?
+        if !compatible_ref(req,ref) { fail rejection("unsupported_contract_version") }
+        let unique = if is_action { item.field("handler_id") } else { contract_key(ref) }
+        if seen.contains(unique) { fail rejection(if is_action { "request_rejected" } else { "contract_digest_conflict" }) }
+        seen.insert(move unique)
+        if is_action { profile_handler(item.get("contract"),item)? }
+        else { profile_ordering(item.get("ordering"))? }
+        let row = if is_action { item.only(["handler_id","idempotency","binding","cancellation","max_concurrency"]) }
+            else { item.only(["binding","ordering"]) }
+        row.put("requirement",move req)
+        row.put("resolved",move ref)
+        rows.items.push(move row)
+    }
+    let group = single("kind",string(if is_action { "mdbase.action-provider" } else { "mdbase.event-source" }))
+        .with("profile_version",string("0.1")).with("declaration_id",string(name))
+    group.put(if is_action { "provider" } else { "source" },identity.clone())
+    group.put(if is_action { "handlers" } else { "contracts" },rows.clone())
+    let hash = digest(group)
+    group.put("declaration_digest",string(hash))
+    for i in 0..keys.len() {
+        let row = rows.items[i].clone()
+        let request = row.only(["binding","ordering","handler_id","cancellation","max_concurrency"])
+        request.put("op",string(if is_action { "register_provider" } else { "register_source" }))
+        request.put("client",string(client))
+        request.put("id",string(keys[i]))
+        request.put("contract",row.get("resolved"))
+        if is_action { request.put("idempotency",string(row.get("idempotency").get("mode").or_text("none"))) }
+        else { request.put("source",cmd.get("source")) }
+        let handle = b.register(request)?.get("declaration")
+        handle.put("profile_version",string("0.1"))
+        handle.put("digest",string(hash))
+        if is_action {
+            handle.put("limits",row.only(["max_concurrency"]).overlay(row.get("idempotency").only(["retention_seconds"])))
+            b.providers.put(keys[i],move handle)
+        } else { b.sources.put(keys[i],move handle) }
+    }
+    valid_result(true).with("declaration",move group)
+}
+
+pub fn add_event_extensions(mut packet: Value,extensions: Value) fails { WriteError } {
+    if extensions.kind is .Missing { return }
+    if extensions.kind != .Object { fail rejection("invalid_event_data") }
+    for i in 0..extensions.keys.len() {
+        let key = extensions.keys[i].clone()
+        if packet.has(key) || key == "subject" || key == "mdbaseinstanceid" || key == "causationid" || key == "correlationid" {
+            fail rejection("request_rejected")
+        }
+        if key.is_empty() || extensions.items[i].kind is .List | .Object { fail rejection("invalid_event_data") }
+        for k in 0..key.len() {
+            let ch = at(key,k)
+            if !digit(ch) && !(ch >= 'a' && ch <= 'z') { fail rejection("invalid_event_data") }
+        }
+        packet.put(key,extensions.items[i].clone())
+    }
+}
+priv fn Bridge.publish_portable(mut b: Bridge,cmd: Value) -> Value fails { WriteError } {
+    let ref = b.sources.get(cmd.field("source_id")).get("contract")
+    let req = cmd.get("contract")
+    if !ref.has("id") || contract_key(req) != contract_key(ref) { fail rejection("unknown_contract") }
+    if req.has("digest") && req.field("digest") != ref.field("digest") { fail rejection("contract_digest_conflict") }
+    if !portable_id(cmd.field("id")) || !schema_format("date-time",cmd.field("time")) { fail rejection("invalid_event_data") }
+    portable_fields(cmd,"invalid_event_data")?
+    let result = b.publish(cmd)?
+    check_payload_limit(cmd,result.get("event"))?
+    let limit = cmd.get("limit").u()
+    if limit > 0 && b.events.keys.len() > limit { b.events = b.events.without(b.events.keys[0]) }
+    result
+}
+test "portable event extensions cannot override optional or fixed attributes" {
+    let packet = single("id",string("e"))
+    add_event_extensions(mut packet,flow("{x: 1, field2: 'value', flag: true}")?)?
+    assert packet.field("field2") == "value" && packet.get("flag").yes()
+    for bad in ["id","subject","correlationid","mdbaseinstanceid","","bad-name","Upper"] {
+        assert (try add_event_extensions(mut packet,single(bad,integer(2)))) is .Err
+    }
+    assert (try add_event_extensions(mut packet,single("x2",obj()))) is .Err
+}
+
+
+// The portable contract digest covers the declared version verbatim. The
+// collection implementation normalizes versions for lookup (dropping +build).
+pub fn profile_contract(artifact: Value) -> Value fails { WriteError } {
+    let kind = artifact.field("contract_type")
+    let members = contract_members(kind)
+    let problem = "contract_digest_conflict"
+    let version = artifact.field("version")
+    if parse_version(version) is .None || (try profile_requirement(artifact.only(["id","version"]))) is .Err {
+        fail rejection(problem)
+    }
+    if (artifact.has("name") && artifact.field("name").is_empty()) ||
+        (artifact.has("description") && artifact.get("description").kind != .Text) { fail rejection(problem) }
+    for key in artifact.except(["kind","contract_type","id","version","name","description"]).keys {
+        if key == "behavior" && kind == "action" {
+            let actions = artifact.get("behavior")
+            if actions.kind != .Object || !actions.except(["idempotency","cancellation"]).keys.is_empty() {
+                fail rejection(problem)
+            }
+            if actions.has("idempotency") {
+                match actions.field("idempotency") {
+                    "required" | "optional" | "none" => {}
+                    _ => fail rejection(problem)
+                }
+            }
+            if actions.has("cancellation") && actions.field("cancellation") != "cooperative" && actions.field("cancellation") != "none" {
+                fail rejection(problem)
+            }
+        } else if members.contains(key) {
+            let wrapper = artifact.get(key)
+            if wrapper.get("value").kind != .Object || !wrapper.except(["value","dialect"]).keys.is_empty() { fail rejection(problem) }
+        } else if key.len() > 130 || !regex_match("^x-[A-Za-z][A-Za-z0-9._:-]*$$",key).yes() { fail rejection(problem) }
+    }
+    let def = contract_definition(obj(),"",artifact) ?? { fail rejection(problem) }
+    if members.is_empty() || !def.has(members[0]) { fail rejection(problem) }
+    for key in members {
+        if def.has(key) && !schema_shape(def.get(key)) { fail rejection(problem) }
+    }
+    def.put("version",string(version))
+    def
+}
+
+test "catalog versions normalize for lookup and portable contract versions include build metadata" {
+    let base = flow("{kind: mdbase.contract,contract_type: event,id: survey.completed,version: '1.2.3+test.4',data_schema:{dialect: json-schema-2020-12,value:{type: object}}}")?
+    let def = profile_contract(base)?
+    assert def.field("version") == "1.2.3+test.4"
+    assert !exact_ref(def).strict(exact_ref(contract_definition(obj(),"",base)?))
+    assert exact_ref(def).strict(exact_ref(profile_contract(base.with("x-title",string("Hello")))?))
+    assert (try profile_contract(base.with("behavior",obj()))) is .Err
+    assert (try profile_contract(base.with("unrecognized",integer(1)))) is .Err
+    assert (try profile_contract(base.with("input_schema",base.get("data_schema")))) is .Err
+}

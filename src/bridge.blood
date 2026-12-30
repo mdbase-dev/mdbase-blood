@@ -99,13 +99,16 @@ pub fn valid_payload(def: Value, key: str, value: Value) -> bool {
     !has_errors(validate_schema(schema,schema,value,def.field("id")))
 }
 pub fn Bridge.register_contracts(mut b: Bridge, cmd: Value) -> Value fails { WriteError } {
+    b.install_contracts(cmd,false)?
+}
+pub fn Bridge.install_contracts(mut b: Bridge, cmd: Value, portable: bool) -> Value fails { WriteError } {
     let defs = cmd.get("artifacts")
     checked_arg(defs.kind is .List && !defs.items.is_empty())?
     let staged = obj()
     let refs = list()
     for artifact in defs.items {
         b.authorize(cmd.field("client"),"register_contract",artifact.field("id"))?
-        let def = contract_definition(cmd.get("assets"),cmd.field("path"),artifact)?
+        let def = if portable { profile_contract(artifact)? } else { contract_definition(cmd.get("assets"),cmd.field("path"),artifact)? }
         let kind = def.field("contract_type")
         if (kind == "event" && !def.has("data_schema")) || (kind == "action" && !def.has("input_schema")) {
             fail rejection("invalid_contract")

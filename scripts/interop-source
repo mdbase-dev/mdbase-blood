@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Compile the unmodified reference library in its own copy of the pinned spec.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+spec="$(scripts/spec-source)"
+ref="$(cat "$spec/REVISION")"
+root="$spec/packages/interop"
+if [[ ! -f "$root/test/bridge.test.mjs" ]]; then
+    git -C "${MDBASE_SPEC:-$PWD/../mdbase-spec}" archive "$ref" packages/interop | tar -xf - -C "$spec"
+fi
+if [[ ! -x "$root/node_modules/.bin/tsc" ]]; then
+    (cd "$root" && npm ci --ignore-scripts --prefer-offline --no-audit --no-fund) >&2
+fi
+(cd "$root" && node scripts/generate-schema-module.mjs && node_modules/.bin/tsc -p tsconfig.json) >&2
+echo "$root"

@@ -262,3 +262,20 @@ const bound=peer.provide(call,(input,info)=>info.signal.aborted?'':input);
 const response:ActionOutcome=await peer.invoke(bound.contract,'hello');
 if(response.output!=='hello')throw Error('Interop client failed');
 peer.dispose();
+
+import {createInteropProfile,type ProfileClient} from 'mdbase-blood/interop';
+const api=createInteropProfile(engine);
+const profile=new api.InMemoryInteropBridge({authorize:()=>true});
+const delegate:ProfileClient=profile.connect(who);
+const echo={
+  kind:'mdbase.contract',contract_type:'action',id:'consumer.echo',version:'1.0.0',
+  input_schema:{dialect:'json-schema-2020-12',value:{type:'string'}},
+} as const;
+const mounted=await delegate.registerActionProvider({declaration_id:'consumer',handlers:[{
+  contract:echo,handler_id:'echo',handler:(input,{invocation})=>invocation.request_id?input:null,
+}]});
+const echoed=await delegate.invokeAction<string,string>({contract:await api.exactContractReference(echo),input:'hello'});
+if(echoed.status!=='succeeded'||echoed.output!=='hello'||mounted.declaration.declaration_digest!==echoed.provider_declaration_digest)
+  throw Error('Profile bridge failed');
+await mounted.dispose();
+await profile.dispose();
