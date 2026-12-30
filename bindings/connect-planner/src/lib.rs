@@ -89,6 +89,7 @@ pub struct Stats {
     pub retries: u64,
     pub expanded: u64,
     pub indexed: u64,
+    pub incoming: u64,
     pub request_bytes: u64,
 }
 
@@ -175,6 +176,7 @@ impl BloodPlanner {
         let mut retries = 0;
         let mut expanded = false;
         let mut indexed = false;
+        let mut incoming = false;
         let mut request_bytes = 0;
         let mut narrow = targeted;
         let plan = loop {
@@ -183,6 +185,17 @@ impl BloodPlanner {
             request_bytes += bytes.len() as u64;
             let plan = match self.worker.borrow_mut().exchange(bytes)? {
                 output::Response::Decision(d) => d,
+                output::Response::Referrers(keys) if narrow && input::focused(m) => {
+                    incoming = true;
+                    if !known.referrers(state, keys)? {
+                        narrow = false;
+                        expanded = true;
+                    }
+                    continue;
+                }
+                output::Response::Referrers(_) => {
+                    return Err(invalid("unexpected request for incoming links"));
+                }
                 output::Response::Candidates(c) if narrow && input::focused(m) => {
                     known.candidates(state, c)?;
                     indexed = true;
@@ -213,6 +226,7 @@ impl BloodPlanner {
         stats.targeted += u64::from(narrow);
         stats.expanded += u64::from(expanded);
         stats.indexed += u64::from(indexed);
+        stats.incoming += u64::from(incoming);
         stats.request_bytes += request_bytes;
         stats.retries += retries;
         match opts.stage {

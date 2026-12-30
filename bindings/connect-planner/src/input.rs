@@ -224,6 +224,7 @@ pub(super) struct Paths {
     checked: BTreeSet<String>,
     holders: BTreeSet<Uuid>,
     coverage: Option<Json>,
+    inbound: Option<Json>,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +252,25 @@ impl Paths {
             None => return false,
         };
         self.holders.insert(id)
+    }
+    pub(super) fn referrers(&mut self, view: &dyn StateView, keys: Json) -> io::Result<bool> {
+        if self.inbound.is_some() || self.coverage.is_some() {
+            return Err(invalid("repeated referrer request"));
+        }
+        let names: Vec<String> =
+            serde_json::from_value(keys.clone()).map_err(|_| invalid("invalid referrer keys"))?;
+        if !(1..=2).contains(&names.len()) {
+            return Err(invalid("incorrect number of referrer keys"));
+        }
+        let hits = view.referrers(&names.into_iter().map(LinkKey).collect::<Vec<_>>());
+        if hits.len() > 4096 {
+            return Ok(false);
+        }
+        self.holders.extend(&hits);
+        self.inbound = Some(
+            json!({"keys":keys,"ids":hits.iter().map(ToString::to_string).collect::<Vec<_>>()}),
+        );
+        Ok(true)
     }
     // Index results may contain false positives. The engine reruns the
     // same draft and inspects the returned documents. Only the host knows
@@ -343,24 +363,30 @@ pub(super) fn check_effects(view: &dyn StateView, plan: &Planned) -> io::Result<
     Ok(())
 }
 
-// On a single API record edit the engine can prove whether local evidence
-// suffices while evaluating the lifecycle, uniqueness and link rules.
+// A single record edit may require secondary index lookups. For moves
+// and removals, the worker first asks for possible incoming links.
 pub(super) fn focused(m: &Mutation) -> bool {
-    m.source == Source::Api
-        && match &m.ops[..] {
-            [Op::Update(_)] => true,
-            [Op::Create(c)] => c.path.is_some(),
-            [Op::Document(d)] => d.new.is_some(),
-            _ => false,
-        }
+    match &m.ops[..] {
+        [Op::FileMove(_) | Op::FileDelete(_) | Op::RecordToUnindexedMarkdown(_)] => true,
+        [Op::Document(d)] => m.source == Source::Api || d.new.is_none(),
+        [Op::Update(_) | Op::Rename(_) | Op::Delete(_)] => m.source == Source::Api,
+        [Op::Create(c)] => m.source == Source::Api && c.path.is_some(),
+        _ => false,
+    }
 }
 
-// Avoid scanning every source for copies that cannot consult another record.
-// Uniqueness, link validation and backlinks still receive a complete view.
+// Puts and configuration-only batches can be answered from direct
+// participants. Mixed record batches need the complete collection.
 pub(super) fn targeted(m: &Mutation, view: &dyn StateView, opts: &PlanOptions) -> bool {
     focused(m)
         || m.ops.iter().all(|op| match op {
-            Op::FileAttach(_) | Op::FilePut(_) => true,
+            Op::FileAttach(_)
+            | Op::FilePut(_)
+            | Op::SyncSettings(_)
+            | Op::ConflictDismiss(_)
+            | Op::ResourcePut(_)
+            | Op::ResourceDelete(_)
+            | Op::OrdinaryAttachmentContinuation(_) => true,
             Op::Document(d) => m.source == Source::External && d.new.is_some(),
             Op::UnindexedMarkdownPut(_) => matches!(opts.stage, Stage::Head),
             Op::Create(_) | Op::OrdinaryFileToRecord(_) | Op::UnindexedMarkdownToRecord(_) => {
@@ -514,7 +540,14 @@ pub(super) fn encode(
             bodies[key.to_string()] = json!(body);
         }
     }
-    let mut files = resources(state, targeted)?;
+    // A new managed schema can be introduced while installing a type.
+    // Configuration edits always carry every resource, including those
+    // that are not used by the current catalog.
+    let catalog_edits = m
+        .ops
+        .iter()
+        .any(|op| matches!(op, Op::ResourcePut(_) | Op::ResourceDelete(_)));
+    let mut files = resources(state, targeted && !catalog_edits)?;
     let mut ids = json!({});
     let mut holders = paths.holders.clone();
     holders.extend(&touched);
@@ -553,6 +586,9 @@ pub(super) fn encode(
             Held::any(state, id, touched.contains(&id))
         };
         if let Some(r) = held.record {
+            if touched.contains(&id) && focused(m) && state.file(&id).is_some() {
+                return Err(invalid("record and file share an identity"));
+            }
             records.push((id, r));
         } else if let Some(f) = held.file {
             if f.id != id {
@@ -605,6 +641,7 @@ pub(super) fn encode(
     Ok(
         json!({"action":"plan_mutation","protocol":PROTOCOL,"focused":targeted && focused(m),
         "coverage":if targeted {paths.coverage.as_ref()} else {None},
+        "inbound":if targeted {paths.inbound.as_ref()} else {None},
         "state":{"files":files,"ids":ids,"pinned_roles":true,"tombstones":deleted,
             "objects":objects,"file_tombstones":removed,"inclusion":settings(&state.settings()),
             "retained_bodies":bodies},

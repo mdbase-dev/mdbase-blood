@@ -75,8 +75,52 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     const result=run({...change,focused:true});
     assert.equal(result.valid,true);
     assert.deepEqual(result,run(change));
-    const invalid=run({...request([{op:'delete',id:'trip'}],view),focused:true});
+    const invalid=run({...request([{op:'delete',id:'trip'},{op:'delete',id:'other'}],view),focused:true});
     assert(!('plan' in invalid || 'protocol' in invalid));
+  });
+
+  test(name+' resolves possible backlinks twice, including shadows, explicit paths and stable IDs',()=>{
+    const files={
+      'mdbase.yaml':'spec_version: 0.3.0\nsettings: {id_field: uid}\n',
+      'Lake/Camp.md':'---\nuid: camp-one\n---\nHistory\n',
+      'Lake/Guide.md':'[[Camp]] [[camp-one]] [Map](Camp.md) [[Elsewhere]]\n',
+      'Town/Camp.md':'Other camp\n',
+      'Town/Guide.md':'[[Camp]]\n',
+      'Hill/Base.md':'Another base\n',
+      'Elsewhere.md':'More notes\n',
+      'Unrelated.md':'No links\n',
+    };
+    const ids={camp:'Lake/Camp.md',lake:'Lake/Guide.md',other:'Town/Camp.md',town:'Town/Guide.md',
+      shadow:'Hill/Base.md',elsewhere:'Elsewhere.md',extra:'Unrelated.md'};
+    const subset=(...names)=>({files:Object.fromEntries(['mdbase.yaml',...names.map(n=>ids[n])].map(p=>[p,files[p]])),
+      ids:Object.fromEntries(names.map(n=>[n,ids[n]])),pinned_roles:true});
+    for(const change of [
+      {op:'rename',id:'camp',from:ids.camp,to:'New/Base.md',update_refs:true},
+      {op:'rename',id:'camp',from:ids.camp,to:'New/Base.md',update_refs:false},
+      {op:'delete',id:'camp'},
+    ]){
+      const q={...request([change],subset('camp')),focused:true};
+      const initial=run(q);
+      assert.deepEqual(initial,{protocol,need:'referrers',coverage:['i:camp-one','n:camp']});
+      const inbound={keys:initial.coverage,ids:['lake','town','extra']};
+      const next=run({...q,inbound,state:subset('camp',...inbound.ids)});
+      assert.equal(next.need,'candidates');
+      assert(next.coverage.links.includes('i:camp-one'));
+      assert(next.coverage.links.includes('n:camp'));
+      assert(next.coverage.paths.includes('lake/camp.md'));
+      const candidates=subset('camp',...inbound.ids,'other','shadow','elsewhere');
+      const result=run({...q,inbound,state:candidates,coverage:next.coverage});
+      assert.equal(result.valid,true,JSON.stringify(result));
+      assert.deepEqual(result,run({...q,focused:false,state:{ids,files,pinned_roles:true}}));
+      const plan=result.plan;
+      assert(!plan.effects.some(e=>e.id==='town'));
+      if(change.update_refs){
+        const edited=plan.effects.find(e=>e.id==='lake');
+        assert.match(edited.document,/\[\[New\/Base\]\] \[\[camp-one\]\] \[Map\]\(\.\.\/New\/Base.md\)/);
+      }else{
+        assert.equal(plan.details.broken_links.length,change.op==='delete'?3:2);
+      }
+    }
   });
 
   test(name+' separates typed rejection reasons, details and recovery notes',()=>{

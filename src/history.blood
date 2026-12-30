@@ -17,6 +17,8 @@ pub struct RecordHistory {
     planning_view: bool = false
     focused: bool = false
     coverage: Value = missing()
+    referencing: bool = false
+    inbound: Value = missing()
     track_times: bool = false
     capture_ms: Option<i64> = .None
     assets: Value = obj()
@@ -274,6 +276,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?
+    if h.referencing { h.require_referrers(ops.items[0],mode)? }
     h.capture_ms = if h.track_times && mode.timed { .Some(mode.clock) } else { .None }
     let guard = (mode.submit && admission != "") || admission == "replica"
     let synced = admission == "synced" || admission == "replica"

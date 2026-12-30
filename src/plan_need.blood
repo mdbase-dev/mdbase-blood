@@ -54,7 +54,70 @@ pub fn RecordHistory.require_candidates(h: RecordHistory,id: str,r: Record,mode:
             }
         }
     }
+    reads.require(h.coverage)?
+}
+priv fn ReadSet.require(reads: ReadSet,coverage: Value) fails { WriteError } {
     if reads.links.items.is_empty() && reads.paths.items.is_empty() && reads.values.items.is_empty() { return }
     let needed = single("links",reads.links.clone()).with("paths",reads.paths.clone()).with("values",reads.values.clone())
-    if !h.coverage.strict(needed) { fail planner_error(rejection("need_candidates"),move needed) }
+    if !coverage.strict(needed) { fail planner_error(rejection("need_candidates"),move needed) }
+}
+
+// A deletion, change of kind or move can invalidate incoming links. First
+// ask for possible referrers by old name and ID. Resolve their links using
+// candidates from the same view. A bare name may be shadowed by another
+// record in a nearer folder or by a configured frontmatter identity.
+pub fn RecordHistory.require_referrers(h: RecordHistory,op: Value,mode: HistoryMode) fails { WriteError } {
+    if !mode.submit && !op.get("update_refs").yes() { return }
+    let old = h.holder(op.field("id"))
+    if !old.live { return }
+    let c = h.catalog
+    let base = basename(old.path)
+    let stem = c.stem(base)
+    if stem == "" { fail rejection("need_collection") }
+    let key = path_key(stem)
+    let keys = list()
+    let field = c.settings.field("id_field")
+    if !old.file() && field != "" {
+        let identity = c.record(old.path,old.document).persisted().field(field)
+        if identity != "" { keys.items.push(string("i:$identity")) }
+    }
+    keys.items.push(string("n:$key"))
+    if !h.inbound.get("keys").strict(keys) || h.inbound.get("ids").kind != .List {
+        fail planner_error(rejection("need_referrers"),move keys)
+    }
+    let sources = h.inbound.get("ids").strings()
+    if sources.len() > 4096 { fail rejection("need_collection") }
+    let to = op.field("to")
+    let reads = ReadSet {}
+    let moving = to != "" && op.get("update_refs").yes()
+    if moving {
+        if !h.free(to,old.id) { fail rejection("need_collection") }
+        if !old.file() && !sources.contains(old.id) { sources.push(old.id.clone()) }
+        // The short spelling proposed by relocated_link must resolve to
+        // the new identity in the post-move view.
+        for target in [basename(to), c.stem(basename(to))] {
+            reads.target(c,Link {kind:.Wiki,raw:"",target:target.clone()},to)?
+        }
+    }
+    for id in sources {
+        let row = h.holder(id)
+        if !row.live || row.file() { fail rejection("need_collection") }
+        let r = c.record(row.path,row.document)
+        for l in c.record_links(r) {
+            reads.target(c,l,row.path)?
+            if id == old.id && to != "" { reads.target(c,l,to)? }
+        }
+        if moving && id == old.id {
+            let after = c.record(to,row.document)
+            // A path-derived value can change a second source or ID.
+            if !c.stored_fields(r.names).is_empty() || !c.stored_fields(after.names).is_empty() {
+                fail rejection("need_collection")
+            }
+            for l in c.record_links(after) {
+                reads.target(c,l,row.path)?
+                reads.target(c,l,to)?
+            }
+        }
+    }
+    reads.require(h.coverage)?
 }

@@ -104,6 +104,7 @@ pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: Histo
         else { PreviousValues {} }
     let out = list()
     for q in h.catalog.write_claims(r,before) {
+        if h.referencing { fail rejection("need_collection") }
         if h.index.refs.active && before.path == r.path { q.indexed(r.path,h.index,mut out); continue }
         let paths: Vec<str> = []
         for other in h.records {

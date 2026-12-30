@@ -23,10 +23,19 @@ priv fn planner_rejection(e: WriteError) -> Value {
 // A single edit can start from the catalog, input identity and the owners
 // of any proposed paths. Request wider evidence before touching other
 // records. This is a host response, never a rejected or applied operation.
+priv fn incoming_edit(op: Value) -> bool {
+    match op.field("op") {
+        "delete" | "rename" | "file_move" | "file_delete" | "record_to_unindexed_markdown" => true
+        "document" => op.get("new").kind is .Null
+        _ => false
+    }
+}
 priv fn focus_supported(m: Value) -> bool {
     let ops = m.get("ops")
-    if m.field("source") != "api" || ops.items.len() != 1 { return false }
+    if ops.items.len() != 1 { return false }
     let op = ops.items[0]
+    if incoming_edit(op) { return true }
+    if m.field("source") != "api" { return false }
     match op.field("op") {
         "update" => true
         "create" => op.has("path")
@@ -52,12 +61,17 @@ pub fn plan_mutation(args: Value) -> Value {
         if !focus_supported(mutation) { return reject("invalid_request") }
         h.focused = true
         h.coverage = args.get("coverage")
+        h.referencing = incoming_edit(mutation.get("ops").items[0])
+        h.inbound = args.get("inbound")
     }
     mutation.put("details",boolean(true))
     h.undo.position = std.u64.MAX
     let result = match try h.apply(mutation,"") {
         .Ok(receipt) => valid_result(true).with("plan",move receipt)
         .Err(e) => {
+            if e.error.field("code") == "need_referrers" {
+                return single("protocol",string(protocol)).with("need",string("referrers")).with("coverage",e.context.clone())
+            }
             if e.error.field("code") == "need_candidates" {
                 return single("protocol",string(protocol)).with("need",string("candidates")).with("coverage",e.context.clone())
             }

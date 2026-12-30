@@ -1,5 +1,5 @@
 //! Compare the same pre-indexed, frozen StateView on every call. This
-//! fixture deliberately returns a spurious hit from both secondary indexes.
+//! fixture deliberately returns a spurious hit from the secondary indexes.
 //! Blood and Core must inspect actual values before accepting a candidate.
 use super::{BloodPlanner, Decision, J, collection::fixture_id, json, planner, without_messages};
 use mdbn_core::{
@@ -23,6 +23,7 @@ struct View {
     state: MemState,
     titles: BTreeMap<String, Uuid>,
     targets: BTreeMap<LinkKey, Vec<Uuid>>,
+    incoming: BTreeMap<LinkKey, Vec<Uuid>>,
     reads: Cell<usize>,
     bytes: Cell<usize>,
     walks: Cell<usize>,
@@ -60,6 +61,9 @@ impl View {
             );
             for target in links::target_keys(&catalog, &path, Some(&doc)) {
                 out.targets.entry(target).or_default().push(key);
+            }
+            for target in links::index_keys(&catalog, &path, &doc) {
+                out.incoming.entry(target).or_default().push(key);
             }
             out.titles.insert(title, key);
             out.state.insert_record(key, &path, &doc);
@@ -99,7 +103,13 @@ impl StateView for View {
         self.state.settings()
     }
     fn referrers(&self, keys: &[LinkKey]) -> Vec<Uuid> {
-        self.state.referrers(keys)
+        let mut ids = BTreeSet::from([id(6)]);
+        for key in keys {
+            if let Some(matches) = self.incoming.get(key) {
+                ids.extend(matches);
+            }
+        }
+        ids.into_iter().collect()
     }
     fn link_targets(&self, keys: &[LinkKey]) -> Vec<Uuid> {
         let mut ids = BTreeSet::from([id(7)]);
@@ -160,7 +170,17 @@ pub fn run(worker: &BloodPlanner, settings: J) {
         ("links", 1, json!({"status":"done"})),
         ("unique", 1, json!({"title":"Edited"})),
         ("duplicate", 1, json!({"title":"Task 000005"})),
+        ("delete", 5, J::Null),
+        ("move", 5, J::Null),
+        ("rewrite", 5, J::Null),
     ] {
+        let op = match name {
+            "delete" => json!({"op":"delete"}),
+            "move" | "rewrite" => {
+                json!({"op":"rename","from":"Tasks/000005.md","to":"Jobs/Finished.md","update_refs":name=="rewrite"})
+            }
+            _ => json!({"op":"update","patch":patch}),
+        };
         let edit = Mutation {
             id: fixture_id("event"),
             origin: Uuid::NIL,
@@ -172,7 +192,7 @@ pub fn run(worker: &BloodPlanner, settings: J) {
             },
             seed: [0; 32],
             source: Source::Api,
-            ops: vec![planner::op(&json!({"op":"update","patch":patch}), id(i))],
+            ops: vec![planner::op(&op, id(i))],
             on_behalf: None,
             conflict_mode: ConflictMode::Record,
             validated_at: None,
@@ -193,7 +213,10 @@ pub fn run(worker: &BloodPlanner, settings: J) {
         } else {
             let p = expected.as_ref().unwrap();
             assert!(p.issues.is_empty());
-            assert_eq!(p.effects.len(), 1)
+            assert_eq!(p.effects.len(), if name == "rewrite" { 3 } else { 1 });
+            if matches!(name, "delete" | "move") {
+                assert_eq!(p.broken_links.len(), 2)
+            }
         }
         let core = measure(&view, rounds, &expected, || {
             mdbn_core::plan(&edit, &view, &opts)
@@ -205,7 +228,11 @@ pub fn run(worker: &BloodPlanner, settings: J) {
             worker.try_full_plan(&edit, &view, &opts).unwrap()
         });
         assert_eq!(focused["enumerations"], 0);
-        assert!(focused["record_calls"].as_u64().unwrap() <= 10);
+        let limit = if patch.is_null() { 22 } else { 10 };
+        assert!(
+            focused["record_calls"].as_u64().unwrap() <= limit,
+            "{name} {focused}"
+        );
         assert_eq!(full["enumerations"], 1);
         assert!(full["record_calls"].as_u64().unwrap() >= n as u64);
         println!(

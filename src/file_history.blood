@@ -133,6 +133,7 @@ priv fn RecordHistory.move_file(mut h: RecordHistory,old: ObservedRecord,op: Val
     let path = op.field("to")
     h.file_path(path,old.file_kind == "unindexed_markdown")?
     let to = h.file_target(path,old.id,mode,false,mut r)?
+    if h.referencing && to != path { fail rejection("need_collection") }
     r.touch_path(old.path)
     if op.get("update_refs").yes() { return h.rewrite_file_references(old,to,mode,mut r)? }
     h.emit_file(old.id,to,old.file_kind,old.content,nil(),mut r)?

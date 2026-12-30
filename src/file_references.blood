@@ -22,6 +22,7 @@ pub fn RecordHistory.rewrite_file_references(mut h: RecordHistory,old: ObservedR
         let slot = h.by_path.get(path_key(change.from_path)) ?? { fail rejection("not_found") }
         let current = h.records[slot]
         let destination = change.to_path.clone()
+        if h.referencing && destination != current.path { fail rejection("need_collection") }
         if !h.free(destination,current.id) && mode.recover { destination = h.available(destination,slot) }
         if !h.free(destination,current.id) || !reserved.insert(path_key(destination)) { fail file_conflict_error("path_taken") }
         if !h.catalog.record_path(destination) { fail file_metadata_error("not_a_record_path") }

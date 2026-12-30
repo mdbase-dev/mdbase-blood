@@ -509,6 +509,7 @@ pub(super) enum Response {
     Decision(Decision),
     Collection,
     Candidates(Json),
+    Referrers(Json),
 }
 pub(super) fn decode(bytes: &[u8]) -> io::Result<Response> {
     let r: Reply = serde_json::from_slice(bytes)
@@ -528,6 +529,7 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Response> {
         return match (need.as_str(), r.coverage) {
             ("collection", None) => Ok(Response::Collection),
             ("candidates", Some(c)) => Ok(Response::Candidates(c)),
+            ("referrers", Some(keys)) => Ok(Response::Referrers(keys)),
             _ => Err(invalid("unknown planner request")),
         };
     }

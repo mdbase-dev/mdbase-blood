@@ -168,6 +168,7 @@ fn main() {
         count("targeted", stats.targeted);
         count("expanded", stats.expanded);
         count("indexed", stats.indexed);
+        count("incoming", stats.incoming);
         count("sent_bytes", stats.request_bytes);
         count("retried", stats.retries);
         count("rejected", stats.rejections);

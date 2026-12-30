@@ -39,7 +39,7 @@ if(!options.includes('--capture')){
     console.log(backend,run.stderr.trim());
     assert.equal(run.status,0,'inspect '+diffs+' and '+input);
     const stats=JSON.parse(run.stderr.trim());
-    assert(stats.histories>=8986&&stats.targeted>0&&stats.indexed>0&&stats.expanded>0&&stats.rejected>0);
+    assert(stats.histories>=8986&&stats.targeted>0&&stats.indexed>0&&stats.incoming>0&&stats.expanded>0&&stats.rejected>0);
     assert.equal(stats.structured,stats.submit+stats.head+stats.recovery);
     assert.equal(readFileSync(diffs).length,0);
   }

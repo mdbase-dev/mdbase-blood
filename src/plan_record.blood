@@ -94,6 +94,7 @@ pub fn RecordHistory.record_move(mut h: RecordHistory,old: ObservedRecord,move d
             let slot = h.by_path.get(path_key(change.from_path)) ?? { fail rejection("not_found") }
             let row = h.records[slot]
             let destination = change.to_path
+            if h.referencing && destination != row.path { fail rejection("need_collection") }
             if (!h.free(destination,row.id) && path_key(destination) != path_key(from)) ||
                 !reserved.insert(path_key(destination)) { fail file_conflict_error("path_taken") }
             others.push(ObservedRecord {id:row.id.clone(),path:destination.clone(),document:change.source.clone(),live:true})
@@ -155,7 +156,11 @@ priv fn RecordHistory.rename_record(mut h: RecordHistory,old: ObservedRecord,op:
     let to = op.field("to")
     let slot = h.by_id.get(old.id) ?? { fail rejection("not_found") }
     if mode.recover {
-        if !h.free(to,old.id) { to = h.available(to,slot); r.relocated(old.id,op.field("to"),to) }
+        if !h.free(to,old.id) {
+            if h.referencing { fail rejection("need_collection") }
+            to = h.available(to,slot)
+            r.relocated(old.id,op.field("to"),to)
+        }
         if old.path != op.field("from") { r.merged = true }
         if to == old.path { return }
     }
