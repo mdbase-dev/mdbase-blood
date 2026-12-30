@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync,realpathSync} from 'node:fs';
+import {readFileSync,realpathSync,readdirSync} from 'node:fs';
 import {loadavg} from 'node:os';
 import {resolve,join} from 'node:path';
 import {parseArgs} from 'node:util';
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
-  rounds:{type:'string',default:'4'},runs:{type:'string',default:'7'},
+  resume:{type:'string'},rounds:{type:'string',default:'4'},runs:{type:'string',default:'7'},
   'query-runs':{type:'string'},warmups:{type:'string',default:'0'},
   reopens:{type:'string',default:'3'},size:{type:'string'},targets:{type:'boolean'},
 }});
@@ -20,7 +20,8 @@ const arms=positionals.map(spec=>{
   const [label,backend,dir='.']=spec.split(':');
   assert(label&&backend&&/^[\w-]+$/.test(label),'Expected label:backend[:directory]');
   const root=realpathSync(dir);
-  const files=['build/mdbase','lib/local-folder.mjs'];
+  const files=['build/mdbase','scripts/bench-local.mjs','package.json',
+    ...readdirSync(join(root,'lib'),{recursive:true}).filter(f=>f.endsWith('.mjs')).sort().map(f=>join('lib',f))];
   if(backend==='wasm')files.push('build/mdbase.wasm');
   if(backend==='rust')files.push('.reference/node/rust.node');
   if(backend==='standalone')files.push('build/mdbase-local');
@@ -41,10 +42,29 @@ const median=xs=>{
   const mid=xs.length>>1,s=xs.toSorted((a,b)=>a-b);
   return +((s[mid]+s[(s.length-1)>>1])/2).toFixed(3);
 };
-print({type:'settings',node:process.version,rounds:n,arms,args});
-for(let r=0;r<n;r++){
+const settings={type:'settings',node:process.version,rounds:n,arms,args,
+  testDir:realpathSync(env.MDBASE_TEST_DIR),vault:values.size?null:realpathSync(env.MDBASE_TEST_VAULT)};
+const order=r=>r%2?arms.toReversed():arms;
+// Resume only a verified prefix of whole rounds. Repeat the interrupted
+// round in its entirety. Never mix incomplete pairs from different runs.
+if(values.resume) {
+  const lines=readFileSync(values.resume,'utf8').split('\n');
+  lines.pop(); // trailing newline or a partially written line
+  assert.deepEqual(JSON.parse(lines.shift()),settings,'benchmark settings or inputs changed');
+  const rounds=Math.min(n,Math.floor(lines.length/arms.length));
+  for(let r=0;r<rounds;r++)for(const arm of order(r)){
+    const row=JSON.parse(lines[results.length]);
+    assert.deepEqual([row.type,row.round,row.label,row.backend],['sample',r+1,arm.label,arm.backend]);
+    assert(row.proof&&row.loads.length&&row.measurements.reopen.length===Number(values.reopens));
+    if(results.length)assert.equal(row.proof,results[0].proof,'resumed round result mismatch');
+    results.push(row);
+  }
+}
+print(settings);
+for(const row of results)print(row);
+for(let r=results.length/arms.length;r<n;r++){
   // Matched pairs run in forward then reverse order to limit drift.
-  for(const arm of (r%2?arms.toReversed():arms)){
+  for(const arm of order(r)){
     const start=new Date().toISOString(),load=loadavg();
     const run=spawnSync(process.execPath,[...args,'--backend',arm.backend],{env,cwd:arm.root,
       encoding:'utf8',maxBuffer:1024*1024});
