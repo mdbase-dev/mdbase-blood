@@ -2,6 +2,8 @@
 
 This is a local experiment with optimistic editing and a single ordered log. Two clients can edit the same collection while disconnected, exchange their queues, and see the same confirmed files and conflicts. The planner, queue, replay checks and state transitions live in [Blood](../src/replica_peer.blood). The [host](../lib/replica.mjs) carries pages between them. Each endpoint can use either build.
 
+[Finite models](models.md#offline-exchange) check every reachable state for two concurrent offline creates, lost append replies and retried delivery, with a separate native and WASM client walk. Run `make models` to reproduce the checks.
+
 ## Two Markdown folders
 
 Run `make replica-demo` on Linux. The [example](../examples/replica.mjs) creates two disposable copies of a typed task, changes one in an ordinary editor, and renames the other through the API. It loses a reply after a successful append, closes all three databases, switches each client and the log to the other backend, and verifies the final note and its backlink.

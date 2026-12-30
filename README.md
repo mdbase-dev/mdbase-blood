@@ -157,7 +157,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 - CEL expressions and regular expressions, named time zones, query projections, filtering, sorting, grouping, summaries and saved views. A portable subset of [Obsidian Bases](docs/bases.md) supports paged results, whole-view summaries, group positions and optional effective properties.
 - Three-way Markdown and field merges, text edits, [type pack installation and upgrades](docs/packs.md), and [reviewed v0.2 migrations with restore](docs/migration.md). The [TaskNotes upgrade suite](scripts/tasknotes.mjs) also checks the standalone app's JSON pack format and preservation of locally named fields.
 - Deterministic workflow and interop state transitions. A Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
-- [Finite model checks](docs/models.md) of real worker and editor transitions, plus public-client replays on native and WASM.
+- [Finite model checks](docs/models.md) of worker, editor and offline exchange transitions, plus public-client replays on native and WASM.
 
 The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
 

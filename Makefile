@@ -165,6 +165,7 @@ interop: all
 models: all
 	python3 scripts/models.py
 	node scripts/model-sessions.mjs
+	node scripts/model-replicas.mjs
 testbed: all
 	node --no-warnings scripts/testbed-run.mjs
 standalone: all

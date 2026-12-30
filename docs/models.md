@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds two small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds three small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -11,6 +11,10 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Request-idempotent lease recovery | 75 | 693 | 147 | 1,361 |
 | Non-idempotent lease recovery | 64 | 590 | 101 | 931 |
 | Two editors, rename and outside change | 214 | 974 | 523 | 2,091 |
+| Disjoint offline creates | 21 | 273 | 21 | 273 |
+| Competing offline creates | 13 | 169 | 13 | 169 |
+
+Together these five configurations reach 805 implementation states and 4,825 transitions.
 
 ## Workers
 
@@ -29,6 +33,18 @@ Three deliberately faulty worker integrations must produce traces. For example, 
 The first model grouped too many histories under one state. Blood stopped at the per-state limit of 64 and reported `Unknown`. Including the versions returned by the rename and external change separated those histories. An independent enumeration counts 1, 4, 14, 42, 102, 180 and 180 histories at successive depths, totaling 523. Four faulty hosts must expose a dropped version guard, committed preview, surviving prefix of a failed batch and a missed reference rewrite.
 
 [The public-client replay](../scripts/model-sessions.mjs) visits all 180 complete orderings with a fresh session per order. At each prefix it checks the collection and repeats the checks after each of the three additional probes. Each backend produced 5,040 observations, 156 accepted editor saves and 204 stale saves. The observation digests matched.
+
+## Offline exchange
+
+[Exchange rules](../models/src/replica_tests.blood) start with two peers. Each holds a durable offline create with a distinct ID. One configuration gives them separate paths. In the other both claim the same path. The finite model stores the order of accepted IDs, a known prefix for each peer and two refusal flags. It has no record planner, JSON, packets or checksums.
+
+Each writer can send its current proposal, deliver an old one, read the next entry, replay the first entry, retry its original local key with a changed payload or receive a corrupted packet. The thirteenth choice is a restart. Repeated actions are unrestricted. Every append reply can be lost. An accepted entry can only clear the originating queue after readback. A refusal must leave a recoverable copy of the exact request.
+
+The implementation checker saves and restores all three complete JSON archives. It compares the actual log prefix, pending operations, retained rejections, receipt ownership, record IDs, confirmed and visible Markdown bytes and all action outcomes. The counts above are asserted, including depth six for the disjoint case and four for the collision. Four faulty integrations have to fail. They confirm a proposal early, erase a rejected draft, reset the log on a lost race and change the key on retry. The checker found a lost draft after `send-a → read-b → send-b`.
+
+Both peers eventually agree and settle both edits under weak fairness of four actions. Each peer must continue to have delivery opportunities for both sends and reads. Send opportunities include a chance to replan and reject a conflict. With any one assumption removed, the checker requires an infinite counterexample in both configurations. This is a progress property of these two finite models.
+
+[An independent public-client walk](../scripts/model-replicas.mjs) traverses the graphs using the two packaged clients. At every edge it restores the three archives, checks the response and the new state against a short reference log, and compares exact serialized results for all equivalent paths. Native and WASM must produce identical transcript digests. This walk checks the in-memory endpoints. [Separate tests](replica.md) exercise the SQLite host, folder journal and competing processes.
 
 ## Interpretation
 

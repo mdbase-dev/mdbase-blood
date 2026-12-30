@@ -1,0 +1,401 @@
+namespace mdbase
+
+// Both writers have a durable, unsent create. Each prefix is the order of
+// writers acknowledged by one endpoint. A proposal is delivered at least
+// zero times. Its reply is always lost. Only readback can clear the queue.
+// A delayed message from the initial offline queue can be delivered at
+// any time, even after completion. Readback takes at most one row.
+@derive(Copy, Eq, Hash)
+priv enum Prefix { Empty, A, B, AB, BA, Invalid }
+@derive(Copy, Eq, Hash)
+priv enum Exchange {
+    PushA, PushB, ReadA, ReadB, OldA, OldB,
+    RetryA, RetryB, FirstA, FirstB, CorruptA, CorruptB, Restart,
+}
+@derive(Copy, Eq, Hash)
+priv struct ExchangeWorld {
+    log: Prefix = .Empty
+    a: Prefix = .Empty
+    b: Prefix = .Empty
+    refused_a: bool = false
+    refused_b: bool = false
+    valid: bool = true
+}
+@derive(Copy)
+priv struct ExchangeRules { shared: bool }
+
+priv fn prefix_first(p: Prefix) -> Prefix {
+    match p { .AB => .A, .BA => .B, _ => p }
+}
+priv fn prefix_has(p: Prefix,alice: bool) -> bool {
+    p is .AB | .BA || (if alice { p is .A } else { p is .B })
+}
+priv fn prefix_of(p: Prefix,other: Prefix) -> bool {
+    p is .Empty || p == other || p == prefix_first(other)
+}
+priv fn owns_a(step: Exchange) -> bool {
+    step is .PushA | .ReadA | .OldA | .RetryA | .FirstA | .CorruptA
+}
+priv fn exchange_done(s: ExchangeWorld) -> bool {
+    s.a == s.log && s.b == s.log && (s.refused_a || prefix_has(s.log,true))
+        && (s.refused_b || prefix_has(s.log,false))
+}
+priv fn exchange_effect(before: ExchangeWorld,step: Exchange,shared: bool) -> (ExchangeWorld,str) {
+    let s = before
+    let alice = owns_a(step)
+    let own = if alice { Prefix.A } else { Prefix.B }
+    let local = if alice { s.a } else { s.b }
+    let refused = if alice { s.refused_a } else { s.refused_b }
+    let confirmed = prefix_has(local,alice)
+    match step {
+        .Restart => (s,"restored")
+        .CorruptA | .CorruptB => (s,if local is .Empty { "replay_mismatch" } else { "diverged" })
+        .RetryA | .RetryB => (s,if confirmed { "confirmed" } else if refused { "rejected" } else { "pending" })
+        .ReadA | .ReadB | .FirstA | .FirstB => {
+            if local == s.log || (step is .FirstA | .FirstB && local != .Empty) { return (s,"unchanged") }
+            let next = if local is .Empty { prefix_first(s.log) } else { s.log }
+            if alice { s.a = next } else { s.b = next }
+            (s,"applied")
+        }
+        .PushA | .PushB | .OldA | .OldB => {
+            let old = step is .OldA | .OldB
+            if !old && (confirmed || refused) { return (s,"idle") }
+            if !old && shared && local != .Empty {
+                if alice { s.refused_a = true } else { s.refused_b = true }
+                return (s,"rejected")
+            }
+            let base = if old { Prefix.Empty } else { local }
+            if base != s.log {
+                let equal = if base is .Empty { prefix_first(s.log) == own } else { prefix_has(s.log,alice) }
+                return (s,if equal { "unchanged" } else { "head_moved" })
+            }
+            s.log = if base is .Empty { own } else if alice { .BA } else { .AB }
+            (s,"applied")
+        }
+    }
+}
+
+impl verify.Model<ExchangeWorld,Exchange> for ExchangeRules {
+    fn init(_m: Self, mut out: Vec<ExchangeWorld>) { out.push(ExchangeWorld {}) }
+    fn actions(_m: Self, _s: ExchangeWorld, mut out: Vec<Exchange>) {
+        for a in [Exchange.PushA,.PushB,.ReadA,.ReadB,.OldA,.OldB,.RetryA,.RetryB,.FirstA,.FirstB,
+                   .CorruptA,.CorruptB,.Restart] { out.push(a) }
+    }
+    fn step(m: Self, s: ExchangeWorld, a: Exchange) -> Option<ExchangeWorld> {
+        let (next,_) = exchange_effect(s,a,m.shared)
+        .Some(next)
+    }
+    fn check(m: Self, s: ExchangeWorld, mut broken: Vec<verify.FailureId>) {
+        if !s.valid || s.log is .Invalid || !prefix_of(s.a,s.log) || !prefix_of(s.b,s.log) {
+            broken.push(verify.FailureId.invariant("log",.Custom("inconsistent-prefix")))
+        }
+        if (s.refused_a && (!m.shared || s.a != .B)) || (s.refused_b && (!m.shared || s.b != .A))
+            || (m.shared && s.log is .AB | .BA) {
+            broken.push(verify.FailureId.invariant("claim",.Custom("wrong-owner")))
+        }
+    }
+}
+impl verify.Named<Exchange> for ExchangeRules {
+    fn action_name(_m: Self, a: Exchange) -> str {
+        match a {
+            .PushA => "send-a", .PushB => "send-b", .ReadA => "read-a", .ReadB => "read-b",
+            .OldA => "delayed-a", .OldB => "delayed-b", .RetryA => "retry-a", .RetryB => "retry-b",
+            .FirstA => "replay-first-a", .FirstB => "replay-first-b",
+            .CorruptA => "corrupt-a", .CorruptB => "corrupt-b", .Restart => "restart",
+        }
+    }
+}
+@derive(Copy,Eq)
+priv enum ExchangeLaw { PushA, PushB, ReadA, ReadB }
+@derive(Copy,Eq)
+priv enum ExchangeGoal { Settled }
+impl verify.Temporal<ExchangeWorld,Exchange,ExchangeGoal,ExchangeLaw> for ExchangeRules {
+    fn holds(_m: Self, _p: ExchangeGoal, s: ExchangeWorld) -> bool { exchange_done(s) }
+    fn law(_m: Self, a: Exchange) -> Option<ExchangeLaw> {
+        match a {
+            .PushA => .Some(.PushA), .PushB => .Some(.PushB),
+            .ReadA => .Some(.ReadA), .ReadB => .Some(.ReadB), _ => .None
+        }
+    }
+    fn law_bit(_m: Self, law: ExchangeLaw) -> u8 {
+        match law { .PushA => 0, .PushB => 1, .ReadA => 2, .ReadB => 3 }
+    }
+}
+test "model: replica retries and repeated pulls eventually settle every edit" {
+    for shared in [true,false] {
+        let spec = verify.spec<ExchangeRules,ExchangeWorld,Exchange>(ExchangeRules {shared})
+        let g = spec.explore(.{name:"progress",max_states:.Some(256u64)})
+        let props: Vec<verify.Property<ExchangeGoal>> = [.EventuallyAlways {pred:.Settled}]
+        let all: Vec<verify.Fairness<ExchangeLaw>> = [.Weak {law:.PushA},.Weak {law:.PushB},.Weak {law:.ReadA},.Weak {law:.ReadB}]
+        spec.liveness_of(g,props,all,.{name:"convergence"})
+        for absent in [ExchangeLaw.PushA,.PushB,.ReadA,.ReadB] {
+            let assumptions: Vec<verify.Fairness<ExchangeLaw>> = []
+            for law in [ExchangeLaw.PushA,.PushB,.ReadA,.ReadB] {
+                if law != absent { assumptions.push(.Weak {law}) }
+            }
+            let verdict = spec.try_liveness_of(g,props,assumptions,.{})
+            assert verdict is .Violated {witness,..} && witness is .Lasso {..}
+        }
+    }
+}
+
+// Save the exact three serialized archives. The frozen proposals are part
+// of the fixture and do not change. Restore never consults a mutable index.
+@derive(Eq)
+priv struct ExchangeSnap { server: str, a: str, b: str }
+@derive(Copy,Eq)
+priv enum ExchangeFault { None, ConfirmOffer, ForgetRefusal, LoseLog, RetryAsNew }
+priv struct ExchangeHost {
+    shared: bool
+    fault: ExchangeFault = .None
+    server: Value = obj()
+    a: Value = obj()
+    b: Value = obj()
+    first_a: Value = obj()
+    first_b: Value = obj()
+    reply: str = ""
+}
+
+priv fn exchange_command(action: str,state: Value) -> Value {
+    single("action",string(action)).with("state",state.clone())
+}
+priv fn exchange_path(id: str,shared: bool) -> str {
+    if shared { "Note.md" } else if id == "a" { "Alice.md" } else { "Bob.md" }
+}
+priv fn exchange_open(device: str,shared: bool) -> Value {
+    let args = single("collection",string("field")).with("action",string("open"))
+    if !device.is_empty() { args.put("device",string(device)) }
+    let state = replica_request(args).get("state")
+    if device.is_empty() { return state }
+    let op = single("op",string("create")).with("id",string(device))
+    op.put("document",string(device))
+    op.put("path",string(exchange_path(device,shared)))
+    let ops = list()
+    ops.items.push(move op)
+    let submit = exchange_command("submit",state).with("id",string(device))
+    submit.put("mutation",single("ops",move ops))
+    replica_request(submit).get("state")
+}
+priv fn archive_order(rows: Value) -> Prefix {
+    if rows.kind != .List { return .Invalid }
+    let order: Vec<str> = []
+    for row in rows.items {
+        let id = row.get("request").field("id")
+        if id != "a" && id != "b" { return .Invalid }
+        order.push(move id)
+    }
+    match join_text(order,"") {
+        "" => .Empty, "a" => .A, "b" => .B, "ab" => .AB, "ba" => .BA, _ => .Invalid
+    }
+}
+priv fn exchange_source(h: ExchangeHost,id: str) -> Value {
+    let packet = if id == "a" { h.first_a } else { h.first_b }
+    let rows = packet.get("entries")
+    if rows.items.len() != 1 { return missing() }
+    rows.items[0].get("request")
+}
+priv fn check_endpoint(h: ExchangeHost,state: Value,id: str) -> bool {
+    let view = replica_request(exchange_command("view",state))
+    let local = state.get("entries")
+    let log = h.server.get("entries")
+    if !view.get("valid").yes() || state.field("device") != id || local.items.len() > log.items.len() ||
+        view.get("head").get("seq").u() != local.items.len() || !view.get("conflicts").items.is_empty() { return false }
+    let files = obj()
+    let ids = obj()
+    let receipts = obj()
+    let expected = obj()
+    for i in 0..local.items.len() {
+        let row = local.items[i]
+        let source = row.get("request")
+        let author = source.field("id")
+        let path = exchange_path(author,h.shared)
+        if !row.strict(log.items[i]) || !source.strict(exchange_source(h,author)) || files.has(path) { return false }
+        files.put(path,string(author))
+        ids.put(author,string(path))
+        let receipt = single("mutation",string(author)).with("state",string("confirmed"))
+        receipt.put("seq",integer(i.to_i64()+1))
+        if author == id {
+            receipt.put("status",string("applied"))
+            receipt.put("conflicts",list())
+        }
+        receipts.put(author,move receipt)
+    }
+    let confirmed = view.get("confirmed")
+    if !files.strict(confirmed.get("files")) || !ids.strict(confirmed.get("ids")) { return false }
+    let pending = state.get("pending")
+    let refused = state.get("rejected")
+    let blocked = false
+    if !id.is_empty() && !receipts.has(id) {
+        let source = exchange_source(h,id)
+        let path = exchange_path(id,h.shared)
+        let receipt = single("mutation",string(id))
+        if refused.has(id) {
+            if !files.has(path) || !refused.get(id).get("request").strict(source) { return false }
+            receipt.put("state",string("rejected"))
+            let problem = single("code",string("conflict")).with("reason",string("path_taken"))
+            receipt.put("problem",move problem)
+        } else {
+            if pending.items.len() != 1 || !pending.items[0].strict(source) { return false }
+            receipt.put("state",string("pending"))
+            if files.has(path) { blocked = true } else {
+                files.put(path,string(id))
+                ids.put(id,string(path))
+                expected.put(id,string(id))
+            }
+        }
+        receipts.put(id,move receipt)
+    }
+    let visible = view.get("visible")
+    let deferred = view.get("deferred")
+    if blocked && (deferred.items.len() != 1 || deferred.items[0].field("mutation") != id) { return false }
+    files.strict(visible.get("files")) && ids.strict(visible.get("ids")) &&
+        view.get("receipts").strict(receipts) && view.get("pending_records").strict(expected) &&
+        (blocked || deferred.items.is_empty()) && view.get("rejections").strict(refused)
+}
+
+priv fn run_exchange(mut server: Value,mut peer: Value,first: Value,step: Exchange,bug: ExchangeFault) -> str {
+    let id = peer.field("device")
+    match step {
+        .Restart => "invalid"
+        .RetryA | .RetryB => {
+            // A changed payload must not change the first decision.
+            let retry = exchange_command("submit",peer)
+            retry.put("id",string(if bug is .RetryAsNew { "typo" } else { id }))
+            let intent = flow("{ops:[{op:create,path:Third.md,id:other,document:changed}]}") ?? missing()
+            let res = replica_request(retry.with("mutation",move intent))
+            peer = res.get("state")
+            if !res.get("replayed").yes() { return "new" }
+            res.get("receipt").field("state")
+        }
+        .CorruptA | .CorruptB => {
+            let packet = first.clone()
+            let rows = first.get("entries")
+            if rows.items.len() != 1 { return "empty" }
+            rows.items[0].put("result",string("broken"))
+            packet.put("entries",move rows)
+            let got = replica_request(exchange_command("receive",peer).with("packet",move packet))
+            if got.has("state") { return "wrote" }
+            got.get("error").field("code")
+        }
+        .ReadA | .ReadB | .FirstA | .FirstB => {
+            let after = if step is .FirstA | .FirstB { first.get("base") }
+                else { replica_request(exchange_command("verify",peer)).get("head") }
+            let read = exchange_command("read",server).with("after",move after)
+            let page = replica_request(read.with("limit",integer(1)))
+            let got = replica_request(exchange_command("receive",peer).with("packet",page.get("packet")))
+            peer = got.get("state")
+            got.field("status")
+        }
+        .PushA | .PushB | .OldA | .OldB => {
+            let packet = first.clone()
+            if step is .PushA | .PushB {
+                let offer = replica_request(exchange_command("offer",peer))
+                peer = offer.get("state")
+                packet = offer.get("packet")
+                if !offer.get("rejected").items.is_empty() {
+                    if bug is .ForgetRefusal && (try open_replica(peer)) is .Ok(s) {
+                        let receipt = s.rejected.get(id).without("request")
+                        s.rejected.put(id,move receipt)
+                        peer = s.archive()
+                    }
+                    return "rejected"
+                }
+                if packet.get("entries").items.is_empty() { return "idle" }
+                if bug is .ConfirmOffer {
+                    peer = replica_request(exchange_command("receive",peer).with("packet",packet.clone())).get("state")
+                }
+            }
+            let got = replica_request(exchange_command("append",server).with("packet",move packet))
+            if got.field("status") == "head_moved" {
+                if bug is .LoseLog { server = exchange_open("",false) }
+            } else { server = got.get("state") }
+            got.field("status")
+        }
+    }
+}
+impl verify.Snapshot<ExchangeSnap> for ExchangeHost {
+    fn save(h: Self) -> ExchangeSnap { ExchangeSnap {server:h.server.json(),a:h.a.json(),b:h.b.json()} }
+    fn restore(mut h: Self, move snap: ExchangeSnap) {
+        h.server = strict_json(snap.server) ?? missing()
+        h.a = strict_json(snap.a) ?? missing()
+        h.b = strict_json(snap.b) ?? missing()
+        h.reply = ""
+    }
+}
+impl verify.Sut<ExchangeWorld,Exchange> for ExchangeHost {
+    fn reset(mut h: Self) {
+        h.server = exchange_open("",h.shared)
+        h.a = exchange_open("a",h.shared)
+        h.b = exchange_open("b",h.shared)
+        h.first_a = replica_request(exchange_command("offer",h.a)).get("packet")
+        h.first_b = replica_request(exchange_command("offer",h.b)).get("packet")
+        h.reply = ""
+    }
+    fn observe(h: Self) -> ExchangeWorld {
+        ExchangeWorld {log:archive_order(h.server.get("entries")),a:archive_order(h.a.get("entries")),
+            b:archive_order(h.b.get("entries")),refused_a:h.a.get("rejected").has("a"),
+            refused_b:h.b.get("rejected").has("b"),valid:check_endpoint(h,h.server,"") &&
+            check_endpoint(h,h.a,"a") && check_endpoint(h,h.b,"b")}
+    }
+    fn apply(mut h: Self, a: Exchange) fails { verify.Refused } {
+        if a is .Restart {
+            let snap = verify.Snapshot.save(h)
+            verify.Snapshot.restore(mut h,move snap)
+            h.reply = "restored"
+        } else if owns_a(a) {
+            h.reply = run_exchange(mut h.server,mut h.a,h.first_a,a,h.fault)
+        } else {
+            h.reply = run_exchange(mut h.server,mut h.b,h.first_b,a,h.fault)
+        }
+    }
+}
+priv fn exchange_reply(s: ExchangeWorld,a: Exchange,h: ExchangeHost) -> bool {
+    let (_,wanted) = exchange_effect(s,a,h.shared)
+    h.reply == wanted
+}
+test "model: replica compare both peer archives, decision receipts and exact bytes after each delivery" {
+    for shared in [false,true] {
+        let rules = ExchangeRules {shared}
+        let spec = verify.spec<ExchangeRules,ExchangeWorld,Exchange>(rules)
+        let g = spec.explore(.{name:"exchange",max_states:.Some(256u64)})
+        let host = ExchangeHost {shared}
+        let verdict = spec.try_refine_out(g,mut host,.{name:"replica"},
+            |s:ExchangeWorld| -> ExchangeWorld { s },
+            |s:ExchangeWorld,a:Exchange,h:ExchangeHost| -> bool { exchange_reply(s,a,h) })
+        verdict.assert_proved()
+        if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+            let abstract = g.states_len()
+            assert abstract == states && edges == states*13
+            if shared { assert states == 13 && depth == 4 } else { assert states == 21 && depth == 6 }
+            let transitions = g.generated_edges()
+            provide { std.sys.SystemStdio } {
+                std.sys.Stdio.write_out("exchange shared=$shared model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+            }
+        }
+    }
+}
+
+test "model: replica detects an eager receipt, missing draft, forgotten log and duplicate key" {
+    let rules = ExchangeRules {shared:true}
+    let spec = verify.spec<ExchangeRules,ExchangeWorld,Exchange>(rules)
+    let g = spec.explore(.{name:"exchange",max_states:.Some(256u64)})
+    for fault in [ExchangeFault.ConfirmOffer,.ForgetRefusal,.LoseLog,.RetryAsNew] {
+        let host = ExchangeHost {shared:true,fault}
+        let verdict = spec.try_refine_out(g,mut host,.{name:"broken-exchange"},
+            |s:ExchangeWorld| -> ExchangeWorld { s },
+            |s:ExchangeWorld,a:Exchange,h:ExchangeHost| -> bool { exchange_reply(s,a,h) })
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            let ops: Vec<str> = []
+            for action in steps { ops.push(verify.Named.action_name(rules,action)) }
+            let path = join_text(ops," -> ")
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("exchange counterexample: $path\n")? }
+            match fault {
+                .ConfirmOffer => assert steps.len() == 1 && (id.op == "send-a" || id.op == "send-b")
+                .ForgetRefusal => assert steps.len() == 3 && (id.op == "send-a" || id.op == "send-b")
+                .LoseLog => assert steps.len() == 2 && (id.op == "send-a" || id.op == "send-b" || id.op == "delayed-a" || id.op == "delayed-b")
+                .RetryAsNew => assert steps.len() == 1 && (id.op == "retry-a" || id.op == "retry-b")
+                .None => assert false
+            }
+        } else { assert false }
+    }
+}
