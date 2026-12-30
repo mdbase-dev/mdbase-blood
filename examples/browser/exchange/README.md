@@ -18,7 +18,7 @@ The worker validates each task with the collection planner. It then queues the e
 
 ## Move between clients
 
-**Archives** exports each device or the shared log as a separate JSON file. The [replica API](../../../docs/replica.md) opens these directly on native and WASM. An exported device includes pending and rejected requests. The log only includes accepted entries. Load a compatible extended log, then **Sync both**. The page checks that it can replay the archive, that it continues the current history and that the example task is still readable. It appends up to 64 new entries in one transaction. It limits imports to 12 MiB. Existing queued changes remain on each device.
+**Archives** exports each device or the shared log as a separate JSON file. The [standalone terminal command](../../../docs/exchange.md) works directly on the downloads. The [replica API](../../../docs/replica.md) opens these directly on native and WASM. An exported device includes pending and rejected requests. The log only includes accepted entries. Load a compatible extended log, then **Sync both**. The page checks that it can replay the archive, that it continues the current history and that the example task is still readable. It appends up to 64 new entries in one transaction. It limits imports to 12 MiB. Existing queued changes remain on each device.
 
 Use trusted, disposable files only. This example has one task editor and a related itinerary. It keeps everything in plain text, including historical values. Hashes help detect damage and divergent histories. They provide no authentication. This is an experimental format separate from Connect's wire and on-disk formats.
 

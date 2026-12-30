@@ -1,0 +1,109 @@
+namespace mdbase
+
+// The file transport has a single writer and no live server. Run the
+// normal protocol on private state and publish a result only after every
+// peer has confirmed the final prefix. No filesystem is involved here.
+priv fn Replica.catch_up(mut peer: Replica,log: Replica,options: Value) fails { WriteError } {
+    if peer.collection != log.collection { fail rejection("wrong_collection") }
+    if !log.includes(peer.head()) { fail rejection("diverged") }
+    while peer.entries.items.len() < log.entries.items.len() {
+        let page = log.read_page(options.with("after",peer.head()))?
+        let received = peer.receive(page.get("packet"),false)?
+        if received.field("status") != "applied" { fail rejection("diverged") }
+    }
+}
+
+pub fn Replica.fork_peer(log: Replica,input: Value) -> Value fails { WriteError } {
+    if !log.device.is_empty() { fail rejection("wrong_endpoint") }
+    let device = input.field("device")
+    checked_arg(replica_name(device))?
+    let peer = new_replica(log.collection,device,log.initial)?
+    peer.catch_up(log,input.only(["limit"]))?
+    peer.reply(valid_result(true),true)
+}
+
+priv fn Replica.upload(mut log: Replica,mut peer: Replica,options: Value) -> Value fails { WriteError } {
+    let before = peer.head()
+    let queued = peer.pending.items.len()
+    peer.catch_up(log,options)?
+    let start = log.entries.items.len()
+    let refused = list()
+    while !peer.pending.items.is_empty() {
+        let remaining = peer.pending.items.len()
+        let next = peer.prepare(options)?
+        let errors = next.get("rejected")
+        for error in move errors.items { refused.items.push(move error) }
+        let packet = next.get("packet")
+        if !packet.get("entries").items.is_empty() {
+            let appended = log.receive(packet,true)?
+            if appended.field("status") != "applied" { fail rejection("diverged") }
+            peer.catch_up(log,options)?
+        }
+        // The head is owned exclusively by this call. Every pass must
+        // settle at least one queued change, even with a page of size one.
+        if peer.pending.items.len() >= remaining { fail rejection("unresolved_queue") }
+    }
+    let report = single("device",string(peer.device)).with("before",move before)
+    report.put("queued",integer(queued.to_i64()))
+    report.put("appended",integer((log.entries.items.len()-start).to_i64()))
+    report.put("rejected",move refused)
+    report
+}
+
+pub fn Replica.sync_archives(mut log: Replica,input: Value) -> Value fails { WriteError } {
+    if !log.device.is_empty() { fail rejection("wrong_endpoint") }
+    let .Some(peers) = input.peek("peers") else { fail rejection("invalid_request") }
+    checked_arg(peers.kind == .List && !peers.items.is_empty())?
+    let options = input.only(["limit"])
+    if options.has("limit") {
+        let limit = options.get("limit")
+        checked_arg(file_count(limit) && limit.u() >= 1 && limit.u() <= 64)?
+    }
+    let devices: Set<str> = Set.new()
+    let working: Vec<Replica> = []
+    let reports = list()
+    let saved = list()
+    let start = log.head()
+    for archive in peers.items {
+        let peer = open_replica(archive)?
+        if peer.device.is_empty() { fail rejection("wrong_endpoint") }
+        if !devices.insert(peer.device.clone()) { fail rejection("duplicate_device") }
+        let report = log.upload(mut peer,options)?
+        reports.items.push(move report)
+        working.push(move peer)
+    }
+    for participant in move working {
+        let peer = move participant
+        peer.catch_up(log,options)?
+        saved.items.push(peer.archive())
+    }
+    let result = valid_result(true).with("before",move start).with("head",log.head())
+    result.put("reports",move reports)
+    result.put("conflicts",log.conflicts.clone())
+    result.put("log",log.archive())
+    result.put("peers",move saved)
+    result
+}
+
+test "offline archive sync confirms the final page on all copies" {
+    let log = new_replica("test","",single("files",obj()))?
+    let field = new_replica("test","field",log.initial)?
+    let desk = new_replica("test","desk",log.initial)?
+    let _ = field.capture(flow("{id:x,mutation:{ops:[{op:create,id:a,path:A.md,document:a}]}}")?)?
+    let _ = field.capture(flow("{id:y,mutation:{ops:[{op:create,id:b,path:B.md,document:b}]}}")?)?
+    let _ = desk.capture(flow("{id:z,mutation:{ops:[{op:create,id:c,path:C.md,document:c}]}}")?)?
+    let peers = list()
+    peers.items.push(field.archive())
+    peers.items.push(desk.archive())
+    let request = single("peers",move peers).with("limit",integer(1))
+    let result = log.sync_archives(request)?
+    assert log.head().get("seq").i() == 3
+    assert result.get("reports").items[0].get("appended").i() == 2
+    for state in result.get("peers").items {
+        let peer = open_replica(state)?
+        assert peer.head().strict(log.head()) && peer.pending.items.is_empty()
+    }
+    let retry = log.sync_archives(request)?
+    assert result.get("log").strict(retry.get("log"))
+    assert retry.get("reports").items[0].get("appended").i() == 0
+}

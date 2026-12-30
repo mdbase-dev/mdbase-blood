@@ -1,0 +1,131 @@
+namespace mdbase
+
+// Read immutable archive files and emit one JSON result. There is no
+// in-place update. In particular, a missing second peer cannot leave a
+// partially extended service log on disk.
+priv fn exchange_json(path: str) -> Value needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    let text = cli_source(path)?
+    history_json(text) ?? { fail cli_error("Invalid exchange JSON in $path") }
+}
+priv fn exchange_problem(problem: Value) -> CliError {
+    let detail = problem.reply_json()
+    cli_error("Archive exchange failed: $detail")
+}
+priv fn select_archive(report: Value,only: str) -> Value fails { CliError } {
+    if !report.get("valid").yes() || !report.has("log") || report.get("peers").kind != .List {
+        fail cli_error("Expected a full exchange report")
+    }
+    let archive = missing()
+    if only == "log" { archive = report.get("log") }
+    else if only.starts_with("peer:") && only.len() > 5 {
+        let device = tail(only,5)
+        let .Some(peers) = report.peek("peers") else { fail cli_error("Missing exchange peers") }
+        for p in peers.items {
+            if p.field("device") == device {
+                if archive.kind != .Missing { fail cli_error("Duplicate device in report") }
+                archive = p.clone()
+            }
+        }
+        if archive.kind == .Missing { fail cli_error("No such device in exchange report") }
+    } else { fail cli_error("Expected --only log or --only peer:NAME") }
+    let peer = open_replica(archive) ?? { fail cli_error("Invalid archive in exchange report") }
+    if peer.device.is_empty() != (only == "log") || !peer.head().strict(report.get("head")) || !peer.pending.items.is_empty() {
+        fail cli_error("Archive does not match the exchange report")
+    }
+    archive
+}
+priv fn exchange_request(args: Vec<str>,options: Value) -> Value
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random } fails { CliError } {
+    let action = args[0]
+    let n = args.len()
+    if options.has("only") && action != "sync" && action != "select" {
+        fail cli_error("--only applies to exchange sync and select")
+    }
+    let request = obj()
+    if options.has("limit") {
+        if action != "sync" && action != "fork" { fail cli_error("--limit applies to exchange sync and fork") }
+        let count = cli_number(options.field("limit"))?
+        if count.i() < 1 || count.i() > 64 { fail cli_error("Expected a page size from 1 to 64") }
+        request.put("limit",move count)
+    }
+    let stdin_used = false
+    for i in 1..n {
+        if args[i] == "-" {
+            if stdin_used { fail cli_error("Only one exchange input can use stdin") }
+            stdin_used = true
+        }
+    }
+    match action {
+        "new" if n == 2 || n == 3 => {
+            request.put("action",string("open"))
+            request.put("collection",string(args[1]))
+            if n == 3 { request.put("initial",exchange_json(args[2])?) }
+        }
+        "from-folder" if n == 3 => {
+            request.put("action",string("open"))
+            request.put("collection",string(args[1]))
+            request.put("initial",single("files",directory_files(args[2])?))
+        }
+        "fork" if n == 3 => {
+            request.put("action",string("fork"))
+            request.put("state",exchange_json(args[1])?)
+            request.put("device",string(args[2]))
+        }
+        "inspect" if n == 2 => {
+            request.put("action",string("view"))
+            request.put("state",exchange_json(args[1])?)
+        }
+        "edit" if n == 4 => {
+            request.put("action",string("submit"))
+            request.put("state",exchange_json(args[1])?)
+            request.put("id",string(args[2]))
+            let edit = exchange_json(args[3])?
+            let mutation = if edit.kind == .List { single("ops",move edit) }
+                else if edit.kind == .Object && edit.has("ops") { move edit }
+                else if edit.kind == .Object && edit.has("op") {
+                    let ops = list()
+                    ops.items.push(move edit)
+                    single("ops",move ops)
+                } else { fail cli_error("Expected an operation, an array or a mutation with ops") }
+            if !mutation.has("clock_ms") { mutation.put("clock_ms",integer(std.sys.Clock.wall().ns/1000000)) }
+            if !mutation.has("seed") { mutation.put("seed",string(cli_seed()?)) }
+            request.put("mutation",move mutation)
+        }
+        "sync" if n >= 3 => {
+            request.put("action",string("sync"))
+            request.put("state",exchange_json(args[1])?)
+            let peers = list()
+            for i in 2..n { peers.items.push(exchange_json(args[i])?) }
+            request.put("peers",move peers)
+        }
+        "select" if n == 2 => { return select_archive(exchange_json(args[1])?,options.field("only"))? }
+        _ => { fail cli_error("Unknown exchange command or wrong argument count. See --help") }
+    }
+    let out = replica_request(request)
+    if !out.get("valid").yes() { fail exchange_problem(out.get("error")) }
+    if action == "sync" {
+        if options.has("only") {
+            for report in out.get("reports").items {
+                if !report.get("rejected").items.is_empty() {
+                    fail cli_error("Rejected edits require review. Run sync without --only to retain the full report")
+                }
+            }
+            return select_archive(out,options.field("only"))?
+        }
+        return out
+    }
+    if action == "inspect" {
+        let state = request.get("state")
+        out.put("collection",state.get("collection"))
+        if state.has("device") { out.put("device",state.get("device")) }
+        return out
+    }
+    if action == "edit" {
+        let receipt = out.get("receipt")
+        if receipt.field("state") == "rejected" { fail exchange_problem(receipt.get("problem")) }
+        if out.get("replayed").yes() {
+            std.sys.Stdio.eprintln("Replayed an existing mutation ID. No additional edit was queued.")
+        }
+    }
+    out.get("state")
+}

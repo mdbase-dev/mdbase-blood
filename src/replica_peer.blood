@@ -245,6 +245,8 @@ priv fn replica_command(input: Value) -> Value fails { WriteError } {
         return s.reply(valid_result(true),true)
     }
     let s = open_replica(input.get("state"))?
+    if action == "sync" { return s.sync_archives(input)? }
+    if action == "fork" { return s.fork_peer(input)? }
     let out = s.exchange(input)?
     let save = action == "submit" || action == "offer" || action == "receive" || action == "append"
     s.reply(move out,save)

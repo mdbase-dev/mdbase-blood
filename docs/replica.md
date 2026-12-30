@@ -6,7 +6,7 @@ This is a local experiment with optimistic editing and a single ordered log. Two
 
 ## Two browser copies
 
-Open `build/exchange.html` after `make playground`. [Creek survey](../examples/browser/exchange/README.md) runs two independently persisted WebAssembly peers plus a log. Download a JSON archive for any endpoint. The native peer and log APIs can open it with `{backend:'native',archive:text}`. The [browser library](browser.md#saved-offline-peers) also works independently of this example.
+Open `build/exchange.html` after `make playground`. [Creek survey](../examples/browser/exchange/README.md) runs two independently persisted WebAssembly peers plus a log. Download a JSON archive for any endpoint. [The standalone exchange command](exchange.md) can synchronize these archives without a JavaScript host. The native peer and log APIs can open it with `{backend:'native',archive:text}`. The [browser library](browser.md#saved-offline-peers) also works independently of this example.
 
 ## Two Markdown folders
 
