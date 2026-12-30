@@ -8,19 +8,26 @@ pub fn application_edit(op: str) -> bool {
 // Each operation is checked in input order. Check all named paths
 // before duplicate IDs and mutually exclusive arguments from this op.
 // External writes first pass the source restriction in the usual place.
-pub fn planner_paths(op: Value,mode: HistoryMode) fails { WriteError } {
+pub fn planner_paths(op: Value,mode: HistoryMode,previous: Set<str>) fails { WriteError } {
     let action = op.field("op")
     if !mode.api && (application_edit(action) || resource_edit(action)) { return }
+    let paths: Vec<str> = []
     match action {
-        "rename" | "file_move" => { history_path(op.field("from"))?; history_path(op.field("to"))? }
+        "rename" | "file_move" => { paths.push(op.field("from")); paths.push(op.field("to")) }
         "document" => {
-            if op.get("new").kind is .Object { history_path(op.get("new").field("path"))? }
+            if op.get("new").kind is .Object { paths.push(op.get("new").field("path")) }
         }
-        _ => { if op.has("path") { history_path(op.field("path"))? } }
+        _ => { if op.has("path") { paths.push(op.field("path")) } }
+    }
+    for path in paths { history_path(path)? }
+    if !previous.is_empty() {
+        for path in paths {
+            if previous.contains(path_key(path)) { fail file_metadata_error("duplicate_batch_path") }
+        }
     }
 }
 priv fn record_domain(v: Value,depth: u64) fails { WriteError } {
-    if v.kind is .UInt { fail file_metadata_error("invalid_request") }
+    if v.kind is .UInt { fail request_problem("record values require signed 64-bit integers") }
     if depth > 64 { fail rejection_reason("too_large","nesting") }
     for item in v.items { record_domain(item,depth+1)? }
 }
@@ -37,29 +44,51 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
     let add = op.get("add")
     for selector in unset.items {
         checked_arg(selector.kind is .Text)?
-        let parts = reference_keys(selector.text,false) ?? { fail file_metadata_error("invalid_request") }
-        if patch.has(parts[0]) { fail file_metadata_error("invalid_request") }
+        let key = selector.text
+        let parts = reference_keys(key,false) ?? {
+            let array = key.contains("[") && key.contains("]") && !key.starts_with("/")
+            if key.starts_with("/") {
+                for part in selector_parts(key) { if digits_base(part,10) is .Some { array = true } }
+            }
+            if array {
+                fail request_problem("`unset` cannot address array items (`$key`)")
+            }
+            fail request_problem("invalid field reference `$key`")
+        }
+        if patch.has(parts[0]) { fail request_problem("`$key` is both patched and unset") }
     }
     for group in [add.clone(),remove.clone()] {
         for i in 0..group.keys.len() {
             let key = group.keys[i]
-            let parts = reference_keys(key,false) ?? { fail file_metadata_error("invalid_request") }
-            if parts.len() != 1 || group.items[i].kind != .List || patch.has(key) { fail file_metadata_error("invalid_request") }
-            for s in unset.items {
-                if s.text == key || s.text.starts_with("$key.") { fail file_metadata_error("invalid_request") }
+            let parts = reference_keys(key,false) ?? {
+                fail request_problem("`add`/`remove` address top-level fields (`$key`)")
             }
+            if parts.len() != 1 || group.items[i].kind != .List {
+                fail request_problem("`add`/`remove` address top-level fields (`$key`)")
+            }
+            let ambiguous = patch.has(key)
+            for s in unset.items {
+                if s.text == key || s.text.starts_with("$key.") { ambiguous = true }
+            }
+            if ambiguous { fail request_problem("`$key` is named in `add`/`remove` and in `patch`/`unset`") }
         }
     }
     for i in 0..add.keys.len() {
         let removed = remove.get(add.keys[i])
-        for item in add.items[i].items { if removed.includes(item) { fail file_metadata_error("invalid_request") } }
+        for item in add.items[i].items {
+            if removed.includes(item) {
+                let field = add.keys[i]
+                fail request_problem("the same item is added to and removed from `$field`")
+            }
+        }
     }
     let edits = op.get("body_edits")
     let token = op.get("body_base")
     let text = op.get("body_base_text")
     if token.kind != .Missing && !history_hash(token) { fail file_metadata_error("invalid_request") }
-    if !edits.items.is_empty() && (op.has("body") || !op.has("body_base")) { fail file_metadata_error("invalid_request") }
-    if text.kind is .Text && token.kind is .Text && revision(text.text) != token.text { fail file_metadata_error("invalid_request") }
+    if !edits.items.is_empty() && op.has("body") { fail request_problem("`body_edits` cannot be combined with `body`") }
+    if !edits.items.is_empty() && !op.has("body_base") { fail request_problem("`body_edits` needs `body_base`") }
+    if text.kind is .Text && token.kind is .Text && revision(text.text) != token.text { fail request_problem("`body_base_text` does not match `body_base`") }
     let previous = 0u64
     let inserted = false
     for edit in edits.items {
@@ -68,7 +97,7 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
         let first = edit.get("start").u()
         let last = edit.get("end").u()
         if first > last || first < previous || (inserted && first == last && first == previous) {
-            fail file_metadata_error("invalid_request")
+            fail request_problem("body edits are out of order or overlap")
         }
         previous = last
         inserted = first == last
@@ -80,7 +109,7 @@ priv fn plan_update_check(op: Value) fails { WriteError } {
         for item in unset.items {
             if item.text == key || item.text.starts_with("$key.") { touched = true }
         }
-        if !touched || entry.get("key").kind != .Text { fail file_metadata_error("invalid_request") }
+        if !touched || entry.get("key").kind != .Text { fail request_problem("`base` names `$key`, which the update does not touch") }
     }
     for value in patch.items { record_domain(value,0)? }
     for field in ["add","remove","base"] { record_domain(op.get(field),0)? }
@@ -90,7 +119,7 @@ pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut 
     if !mode.api { fail file_metadata_error("external_op") }
     let id = op.field("id")
     checked_arg(!id.is_empty())?
-    if !ids.insert(move id) { fail file_metadata_error("duplicate_batch_path") }
+    if !ids.insert(move id) { fail duplicate_id() }
     for key in ["if_revision","base_revision"] {
         let token = op.get(key)
         checked_arg(token.kind is .Missing | .Null || history_hash(token))?
@@ -101,7 +130,7 @@ pub fn check_application_op(op: Value,mode: HistoryMode,mut paths: Set<str>,mut 
             for field in ["path","type","body","document"] { checked_arg(op.get(field).kind is .Missing | .Text)? }
             checked_arg(op.get("frontmatter").kind is .Missing | .Object)?
             if op.has("path") { claim_file(mut paths,op.field("path"))? }
-            if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail file_metadata_error("invalid_request") }
+            if op.has("document") && (op.has("frontmatter") || op.has("body")) { fail request_problem("`document` cannot be combined with `frontmatter` or `body`") }
             record_domain(op.get("frontmatter"),0)?
         }
         "rename" => {

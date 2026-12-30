@@ -6,7 +6,17 @@ pub fn Receipt.warn(mut r: Receipt,id: str,code: str) {
     if r.details || r.recovering {
         let who = if id == "" { nil() } else { string(id) }
         let note = single("code",string(code)).with("id",move who)
-        if r.verbose { note.put("tier",string("request")) }
+        if r.verbose {
+            note.put("tier",string("request"))
+            let description = match code {
+                "type_membership_changed" => "lifecycle changed the record's type membership"
+                "record_missing" => "The record and its tombstone are gone. The update has nothing to apply to."
+                "unindexed_kind_transition_requires_capture" => "Capture the change of file kind against the current holder."
+                "ordinary_file_promotion_requires_setup" => "Reapply setup against the current file to promote it."
+                _ => code.replace("_"," ")
+            }
+            note.put("message",string(description))
+        }
         r.notes.items.push(move note)
     }
 }
@@ -26,7 +36,8 @@ pub fn Receipt.relocated(mut r: Receipt,id: str,requested: str,path: str) {
     r.merged = true
     if !r.verbose { r.warn(id,"record_renamed"); return }
     let location = single("from",string(requested)).with("path",string(path))
-    r.request_issue(id,issue("record_renamed").with("details",move location))
+    let note = issue("record_renamed").with("details",move location)
+    r.request_issue(id,note.with("message",string("`$requested` is taken. The restored record is at `$path`.")))
 }
 pub fn Receipt.cross_warning(mut r: Receipt,id: str,item: Value) {
     if r.verbose { r.report_issue(id,item.with("severity",string("warning")).with("tier",string("cross_record"))) }
@@ -170,7 +181,7 @@ pub fn RecordHistory.admit_record(h: RecordHistory,id: str,path: str,source: str
     if level != "off" && (mode.submit || r.details || mode.recover) {
         let issues = level_issues(c.single_issues(record),level,false)
         if mode.submit && level == "error" && has_errors(issues) {
-            fail WriteError {error:issue("invalid_record"),issues:move issues}
+            fail WriteError {error:issue("invalid_record"),issues:move issues,explanation:"`$path` would not be valid"}
         }
         for item in issues.items { r.report_issue(id,item) }
     }

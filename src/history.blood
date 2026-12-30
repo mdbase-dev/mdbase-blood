@@ -206,14 +206,17 @@ pub fn RecordHistory.state(h: RecordHistory) -> Value {
 
 priv fn RecordHistory.check_ops(mut h: RecordHistory,ops: Value,mode: HistoryMode) fails { WriteError } {
     if ops.kind != .List || ops.items.is_empty() { fail rejection("empty_mutation") }
-    if ops.items.len() > 1000 { fail rejection("too_large") }
+    if ops.items.len() > 1000 {
+        let n = ops.items.len()
+        fail explained(rejection("too_large"),"$n operations exceed the limit of 1000")
+    }
     let names: Set<str> = Set.new()
     let ids: Set<str> = Set.new()
     let saved = h.undo.position
     for i in 0..ops.items.len() {
         h.undo.position = i
         let op = ops.items[i]
-        if h.planning_view { planner_paths(op,mode)? }
+        if h.planning_view { planner_paths(op,mode,names)? }
         if op.has("op") && op.field("op") != "document" {
             if resource_edit(op.field("op")) { check_resource_edit(op,mode,mut names)? }
             else if application_edit(op.field("op")) { check_application_op(op,mode,mut names,mut ids)? }
@@ -309,7 +312,12 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
             .Ok => {}
             .Err(e) => {
                 if !mode.recover || e.error.field("code") == "need_collection" || e.error.field("code") == "need_candidates" { fail e }
-                receipt.note("","resurrect_skipped")
+                if receipt.verbose {
+                    let detail = h.reason_text(e,edit)
+                    let note = issue("resurrect_skipped").with("message",string("op $i: $detail"))
+                    receipt.request_issue("",note)
+                    receipt.merged = true
+                } else { receipt.note("","resurrect_skipped") }
             }
         }
         h.after_links(edit,move incoming,mut receipt)

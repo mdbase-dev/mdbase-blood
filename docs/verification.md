@@ -26,7 +26,7 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 The [planner experiment](connect-planner.md) runs the original Connect device, compares complete typed decisions, and compiles upstream test suites against the same adapter. It needs the pinned Connect checkout and Rust build tools. The distributed binaries remain independent of Rust.
 
-Both targets matched 20,663 typed decisions in 11,226 histories after excluding the prose of diagnostics. Including message text, 14,758 matched. All 151 selected Core tests and all 464 planner-using replica tests passed with each target. Six mixed assignments of Rust, native Blood and WASM matched the Rust-only device results. [Counts and scope](connect-planner.md#what-matched) include the call counts and additional read-failure sweep.
+Both targets matched 20,663 typed decisions in 11,226 histories after excluding the prose of diagnostics. Including message text, 18,668 matched. A separate set of 8,004 boundary cases matched on every structured decision and 7,694 also matched the wording. All 151 selected Core tests and all 464 planner-using replica tests passed with each target. Six mixed assignments of Rust, native Blood and WASM matched the Rust-only device results. [Counts and scope](connect-planner.md#what-matched) include the call counts and additional read-failure sweep.
 
 ## Standalone CEL host
 

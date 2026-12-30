@@ -1,6 +1,6 @@
 namespace mdbase
 
-pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "", member: str = "", context: Value = missing(), emit_failure: bool = false }
+pub struct WriteError { error: Value, issues: Value = list(), resource_path: str = "", member: str = "", context: Value = missing(), emit_failure: bool = false, explanation: str = "" }
 pub fn rejection(code: str) -> WriteError { WriteError {error:issue(code)} }
 pub fn rejected_field(code: str, key: str) -> WriteError { WriteError {error:field_issue(code,key)} }
 pub fn rejection_reason(code: str, reason: str) -> WriteError {
@@ -38,17 +38,19 @@ pub fn assign_path(mut root: Value, keys: Vec<str>, i: u64, value: Value) fails 
     checked_arg(i < keys.len() && i < 100)?
     let k = keys[i]
     if root.kind is .List {
-        let index = digits_base(k,10) ?? { fail rejected_field("invalid_request",k) }
-        checked_arg(index < root.items.len() && k == std.text.show(index))?
+        let removal = i+1 == keys.len() && value.kind is .Missing
+        let why = if removal { "cannot remove an array item" } else { "no such array item" }
+        let index = digits_base(k,10) ?? { fail explained(rejected_field("invalid_request",k),why) }
+        if index >= root.items.len() || k != std.text.show(index) { fail explained(rejection("invalid_request"),why) }
         if i+1 == keys.len() {
             // An assignment may replace a slot. A field reference cannot
             // delete it and silently change the meaning of later indexes.
-            checked_arg(value.kind != .Missing)?
+            if value.kind is .Missing { fail explained(rejection("invalid_request"),"cannot remove an array item") }
             root.items[index] = value.clone()
         } else { assign_path(mut root.items[index],keys,i+1,value)? }
         return
     }
-    checked_arg(root.kind is .Object)?
+    if root.kind != .Object { fail explained(rejection("invalid_request"),"an intermediate value is not an object") }
     if i+1 == keys.len() {
         if value.kind is .Missing { root = root.without(k) } else { root.put(k,value.clone()) }
         return
@@ -83,7 +85,14 @@ pub fn edit_fields(fields: Value, args: Value) -> Value fails { WriteError } {
         checked_arg(selector.kind is .Text)?
         let steps = reference_keys(selector.text,false)?
         if patch.has(steps[0]) { fail rejected_field("invalid_request",steps[0]) }
-        assign_path(mut draft,steps,0,missing())?
+        if (try assign_path(mut draft,steps,0,missing())) is .Err(e) {
+            let target = selector.text
+            if e.explanation != "" {
+                let why = e.explanation.clone()
+                fail explained(move e,"`$target`: $why")
+            }
+            fail e
+        }
         add_unique(mut blocked,steps[0])
     }
     let adds = args.get("add").or_empty()

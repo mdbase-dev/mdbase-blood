@@ -131,9 +131,10 @@ pub fn RecordHistory.finish_resources(mut h: RecordHistory,mut stage: ResourceSt
     if stage.paths.len() > 1 { h.check_registry(stage,mode,mut r)? }
 }
 
-priv fn Receipt.changed_resource(mut r: Receipt,current: Value) {
+priv fn Receipt.changed_resource(mut r: Receipt,current: Value,description: str) {
     let note = issue("concurrent_modification")
     if r.verbose && current.kind is .Text { note.put("details",string(revision(current.text))) }
+    if r.verbose { note.put("message",string(description)) }
     r.request_issue("",note)
     r.merged = true
 }
@@ -152,11 +153,11 @@ pub fn RecordHistory.resource_op(mut h: RecordHistory,op: Value,mode: HistoryMod
             if current.kind is .Text { fail planner_error(file_conflict_error("revision"),string(revision(current.text))) }
             fail file_conflict_error("revision")
         }
-        r.changed_resource(current)
+        r.changed_resource(current,if current.kind is .Text { "the resource changed since it was read" } else { "the resource does not exist" })
     }
     if op.get("must_not_exist").yes() && current.kind is .Text {
         if !mode.recover { fail planner_error(file_conflict_error("path_taken"),string(revision(current.text))) }
-        r.changed_resource(current)
+        r.changed_resource(current,"a resource already exists at `$path`")
     }
     r.ends = true
     let next = op.get("document")

@@ -13,7 +13,7 @@ pub fn RecordHistory.check_document_op(h: RecordHistory,op: Value,mode: HistoryM
     checked_arg(!id.is_empty() && op.has("new") && (token.kind is .Missing || history_hash(token) || legacy && token.kind is .Text))?
     if !ids.insert(move id) {
         if legacy { fail rejection("duplicate_batch_path") }
-        fail file_metadata_error("duplicate_batch_path")
+        fail duplicate_id()
     }
     let base = op.get("base")
     let next = op.get("new")
@@ -122,7 +122,7 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
     let path = proposal.path.clone()
     if h.focused && path != next.field("path") { fail rejection("need_collection") }
     if !h.free(path,id) {
-        if mode.api && !mode.recover { fail file_conflict_error("path_conflict") }
+        if mode.api && !mode.recover { fail explained(file_conflict_error("path_conflict"),"`$path` is taken") }
         if h.focused { fail rejection("need_collection") }
         path = h.available(path,slot)
         if mode.recover { r.relocated(id,proposal.path,path) }

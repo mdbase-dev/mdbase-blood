@@ -61,7 +61,8 @@ priv fn Collection.actions(c: Collection, event: str, names: Vec<str>) -> Value 
             for k in targets.keys {
                 let def = action.only(["if"]).with("value",targets.get(k))
                 if owners.has(k) && owners.field(k) != name && !assignments.get(k).strict(def) {
-                    fail rejected_field("type_conflict",k)
+                    let prior = owners.field(k)
+                    fail explained(rejected_field("type_conflict",k),"types `$prior` and `$name` assign `$k` differently")
                 }
                 // Later actions in one type may target the same field.
                 // Compare another type against the first declaration.
@@ -76,7 +77,7 @@ priv fn Collection.actions(c: Collection, event: str, names: Vec<str>) -> Value 
     actions
 }
 priv fn Collection.lifecycle_guard(c: Collection, guard: str, names: Vec<str>, path: str, fields: Value, old: Value, clock: EvalClock) -> bool fails { WriteError } {
-    let expr = compile_cel(guard) ?? { fail rejection("lifecycle_expression_error") }
+    let expr = compile_cel(guard) ?? { fail explained(rejection("lifecycle_expression_error"),"invalid lifecycle guard `$guard`") }
     let record = c.cel_record(names,path,fields)
     let ctx = Activation {record:record.clone(),raw:move record,file:single("path",string(path)),clock:clock.clone()}
     ctx.bindings.put("old",c.cel_record(names,path,old))
@@ -87,7 +88,10 @@ priv fn Collection.lifecycle_guard(c: Collection, guard: str, names: Vec<str>, p
     }
     ctx.bindings.put("operation",move op)
     let result = evaluate_cel(expr,ctx)
-    if result.kind is .Fault { fail WriteError {error:expr_error("lifecycle_expression_error",result.text)} }
+    if result.kind is .Fault {
+        let message = result.text
+        fail WriteError {error:expr_error("lifecycle_expression_error",message),explanation:"guard `$guard`: $message"}
+    }
     result.yes()
 }
 pub fn Collection.lifecycle(c: Collection, event: str, names: Vec<str>, path: str, fields: Value, old: Value, clock: EvalClock, mut ids: IdStream) -> Value fails { WriteError } {
@@ -108,7 +112,9 @@ pub fn Collection.lifecycle(c: Collection, event: str, names: Vec<str>, path: st
             let keys = reference_keys(targets.keys[i],true)?
             if (try assign_path(mut draft,keys,0,assignments.items[i])) is .Err(problem) {
                 if problem.error.field("code") == "invalid_request" {
-                    fail rejected_field("invalid_request",targets.keys[i])
+                    let key = targets.keys[i]
+                    let why = if problem.explanation != "" { problem.explanation.clone() } else { "invalid assignment" }
+                    fail explained(rejected_field("invalid_request",key),"`$key`: $why")
                 }
                 fail problem
             }
@@ -138,10 +144,11 @@ pub fn Collection.apply_lifecycle(c: Collection,event: str,mut names: Vec<str>,p
             let code = problem.error.field("code")
             if code == "invalid_request" { code = "lifecycle_failed" }
             if !r.recovering || code == "clock_required" || code == "seed_required" {
-                if code == "lifecycle_failed" { fail rejected_field(code,problem.error.field("field")) }
+                if code == "lifecycle_failed" { fail explained(rejected_field(code,problem.error.field("field")),problem.explanation.clone()) }
                 fail problem
             }
             let note = issue(code)
+            if r.verbose && problem.explanation != "" { note.put("message",string(problem.explanation)) }
             if problem.error.has("field") { note.put("details",single("field",problem.error.get("field"))) }
             r.request_issue("",note)
             return fields.clone()

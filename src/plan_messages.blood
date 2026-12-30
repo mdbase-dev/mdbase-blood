@@ -1,0 +1,137 @@
+namespace mdbase
+
+// The transport carries human-readable diagnostics separately from the
+// stable code, reason and typed details. Compact history receipts remain
+// independent of wording. Never include complete documents or file bytes.
+pub fn explained(move e: WriteError,move detail: str) -> WriteError {
+    e.explanation = move detail
+    e
+}
+pub fn request_problem(move description: str) -> WriteError {
+    explained(file_metadata_error("invalid_request"),move description)
+}
+pub fn duplicate_id() -> WriteError {
+    explained(file_metadata_error("duplicate_batch_path"),"a batch names one record more than once")
+}
+
+priv fn missing_subject(op: Value,reason: str) -> str {
+    let id = op.field("id")
+    if reason == "deleted" { return "the record was deleted" }
+    match op.field("op") {
+        "file_move" => "no file $id"
+        "ordinary_file_to_record" => "promotion requires a live Ordinary file"
+        "record_to_unindexed_markdown" => "no live record $id"
+        "unindexed_markdown_to_record" => "no live file $id"
+        _ => "no record $id"
+    }
+}
+priv fn RecordHistory.revision_message(h: RecordHistory,op: Value) -> str {
+    let id = op.field("id")
+    let action = op.field("op")
+    if resource_edit(action) {
+        if !h.assets.has(op.field("path")) { return "the resource does not exist" }
+        return "the resource changed since it was read"
+    }
+    match action {
+        "file_put" | "file_attach" | "file_move" | "file_delete" => "the file changed since it was read"
+        "unindexed_markdown_put" => if h.holder(id).file() { "the file changed since it was read" } else { "the file no longer exists" }
+        "ordinary_file_to_record" => if h.holder(id).path != op.field("path") { "the file moved since assessment" }
+            else { "the file changed since assessment" }
+        "unindexed_markdown_to_record" => "the file changed since it was read"
+        _ => "the record changed since it was read"
+    }
+}
+pub fn RecordHistory.reason_text(h: RecordHistory,e: WriteError,op: Value) -> str {
+    if e.explanation != "" { return e.explanation.clone() }
+    if e.error.has("message") { return e.error.field("message") }
+    let id = op.field("id")
+    let action = op.field("op")
+    let path = if op.has("to") { op.field("to") } else { op.field("path") }
+    let code = e.error.field("code")
+    let reason = e.error.get("details").field("reason")
+    let field = e.member
+    if code == "not_found" { return missing_subject(op,reason) }
+    if code == "empty_mutation" { return "a mutation needs at least one operation" }
+    if code == "collection_invalid" { return "the collection configuration does not load" }
+    if code == "invalid_record" && e.resource_path != "" {
+        let file = e.resource_path
+        return "`$file` would leave the configuration or a type invalid"
+    }
+    if code == "invalid_record" { return "the proposed record would be invalid" }
+    match reason {
+        "body" => "the edits to the Markdown body conflict"
+        "body_base_unavailable" => "the original Markdown body is unavailable for a three-way merge"
+        "duplicate_value" => "another record holds the same `$field`"
+        "duplicate_batch_path" => "a batch names one path more than once"
+        "revision" => h.revision_message(op)
+        "path_taken" | "path_conflict" => {
+            if resource_edit(action) { return "a resource already exists at `$path`" }
+            let occupied = e.context.get("path").or_text(path)
+            if occupied == "" { return "another file occupies the requested path" }
+            "`$occupied` is taken"
+        }
+        "renamed" => {
+            if action == "update" { return "the path-stored value changed since it was read" }
+            let current = h.holder(id).path
+            if action == "file_move" { return "the file is at `$current`" }
+            "the record has moved to `$current`"
+        }
+        "ordinary_attachment_holder_changed" => "continuation requires the same Ordinary holder, exact path and full prior content"
+        "field" => if e.context.kind is .Text {
+            let owner = e.context.text
+            "a concurrent change conflicts with this write ($owner)"
+        } else { "a concurrent change conflicts with this write" }
+        "unknown_type" => {
+            let name = op.field("type")
+            "unknown type `$name`"
+        }
+        "invalid_frontmatter" => if action == "update" {
+            "a structured update needs a valid frontmatter mapping"
+        } else { "the frontmatter is invalid" }
+        "path_value_missing" => "missing the required path field `$field`"
+        "path_value_too_long" => "the encoded path value is too long"
+        "path_required" => "supply a path or choose a type with a path pattern"
+        "record_too_large" => "a record cannot exceed 1048576 bytes"
+        "id_exists" => "record $id already exists"
+        "external_op" => "`$action` cannot have source external"
+        "invalid_path" => "the path is empty"
+        "path_too_long" => "paths are limited to 1024 bytes"
+        "nesting" => "frontmatter nesting is limited to 64 levels"
+        "not_a_record_path" => {
+            if action == "create" || action == "rename" { return "`$path` is not a record path" }
+            "`$path` is not a record-extension path"
+        }
+        "not_a_file_path" => "`$path` is a record or resource path, or excluded"
+        "not_a_resource_path" => "`$path` is not a resource path"
+        "not_oversized" => {
+            let count = op.get("content").get("size").u()
+            "$count bytes do not exceed the 1048576-byte record cap"
+        }
+        "excluded" => "`$path` is excluded from sync"
+        "promotion_source_mismatch" => "promotion source does not match the captured plaintext"
+        "id_is_record" => "$id is a live record. Use record_to_unindexed_markdown to change its role."
+        "kind_mismatch" => {
+            if action == "ordinary_file_to_record" { return "promotion requires an Ordinary file" }
+            if action == "file_put" || action == "file_attach" { return "$id is unindexed Markdown. Use unindexed_markdown_put." }
+            "`$path` holds an ordinary file. This operation requires unindexed Markdown."
+        }
+        "path_value_invalid" => "cannot encode a path value"
+        "type_membership_changed" => "lifecycle changed the record's type membership"
+        "invalid_request" => {
+            if field != "" { return "`$field` is not a list" }
+            if action == "file_put" || action == "file_attach" { return "a replace must name the file's current path" }
+            if action == "unindexed_markdown_put" || action == "unindexed_markdown_to_record" || action == "record_to_unindexed_markdown" {
+                let current = h.holder(id).path
+                return "the current path for $id is `$current`"
+            }
+            if action == "file_move" || action == "rename" { return "`from` and `to` are the same path" }
+            if action == "document" { return "`document` needs `base` or `new`" }
+            if action == "resource_put" { return "`must_not_exist` cannot be combined with `base_revision`" }
+            "invalid arguments to `$action`"
+        }
+        _ => {
+            let key = if reason != "" { reason } else { code }
+            key.replace("_"," ")
+        }
+    }
+}

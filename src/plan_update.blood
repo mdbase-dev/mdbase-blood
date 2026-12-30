@@ -45,7 +45,7 @@ priv fn apply_lists(doc: Document,op: Value) -> str fails { WriteError } {
     reassemble(doc,fields,doc.body)?
 }
 priv fn update_text(doc: Document,op: Value,h: RecordHistory,mut r: Receipt) -> str fails { WriteError } {
-    if doc.yaml_file { fail file_metadata_error("invalid_request") }
+    if doc.yaml_file { fail request_problem("a YAML file has no Markdown body") }
     let incoming = op.field("body")
     if !op.has("body_base") { return incoming }
     let token = op.field("body_base")
@@ -71,7 +71,7 @@ priv fn update_text(doc: Document,op: Value,h: RecordHistory,mut r: Receipt) -> 
         rows.items.push(move row)
     }
     let result = body_edits(single("base",string(base)).with("current",string(doc.body)).with("edits",move rows))
-    if result.field("error") == "invalid_request" { fail file_metadata_error(result.field("reason")) }
+    if result.field("error") == "invalid_request" { fail explained(file_metadata_error(result.field("reason")),"invalid body edits") }
     if !result.has("body") { fail file_conflict_error("body") }
     result.field("body")
 }
@@ -125,7 +125,8 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
             if field == base.field("key") && op.get("patch").has(field) && !base.get("observed").equal(current.get(field)) {
                 let current_path = single("path",string(old.path))
                 if !mode.recover { fail planner_error(file_conflict_error("renamed"),move current_path) }
-                r.request_issue(old.id,issue("concurrent_modification").with("details",move current_path))
+                let note = issue("concurrent_modification").with("details",move current_path)
+                r.request_issue(old.id,note.with("message",string("the path-stored value changed since it was read")))
                 r.merged = true
             }
         }
@@ -159,7 +160,7 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     // A move needs the full incoming-link set and path namespace.
     if h.focused && to != old.path { fail rejection("need_collection") }
     if !h.free(to,old.id) {
-        if !mode.recover { fail file_conflict_error("path_conflict") }
+        if !mode.recover { fail explained(file_conflict_error("path_conflict"),"`$to` is taken") }
         let available = h.available(to,slot)
         r.relocated(old.id,to,available)
         to = move available

@@ -50,13 +50,14 @@ All figures below use the pinned Connect revision and Blood 0.0.26 on Linux x86-
 | Check | Native Blood | WASM |
 | --- | --- | --- |
 | Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 |
-| Decisions including diagnostic wording | 14,758 / 20,663 | 14,758 / 20,663 |
+| Decisions including diagnostic wording | 18,668 / 20,663 | 18,668 / 20,663 |
 | Generated boundary decisions, excluding diagnostic wording | 8,004 / 8,004 | 8,004 / 8,004 |
+| Boundary decisions including diagnostic wording | 7,694 / 8,004 | 7,694 / 8,004 |
 | Core integration tests in eight modules | 151 / 151 | 151 / 151 |
 | Replica tests which call the planner | 464 / 464 | 464 / 464 |
 | Original record preserved after an injected pre-commit read failure | 10 / 10 | 10 / 10 |
 
-The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history.
+The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history. Blood includes the field, conflicting path, missing type or failing lifecycle expression when available. Use the code, reason and typed details for decisions. For example, Blood explains an unavailable Markdown base in prose where Core returns a machine label. These messages are specific to the verbose planner interface. Compact history receipts retain only the codes.
 
 The boundary run covered 4,442 rejections and 3,562 accepted plans. The extra storage role check blocked 54 of these proposals. It does not change the raw decision or affect the comparison. They include deliberately misclassified inputs. This exercise makes no claim about which operations an application or service would admit.
 

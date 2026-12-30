@@ -43,7 +43,12 @@ pub fn RecordHistory.file_target(h: RecordHistory,path: str,id: str,mode: Histor
     let chosen = h.available(path,slot)
     history_path(chosen)?
     if h.asset_keys.contains(path_key(chosen)) { fail file_conflict_error("path_taken") }
-    if mode.recover { r.note(id,"record_renamed") }
+    if mode.recover {
+        if r.verbose {
+            r.merged = true
+            r.request_issue(id,issue("record_renamed").with("message",string("`$path` is taken. The restored file is at `$chosen`.")))
+        } else { r.note(id,"record_renamed") }
+    }
     chosen
 }
 
@@ -79,7 +84,7 @@ priv fn RecordHistory.put_file(mut h: RecordHistory,old: ObservedRecord,op: Valu
     fails { WriteError } {
     let incoming = op.get("content")
     let mtime = op.get("mtime")
-    if mtime.kind is .Int && (!mode.timed || mode.clock != mtime.i()) { fail file_metadata_error("invalid_request") }
+    if mtime.kind is .Int && (!mode.timed || mode.clock != mtime.i()) { fail request_problem("file mtime must equal the capture clock") }
     if op.field("op") == "file_attach" { r.touch_id(old.id) }
     let path = op.field("path")
     h.file_path(path,false)?

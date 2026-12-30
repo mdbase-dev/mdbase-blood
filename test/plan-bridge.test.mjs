@@ -173,6 +173,7 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     assert.equal(occupied.error.reason,'path_taken');
     assert.deepEqual(occupied.error.details,{path:'Trail.md'});
     assert.equal(occupied.op_index,0);
+    assert.match(occupied.error.message,/Trail\.md/);
     const recovered=run({...create,mutation:{...create.mutation,stage:'resurrect'}});
     assert.equal(recovered.valid,true);
     const [issue]=recovered.plan.details.issues;
@@ -180,12 +181,38 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     assert.equal(issue.tier,'request');
     assert.deepEqual(issue.details,{from:'Trail.md',path:'Trail (2).md'});
     assert.equal(issue.details.path,recovered.plan.effects[0].path);
+    assert(issue.message.includes('Trail.md')&&issue.message.includes('Trail (2).md'));
     const stale=run(request([{op:'update',id:'trip',if_revision:'sha256:'+'0'.repeat(64),body:'new'}],snapshot));
     assert.equal(stale.error.reason,'revision');
+    assert.match(stale.error.message,/record changed/);
     assert.match(stale.error.details.revision,/^sha256:[a-f0-9]{64}$/);
     const missing=run(request([{op:'update',id:'trip',body:'after',body_base:'sha256:'+'0'.repeat(64)}],snapshot));
     assert.equal(missing.error.reason,'body_base_unavailable');
     assert.deepEqual(missing.error.details,{reason:'body_base_unavailable'});
+  });
+
+  test(name+' explains diagnostics without exposing the body or the value being edited',()=>{
+    const body='This is deliberately a secret';
+    const invalid={op:'create',id:'new',path:'Notes.md',type:'unregistered',body};
+    const ordinary=run(request([invalid]));
+    assert.equal(ordinary.error.reason,'unknown_type');
+    assert(ordinary.error.message.includes('unregistered'));
+    assert(!ordinary.error.message.includes(body));
+    const recovery=request([invalid]);
+    recovery.mutation.stage='resurrect';
+    const [skipped]=run(recovery).plan.details.issues;
+    assert.equal(skipped.code,'resurrect_skipped');
+    assert(skipped.message.includes('op 0')&&skipped.message.includes('unregistered'));
+    assert(!skipped.message.includes(body));
+    const edit=run(request([{op:'update',id:'new',patch:{message:body},unset:['message']}]));
+    assert.match(edit.error.message,/message.*patched.*unset/);
+    assert(!edit.error.message.includes(body));
+    const first={op:'create',id:'one',path:'First.md'};
+    const path=run(request([first,{...first,path:'FIRST.md'}]));
+    const id=run(request([first,{...first,path:'Second.md'}]));
+    assert.equal(path.error.reason,id.error.reason);
+    assert.match(path.error.message,/one path/);
+    assert.match(id.error.message,/one record/);
   });
 
   test(name+' attributes a broken staged catalog to the operation that needs it',()=>{

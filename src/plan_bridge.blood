@@ -6,8 +6,9 @@ pub fn planner_error(move err: WriteError,move details: Value) -> WriteError {
     err.context = move details
     err
 }
-priv fn planner_rejection(e: WriteError) -> Value {
-    let error = e.error.only(["code","message"])
+priv fn RecordHistory.planner_rejection(h: RecordHistory,e: WriteError,op: Value) -> Value {
+    let error = e.error.only(["code"])
+    error.put("message",string(h.reason_text(e,op)))
     let reason = e.error.get("details").field("reason")
     if error.field("code") == "empty_mutation" {
         error.put("code",string("invalid_request"))
@@ -83,15 +84,16 @@ pub fn plan_mutation(args: Value) -> Value {
             if e.error.field("code") == "need_collection" {
                 return single("protocol",string(protocol)).with("need",string("collection"))
             }
-            let rejected = invalid(planner_rejection(e)).with("issues",e.issues.clone())
+            let ops = mutation.get("ops")
             let pos = h.undo.position
             if e.resource_path != "" {
-                let ops = mutation.get("ops")
                 for i in 0..ops.items.len() {
                     let op = ops.items[i]
                     if resource_edit(op.field("op")) && e.resource_path == op.field("path") { pos = i; break }
                 }
             }
+            let failed = if pos < ops.items.len() { ops.items[pos].clone() } else { obj() }
+            let rejected = invalid(h.planner_rejection(e,failed)).with("issues",e.issues.clone())
             if pos != std.u64.MAX { rejected.put("op_index",integer(pos.to_i64())) }
             rejected
         }

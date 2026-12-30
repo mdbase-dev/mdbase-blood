@@ -113,7 +113,12 @@ pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: Histo
         }
         q.report(move paths,mut out)
     }
-    for duplicate in out.items {
+    for item in out.items {
+        let duplicate = item.clone()
+        if receipt.verbose {
+            let field = duplicate.field("field")
+            duplicate.put("message",string("another record holds the same `$field`"))
+        }
         if mode.recover { receipt.request_issue(id,duplicate) }
         else {
             let e = file_conflict_error("duplicate_value")

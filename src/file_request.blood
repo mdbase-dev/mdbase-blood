@@ -63,13 +63,17 @@ pub fn RecordHistory.open_objects(mut h: RecordHistory,entries: Value,live: bool
 pub fn history_path(path: str) fails { WriteError } {
     if path == "" { fail file_metadata_error("invalid_path") }
     if path.len() > 1024 { fail rejection_reason("too_large","path_too_long") }
-    for segment in path.split("/") { if segment == ".." { fail file_metadata_error("path_traversal") } }
     for segment in path.split("/") {
-        if segment == "" || segment == "." { fail file_metadata_error("unsafe_path") }
+        if segment == ".." { fail explained(file_metadata_error("path_traversal"),"`$path` escapes the collection") }
     }
-    if path == ".mdbase" || path.starts_with(".mdbase/") { fail file_metadata_error("unsafe_path") }
+    for segment in path.split("/") {
+        if segment == "" || segment == "." { fail explained(file_metadata_error("unsafe_path"),"`$path` is not a safe collection path") }
+    }
     for c in path.chars() {
-        if c < 32 || (c >= 127 && c <= 159) || c == '\\' { fail file_metadata_error("unsafe_path") }
+        if c < 32 || (c >= 127 && c <= 159) || c == '\\' { fail explained(file_metadata_error("unsafe_path"),"`$path` is not a safe collection path") }
+    }
+    if path == ".mdbase" || path.starts_with(".mdbase/") {
+        fail explained(file_metadata_error("unsafe_path"),"`.mdbase/` is reserved")
     }
 }
 pub fn claim_file(mut names: Set<str>,path: str) fails { WriteError } {
@@ -92,7 +96,7 @@ pub fn check_file_op(op: Value,mode: HistoryMode,mut names: Set<str>,mut ids: Se
     }
     let id = op.field("id")
     checked_arg(!id.is_empty())?
-    if !ids.insert(move id) { fail file_metadata_error("duplicate_batch_path") }
+    if !ids.insert(move id) { fail duplicate_id() }
     if action != "file_delete" && action != "file_move" { claim_file(mut names,op.field("path"))? }
     for key in ["base","if_revision"] {
         let token = op.get(key)
