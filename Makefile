@@ -19,8 +19,10 @@ wasm: build/mdbase.wasm
 all: native wasm
 build/mdbase: $(SOURCES) | build
 	$(BLOOD) build mdbase.main -o $@
+	touch $@
 build/mdbase.wasm: $(SOURCES) | build
 	$(BLOOD) build mdbase --target wasm32-unknown-unknown --emit cdylib -o $@
+	touch $@
 oracle:
 	scripts/build-oracle
 test:
@@ -161,3 +163,9 @@ local-parity: all
 .PHONY: package
 package: all
 	node scripts/check-package.mjs
+
+.PHONY: bundle offline-kit
+bundle: package shared playground
+	python3 scripts/bundle.py
+offline-kit: package shared playground
+	python3 scripts/bundle.py --offline

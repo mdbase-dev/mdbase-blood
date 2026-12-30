@@ -10,10 +10,24 @@ case "$(uname -sm)" in
     *) echo "Unsupported host. Install Blood $version manually." >&2; exit 1 ;;
 esac
 mkdir -p .tools
-cd .tools
 name="blood-$version-$platform.tar.gz"
-curl --retry 3 -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/$name" -o "$name"
-printf '%s  %s\n' "$digest" "$name" | shasum -a 256 -c -
-tar -xf "$name"
-rm "$name"
+if [[ -f "vendor/$name" ]]; then
+    archive="vendor/$name"
+else
+    archive=".tools/$name"
+    if [[ ! -f "$archive" ]]; then
+        part="$(mktemp ".tools/$name.XXXXXXXX")"
+        trap 'rm -f "$part"' EXIT
+        curl --retry 3 -fsSL "https://github.com/anomalyco/blood/releases/download/v$version/$name" -o "$part"
+        printf '%s  %s\n' "$digest" "$part" | shasum -a 256 -c - >&2
+        mv "$part" "$archive"
+    fi
+fi
+printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c - >&2
+if [[ "${1:-}" == --archive ]]; then
+    printf '%s\n' "$archive"
+    exit
+fi
+tar -xf "$archive" -C .tools
+cd .tools
 ./blood --version
