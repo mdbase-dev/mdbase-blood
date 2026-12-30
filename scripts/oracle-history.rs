@@ -101,6 +101,17 @@ fn version(x: &Value) -> Option<DocVersion> {
 }
 
 pub fn history(input: &Value) -> Value {
+    history_using(input, mdbn_core::plan)
+}
+
+pub fn history_using(
+    input: &Value,
+    mut plan: impl FnMut(
+        &Mutation,
+        &dyn StateView,
+        &PlanOptions,
+    ) -> Result<mdbn_core::plan::Planned, mdbn_core::plan::Rejection>,
+) -> Value {
     let mut state = MemState::new();
     let mut names = BTreeMap::new();
     let mut aliases = BTreeSet::new();
@@ -200,7 +211,7 @@ pub fn history(input: &Value) -> Value {
             inner: &state,
             bodies,
         };
-        let p = match mdbn_core::plan(&mutation, &view, &PlanOptions { stage }) {
+        let p = match plan(&mutation, &view, &PlanOptions { stage }) {
             Ok(v) => v,
             Err(e) => {
                 return json!({"valid":false,"index":index,"error":{"code":e.code.as_str(),"reason":e.reason}});

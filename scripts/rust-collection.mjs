@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 // The pinned official spec adapters capture 2026-01-01T00:00:00Z and the
 // zero seed. The corresponding Blood inputs must set these explicitly.
 import { spawnSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 import { parse, stringify } from '../lib/engine.mjs';
 
 export const instant = '2026-01-01T00:00:00Z';
@@ -24,7 +25,15 @@ export function rustBytes(input, binary='build/mdbase-oracle') {
 
 export function rustBatch(requests) {
   const text = rustBytes(requests.map(requestForRust).join('\n')+'\n').toString('utf8');
-  return text.trimEnd().split('\n').map(parse);
+  const results=text.trimEnd().split('\n').map(parse);
+  if(process.env.MDBASE_PLAN_CAPTURE){
+    let cases='';
+    for(const [i,set] of requests.entries())for(const [j,request] of set.operations.entries()){
+      if(request.op==='record_history')cases+=stringify({request,expected:results[i].results[j]})+'\n';
+    }
+    if(cases)appendFileSync(process.env.MDBASE_PLAN_CAPTURE,cases);
+  }
+  return results;
 }
 
 import {createHash} from 'node:crypto';

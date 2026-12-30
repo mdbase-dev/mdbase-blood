@@ -5,14 +5,30 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
 root="$PWD"
+target=replica-oracle
+bin=replica-oracle
+flags=()
+case "${1:-}" in
+  --bridge) target=replica-bridge; flags=(--features blood-planner) ;;
+  --histories) bin=history-bridge; target=$bin; flags=(--features blood-planner) ;;
+  "") ;;
+  *) echo "Usage: scripts/build-replica-oracle [--bridge|--histories]" >&2; exit 2 ;;
+esac
 d="$root/.reference/replica"
 mkdir -p "$d" build
+# The drivers share a Cargo target directory and generated crate files.
+if command -v flock >/dev/null; then
+  exec 8>"$d/.build-lock"
+  flock 8
+fi
 git -C "${CONNECT:-$PWD/../mdbase-connect}" archive "$rev" \
-  runtime/{Cargo.toml,Cargo.lock,crates/core,crates/wire,crates/replica,conformance/determinism} | tar -xf - -C "$d"
+  runtime/{Cargo.toml,Cargo.lock,crates/core,crates/wire,crates/replica,crates/conformance/src,conformance/determinism} | tar -xf - -C "$d"
 cd "$d/runtime"
 git init -q
-sed -i 's/"crates\/\*", "xtask"/"crates\/*", "replica-oracle"/; s/default-members = .*/default-members = ["replica-oracle"]/' Cargo.toml
-mkdir -p replica-oracle/src
+sed -i 's/"crates\/\*", "xtask"/"crates\/core", "crates\/wire", "crates\/replica", "crates\/blood-planner", "replica-oracle"/; s/default-members = .*/default-members = ["replica-oracle"]/' Cargo.toml
+mkdir -p replica-oracle/src crates/blood-planner/src
+cp "$root/bindings/connect-planner/Cargo.toml" crates/blood-planner/
+cp "$root"/bindings/connect-planner/src/*.rs crates/blood-planner/src/
 cat > replica-oracle/Cargo.toml <<'CARGO'
 [package]
 name = "replica-oracle"
@@ -23,12 +39,25 @@ mdbn-core.workspace = true
 mdbn-wire.workspace = true
 mdbn-replica = { workspace = true, features = ["test-fixtures"] }
 serde_json.workspace = true
+mdbase-blood-planner = { path = "../crates/blood-planner", optional = true }
+[[bin]]
+name = "history-bridge"
+path = "src/replay.rs"
+required-features = ["blood-planner"]
+[features]
+blood-planner = ["dep:mdbase-blood-planner"]
 CARGO
 cp "$root/scripts/oracle-replica.rs" replica-oracle/src/main.rs
+cp "$root/scripts/replica-bridge.rs" replica-oracle/src/bridge.rs
+cp "$root/scripts/history-bridge.rs" replica-oracle/src/replay.rs
+for mod in history planner files; do
+  cp "$root/scripts/oracle-$mod.rs" "replica-oracle/src/$mod.rs"
+done
+flags+=(--bin "$bin")
 if command -v rcargo >/dev/null; then
-  rcargo --pull node-release/replica-oracle build --profile node-release -p replica-oracle
+  rcargo --pull "node-release/$bin" build --profile node-release -p replica-oracle "${flags[@]}"
 else
-  cargo build --profile node-release -p replica-oracle
+  cargo build --profile node-release -p replica-oracle "${flags[@]}"
 fi
-cp target/node-release/replica-oracle "$root/build/replica-oracle.new"
-mv "$root/build/replica-oracle.new" "$root/build/replica-oracle"
+cp "target/node-release/$bin" "$root/build/$target.new"
+mv "$root/build/$target.new" "$root/build/$target"

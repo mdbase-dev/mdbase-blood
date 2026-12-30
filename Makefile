@@ -150,6 +150,21 @@ replica-reference:
 replica-parity: all
 	node scripts/replica-compare.mjs
 
+.PHONY: replica-bridge connect-parity planner-tests upstream-planner history-bridge typed-plans
+replica-bridge:
+	scripts/build-replica-oracle --bridge
+connect-parity: all
+	node scripts/replica-bridge.mjs
+history-bridge:
+	scripts/build-replica-oracle --histories
+typed-plans: all
+	node scripts/typed-plans.mjs
+planner-tests:
+	scripts/build-planner-tests core
+	scripts/build-planner-tests replica
+upstream-planner: all
+	node scripts/test-upstream.mjs
+
 .PHONY: testbed standalone models interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs

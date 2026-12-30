@@ -22,6 +22,12 @@ The offline target runs the Blood checker, linter, unit tests, a local replay co
 
 The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission to create local SQLite databases and run workers. Runtime fixtures include an actual 16-worker contention test. `MDBASE_TEST_DIR` can point to an existing scratch directory for temporary collections. Detailed results go under `build/`. Do not set `PYTHONOPTIMIZE` when running Python assertions.
 
+## Connect planner
+
+The [planner experiment](connect-planner.md) runs the original Connect device, compares complete typed decisions, and compiles upstream test suites against the same adapter. It needs the pinned Connect checkout and Rust build tools. The distributed binaries remain independent of Rust.
+
+Both targets matched 20,663 typed decisions in 11,226 histories after excluding the prose of diagnostics. Including message text, 14,758 matched. All 151 selected Core tests and all 464 planner-using replica tests passed with each target. Six mixed assignments of Rust, native Blood and WASM matched the Rust-only device results. [Counts and scope](connect-planner.md#what-matched) include the call counts and additional read-failure sweep.
+
 ## Standalone CEL host
 
 `make cel-host` checks the [standalone API](cel.md) against the pinned mdbase-spec CEL library. The 15 original tests and strict TypeScript module check passed. Each engine also matched 523 independent observations including numbers, typed fields, diagnostic codes, fixed clocks and calendar transitions in six timezones. Diagnostics are compared by phase and code, with no requirement that the text match.

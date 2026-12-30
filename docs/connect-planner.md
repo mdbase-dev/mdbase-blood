@@ -1,0 +1,73 @@
+# Running Connect with the Blood planner
+
+The [experimental Rust adapter](../bindings/connect-planner/src/lib.rs) implements Connect’s `Planner` trait. Connect retains its device, queue, store, client API and entry verifier. Blood decides what a mutation does to the collection. The integration uses test fixtures and a local fake log. No production account or network service is involved.
+
+This differs from [standalone peers](replica.md), where Blood owns the queue and replay as well. The portable archive and exchange format belong to that separate experiment.
+
+## Reproduce the experiment
+
+Start with the compiler and [build prerequisites](../README.md#try-it). Set `CONNECT` to a Git checkout containing `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. The default is `../mdbase-connect`. Run these targets one at a time from the project root.
+
+```sh
+make all
+make replica-oracle
+make replica-bridge
+make connect-parity
+```
+
+The scripts extract the pinned source below `.reference` and use `rcargo` when present, otherwise Cargo. Each test executable stays in `build`. The default native and WASM builds have no Rust dependency.
+
+[The driver](../scripts/replica-bridge.rs) installs a planner for each device through Connect’s ordinary constructor. Runs with just one backend use it for every device. The mixed-device tests rotate Rust, native Blood and WASM through all six possible assignments. Each observation is compared with the original Rust replica, including the final state on each device. You can also request one assignment or a separate audit.
+
+```sh
+node scripts/replica-bridge.mjs wasm,native,rust
+node scripts/replica-bridge.mjs native --audit
+```
+
+The audit asks for a second plan over the complete view, checks the typed decisions agree, then compares every accepted `Planned` with Rust. For a refusal the device experiment compares all fields except message strings. It returns the Blood decision to Connect in every case.
+
+## Check independent inputs
+
+```sh
+make oracle
+make history-bridge
+make typed-plans
+make planner-tests
+make upstream-planner
+```
+
+[Typed histories](../scripts/typed-plans.mjs) generate edits and expected observations with the existing differential suites. The [driver](../scripts/history-bridge.rs) supplies each edit as a typed `Mutation`. It installs Blood’s effects in a Rust `MemState` before asking for the next plan, with retained bodies available through `StateView`. Each decision must agree on the complete and targeted views. The driver reports exact matches separately from matches that allow different diagnostic prose. Logs and differences include full test documents. Use synthetic data only.
+
+[Upstream assertions](../scripts/build-planner-tests) compile the Core integration modules that call the public planner and the replica unit tests from the pinned commit. This uses a dispatch hook at the entry of `mdbn_core::plan` in a disposable extraction. The hook runs before Core request validation. A Rust baseline identifies which replica tests actually enter the planner. [The runner](../scripts/test-upstream.mjs) checks each test name and counts submissions, head replays and recoveries independently. One thread handles one test at a time. Detailed logs live in `build/up-*.log`.
+
+## What matched
+
+All figures below use the pinned Connect revision and Blood 0.0.26 on Linux x86-64. The comparisons cover overlapping sets of fixtures.
+
+| Check | Native Blood | WASM |
+| --- | --- | --- |
+| Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 |
+| Decisions including diagnostic wording | 14,758 / 20,663 | 14,758 / 20,663 |
+| Core integration tests in eight modules | 151 / 151 | 151 / 151 |
+| Replica tests which call the planner | 464 / 464 | 464 / 464 |
+| Original record preserved after an injected pre-commit read failure | 10 / 10 | 10 / 10 |
+
+The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history.
+
+Of the Core tests, 120 actually invoked the planner, making 18,306 calls per backend. All 1,527 replica tests passed with the original Rust planner. The 464 which called it made 27,929 calls per backend. The checks matched the number of submissions, head calls and recoveries **within each test**. The same pre-commit fault experiment also passed against Rust.
+
+The [additional fault test](../scripts/replica-faults.rs) blocks pending publication to find the actual boundary. It then reruns a deletion with each earlier store read failing in turn. Each time it requires the submission to fail, the queue to stay empty and the original document to remain present both in the store and on disk after settling. Reads after publication can fail while the deletion is already durable. This test makes no rollback claim for those failures.
+
+The separate device exercise compared 2,012 observations over 275 scenarios per run. Both single-engine runs and all six mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
+
+## Host contract
+
+The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mutation"` and `protocol: "mdbase-blood/plan/1"`. The equivalent one-shot operation uses `op: "plan_mutation"`. The caller supplies a frozen `state` and one `mutation`. The request has no access to a running collection. The reply contains a plan or an attributed rejection. The rejection’s `reason` is independent of `details`, which can be absent, a record ID, a revision or a mapping. An operation-specific rejection carries a zero-based `op_index`. Error replies from malformed snapshots have no protocol success marker and are treated as host errors.
+
+- [Encoding](../bindings/connect-planner/src/input.rs) includes a record ID for every document, file descriptors, referenced tombstones and retained bodies, the inclusion rules, clock and seed. A pure file upload or external document write can use just its source, destination owners and catalog. Wider changes such as renames with link rewrites need the complete view. A previously unseen owner of a generated path invalidates the tentative plan and triggers another lookup.
+- `StateView` provides no iterator over binary files. Supply known file IDs to `BloodPlanner::spawn` or `register_files` when loading a snapshot. An empty inventory suffices for an empty replica. IDs introduced by later operations are remembered. A caller switching collections can use `for_collection` to start a separate inventory and counters on the same worker.
+- The native child runs `build/mdbase --session`. The [Node transport](../scripts/wasm-planner.mjs) forwards JSON directly to the same Blood handler in WASM. It never converts 64-bit values to JavaScript numbers.
+- [Decoding](../bindings/connect-planner/src/output.rs) constructs the pinned Rust plan types. The adapter checks each accepted plan against a temporary Connect overlay. The caller remains responsible for checking store errors and committing atomically.
+- `try_plan` distinguishes a failed RPC from a domain rejection. The upstream trait has no channel for worker failure. A broken worker stops the isolated experiment and cannot produce a commit or silently dispatch to the Rust planner. Restart the worker after a transport error.
+
+This is a synchronous, single-threaded process bridge. It assumes a trusted worker, a consistent local state view, and at most 128 MiB per message. It has no worker watchdog. Large plans still copy full data. Keep this integration confined to a test process.

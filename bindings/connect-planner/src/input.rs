@@ -1,0 +1,553 @@
+//! Convert a typed mutation and its exact local or confirmed view to Blood.
+//! The sequence number, grant and checkpoint belong to the replica. None
+//! of these fields participate in mutation planning.
+use super::{Json, PROTOCOL, invalid};
+use mdbn_core::{
+    ids::{Hash, Uuid},
+    intent::*,
+    paths::path_key,
+    plan::{Effect, PlanOptions, Planned, Stage},
+    state::{Overlay, PathHolder, StateView, StoredFile, StoredRecord, Tombstone},
+    types::{CONFIG_PATH, LOCK_PATH, PROVISION_LOCK_PATH},
+    value::{Map, Value},
+};
+use serde_json::json;
+use std::{collections::BTreeSet, io};
+
+fn map(m: &Map) -> Json {
+    Json::Object(
+        m.iter()
+            .map(|(key, x)| (key.to_owned(), value(x)))
+            .collect(),
+    )
+}
+fn value(v: &Value) -> Json {
+    match v {
+        Value::Text(s) => json!(s),
+        Value::Null => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(i) => json!(i),
+        Value::Float(f) => json!(f),
+        Value::List(a) => Json::Array(a.iter().map(value).collect()),
+        Value::Map(m) => map(m),
+    }
+}
+fn lists(entries: &[(String, Vec<Value>)]) -> io::Result<Json> {
+    let mut obj = serde_json::Map::new();
+    for (k, vs) in entries {
+        if obj
+            .insert(k.clone(), Json::Array(vs.iter().map(value).collect()))
+            .is_some()
+        {
+            return Err(invalid("list edit contains a repeated mapping key"));
+        }
+    }
+    Ok(Json::Object(obj))
+}
+fn descriptor(x: FileContent) -> Json {
+    match x {
+        FileContent::Blob(b) => {
+            json!({"kind":"blob","revision":b.plain_hash.to_string(),"size":b.size,
+            "blob_id":Hash(b.blob_id).to_hex(),"id_epoch":b.id_epoch,"part_size":b.part_size})
+        }
+        FileContent::AttachmentV1(a) => {
+            json!({"kind":"attachment_v1","revision":a.whole_plain_hash.to_string(),
+            "size":a.total_plain_bytes, "collection":a.reference.collection.to_string(),
+            "key_epoch":a.reference.key_epoch,"attachment_id":Hash(a.reference.attachment_id).to_hex(),
+            "manifest_hash":a.reference.manifest_cipher_hash.to_string()})
+        }
+    }
+}
+fn settings(s: &FileInclusion) -> Json {
+    let classes: Vec<_> = s
+        .include
+        .iter()
+        .map(|v| match v {
+            MediaClass::Image => "image",
+            MediaClass::Audio => "audio",
+            MediaClass::Video => "video",
+            MediaClass::Pdf => "pdf",
+            MediaClass::Other => "other",
+        })
+        .collect();
+    json!({"include":classes,"exclude":s.exclude,"max_size":s.max_size})
+}
+fn object(path: String, kind: FileKind, c: FileContent) -> Json {
+    let kind = match kind {
+        FileKind::Ordinary => "ordinary",
+        FileKind::UnindexedOversizedMarkdown => "unindexed_markdown",
+    };
+    json!({"path":path,"kind":kind,"content":descriptor(c)})
+}
+fn version(x: &DocVersion) -> Json {
+    json!({"path":x.path,"document":x.doc})
+}
+fn hash(h: Option<Hash>) -> Option<String> {
+    h.map(|h| h.to_string())
+}
+
+fn operation(
+    op: &Op,
+    touched: &mut BTreeSet<Uuid>,
+    inventory: &mut BTreeSet<Uuid>,
+) -> io::Result<Json> {
+    let (id, mut body) = match op {
+        Op::Create(v) => (
+            Some(v.id),
+            json!({"path":v.path,"type":v.type_name,
+            "frontmatter":v.frontmatter.as_ref().map(map),"body":v.body,"document":v.document}),
+        ),
+        Op::Update(v) => {
+            let base: Vec<Json> = v
+                .base
+                .iter()
+                .map(|item| {
+                    let mut entry = json!({"key":item.key});
+                    if let Some(x) = &item.observed {
+                        entry["observed"] = value(x);
+                    }
+                    entry
+                })
+                .collect();
+            let edits: Vec<Json> = v
+                .body_edits
+                .iter()
+                .map(|e| json!({"start":e.start,"end":e.end,"insert":e.insert}))
+                .collect();
+            (
+                Some(v.id),
+                json!({"patch":v.patch.as_ref().map(map),"unset":v.unset,"add":lists(&v.add)?,
+                "remove":lists(&v.remove)?,"body":v.body,"body_edits":edits,"body_base":hash(v.body_base),
+                "body_base_text":v.body_base_text,"base":base,"require_live":v.require_live,
+                "update_refs":v.update_refs,"if_revision":hash(v.if_revision)}),
+            )
+        }
+        Op::Document(v) => (
+            Some(v.id),
+            json!({"base":v.base.as_ref().map(version),"new":v.new.as_ref().map(version),
+            "if_revision":hash(v.if_revision)}),
+        ),
+        Op::Delete(v) => (
+            Some(v.id),
+            json!({"if_revision":hash(v.if_revision),"base_revision":hash(v.base_revision)}),
+        ),
+        Op::Rename(v) => (
+            Some(v.id),
+            json!({"from":v.from,"to":v.to,"if_revision":hash(v.if_revision),"update_refs":v.update_refs}),
+        ),
+        Op::ResourcePut(v) => (
+            None,
+            json!({"path":v.path,"document":v.doc,"base_revision":hash(v.base_revision),
+            "must_not_exist":v.must_not_exist}),
+        ),
+        Op::ResourceDelete(v) => (
+            None,
+            json!({"path":v.path,"base_revision":hash(v.base_revision)}),
+        ),
+        Op::FilePut(v) => (
+            Some(v.id),
+            json!({"path":v.path,"content":descriptor(FileContent::Blob(v.blob)),
+            "if_revision":hash(v.if_revision),"base":hash(v.base)}),
+        ),
+        Op::FileAttach(v) => (
+            Some(v.id),
+            json!({"path":v.path,"content":descriptor(FileContent::AttachmentV1(v.content)),
+            "if_revision":hash(v.if_revision),"base":hash(v.base),"mtime":v.mtime}),
+        ),
+        Op::OrdinaryAttachmentContinuation(v) => (
+            Some(v.id),
+            json!({"path":v.path,
+            "content":descriptor(FileContent::AttachmentV1(v.content)),"prior":descriptor(v.prior)}),
+        ),
+        Op::UnindexedMarkdownPut(v) => (
+            Some(v.id),
+            json!({"path":v.path,"content":descriptor(v.content),
+            "expected":v.expected.map(descriptor)}),
+        ),
+        Op::RecordToUnindexedMarkdown(v) => (
+            Some(v.id),
+            json!({"path":v.path,"content":descriptor(v.content),
+            "prior_revision":v.prior_revision.to_string()}),
+        ),
+        Op::UnindexedMarkdownToRecord(v) => (
+            Some(v.id),
+            json!({"path":v.path,"document":v.doc,"prior":descriptor(v.prior)}),
+        ),
+        Op::OrdinaryFileToRecord(v) => (
+            Some(v.id),
+            json!({"path":v.path,"document":v.doc,"prior":descriptor(v.prior)}),
+        ),
+        Op::FileDelete(v) => (
+            Some(v.id),
+            json!({"if_revision":hash(v.if_revision),"base":hash(v.base)}),
+        ),
+        Op::FileMove(v) => (
+            Some(v.id),
+            json!({"from":v.from,"to":v.to,"if_revision":hash(v.if_revision),"update_refs":v.update_refs}),
+        ),
+        Op::ConflictDismiss(v) => (Some(v.record), json!({"mutation":v.mutation.to_string()})),
+        Op::SyncSettings(v) => (None, json!({"settings":settings(v)})),
+    };
+    // Omitted input fields differ from explicitly deleting a document.
+    // Never prune a null inside frontmatter, patch, add, remove or base.
+    body.as_object_mut()
+        .unwrap()
+        .retain(|k, v| !v.is_null() || k == "new");
+    body["op"] = json!(op.kind());
+    if let Some(id) = id {
+        body["id"] = json!(id.to_string());
+        touched.insert(id);
+        if matches!(
+            op,
+            Op::FilePut(_)
+                | Op::FileAttach(_)
+                | Op::OrdinaryAttachmentContinuation(_)
+                | Op::UnindexedMarkdownPut(_)
+                | Op::RecordToUnindexedMarkdown(_)
+                | Op::UnindexedMarkdownToRecord(_)
+                | Op::OrdinaryFileToRecord(_)
+                | Op::FileDelete(_)
+                | Op::FileMove(_)
+        ) {
+            inventory.insert(id);
+        }
+    }
+    Ok(body)
+}
+
+// Each command sees an immutable StateView. Cache path lookups, including
+// misses. Creating a note can assign a name only after lifecycle evaluation.
+// A newly discovered owner invalidates the tentative plan before use.
+#[derive(Default)]
+pub(super) struct Paths {
+    checked: BTreeSet<String>,
+    holders: BTreeSet<Uuid>,
+}
+impl Paths {
+    fn observe(&mut self, view: &dyn StateView, path: &str) -> bool {
+        let key = path_key(path);
+        if !self.checked.insert(key.clone()) {
+            return false;
+        }
+        let id = match view.at_path_key(&key) {
+            Some(PathHolder::File(id)) | Some(PathHolder::Record(id)) => id,
+            None => return false,
+        };
+        self.holders.insert(id)
+    }
+    pub(super) fn discovered(&mut self, view: &dyn StateView, plan: &Planned) -> bool {
+        let mut changed = false;
+        for e in &plan.effects {
+            match e {
+                Effect::PutRecord { path, .. }
+                | Effect::PutResource { path, .. }
+                | Effect::PutFile { path, .. }
+                | Effect::PutAttachmentFile { path, .. }
+                | Effect::PutUnindexedMarkdown { path, .. }
+                | Effect::ReindexOrdinaryFile { path, .. }
+                | Effect::ReindexUnindexedMarkdown { path, .. } => {
+                    changed |= self.observe(view, path);
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+}
+
+// Check the resulting ID/path associations in the same overlay a Connect
+// caller would read after this mutation. Replay includes reads of the old
+// side of a move, promotion or deletion. StoreView retains any I/O failure
+// for the replica to check before it consumes this plan.
+pub(super) fn check_effects(view: &dyn StateView, plan: &Planned) -> io::Result<()> {
+    let mut ov = Overlay::new(view);
+    for e in &plan.effects {
+        ov.apply_effect(e);
+        let (key, holder) = match e {
+            Effect::PutRecord { id, path, .. }
+            | Effect::ReindexOrdinaryFile { id, path, .. }
+            | Effect::ReindexUnindexedMarkdown { id, path, .. } => {
+                (path_key(path), PathHolder::Record(*id))
+            }
+            Effect::PutFile { id, path, .. }
+            | Effect::PutAttachmentFile { id, path, .. }
+            | Effect::PutUnindexedMarkdown { id, path, .. } => {
+                (path_key(path), PathHolder::File(*id))
+            }
+            Effect::RemoveFile { id, .. } => {
+                if ov.file(id).is_some() {
+                    return Err(invalid("file still present after removal"));
+                }
+                continue;
+            }
+            Effect::RemoveRecord { id, .. } => {
+                if ov.record(id).is_some() {
+                    return Err(invalid("record still present after removal"));
+                }
+                continue;
+            }
+            Effect::RemoveResource { .. } | Effect::PutResource { .. } | Effect::PutSettings(_) => {
+                continue;
+            }
+        };
+        if ov.at_path_key(&key) != Some(holder) {
+            return Err(invalid("wrong owner after effect"));
+        }
+    }
+    Ok(())
+}
+
+// Avoid scanning every source for copies that cannot consult another record.
+// Uniqueness, link validation and backlinks still receive a complete view.
+pub(super) fn targeted(m: &Mutation, view: &dyn StateView, opts: &PlanOptions) -> bool {
+    m.ops.iter().all(|op| match op {
+        Op::FileAttach(_) | Op::FilePut(_) => true,
+        Op::Document(d) => m.source == Source::External && d.new.is_some(),
+        Op::UnindexedMarkdownPut(_) => matches!(opts.stage, Stage::Head),
+        Op::Create(_) | Op::OrdinaryFileToRecord(_) | Op::UnindexedMarkdownToRecord(_) => {
+            matches!(opts.stage, Stage::Head) && view.catalog().types().is_empty()
+        }
+        _ => false,
+    })
+}
+
+fn resources(state: &dyn StateView, targeted: bool) -> io::Result<Json> {
+    let mut files = json!({});
+    let c = state.catalog();
+    if targeted
+        && c.types().is_empty()
+        && c.contracts().is_empty()
+        && c.implementations().is_empty()
+        && c.issues().is_empty()
+    {
+        // In an untyped collection the settings and locks are the only
+        // definitions. The lock also owns managed schema paths.
+        for path in [CONFIG_PATH, LOCK_PATH, PROVISION_LOCK_PATH] {
+            if let Some(s) = state.resource(path) {
+                files[path] = json!(&*s);
+            }
+        }
+    } else {
+        for path in state.resource_paths() {
+            let s = state
+                .resource(&path)
+                .ok_or_else(|| invalid("resource missing in StateView"))?;
+            files[&path] = json!(&*s);
+        }
+    }
+    Ok(files)
+}
+
+#[derive(Default)]
+struct Held {
+    record: Option<StoredRecord>,
+    file: Option<StoredFile>,
+    tombstone: Option<Tombstone>,
+}
+impl Held {
+    fn any(view: &dyn StateView, id: Uuid, tombstone: bool) -> Self {
+        if let Some(r) = view.record(&id) {
+            return Self {
+                record: Some(r),
+                ..Self::default()
+            };
+        }
+        let file = view.file(&id);
+        let tombstone = if file.is_none() && tombstone {
+            view.tombstone(&id)
+        } else {
+            None
+        };
+        Self {
+            file,
+            tombstone,
+            ..Self::default()
+        }
+    }
+
+    // Single creates, uploads and reindex operations have distinct sources.
+    // Fetch just their prerequisites. Preserve the distinction between a
+    // missing live file and an identity held by a retained deletion.
+    fn initial(
+        view: &dyn StateView,
+        op: &Op,
+        paths: &mut Paths,
+    ) -> io::Result<Option<(Uuid, Self)>> {
+        let mut row = Self::default();
+        let id = match op {
+            Op::Create(c) => {
+                row.record = view.record(&c.id);
+                if row.record.is_none() {
+                    row.tombstone = view.tombstone(&c.id);
+                }
+                if row.record.is_none() && row.tombstone.is_none() {
+                    row.file = view.file(&c.id);
+                }
+                c.id
+            }
+            Op::UnindexedMarkdownPut(p) => {
+                row.record = view.record(&p.id);
+                if row.record.is_none() {
+                    row.file = view.file(&p.id);
+                }
+                if row.record.is_none() && row.file.is_none() {
+                    paths.observe(view, &p.path);
+                    row.tombstone = view.tombstone(&p.id);
+                }
+                p.id
+            }
+            Op::UnindexedMarkdownToRecord(p) => {
+                row.file = view.file(&p.id);
+                // Reindexing never assigns a new path. The exact file is the
+                // source, and a missing one must reach Blood as not_found.
+                paths.checked.insert(path_key(&p.path));
+                p.id
+            }
+            Op::OrdinaryFileToRecord(p) => {
+                row.file = view.file(&p.id);
+                if row.file.is_none() {
+                    paths.checked.insert(path_key(&p.path));
+                } else if view.record(&p.id).is_some() || view.tombstone(&p.id).is_some() {
+                    return Err(invalid("multiple holders for promoted file"));
+                }
+                p.id
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some((id, row)))
+    }
+}
+
+pub(super) fn encode(
+    m: &Mutation,
+    state: &dyn StateView,
+    opts: &PlanOptions,
+    inventory: &mut BTreeSet<Uuid>,
+    paths: &mut Paths,
+    targeted: bool,
+) -> io::Result<Json> {
+    let mut first = if targeted && m.ops.len() == 1 {
+        Held::initial(state, &m.ops[0], paths)?
+    } else {
+        None
+    };
+    let mut touched = BTreeSet::new();
+    let mut bodies = json!({});
+    let mut ops = Vec::with_capacity(m.ops.len());
+    for op in &m.ops {
+        let edit = operation(op, &mut touched, inventory)?;
+        for field in [
+            &edit["path"],
+            &edit["from"],
+            &edit["to"],
+            &edit["new"]["path"],
+        ] {
+            if let Some(path) = field.as_str() {
+                paths.observe(state, path);
+            }
+        }
+        ops.push(edit);
+        if let Op::Update(v) = op
+            && v.body_base_text.is_none()
+            && let Some(key) = v.body_base
+            && let Some(body) = state.retained_body(&key)
+        {
+            bodies[key.to_string()] = json!(body);
+        }
+    }
+    let mut files = resources(state, targeted)?;
+    let mut ids = json!({});
+    let mut holders = paths.holders.clone();
+    holders.extend(&touched);
+    if !targeted {
+        holders.extend(inventory.iter().copied());
+    }
+    let mut deleted = json!({});
+    let mut objects = json!({});
+    let mut removed = json!({});
+    // A full plan enumerates records exactly once. Keep a missing holder
+    // distinguishable from a missing edit target, which can be a valid create.
+    let listed = if targeted { vec![] } else { state.record_ids() };
+    let mut records = Vec::with_capacity(listed.len());
+    for id in listed {
+        // A listed ID cannot be absent. Connect's StoreView represents
+        // transient I/O failures as a missing row and remembers the first
+        // error for the caller to check. Re-read the advertised record once
+        // on this same view. Never send a partial snapshot to the worker.
+        let r = state
+            .record(&id)
+            .or_else(|| state.record(&id))
+            .ok_or_else(|| invalid("record missing in StateView"))?;
+        // A destructive edit and its backlink scan must see a sole live
+        // holder. Never drop a file side just because the record table
+        // happened to be enumerated first.
+        if touched.contains(&id) && state.file(&id).is_some() {
+            return Err(invalid("record and file share an identity"));
+        }
+        holders.remove(&id);
+        records.push((id, r));
+    }
+    for id in holders {
+        let held = if first.as_ref().is_some_and(|(key, _)| *key == id) {
+            first.take().unwrap().1
+        } else {
+            Held::any(state, id, touched.contains(&id))
+        };
+        if let Some(r) = held.record {
+            records.push((id, r));
+        } else if let Some(f) = held.file {
+            if f.id != id {
+                return Err(invalid("inconsistent file view"));
+            }
+            inventory.insert(id);
+            paths.holders.insert(id);
+            objects[id.to_string()] = object(f.path, f.kind, f.content);
+        } else if paths.holders.contains(&id) {
+            return Err(invalid("path points to a missing holder"));
+        } else {
+            match held.tombstone {
+                Some(Tombstone::Record { path, doc }) => {
+                    deleted[id.to_string()] = json!({"path":path,"document":&*doc})
+                }
+                Some(Tombstone::File {
+                    path,
+                    kind,
+                    content,
+                }) => removed[id.to_string()] = object(path, kind, content),
+                None => {}
+            }
+        }
+    }
+    records.sort_unstable_by_key(|(id, _)| *id);
+    for (id, r) in records {
+        if id != r.id || !files[&r.path].is_null() {
+            return Err(invalid("inconsistent record view"));
+        }
+        // Updates usually keep the old name. A post-plan path lookup that
+        // returns a holder already encoded in this snapshot adds no input.
+        // Only discovering a different occupant warrants another call.
+        paths.holders.insert(id);
+        files[&r.path] = json!(&*r.source);
+        ids[id.to_string()] = json!(r.path);
+    }
+    let (stage, validation) = match opts.stage {
+        Stage::Head => ("head", "error"),
+        Stage::Submit { level } => ("submit", level.as_str()),
+        Stage::Resurrect => ("resurrect", "error"),
+    };
+    let origin = match m.source {
+        Source::Api => "api",
+        Source::External => "external",
+    };
+    let mode = match m.conflict_mode {
+        ConflictMode::Record => "record",
+        ConflictMode::Reject => "reject",
+    };
+    Ok(json!({"action":"plan_mutation","protocol":PROTOCOL,
+        "state":{"files":files,"ids":ids,"pinned_roles":true,"tombstones":deleted,
+            "objects":objects,"file_tombstones":removed,"inclusion":settings(&state.settings()),
+            "retained_bodies":bodies},
+        "mutation":{"ops":ops,"source":origin,"stage":stage,"validation":validation,
+            "clock_ms":m.clock.instant_ms,"timezone":m.clock.tz,"local_date":m.clock.local_date,
+            "seed":Hash(m.seed).to_hex(),"conflict_mode":mode}}))
+}

@@ -1,6 +1,9 @@
 // Reference-only adapter. The authority supplies both replicas, the planner,
 // the in-memory stores and the fake log. All identifiers and clocks here are
 // deterministic fixture values. No configured service or credentials.
+#[cfg(feature = "blood-planner")]
+mod bridge;
+
 use mdbn_replica::{
     Clock, CorePlanner, DeviceSecrets, Host, Replica, ReplicaConfig, UtcOnly,
     api::{ClientApi, SessionAuth, SessionId, Target},
@@ -180,7 +183,10 @@ impl Node {
         let mut r = Replica::open(
             cfg,
             store,
+            #[cfg(not(feature = "blood-planner"))]
             Box::new(CorePlanner),
+            #[cfg(feature = "blood-planner")]
+            bridge::planner(n),
             Box::new(PlainSealer::for_device(device)),
             host,
             DeviceSecrets {
@@ -332,7 +338,12 @@ fn main() {
     for line in io::stdin().lock().lines() {
         let text = line.unwrap();
         if !text.trim().is_empty() {
-            println!("{}", run(serde_json::from_str(&text).unwrap()));
+            let input: J = serde_json::from_str(&text).unwrap();
+            #[cfg(feature = "blood-planner")]
+            let input = bridge::prepare(input);
+            println!("{}", run(input));
         }
     }
+    #[cfg(feature = "blood-planner")]
+    bridge::report();
 }
