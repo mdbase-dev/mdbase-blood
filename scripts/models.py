@@ -14,7 +14,7 @@ cache = Path(os.getenv("BLOOD_CACHE_DIR") or Path(os.getenv("XDG_CACHE_HOME") or
 vendor = root / "vendor" / "verify"
 # The release kit supplies this exact package source tree. A digest over
 # path + contents is independently checkable with the Python standard library.
-source_digest = "10e4c9a12dee83bc822a57fcf026f23398e3b4fd1e93da5dae7fa44ce3e94b17"
+source_digest = "19d3ddb37c97c5ac9a5dd500f4c9661581c8759062744ffe36c1ae2da43f4823"
 
 
 def verify_key():

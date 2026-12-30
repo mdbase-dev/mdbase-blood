@@ -326,7 +326,7 @@ Simple cases varied with load. Compiling the combined rule once reduced median o
 
 ## Real folder API
 
-See [saving and reopening 10,000 notes](folder-performance.md) for the newer alternating runs, whole-operation traces, first-query costs, Rust storage experiment and reproduction commands. The earlier measurements below give historical context.
+See [saving and reopening 10,000 notes](folder-performance.md) for the newer alternating runs, whole-operation traces, first-query costs, Rust storage experiment and reproduction commands. The [Blood 0.0.28 upgrade](compiler-upgrade.md) holds those optimizations constant and compares artifact size, build settings, queries and compatibility. The earlier measurements below give historical context.
 
 `node scripts/bench-local.mjs --vault --reference --runs 5` makes three separate copies of the test vault after an in-memory migration. Each copy has 10,000 content notes including 4,200 tasks, 17 type files and the collection configuration. The same public folder methods run on each copy, including journal, lock and local database costs. The comparison checks revision hashes, returned paths and titles, edited bytes, an external change, preserved IDs after reopening and the last query page. The write clock is checked against the time interval separately before comparing the documents.
 

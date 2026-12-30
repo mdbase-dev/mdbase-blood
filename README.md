@@ -8,7 +8,7 @@ This is an **experimental implementation**. Use a disposable copy of a collectio
 
 With a [local archive](docs/releases.md), use the included `build/mdbase` or open `build/playground.html` in Chrome. `make bundle` produces the small source and binary archive. `make offline-kit` includes the pinned Blood distribution and checks a rebuild from an empty compiler cache.
 
-Build a standalone command with Make, Clang and a system linker. The native executable reads local collections without Node.js, a Rust runtime or an installed Blood compiler. `make setup` downloads and checks the pinned Blood 0.0.26 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
+Build a standalone command with Make, Clang and a system linker. The native executable reads local collections without Node.js, a Rust runtime or an installed Blood compiler. `make setup` downloads and checks the pinned Blood 0.0.28 archive under `.tools/`. The installer knows Linux x86-64 and arm64 and macOS arm64. Development and testing here used Linux x86-64.
 
 ```sh
 make setup
@@ -231,6 +231,8 @@ node scripts/bench-history.mjs --size 50000 --rounds 15
 node scripts/bench-session.mjs --sizes 1000,10000 --runs 12 --workloads read,query,sync,write
 node scripts/bench.mjs --rust --sizes 1000,10000 --runs 5 --workloads query,read,validate,links
 ```
+
+[Saving and reopening 10,000 notes](docs/folder-performance.md) compares the default folder checks with Connect's Rust storage and an embedded Blood planner. The [compiler comparison](docs/compiler-upgrade.md) covers the move from Blood 0.0.26 to 0.0.28, including compatibility, Wasm size and build time. Wasm builds request four workers by default and other targets request two. Set `BLOOD_JOBS` to override both.
 
 [Verification notes](docs/verification.md) describe the independent comparisons, corpus boundaries, performance measurements and remaining differences.
 

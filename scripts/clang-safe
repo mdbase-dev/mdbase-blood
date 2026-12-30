@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Blood 0.0.26 warns of an optimizer bug in Clang 23.1.4. Keep LLVM's
+# Blood warns of an optimizer bug in Clang 23.1.4. Keep LLVM's
 # loop and SLP vectorizers off on that toolchain.
 set -eu
 cc=${CLANG:-clang}

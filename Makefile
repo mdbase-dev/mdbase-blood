@@ -1,6 +1,11 @@
 .DEFAULT_GOAL := all
 BLOOD ?= $(if $(wildcard .tools/blood),./.tools/blood,blood)
 export BLOOD_TOOLCHAIN := local
+# Blood 0.0.28 also uses BLOOD_JOBS to limit the Wasm ThinLTO linker.
+# Keep an explicit environment or command-line cap for shared builders.
+ifeq ($(origin BLOOD_JOBS),undefined)
+build/mdbase.wasm: export BLOOD_JOBS := 4
+endif
 export BLOOD_JOBS ?= 2
 export BLOOD_CC ?= $(CURDIR)/scripts/clang-safe
 ifneq ($(wildcard .tools/blood),)
