@@ -1,6 +1,58 @@
 # Saving and reopening 10,000 notes
 
-## Paired runs
+## All folder changes together
+
+I repeated the original comparison on 0.0.26 using the completed host changes through `d7f0a93`. Both sides used the same benchmark scripts from `4351dcf`. The [round data](measurements/README.md) includes the load samples and per-operation timings. Each of the four rounds reversed the previous order. Each host had a fresh process and folder, seven saves, three reopens, 16 warmups and 101 measured requests per query. The table gives the median of the round medians in ms. The last row is the independent Rust control.
+
+| Host | Code | Save | Reopen | Through first page | Lookup | Sorted page | Load |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node native | Before | 133.50 | 875.28 | 1063.91 | 0.34 | 1.28 | 13.5–26.4 |
+| Node native | After | 74.97 | 710.37 | 939.02 | 0.36 | 1.54 | 12.3–26.2 |
+| Node Wasm | Before | 103.27 | 899.48 | 1524.11 | 0.24 | 1.06 | 9.4–26.4 |
+| Node Wasm | After | 60.12 | 833.43 | 1875.10 | 0.23 | 1.13 | 9.4–26.8 |
+| Standalone | Before | 84.65 | 467.22 | 655.11 | 0.20 | 0.85 | 10.2–24.6 |
+| Standalone | After | 84.31 | 333.94 | 542.06 | 0.24 | 1.06 | 10.7–24.0 |
+| Blood planner with Rust storage | Before | 20.38 | 341.44 | 355.56 | 4.03 | 11.26 | 11.0–23.5 |
+| Blood planner with Rust storage | After | 14.60 | 333.43 | 348.16 | 4.52 | 13.17 | 11.3–23.1 |
+| Stock Rust | — | 5.71 | 355.55 | 369.92 | 3.29 | 10.58 | 11.6–21.1 |
+
+Saves improved in all four pairs for both Node hosts, with a typical within-pair drop of 43% for native and 44% for Wasm. Native reopened sooner in four rounds and Wasm in three. The time from reopen through one lookup fell from 1,057 to 726 ms for native and from 1,499 to 852 ms for Wasm. The standalone open improved in all four rounds. Its saves split two and two, and the medians were close.
+
+Using the revised planner with Rust storage took 14.60 ms per save. The two planner calls, including conversion and storage callbacks, accounted for 8.10 ms, down from 16.93 ms. This combination took about 2.6 times as long as stock Rust for a save. Reopens were close. Both use Rust for folder storage and queries. The small reopen lead here disappeared in other runs.
+
+The Wasm first sorted page is the exception. This is where the revised host finally builds the full index. The median across four rounds went from 1,524 to 1,875 ms. The revised host was faster in two of the four. The last round alone ranged from 861 to 2,975 ms in three consecutive opens of the revised build. The warm query medians also varied. The final comparison uses adjacent visits to one folder.
+
+### Consecutive opens of a single history
+
+Use two builds of the same host on different visits to one disposable folder. Each visit starts a new process. It must read the last writer's updated title, path, ID and exact revision on disk before saving another edit. Twelve pairs after warmup reverse order each time. The path, title and all untouched revisions must agree on the first sorted page. The table gives the median in each client and the median of the differences within pairs. Each warm query uses 25 calls after four warmups. A negative difference means less elapsed time with the folder changes. [Visit data](measurements/host-visits.csv) also shows the first read and the first lookup separately.
+
+| Host | Request | Before | After | Paired difference | Faster after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Node native | save | 137.62 | 71.67 | -61.168 | 12/12 |
+| Node native | reopen | 908.72 | 608.94 | -291.590 | 12/12 |
+| Node native | through page | 1150.80 | 852.98 | -283.939 | 12/12 |
+| Node native | lookup | 0.65 | 0.68 | 0.035 | 5/12 |
+| Node native | sorted page | 1.29 | 1.30 | 0.111 | 5/12 |
+| Node Wasm | save | 163.07 | 90.98 | -68.399 | 12/12 |
+| Node Wasm | reopen | 1152.78 | 871.56 | -290.870 | 12/12 |
+| Node Wasm | through page | 2072.98 | 1773.32 | -235.253 | 10/12 |
+| Node Wasm | lookup | 0.55 | 0.65 | 0.025 | 6/12 |
+| Node Wasm | sorted page | 1.41 | 1.45 | 0.004 | 6/12 |
+| Standalone | save | 105.39 | 98.15 | -7.057 | 8/12 |
+| Standalone | reopen | 580.13 | 393.24 | -213.650 | 12/12 |
+| Standalone | through page | 797.79 | 618.20 | -216.032 | 12/12 |
+| Standalone | lookup | 0.51 | 0.57 | 0.034 | 3/12 |
+| Standalone | sorted page | 1.25 | 1.44 | 0.101 | 3/12 |
+
+The one-minute load ranged from 17.4 to 19.4 for Node native, 18.1 to 19.8 for Node Wasm and 15.6 to 16.8 for standalone.
+
+The slow first sorted page in the shorter Wasm comparison did not persist. With adjacent visits the revised host reached that page sooner in 10 of 12 pairs and the first lookup sooner in all 12. Time through the first lookup fell from 2,044 to 894 ms. Building the full index then cost almost another second. Neither set of tests shows an improvement to the cost of the warm sorted query itself. Its median paired difference was 0.004 ms on these visits.
+
+The two Node hosts saved sooner in every pair. Standalone Blood gained more on reopen than on a protected save. The standalone warm lookup and sorted page were slower in 9 of 12 pairs, by 0.034 and 0.101 ms at the median. Both kinds of query ran in well under 2 ms at the median. I would choose the Rust storage option for a write-heavy workload. For an interactive reader it is worth timing a whole session, including the number of queries between opens.
+
+The [compiler comparison](compiler-upgrade.md) keeps the revised folder code on both sides. Its Rust control was also remeasured. Compare the arms within a run, since other work on this 16-thread machine affects both disk and CPU time.
+
+## Earlier paired runs
 
 The default whole-folder check became faster in all four rounds for both Node hosts. The native host saved a title in 74 ms, down from 173 ms. Wasm went from 147 to 80 ms. Opening an existing store was about 30% faster for both. Readiness for a single query improved more than readiness for a sorted page. Rust storage was still the fastest way to save and reopen, including with the embedded Blood planner.
 
@@ -82,6 +134,25 @@ node scripts/bench-pair.mjs --rounds 4 --runs 7 --reopens 3 \
 node --import ./scripts/profile-local.mjs scripts/bench-local.mjs \
   --vault --runs 7 --reopens 3 2>build/folder-phases.log
 node scripts/profile-report.mjs build/folder-phases.log native wasm
+```
+
+For the comparison of all changes together, put the baseline and revised builds in `../before` and `../after`, then run this from the checkout with the Rust control.
+
+```sh
+node scripts/bench-pair.mjs --rounds 4 --runs 7 --reopens 3 --warmups 16 --query-runs 101 \
+  native-old:native:../before native:native:../after wasm:wasm:../after wasm-old:wasm:../before \
+  direct-old:standalone:../before direct:standalone:../after \
+  storage:hybrid:../after original:hybrid:../before rust:rust
+```
+
+For the single-history comparison, use the revised 0.0.26 client to generate the fixture. Run from the revised checkout with `scripts/bench-swap.mjs` and `scripts/folder-fixture.mjs`.
+
+```sh
+for host in wasm native standalone
+do
+  node scripts/bench-swap.mjs --rounds 12 --backend "$host" --queries 25 \
+    --vault ../before .
+done
 ```
 
 For two builds use `label:backend:root` arguments. Give both roots the same `scripts/bench-local.mjs` and `scripts/folder-fixture.mjs`, matching `lib`, `build` and `package.json` from each build, and access to the same fixture and reference. For the original hybrid use the same `hybrid.node` beside that build's `libmdbase.so`. Per-sample output includes raw durations and load, a result fingerprint and planner counts. The summaries include pooled medians as a check on the round medians.
