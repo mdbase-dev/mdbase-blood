@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Compile a test driver against the pinned CorePlanner, Replica, MemStore
+# and FakeLogService. The test-only transport is never linked into Blood.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+root="$PWD"
+d="$root/.reference/replica"
+mkdir -p "$d" build
+git -C "${CONNECT:-$PWD/../mdbase-connect}" archive "$rev" \
+  runtime/{Cargo.toml,Cargo.lock,crates/core,crates/wire,crates/replica,conformance/determinism} | tar -xf - -C "$d"
+cd "$d/runtime"
+git init -q
+sed -i 's/"crates\/\*", "xtask"/"crates\/*", "replica-oracle"/; s/default-members = .*/default-members = ["replica-oracle"]/' Cargo.toml
+mkdir -p replica-oracle/src
+cat > replica-oracle/Cargo.toml <<'CARGO'
+[package]
+name = "replica-oracle"
+version = "0.1.0"
+edition.workspace = true
+[dependencies]
+mdbn-core.workspace = true
+mdbn-wire.workspace = true
+mdbn-replica = { workspace = true, features = ["test-fixtures"] }
+serde_json.workspace = true
+CARGO
+cp "$root/scripts/oracle-replica.rs" replica-oracle/src/main.rs
+if command -v rcargo >/dev/null; then
+  rcargo --pull node-release/replica-oracle build --profile node-release -p replica-oracle
+else
+  cargo build --profile node-release -p replica-oracle
+fi
+cp target/node-release/replica-oracle "$root/build/replica-oracle.new"
+mv "$root/build/replica-oracle.new" "$root/build/replica-oracle"

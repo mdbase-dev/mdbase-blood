@@ -131,6 +131,12 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
+.PHONY: replica-oracle replica-reference
+replica-oracle:
+	scripts/build-replica-oracle
+replica-reference:
+	node scripts/replica-reference.mjs
+
 .PHONY: testbed standalone models interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs
