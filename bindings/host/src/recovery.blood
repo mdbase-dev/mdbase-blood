@@ -12,6 +12,11 @@ priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliErr
     if files.kind != .List || files.items.is_empty() || files.items.len() > 100000 ||
        delta.get("put").kind != .List || delta.get("remove").kind != .List { fail invalid_pending() }
     if delta.has("client_receipt") { check_client_row(delta.get("client_receipt"))? }
+    let asset = delta.get("asset")
+    if delta.has("asset") {
+        check_asset_delta(asset)?
+        if !delta.has("client_receipt") || delta.has("asset_native") { fail invalid_pending() }
+    }
     let names: Set<str> = Set.new()
     for entry in files.items {
         let name = entry.field("name")
@@ -23,6 +28,16 @@ priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliErr
             }
         }
         if entry.get("old").strict(entry.get("new")) { fail invalid_pending() }
+        if asset_member(asset,name) {
+            let old = if name == asset.field("from") { asset.get("before") } else { nil() }
+            let next = if name == asset.field("to") { asset.get("after") } else { nil() }
+            if !old.strict(entry.get("old")) || !next.strict(entry.get("new")) { fail invalid_pending() }
+        }
+    }
+    if delta.has("asset") {
+        for path in [asset.field("from"),asset.field("to")] {
+            if !path.is_empty() && !names.contains(path) { fail invalid_pending() }
+        }
     }
     let ids: Set<str> = Set.new()
     for key in delta.get("remove").items {
@@ -56,11 +71,15 @@ priv fn pending_matches_journal(files: Value,journal: NativeJournal) -> bool {
     }
     true
 }
-priv fn observed_side(disk: HostScan,pending: Value,side: str) -> bool {
+priv fn observed_side(root: str,disk: HostScan,pending: Value,asset: Value,side: str) -> bool needs { std.sys.Fs } fails { CliError } {
     for file in pending.items {
         let path = file.field("name")
         if disk.skipped.get_view(path).is_some() { return false }
         let expect = file.get(side)
+        if asset_member(asset,path) {
+            if view_file(disk.disk,path).is_some() || !asset_side(root,path)?.strict(expect) { return false }
+            continue
+        }
         if view_file(disk.disk,path) is .Some(source) {
             if expect.kind != .Text || journal_hash(source.text) != expect.text { return false }
         } else if expect.kind != .Null { return false }
@@ -104,13 +123,14 @@ priv fn recover_host(lease: HostLease,file: StoreFile,db: IdentityDb) needs { Li
     // Without a published manifest the writer may have died just before
     // publication, or after retiring it. Refuse mixed or unrelated bytes.
     let disk = observe_host(lease,db,files,false)?
-    if !observed_side(disk,files,"new") {
-        if !published && observed_side(disk,files,"old") { forget_pending(db,id)?; return }
+    if !observed_side(root,disk,files,delta.get("asset"),"new")? {
+        if !published && observed_side(root,disk,files,delta.get("asset"),"old")? { forget_pending(db,id)?; return }
         fail store_failure("The files do not match the prepared identity update")
     }
     let changed: Vec<str> = []
     for item in files.items { changed.push(item.field("name")) }
     assign_file_ids(mut delta,disk.disk)
+    bind_installed_asset(root,mut delta)?
     verify_lease(lease)?
     check_store(file)?
     finish_bindings(db,id,delta,disk.disk,changed)?

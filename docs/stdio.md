@@ -38,6 +38,29 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 - A write grant permits `preflightRename`, `preflightDelete` and `dryRun` with no file changes or durable receipt. The process verifies that the whole response can be encoded before committing any files.
 - An accepted write is already confirmed and published to this folder. Sequence zero means local only. This does not acknowledge a server or another replica. A stale revision, external edit, unresolved hold or losing merge fails explicitly. A conflicting SDK write cannot silently become a held local version. The SDK can inspect and resolve holds left by the folder library.
 
+## Attachments in a real folder
+
+The file API uses ordinary files in the directory. This example assumes `apply: true` and a fresh destination.
+
+```js
+const files = session.client.files;
+const upload = await files.upload('maps/Loch.jpg', bytes, { mutationId: sdk.uuidv7() });
+await upload.confirmed;
+const file = await files.get(upload.fileId);
+const saved = await files.move(file, 'archive/Loch.jpg', {
+  updateRefs: true, ifRevision: file.digest
+});
+await saved.confirmed;
+const moved = await files.get(file.id);
+const copy = await files.download(moved);
+```
+
+- `upload` can take a `Uint8Array` or a `Blob`. Supply `fileId` and `ifRevision` to replace an existing file. A new upload cannot silently overwrite an occupied path. `files.delete(view)` checks the revision captured in that view. Reusing a mutation ID with different content fails.
+- Transfers can resume by chunk index on the same connection. Each upload expires after 15 minutes idle. One connection accepts eight incomplete uploads totalling up to 128 MiB, with 1 MiB chunks and a 64 MiB file limit. The buffer stays in process memory until commit or cancellation. After disconnect, retry from the start with the same mutation ID to recover a lost reply.
+- `move` defaults to repairing references. A move and every edited note share one journal, commit marker and change-feed version. File operations have separate `submit` requests. The host rejects a mixed record and file batch before publication. External edits and holds have the same protection as ordinary folder writes. A folder has no distributed file-conflict log.
+- A file write upgrades the side database to format 5. It keeps the UUID associated with a filesystem identity through SDK moves and replacements. External in-place changes and renames keep that identity. An outside program that swaps in a new inode creates a distinct file. Deleting the database loses the mappings and retry receipts. The native and Node/Wasm hosts understand format 5. Earlier builds refuse it.
+- Discovery skips symbolic and multiply linked files. It also skips nested collections, internal directories and paths claimed by text ingestion. A rejected transfer never publishes a partial file. New uploads start with owner-only permissions. Replacements and moves preserve the file's permission bits.
+
 ## Following a folder
 
 `client.live(query, {include})` sends a snapshot, then incremental updates to membership, records, order and metadata. Complete projected records are compared, including resolved links. `live.setQuery` replaces the window. Close subscriptions with `live.close()`. A connection allows up to 32 active queries and 4 MiB of query parameters.
@@ -84,6 +107,6 @@ The first enabled submit upgrades the side database to format 4 before staging f
 
 `make sdk-stdio` uses the stock SDK from the pinned Editor distribution and a real subprocess. It also exercises the pinned Editor's production `NextEditorRecords` and `NativeNoteObservation` modules. They read and change a real temporary folder, including a three-page inventory, a rename with a backlink, an outside edit, an atomic batch, deletion and restoration, and a lost create reply followed by changes to the form. Only the lost reply is simulated after the file is already published.
 
-`make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 24 interruptions cover creating a definition with its first typed note and installing a pack with its lock. No crash controls are compiled into the release command.
+`make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 24 interruptions cover creating a definition with its first typed note and installing a pack with its lock. Another 52 kill the process while moving an image with link repair or replacing its non-UTF-8 bytes, then check both recovery hosts and repeat the original request. No crash controls are compiled into the release command.
 
 The local server rejects unsupported operations, partial batches and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).

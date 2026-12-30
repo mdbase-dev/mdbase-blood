@@ -1,0 +1,153 @@
+namespace mdbase
+
+// Chunks are private to one connection. They may arrive out of order.
+// Only commit_upload enters the planner and the folder transaction.
+priv struct LocalUpload {
+    transfer: str
+    binding: str
+    expires: i64
+    mutation: str
+    id: str
+    path: str
+    size: u64
+    digest: str
+    replace: bool
+    guard: str
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    have: Set<u64> = Set.new()
+    received: u64 = 0
+}
+priv fn upload_problem(code: str,reason: str) -> CliError {
+    CliError {code:code.clone(),reason:reason.clone(),message:"File transfer: $reason"}
+}
+priv fn upload_request(u: LocalUpload,hash: str,now: i64,seed: str) -> ClientWrite {
+    let op = single("op",string("file_put")).with("id",string(u.id)).with("path",string(u.path))
+    op.put("content",asset_descriptor(hash,u.size))
+    if !u.guard.is_empty() { op.put("if_revision",string(u.guard)) }
+    let ops = list()
+    ops.items.push(move op)
+    let change = single("ops",move ops).with("source",string("api"))
+    change.put("clock_ms",integer(now))
+    change.put("stage",string("submit"))
+    change.put("details",boolean(false))
+    change.put("seed",string(seed))
+    ClientWrite {mutation:u.mutation.clone(),change:move change,dry:false,include:obj()}
+}
+priv fn check_upload_receipt(db: IdentityDb,write: ClientWrite) needs { LocalSql } fails { CliError } {
+    let prior = client_row(db,write.mutation)?
+    if prior.kind != .Missing && prior.field("digest") != request_digest(write) {
+        fail upload_problem("conflict","mutation_collision")
+    }
+}
+priv fn file_progress(u: LocalUpload) -> Vec<u8> fails { CliError } {
+    let payload = cb_map()
+    payload.add(0,wire_id(u.transfer)?)
+    payload.add(1,cb_uint(0))
+    payload.add(2,cb_uint(u.received))
+    payload.add(3,cb_uint(u.size))
+    client_push("transfer_progress",move payload)?
+}
+priv fn upload_token(u: LocalUpload) -> Cbor fails { CliError } {
+    let keys = cb_array()
+    for i in 0..(u.size+1048575)/1048576 {
+        if u.have.contains(i) { keys.items.push(cb_uint(i)) }
+    }
+    let out = cb_map()
+    out.add(0,wire_id(u.transfer)?)
+    out.add(1,cb_uint(1048576))
+    out.add(2,move keys)
+    out.add(3,cb_int(u.expires))
+    out.add(4,wire_id(u.id)?)
+    move out
+}
+priv fn open_upload(folder: LocalFolder,mut uploads: Vec<LocalUpload>,p: Cbor,transfer: str,now: i64)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    client_fields(p,6)?
+    let path = client_string(p.field(1))?
+    let size = file_number(p.field(2))?
+    if size > 67108864 { fail asset_limit() }
+    let binding = std.enc.hex_32(std.crypto.sha256(client_wire_bytes(p)?))
+    let total = size
+    for i in 0..uploads.len() {
+        total += uploads[i].size
+        if uploads[i].transfer != transfer { continue }
+        if uploads[i].binding != binding { fail upload_problem("conflict","transfer_collision") }
+        uploads[i].expires = now+900000
+        return upload_token(uploads[i])?
+    }
+    if uploads.len() >= 8 || total > 134217728 { fail file_capacity() }
+    if !host_filename(path) || path.len() > 4096 { fail upload_problem("invalid_request","file_path") }
+    let mutation = if p.field(6).kind == .Missing {
+        let ids = id_stream(single("seed",string(cli_seed()?)))
+        ids.uuid_v7(now)
+    } else { client_id(p.field(6))? }
+    let replace = p.field(4).kind != .Missing
+    let id = if replace { client_id(p.field(4))? } else { derived_asset_id(folder.lease.root,"upload:$mutation") }
+    let digest = if p.field(3).kind == .Missing { "" } else { client_hash(p.field(3))? }
+    let guard = if p.field(5).kind == .Missing { "" } else { client_hash(p.field(5))? }
+    let u = LocalUpload {transfer:transfer.clone(),binding:move binding,expires:now+900000,mutation:move mutation,
+                         id:move id,path:move path,size,digest:move digest,guard:move guard,replace}
+    if !u.digest.is_empty() {
+        check_upload_receipt(folder.db,upload_request(u,part(u.digest,7,u.digest.len()),now,""))?
+    }
+    u.bytes = std.bytes.Bytes.zeroed(size)
+    let token = upload_token(u)?
+    uploads.push(move u)
+    move token
+}
+priv fn upload_chunk(mut u: LocalUpload,p: Cbor,now: i64) -> Cbor fails { CliError } {
+    client_fields(p,2)?
+    let index = file_number(p.field(1))?
+    let data = p.field(2)
+    if data.kind != .Bytes || index >= (u.size+1048575)/1048576 { fail upload_problem("invalid_request","chunk_size") }
+    let start = index*1048576
+    let len = if u.size-start < 1048576 { u.size-start } else { 1048576u64 }
+    if data.bytes.len() != len { fail upload_problem("invalid_request","chunk_size") }
+    if u.have.insert(index) {
+        u.bytes.copy_from_slice(start,data.bytes,0,len)
+        u.received += len
+    } else if !std.bytes.eq(u.bytes.view_range(start,start+len),data.bytes) { fail upload_problem("conflict","chunk_collision") }
+    u.expires = now+900000
+    let reply = cb_map()
+    reply.add(0,cb_uint(u.have.len()))
+    move reply
+}
+priv fn finish_upload(mut folder: LocalFolder,mut peer: WirePeer,u: LocalUpload,now: i64)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    if u.received != u.size { fail upload_problem("invalid_request","incomplete_upload") }
+    let hash = std.enc.hex_32(std.crypto.sha256(u.bytes.view_of()))
+    if !u.digest.is_empty() && u.digest != "sha256:$hash" { fail upload_problem("invalid_request","digest_mismatch") }
+    let write = upload_request(u,hash,now,cli_seed()?)
+    check_upload_receipt(folder.db,write)?
+    client_execute(mut folder,mut peer,write,u.replace,u.bytes)?
+}
+priv fn wire_upload(mut folder: LocalFolder,mut peer: WirePeer,method: str,p: Cbor)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    if !peer.apply { fail CliError {code:"forbidden",reason:"read_only",message:"Open the folder with --apply to enable writes"} }
+    assert_ownership(folder)?
+    let now = hosted_now()
+    let transfer = client_id(p.field(0))?
+    let i = 0u64
+    while i < peer.uploads.len() {
+        if now >= peer.uploads[i].expires { let _ = try peer.uploads.swap_remove(i) }
+        else { i += 1 }
+    }
+    if method == "open_upload" { return open_upload(folder,mut peer.uploads,p,transfer,now)? }
+    if method != "upload_chunk" { client_fields(p,0)? }
+    for slot in 0..peer.uploads.len() {
+        if peer.uploads[slot].transfer != transfer { continue }
+        if method == "upload_chunk" {
+            let reply = upload_chunk(mut peer.uploads[slot],p,now)?
+            peer.snapshot = file_progress(peer.uploads[slot])?
+            return move reply
+        }
+        let u = peer.uploads.swap_remove(slot) ?? { fail cli_error("Missing transfer") }
+        if method == "abort_upload" { return cb_null() }
+        match try finish_upload(mut folder,mut peer,u,now) {
+            .Ok(reply) => { return move reply }
+            .Err(e) => { peer.uploads.push(move u);fail e }
+        }
+    }
+    if method == "abort_upload" { return cb_null() }
+    fail upload_problem("not_found","transfer_expired")
+}

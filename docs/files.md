@@ -10,6 +10,8 @@ Check the second effect of entry 2. Its rewritten note now refers to `maps/Ridge
 
 The [SDK connector](sdk.md#files-and-offline-bytes) can use these descriptors with real local bytes in memory, SQLite or IndexedDB. It checks content on storage and download. The planner handles the same operations with only metadata.
 
+For `client.files.upload`, guarded replacement, moving with link repair, streaming reads and deletion against physical files, see [the SDK folder host](stdio.md#attachments-in-a-real-folder). The commands here work with histories and descriptors.
+
 ## What the engine knows
 
 Blood tracks an ordered local [record history](history.md). Records, files and deleted holders share one ID namespace. Live holders share one case-folded, normalized path namespace. A file has a path, a kind (`ordinary` or `unindexed_markdown`) and one immutable descriptor. The engine works on the descriptor only. A host supplies trusted metadata, stores the actual bytes, and handles capture, authentication, authorization, network transfers and storage transactions. These operations never read, move or delete a physical attachment.

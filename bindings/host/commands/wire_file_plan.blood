@@ -1,0 +1,102 @@
+namespace mdbase
+
+// Only the requested file needs a content descriptor. Other file names
+// participate in destination checks and link resolution, never in queries.
+priv struct FileIntent {
+    holders: Vec<ObservedRecord> = []
+    expected: Value = missing()
+    prior: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+priv fn asset_descriptor(hash: str,size: u64) -> Value {
+    single("kind",string("blob")).with("revision",string("sha256:$hash")).with("blob_id",string(hash))
+        .with("size",integer(size.to_i64())).with("id_epoch",integer(0)).with("part_size",integer(1048576))
+}
+
+priv fn file_intent(folder: LocalFolder,write: ClientWrite,replace: bool)
+    -> FileIntent needs { LibraryHost } fails { CliError } {
+    let ops = write.change.get("ops")
+    let file = for op in ops.items { if op.field("op").starts_with("file_") { break true } } else { false }
+    if !file { return FileIntent {} }
+    if ops.items.len() != 1 { fail host_failure("upgrade_required","Submit each local file change separately") }
+    let op = ops.items[0]
+    let kind = op.field("op")
+    let id = op.field("id")
+    let to = if kind == "file_put" { op.field("path") } else { op.field("to") }
+    if kind != "file_delete" && !asset_path(folder.state,to) {
+        fail CliError {code:"invalid_request",reason:"not_a_file_path",message:"Expected an ordinary file path"}
+    }
+    let index = asset_index(folder)?
+    let from = index.ids.get(id) ?? ""
+    if from.is_empty() && (kind != "file_put" || replace || op.has("if_revision")) { fail missing_asset() }
+    if kind == "file_put" && !replace && !from.is_empty() { fail asset_conflict() }
+    if !to.is_empty() {
+        let existing = index.folded.get(path_key(to)) ?? ""
+        if !existing.is_empty() && existing != from {
+            fail CliError {code:"conflict",reason:"path_taken",message:"Another file already uses this path"}
+        }
+        let _ = journal_parent_exists(folder.lease.root,to)?
+    }
+    let intent = FileIntent {}
+    let before = ""
+    for path in index.paths {
+        let .Some(item) = index.assets.get_view(path) else { fail asset_conflict() }
+        let content = missing()
+        if path == from {
+            intent.prior = asset_bytes(folder.lease.root,item)?
+            before = std.enc.hex_32(std.crypto.sha256(intent.prior.view_of()))
+            content = asset_descriptor(before,intent.prior.len())
+        } else if !op.get("update_refs").yes() { continue }
+        intent.holders.push(ObservedRecord {id:item.id.clone(),path:path.clone(),live:true,file_kind:"ordinary",content:move content})
+    }
+    let after = if kind == "file_delete" { "" } else if kind == "file_put" { op.get("content").field("blob_id") } else { before.clone() }
+    let expected = single("id",string(id)).with("from",string(from)).with("to",string(to))
+    expected.put("before",string(before))
+    expected.put("after",string(after))
+    expected.put("binding",string(index.binding))
+    intent.expected = move expected
+    move intent
+}
+priv fn attach_files(mut h: RecordHistory,mut intent: FileIntent) fails { CliError } {
+    if intent.expected.kind == .Missing { return }
+    // Text holders, including tombstones, may never be reused as files.
+    if (try h.by_id.get(intent.expected.field("id"))) is .Ok { fail asset_conflict() }
+    while !intent.holders.is_empty() {
+        let holder = intent.holders.try_pop() ?? { break }
+        if (try h.adopt(move holder)) is .Err { fail asset_conflict() }
+    }
+}
+
+// The durable delta must be exactly the binary operation the planner
+// approved. Keep the note effects, including every reference rewrite, in
+// the ordinary text path. An identical replacement still gets a receipt.
+priv fn file_local_result(h: RecordHistory,batch: LocalBatch,planned: Value,expected: Value) -> Value fails { CliError } {
+    if expected.kind == .Missing { return client_local_result(h,batch,planned)? }
+    let records = list()
+    let changed = false
+    for effect in planned.get("effects").items {
+        let action = effect.field("kind")
+        if action != "put_file" && action != "remove_file" { records.items.push(effect.clone()); continue }
+        let remove = expected.field("to").is_empty()
+        let path = if remove { expected.field("from") } else { expected.field("to") }
+        if changed || (action == "remove_file") != remove || expected.field("id") != effect.field("id") ||
+           effect.field("path") != path || (!remove && effect.get("content").field("blob_id") != expected.field("after")) {
+            fail cli_error("Unexpected file effect")
+        }
+        changed = true
+    }
+    let required = expected.field("from") != expected.field("to") || expected.field("before") != expected.field("after")
+    if required != changed { fail cli_error("Incomplete file plan") }
+    let result = h.local_result(batch,planned.with("effects",move records))
+    if changed { result.put("asset",expected.clone()) }
+    else { result.put("unchanged_asset",expected.clone()) }
+    move result
+}
+
+priv fn detach_files(mut h: RecordHistory) fails { CliError } {
+    while h.records.len() > h.undo.count {
+        let holder = h.records.try_pop() ?? { fail cli_error("Missing temporary file") }
+        if holder.file_kind != "ordinary" { fail cli_error("Unexpected new holder during file edit") }
+        let _ = h.by_id.remove(holder.id)
+        if holder.live { let _ = h.by_path.remove(path_key(holder.path)) }
+    }
+}

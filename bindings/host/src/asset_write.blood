@@ -1,0 +1,41 @@
+namespace mdbase
+
+priv fn asset_entry(mut tx: DirectoryWrite,asset: Value,path: str,data: std.bytes.Bytes,mut mode: u32)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let root = tx.journal.root
+    let prior: Option<std.sys.Stat> = if journal_parent_exists(root,path)? { journal_stat("$root/$path")? } else { .None }
+    let original = nil()
+    if path == asset.field("from") {
+        let st = prior ?? { fail journal_conflict(path) }
+        if st.kind != .File || st.nlink != 1 || st.len > 67108864 { fail journal_conflict(path) }
+        mode = st.mode.to_u32() & 511
+        original = single("hash",asset.get("before")).with("bytes",integer(st.len.to_i64()))
+        original.put("mode",integer(mode.to_i64()))
+        let _ = journal_verify("$root/$path",original)?
+    } else if prior.is_some() { fail journal_conflict(path) }
+    let index = tx.journal.entries.len()
+    let next = nil()
+    if path == asset.field("to") {
+        if data.len() > 67108864 { fail asset_limit() }
+        let digest = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+        if digest != asset.field("after") { fail journal_conflict(path) }
+        next = single("hash",string(digest)).with("bytes",integer(data.len().to_i64()))
+        journal_file_bytes("${tx.staging}/$index.new",data.view_of(),mode)?
+    }
+    tx.journal.entries.push(JournalEntry {index,name:path.clone(),original:move original,next:move next})
+}
+priv fn stage_asset(mut tx: DirectoryWrite,folder: LocalFolder,asset: Value,changes: Value,data: std.bytes.Bytes)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    check_asset_delta(asset)?
+    let from = asset.field("from")
+    let to = asset.field("to")
+    for path in [asset.field("from"),asset.field("to")] {
+        if path.is_empty() { continue }
+        if changes.has(path) || !asset_path(folder.state,path) { fail journal_conflict(path) }
+    }
+    // A move carries the old permission bits to the newly staged inode.
+    let mode = 384u32
+    if !from.is_empty() { asset_entry(mut tx,asset,from,data,mut mode)? }
+    if !to.is_empty() && from != to { asset_entry(mut tx,asset,to,data,mut mode)? }
+    if tx.journal.entries.len() > 100000 { fail host_failure("too_large","Too many paths in one transaction") }
+}

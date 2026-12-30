@@ -18,7 +18,7 @@ priv fn client_feed_page(feed: FolderFeed,token: str,limit: u64) -> Cbor fails {
         row.add(1,cb_text(item.field("path")))
         row.add(2,cb_uint(if item.field("kind") == "remove" { 1 } else { 0 }))
         row.add(3,cb_uint(item.get("version").i().to_u64()))
-        row.add(5,cb_uint(0))
+        row.add(5,cb_uint(if item.field("entity") == "file" { 1 } else { 0 }))
         rows.items.push(move row)
     }
     let out = cb_map()

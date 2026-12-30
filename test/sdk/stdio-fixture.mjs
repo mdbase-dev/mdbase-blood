@@ -5,6 +5,15 @@ import {openStdioFolder} from '../../lib/stdio.mjs';
 
 export const binary=process.env.MDBASE_DATA??resolve(import.meta.dirname,'../../build/mdbase-data');
 const root=process.env.MDBASE_TEST_DIR??dirname(binary);
+export function request(id,method,params=null){
+  const frame=sdk.wire.clientFrame.enc({kind:'request',id,method,params});
+  const data=sdk.encode(frame),wire=Buffer.alloc(data.byteLength+4);
+  wire.writeUInt32BE(data.byteLength,0);
+  wire.set(data,4);
+  return wire;
+}
+export const hello=versions=>request(0,'hello',sdk.wire.helloParams.enc({versions,clientName:'pipes',clientVersion:'1'}));
+
 export function folderFixture(t,files){
   const temp=mkdtempSync(join(root,'client-'));
   const folder=join(temp,'notes');

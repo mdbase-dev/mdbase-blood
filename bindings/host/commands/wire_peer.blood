@@ -3,6 +3,7 @@ namespace mdbase
 priv struct WirePeer {
     ready: bool = false
     reads: Vec<FileRead> = []
+    uploads: Vec<LocalUpload> = []
     stream: u64 = 0
     bases: ClientBases = ClientBases {}
     apply: bool = false
@@ -154,6 +155,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
             start_file_read(folder,mut peer,method,params)?
         }
         "ack_chunks" | "cancel_stream" => file_read_control(mut peer,params,method=="cancel_stream")?
+        "open_upload" | "upload_chunk" | "commit_upload" | "abort_upload" => wire_upload(mut folder,mut peer,method,params)?
         "submit" => wire_submit(mut folder,mut peer,params)?
         "receipt" | "await" => {
             assert_ownership(folder)?

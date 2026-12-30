@@ -4,7 +4,7 @@ namespace mdbase
 // Do this BEFORE preparing files so an older binary can't recover the edit
 // while silently forgetting the key that makes resubmission safe.
 priv fn enable_receipts(db: IdentityDb) needs { LocalSql } fails { CliError } {
-    if db.one("PRAGMA user_version",[])?.get("user_version").i() == 4 { return }
+    if db.one("PRAGMA user_version",[])?.get("user_version").i() >= 4 { return }
     db.execute("BEGIN IMMEDIATE")?
     errdefer { let _ = try db.execute("ROLLBACK") }
     db.execute("CREATE TABLE client_receipts(mutation TEXT PRIMARY KEY,digest TEXT NOT NULL,outcome TEXT NOT NULL) STRICT;PRAGMA user_version=4")?
@@ -21,7 +21,7 @@ priv fn check_client_row(row: Value) fails { CliError } {
 // Intentionally retain no old record bytes in the folder database. A
 // compact receipt survives process restarts and keeps old retries harmless.
 priv fn client_row(db: IdentityDb,id: str) -> Value needs { LocalSql } fails { CliError } {
-    if db.one("PRAGMA user_version",[])?.get("user_version").i() != 4 { return missing() }
+    if db.one("PRAGMA user_version",[])?.get("user_version").i() < 4 { return missing() }
     let row = db.one("SELECT mutation,digest,outcome FROM client_receipts WHERE mutation=?",[string(id)])?
     if row.kind != .Missing { check_client_row(row)? }
     move row

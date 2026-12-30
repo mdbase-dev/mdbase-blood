@@ -16,12 +16,13 @@ priv fn client_batch(h: RecordHistory,change: Value) -> LocalBatch {
     move batch
 }
 
-priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,digest: str)
+priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,digest: str,mut files: FileIntent)
     -> ClientDraft fails { CliError } {
     if s.version == std.i64.MAX { fail cli_error("Session version exhausted") }
     let batch = client_batch(h,write.change)
     h.begin_change()
     errdefer h.restore()
+    attach_files(mut h,mut files)?
     let planned = match try s.plan_step(mut h,write.change,true) {
         .Ok(done) => move done
         .Err(e) => {
@@ -34,7 +35,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
         // losing side we could not show or resolve after a restart.
         fail CliError {code:"conflict",message:"Resolve conflicting edits before submitting",reason:"field"}
     }
-    let reply = client_local_result(h,batch,planned)?
+    let reply = file_local_result(h,batch,planned,files.expected)?
     client_check(reply)?
     let applied = client_witness(h,write,planned)?
     // Validate the full response envelope before crossing the commit point.
@@ -47,14 +48,15 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
         let info = single("mutation",string(write.mutation)).with("digest",string(digest))
         info.put("outcome",planned.get("status"))
         reply.put("client_receipt",move info)
+        if files.expected.kind != .Missing { detach_files(mut h)? }
         s.accept_local(mut h)
     }
     ClientDraft {reply:move reply,receipt:move applied,witness:move raw}
 }
 
-priv fn client_plan(mut s: Session,write: ClientWrite,digest: str) -> ClientDraft fails { CliError } {
+priv fn client_plan(mut s: Session,write: ClientWrite,digest: str,mut files: FileIntent) -> ClientDraft fails { CliError } {
     let .Some(history) = s.history.take() else { fail cli_error("The collection is not open") }
-    let attempt = try client_draft(mut s,mut history,write,digest)
+    let attempt = try client_draft(mut s,mut history,write,digest,mut files)
     s.history = .Some(move history)
     match attempt {
         .Ok(draft) => move draft
@@ -70,15 +72,23 @@ priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> 
     needs { LibraryHost } fails { CliError } {
     assert_ownership(folder)?
     let write = client_write(peer,params,hosted_now())?
+    let receipt = client_execute(mut folder,mut peer,write,false,std.bytes.Bytes.new())?
+    Cbor {kind:.Array,items:[move receipt]}
+}
+priv fn request_digest(write: ClientWrite) -> str {
     let fingerprint = write.change.only(["ops","timezone","validation","source","conflict_mode"])
-    let digest = journal_hash(fingerprint.json())
+    journal_hash(fingerprint.json())
+}
+priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientWrite,replace: bool,data: std.bytes.Bytes)
+    -> Cbor needs { LibraryHost } fails { CliError } {
+    let digest = request_digest(write)
     if !write.dry {
         let prior = client_row(folder.db,write.mutation)?
         if prior.kind != .Missing {
             if prior.field("digest") != digest {
                 fail CliError {code:"conflict",reason:"mutation_reused",message:"This mutation ID was already used for another write"}
             }
-            return Cbor {kind:.Array,items:[prior_result(peer,prior)?]}
+            return prior_result(peer,prior)?
         }
         if state_blocked(folder.state) { fail rejected_catalog() }
         if !folder.state.holds.items.is_empty() {
@@ -87,9 +97,14 @@ priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> 
         enable_receipts(folder.db)?
     }
     let _ = data_ok(folder.types())?
-    let draft = client_plan(mut folder.state.engine,write,digest)?
+    let files = file_intent(folder,write,replace)?
+    if !write.dry && files.expected.kind != .Missing { enable_assets(folder.db)? }
+    let draft = client_plan(mut folder.state.engine,write,digest,mut files)?
     if !write.dry {
-        if (try deliver_draft(mut folder,draft.reply,write.change,missing())) is .Err(error) {
+        let sent = if write.change.get("ops").items[0].field("op") == "file_move" {
+            try deliver_draft(mut folder,draft.reply,write.change,missing(),files.prior)
+        } else { try deliver_draft(mut folder,draft.reply,write.change,missing(),data) }
+        if sent is .Err(error) {
             // A rejected publication refreshes the accepted reader.
             peer.version += 4294967296
             if error.code == "conflict" && error.reason.is_empty() { error.reason = "concurrent_modification" }
@@ -97,5 +112,5 @@ priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> 
         }
         remember_client(mut peer,write.mutation,move draft.witness)
     }
-    Cbor {kind:.Array,items:[move draft.receipt]}
+    move draft.receipt
 }

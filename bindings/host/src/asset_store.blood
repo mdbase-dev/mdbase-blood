@@ -1,0 +1,76 @@
+namespace mdbase
+
+// The file itself is authoritative. Persist only the mapping between a
+// physical file and a client UUID. A moved or replaced object may acquire
+// a new inode, so install this binding alongside the operation's receipt.
+priv fn enable_assets(db: IdentityDb) needs { LocalSql } fails { CliError } {
+    if db.one("PRAGMA user_version",[])?.get("user_version").i() == 5 { return }
+    enable_receipts(db)?
+    db.execute("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.execute("ROLLBACK") }
+    db.execute("CREATE TABLE client_assets(native TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL) STRICT;PRAGMA user_version=5")?
+    db.execute("COMMIT")?
+}
+priv fn asset_identities(db: IdentityDb) -> Map<str,str> needs { LocalSql } fails { CliError } {
+    let found: Map<str,str> = Map.new()
+    if db.one("PRAGMA user_version",[])?.get("user_version").i() == 5 {
+        for entry in db.rows("SELECT native,id FROM client_assets",[])?.items {
+            if entry.field("native").is_empty() || !uuid_text(entry.field("id")) { fail store_failure("Invalid local attachment identity") }
+            found.insert(entry.field("native"),entry.field("id"))
+        }
+    }
+    move found
+}
+priv fn check_asset_delta(asset: Value) fails { CliError } {
+    let from = asset.field("from")
+    let to = asset.field("to")
+    if asset.kind != .Object || !uuid_text(asset.field("id")) || (from.is_empty() && to.is_empty()) { fail invalid_pending() }
+    for name in ["from","to"] {
+        let path = asset.field(name)
+        let hash = asset.field(if name == "from" { "before" } else { "after" })
+        if path.is_empty() {
+            if !hash.is_empty() { fail invalid_pending() }
+        } else if !host_filename(path) || !hash_string("sha256:$hash") { fail invalid_pending() }
+    }
+}
+priv fn asset_member(asset: Value,path: str) -> bool {
+    !path.is_empty() && (path == asset.field("from") || path == asset.field("to"))
+}
+priv fn asset_side(root: str,path: str) -> Value needs { std.sys.Fs } fails { CliError } {
+    if !journal_parent_exists(root,path)? { return nil() }
+    let key = "$root/$path"
+    let .Some(st) = journal_stat(key)? else { return nil() }
+    if st.kind != .File || st.len > 67108864 || st.nlink != 1 { fail journal_conflict(path) }
+    let stamp = file_stamp(key)?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(key,st.len) ?? { fail journal_conflict(path) }
+    if bytes.len() != st.len || stamp != file_stamp(key)? { fail journal_conflict(path) }
+    string(std.enc.hex_32(std.crypto.sha256(bytes.view_of())))
+}
+
+// Verify both visible sides before completing the independent SQL commit.
+// The statx identity and digest refer to the same stable regular file.
+priv fn bind_installed_asset(root: str,mut delta: Value) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    if !delta.has("asset") { return }
+    let asset = delta.get("asset")
+    check_asset_delta(asset)?
+    let from = asset.field("from")
+    let to = asset.field("to")
+    if !from.is_empty() && from != to && asset_side(root,from)?.kind != .Null { fail journal_conflict(from) }
+    if to.is_empty() { return }
+    if !journal_parent_exists(root,to)? { fail journal_conflict(to) }
+    let stamp = file_stamp("$root/$to")?
+    if asset_side(root,to)?.text != asset.field("after") { fail journal_conflict(to) }
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail journal_conflict(root) }
+    defer dir.close_quiet()
+    let key = hosted_file_identity(dir,to,stamp)?
+    delta.put("asset_native",string(key))
+}
+priv fn finish_asset(db: IdentityDb,delta: Value) needs { LocalSql } fails { CliError } {
+    let asset = delta.get("asset")
+    check_asset_delta(asset)?
+    let _ = db.write("DELETE FROM client_assets WHERE id=?",[asset.get("id")])?
+    if !asset.field("to").is_empty() {
+        if delta.field("asset_native").is_empty() { fail invalid_pending() }
+        let _ = db.write("INSERT INTO client_assets(native,id) VALUES(?,?)",[delta.get("asset_native"),asset.get("id")])?
+    }
+}

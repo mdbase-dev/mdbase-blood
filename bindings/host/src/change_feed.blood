@@ -18,6 +18,13 @@ priv fn feed_epoch() -> u64 needs { std.sys.Random } fails { CliError } {
     for b in bytes { out = out*256+b.to_u64() }
     out
 }
+priv fn push_event(mut feed: FolderFeed,move event: FolderEvent) {
+    if feed.events.len() == 10000 {
+        feed.low = feed.events[feed.oldest].version
+        feed.events[feed.oldest] = move event
+        feed.oldest = (feed.oldest+1)%10000
+    } else { feed.events.push(move event) }
+}
 priv fn append_feed(mut feed: FolderFeed,old: Map<str,Value>,delta: Value,touched: Value) {
     let visible: Map<str,Value> = Map.new()
     for row in touched.items { visible.insert(row.field("id"),row.clone()) }
@@ -26,7 +33,7 @@ priv fn append_feed(mut feed: FolderFeed,old: Map<str,Value>,delta: Value,touche
         let prior = old.get(id.text) ?? missing()
         visible.insert(id.text.clone(),single("path",string(prior.field("path"))))
     }
-    if visible.is_empty() { return }
+    if visible.is_empty() && !delta.has("asset") { return }
     let version = feed.version+1
     feed.version += 2
     let keys = visible.keys()
@@ -43,13 +50,20 @@ priv fn append_feed(mut feed: FolderFeed,old: Map<str,Value>,delta: Value,touche
         feed.seen.insert(id.clone(),move fingerprint)
         let change = single("id",string(id)).with("path",string(path))
         change.put("kind",string(if revision.is_empty() { "remove" } else { "put" }))
-        let event = FolderEvent {version,index,change:move change}
-        if feed.events.len() == 10000 {
-            feed.low = feed.events[feed.oldest].version
-            feed.events[feed.oldest] = move event
-            feed.oldest = (feed.oldest+1)%10000
-        } else { feed.events.push(move event) }
+        push_event(mut feed,FolderEvent {version,index,change:move change})
         index += 1
+    }
+    if delta.has("asset") {
+        let asset = delta.get("asset")
+        for side in ["from","to"] {
+            let path = asset.field(side)
+            if path.is_empty() || (side == "from" && path == asset.field("to")) { continue }
+            let change = single("id",asset.get("id")).with("path",string(path))
+            change.put("entity",string("file"))
+            change.put("kind",string(if side == "from" { "remove" } else { "put" }))
+            push_event(mut feed,FolderEvent {version,index,change:move change})
+            index += 1
+        }
     }
 }
 priv fn cursor_number(text: str) -> Option<u64> {

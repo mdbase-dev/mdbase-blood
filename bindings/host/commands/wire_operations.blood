@@ -63,6 +63,8 @@ priv fn client_op(raw: Cbor) -> Value fails { CliError } {
         3 => "document"
         4 => "delete"
         5 => "rename"
+        9 => "file_delete"
+        10 => "file_move"
         _ => { fail host_failure("upgrade_required","Unsupported operation on this folder") }
     }
     let keys: Vec<str> = match kind {
@@ -71,6 +73,7 @@ priv fn client_op(raw: Cbor) -> Value fails { CliError } {
                      "base","if_revision","update_refs"]
         "document" => ["base","new","if_revision"]
         "delete" => ["base_revision","if_revision"]
+        "file_delete" => ["if_revision","base"]
         _ => ["from","to","update_refs","if_revision"]
     }
     client_fields(raw,keys.len()+1)?
@@ -84,14 +87,14 @@ priv fn client_op(raw: Cbor) -> Value fails { CliError } {
             continue
         }
         if value.kind == .Missing {
-            if kind == "rename" && key != "if_revision" { fail bad_argument("Incomplete rename request") }
+            if (kind == "rename" || kind == "file_move") && key != "if_revision" { fail bad_argument("Incomplete rename request") }
             continue
         }
         let arg = match key {
             "base_revision" | "body_base" | "if_revision" => string(client_hash(value)?)
             "update_refs" => boolean(client_flag(value)?)
             "body_edits" => client_edits(value)?
-            "base" => client_base(value)?
+            "base" => if kind == "file_delete" { string(client_hash(value)?) } else { client_base(value)? }
             "patch" | "frontmatter" | "add" | "remove" | "unset" => client_value(value)?
             _ => string(client_string(value)?)
         }

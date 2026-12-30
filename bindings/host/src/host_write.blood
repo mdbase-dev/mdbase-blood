@@ -85,8 +85,10 @@ priv fn verify_host_target(root: str,disk: FolderView,path: str) needs { std.sys
     }
 }
 priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str>,changes: Value,delta: Value,
-                       targets: bool,mut prepared: bool) needs { LibraryHost } fails { CliError } {
-    prepare_staged(mut tx,names,folder.state.live.disk.files,changes)?
+                       targets: bool,mut prepared: bool,data: std.bytes.Bytes) needs { LibraryHost } fails { CliError } {
+    stage_documents(mut tx,names,folder.state.live.disk.files,changes)?
+    if delta.has("asset") { stage_asset(mut tx,folder,delta.get("asset"),changes,data)? }
+    seal_staged(tx)?
     assert_ownership(folder)?
     pending_identities(folder.db,tx.journal,delta)?
     prepared = true
@@ -99,14 +101,17 @@ priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str
         confirm_published(folder.lease,folder.db,folder.state.live)?
     }
     assert_ownership(folder)?
+    if delta.has("asset") && asset_index(folder)?.binding != delta.get("asset").field("binding") {
+        fail asset_conflict()
+    }
     install_staged(mut tx)?
     assert_ownership(folder)?
     mark_commit(mut tx)?
 }
-priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool) -> str
+priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool,data: std.bytes.Bytes) -> str
     needs { LibraryHost } fails { CliError } {
     let names = changed_paths(folder.state.live.disk.files,changes,100000)?
-    if names.is_empty() {
+    if names.is_empty() && !delta.has("asset") {
         // Keeping the outside version can be an identity-only transaction.
         // Check that the user is still accepting the exact version shown.
         if resolving || delta.has("client_receipt") {
@@ -117,7 +122,7 @@ priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: 
     }
     let tx = begin_staging(folder.lease.root,missing(),folder.lease.held)?
     let prepared = false
-    if (try install_hosted(mut tx,folder,names,changes,delta,targets,mut prepared)) is .Err(e) {
+    if (try install_hosted(mut tx,folder,names,changes,delta,targets,mut prepared,data)) is .Err(e) {
         if tx.journal.committed { fail store_failure("Commit recorded. Reopen the folder to finish recovery") }
         if (try rollback_staged(tx)) is .Err(problem) {
             fail store_failure("Rollback stopped. Inspect the file journal. ${problem.message}")
@@ -201,16 +206,22 @@ priv fn publish_identities(mut state: FolderState,delta: Value,times: Value,touc
         if !result.get("valid").yes() { fail observation_error(result) }
     }
 }
-priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,input: Value) needs { LibraryHost } fails { CliError } {
+priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,input: Value,data: std.bytes.Bytes) needs { LibraryHost } fails { CliError } {
     let effects = reply.get("effects")
     let resolving = resolution.kind is .Object
     let delta = identity_delta(effects,reply.get("aliases"))
     if reply.has("client_receipt") { delta.put("client_receipt",reply.get("client_receipt")) }
-    if effects.items.is_empty() && !resolving && !reply.has("resource_changes") {
+    if reply.has("asset") { delta.put("asset",reply.get("asset")) }
+    if !delta.has("asset") && effects.items.is_empty() && !resolving && !reply.has("resource_changes") {
         if delta.has("client_receipt") {
             assert_ownership(folder)?
             let checked = observe_host(folder.lease,folder.db,missing(),false)?
             compare_live(folder.state.live,checked,"")?
+            if reply.has("unchanged_asset") {
+                let prior = reply.get("unchanged_asset")
+                if asset_index(folder)?.binding != prior.field("binding") ||
+                   asset_side(folder.lease.root,prior.field("to"))?.text != prior.field("before") { fail asset_conflict() }
+            }
             assert_ownership(folder)?
             finish_bindings(folder.db,"",delta,folder.state.live.disk,[])?
         }
@@ -225,8 +236,9 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     verify_budget(folder.state.accepted,changes)?
     if resolving { delta.put("release",resolution.get("id")) }
     assert_ownership(folder)?
-    let targets = check_only_targets(folder,input,changes,resolving)
-    let id = write_hosted(folder,changes,delta,resolving,targets)?
+    let targets = !delta.has("asset") && check_only_targets(folder,input,changes,resolving)
+    let id = write_hosted(folder,changes,delta,resolving,targets,data)?
+    bind_installed_asset(folder.lease.root,mut delta)?
     let times = update_installed(mut folder.state,folder.lease.root,changes)?
     assign_file_ids(mut delta,folder.state.live.disk)
     assert_ownership(folder)?
@@ -283,13 +295,13 @@ priv fn hold_conflict(mut folder: LocalFolder,error: CliError,reply: Value,input
     publish_identities(mut folder.state,delta,single(path,integer(now)),list())?
     true
 }
-priv fn publish_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {
-    if (try commit_hosted(mut folder,reply,resolution,input)) is .Err(e) {
+priv fn publish_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value,data: std.bytes.Bytes) needs { LibraryHost } fails { CliError } {
+    if (try commit_hosted(mut folder,reply,resolution,input,data)) is .Err(e) {
         if reply.has("client_receipt") || resolution.kind is .Object || !hold_conflict(mut folder,e,reply,input)? { fail e }
     }
 }
-priv fn deliver_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {
-    if (try publish_draft(mut folder,reply,input,resolution)) is .Err(error) {
+priv fn deliver_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value,data: std.bytes.Bytes = std.bytes.Bytes.new()) needs { LibraryHost } fails { CliError } {
+    if (try publish_draft(mut folder,reply,input,resolution,data)) is .Err(error) {
         // The speculative Session may include dependents and cached query
         // indices. Reconstruct the entire reader or prohibit further calls.
         if (try refresh_host(mut folder.state,folder.lease,folder.file,folder.db,true)) is .Err(problem) {

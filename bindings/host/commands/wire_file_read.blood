@@ -1,5 +1,10 @@
 namespace mdbase
 
+priv fn asset_ref(all: AssetIndex,target: Cbor) -> DiskAsset fails { CliError } {
+    let path = if target.kind == .Text { target.text.clone() } else { all.ids.get(client_id(target)?) ?? { fail missing_asset() } }
+    all.assets.get(path) ?? { fail missing_asset() }
+}
+
 priv struct FileRead {
     stream: u64
     data: std.bytes.Bytes

@@ -75,6 +75,11 @@ priv fn changed_paths(prior: Value,changes: Value,max_files: u64 = 50000) -> Vec
 }
 priv fn prepare_staged(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    stage_documents(mut tx,names,prior,changes)?
+    seal_staged(tx)?
+}
+priv fn stage_documents(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let staging = tx.staging
     let root = tx.journal.root
     for i in 0..names.len() {
@@ -97,6 +102,10 @@ priv fn prepare_staged(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,chang
         }
         tx.journal.entries.push(JournalEntry {index:i,name:name.clone(),original:move original,next:move next})
     }
+}
+
+priv fn seal_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let staging = tx.staging
     let data = tx.journal.encode()
     if data.len() > 67108864 { fail journal_invalid("manifest too large") }
     journal_file("$staging/manifest.json",data,384)?

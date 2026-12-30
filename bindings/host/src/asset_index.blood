@@ -42,6 +42,7 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
     assert_ownership(folder)?
     let root = folder.root()
     let all = AssetIndex {}
+    let identities = asset_identities(folder.db)?
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail journal_conflict(root) }
     defer dir.close_quiet()
     let pending: Vec<str> = [""]
@@ -49,7 +50,7 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
     while !pending.is_empty() {
         let relative = pending.try_pop() ?? { break }
         let prefix = if relative.is_empty() { "" } else { "$relative/" }
-        let sub = if relative.is_empty() { root.clone() } else { "$root/$relative" }
+        let sub = if relative.is_empty() { folder.root() } else { "$root/$relative" }
         if !relative.is_empty() && !journal_parent_exists(root,relative)? { fail journal_conflict(sub) }
         let before = journal_stat(sub)? ?? { fail journal_conflict(sub) }
         if before.kind != .Dir { fail journal_conflict(sub) }
@@ -73,7 +74,7 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
             if original.kind != .File || original.nlink != 1 { continue }
             let stamp = file_stamp("$root/$path")?
             let native = hosted_file_identity(dir,path,stamp)?
-            let id = derived_asset_id(root,native)
+            let id = identities.get(native) ?? derived_asset_id(root,native)
             let key = path_key(path)
             if all.folded.get_view(key).is_some() || all.ids.get_view(id).is_some() || folder.state.records.get_view(id).is_some() {
                 fail journal_conflict(path)
@@ -100,11 +101,6 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
     }
     all.binding = journal_hash(binding)
     move all
-}
-
-priv fn asset_ref(all: AssetIndex,target: Cbor) -> DiskAsset fails { CliError } {
-    let path = if target.kind == .Text { target.text.clone() } else { all.ids.get(client_id(target)?) ?? { fail missing_asset() } }
-    all.assets.get(path) ?? { fail missing_asset() }
 }
 
 priv fn asset_bytes(root: str,file: DiskAsset) -> std.bytes.Bytes needs { std.sys.Fs } fails { CliError } {

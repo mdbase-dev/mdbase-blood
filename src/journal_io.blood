@@ -48,19 +48,24 @@ priv fn journal_read(path: str,limit: u64) -> str needs { std.sys.Fs } fails { C
 priv fn journal_verify(path: str,expected: Value) -> std.sys.Stat needs { std.sys.Fs } fails { CliError } {
     let st = journal_stat(path)? ?? { fail journal_conflict(path) }
     if !(st.kind is .File) || st.len != expected.get("bytes").u() { fail journal_conflict(path) }
-    let contents = journal_read(path,st.len)?
-    if contents.len() != st.len || journal_hash(contents) != expected.field("hash") { fail journal_conflict(path) }
+    let contents = std.sys.Fs.read_regular_bounded_nofollow(path,st.len) ?? { fail journal_conflict(path) }
+    if contents.len() != st.len || std.enc.hex_32(std.crypto.sha256(contents.view_of())) != expected.field("hash") {
+        fail journal_conflict(path)
+    }
     st
 }
 priv fn journal_sync(path: str) needs { std.sys.Fs } fails { CliError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path)) ?? { fail cli_error("Cannot sync directory $path") }
 }
-priv fn journal_write(fd: std.os.Fd,data: str,mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+priv fn journal_write(fd: std.os.Fd,data: [u8],mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     std.sys.Fs.write_all(fd,data) ?? { fail cli_error("Cannot write transaction file") }
     std.os.fchmod(fd.borrow().raw_fd(),mode) ?? { fail cli_error("Cannot set transaction file permissions") }
     std.sys.Fs.sync(fd,.Stable) ?? { fail cli_error("Cannot sync transaction file") }
 }
 priv fn journal_file(path: str,data: str,mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    journal_file_bytes(path,std.bytes.of_str(data),mode)?
+}
+priv fn journal_file_bytes(path: str,data: [u8],mode: u32) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) ?? {
         fail cli_error("Cannot create transaction file $path")
     }

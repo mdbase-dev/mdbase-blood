@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {once} from 'node:events';
 import * as sdk from '@mdbase-dev/sdk/thin-client';
-import {binary,folderFixture} from './stdio-fixture.mjs';
+import {binary,folderFixture,hello,request} from './stdio-fixture.mjs';
 
 const test=(name,fn)=>nodeTest(name,{timeout:60000},fn);
 const include={document:true,body:true,links:true,effective:true,diagnostics:true};
@@ -101,17 +101,6 @@ test('multiplexes concurrent requests, non-ASCII data and frames spanning pipe b
     }
   }
 });
-
-function record(frame){
-  const data=sdk.encode(frame),wire=Buffer.alloc(data.byteLength+4);
-  wire.writeUInt32BE(data.byteLength,0);
-  wire.set(data,4);
-  return wire;
-}
-function request(id,method,params=null){
-  return record(sdk.wire.clientFrame.enc({kind:'request',id,method,params}));
-}
-const hello=versions=>request(0,'hello',sdk.wire.helloParams.enc({versions,clientName:'pipes',clientVersion:'1'}));
 
 test('one-byte header fragments, a partial body and concatenated frames preserve IDs and problems',async t=>{
   const f=fixture(t);

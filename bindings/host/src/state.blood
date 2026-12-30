@@ -197,6 +197,7 @@ priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,c
     if delta.has("aliases") || !remove.items.is_empty() {
         db.execute("DELETE FROM aliases WHERE id NOT IN (SELECT id FROM records)")?
     }
+    if delta.has("asset") { finish_asset(db,delta)? }
     if delta.has("client_receipt") { store_client_row(db,delta.get("client_receipt"))? }
     db.execute("COMMIT")?
 }
