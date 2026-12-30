@@ -53,7 +53,7 @@ HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/p
 native-library: build/mdbase-local
 .PHONY: data-cli data-check data-tests data-upstream data-parity
 data-cli: build/mdbase-data
-build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/commands/*.blood) | build
+build/mdbase-data: $(HOST_SOURCES) $(wildcard bindings/host/commands/*.blood) | build
 	BLOOD="$(BLOOD)" scripts/blood-host commands
 	touch $@
 data-check: | build
