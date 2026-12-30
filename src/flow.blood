@@ -121,6 +121,7 @@ pub fn quoted(s: str, mut pos: u64) -> str fails { YamlError } {
 
 pub struct Anchors {
     yaml: bool = false
+    indexing: bool = false
     budget: FrontmatterBudget = FrontmatterBudget {}
     allow_unsigned: bool = false
     saw_unsigned: bool = false

@@ -69,11 +69,13 @@ pub fn frame(path: str, raw: str) -> Document {
     doc
 }
 
-pub fn parse_document(path: str, source: str) -> Document {
+// Read paths retain original bytes for subsequent edits. They can omit
+// the source layout while using exactly the same grammar and diagnostics.
+pub fn parse_document(path: str, source: str,editable: bool = true) -> Document {
     let doc = frame(path,source)
     if doc.yaml.is_empty() { return doc }
     let layout: Vec<Entry> = []
-    match try parse_yaml(doc.yaml,mut layout) {
+    match try parse_yaml(doc.yaml,mut layout,editable) {
         .Ok(v) => {
             if v.kind is .Object { doc.fields = move v; doc.entries = move layout }
             else if v.kind != .Missing { doc.problem = "non_mapping_frontmatter" }
@@ -88,4 +90,43 @@ test "delimiters keep document framing separate from YAML" {
     assert m.yaml == "n: 1\r\n" && m.body == "\r\nbody"
     assert frame("a.md","---\nno end").body == "---\nno end"
     assert frame("a.base","views: []").body.is_empty()
+}
+
+priv fn check_read_shape(path: str,src: str) {
+    let indexed = parse_document(path,src,false)
+    let original = parse_document(path,src)
+    assert indexed.entries.is_empty()
+    assert indexed.problem == original.problem
+    assert indexed.fields.strict(original.fields) && indexed.fields.json() == original.fields.json()
+    assert indexed.body == original.body && indexed.yaml == original.yaml
+    assert indexed.bom == original.bom && indexed.eol == original.eol
+    assert indexed.opening == original.opening && indexed.closing == original.closing
+}
+
+test "index and editor agree on block boundaries, continuations, scalar types and errors" {
+    for token in ["","~","null","TRUE","yes","False","0","004","-2","1e03","1e+99","1.5","0x10","0o33",
+                  "18446744073709551616","2025-02-04","2026-04-06T12:13Z","2026年","Fée","x y","a\tb",
+                  "x\u{00a0}","a: b","a:b","# x","not#a-comment","a & b","word / word","a,b]","no?","abc\u{0}",
+                  "'a b'","''","'can''t'","'title' suffix","'x' # note","'x","'x\n  y'","'[[p]]'",
+                  "\"escaped\\n\"","[a, 'b', null]","{a: true}","&o thing","*old","!!str 10","!flag on",
+                  "|","|-",">-","|2","- x","@x","%YAML","f [x] {y,z}","---","..."] {
+        for ending in ["","\nnext: 1","\n  continued","\n\n  child: x","\n# gap\n  - nested",
+                       "\n  # comment\nother: two","\n- tag","\nvalue: duplicate","\n---\nname: value"] {
+            let yaml = "name: &old 'start'\nvalue: $token$ending"
+            check_read_shape("task.md","---\n$yaml\n---\nBody\n")
+            check_read_shape("view.base",yaml)
+            check_read_shape("seq.base","tags:\n- $token$ending\n")
+        }
+    }
+    for source in ["\u{feff}---\r\nvalue: 'quoted'\r\n---\r\n\r\nBody\r\n",
+                   "---\nvalue: a\rb\n---\nBody","---\nvalue: abc\n---","---\nvalue: unfinished\n",
+                   "---\n# title\n  # note\n---\r\n", "---\na: &k {x: 'a', y: 2}\nb: *k\n---\n"] {
+        check_read_shape("doc.md",source)
+    }
+    let src = "\u{feff}---\r\n'name' : 'task' # keep me\r\nstatus: todo\r\n---\r\nbody"
+    let rec = (Collection {}).record("a.md",src)
+    let reopened = rec.editable()
+    assert reopened.entries.len() == 2 && reopened.entries[0].spelling == "'name'"
+    assert reopened.entries[0].comment == " # keep me"
+    assert "${reopened.bom}${reopened.block()}${reopened.body}" == src
 }

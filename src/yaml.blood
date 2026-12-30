@@ -15,13 +15,16 @@ priv fn spaces_before(s: str, start: u64) -> u64 {
 }
 
 priv fn yaml_lines(src: str) -> Vec<YLine> fails { YamlError } {
-    let result: Vec<YLine> = []
+    // Split once, storing just the text before each line ending. Keep
+    // the full byte offsets and whether the final line was terminated.
+    let result: Vec<YLine> = Vec.with_capacity(16)
     let start = 0u64
-    for line in split_lines(src) {
-        let stop = start + line.len()
-        let ended = line.ends_with("\n")
-        let end = if line.ends_with("\r\n") { line.len()-2 } else if ended { line.len()-1 } else { line.len() }
-        let text = part(line,0,end)
+    while start < src.len() {
+        let lf = src.find_from("\n",start) ?? src.len()
+        let ended = lf < src.len()
+        let stop = if ended { lf+1 } else { lf }
+        let end = if ended && lf > start && at(src,lf-1) == '\r' { lf-1 } else { lf }
+        let text = part(src,start,end)
         if text.contains("\r") { fail YamlError {} }
         let indent = spaces_before(text,0)
         result.push(YLine { text: move text, indent, start, stop, ended })
@@ -257,6 +260,23 @@ priv fn tagged(tag: str, raw: str, v: Value) -> Value fails { YamlError } {
 priv fn read_node(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
                   parent: u64, source: str, allow_dashes: bool) -> Value fails { YamlError } {
     if depth >= 99 && !source.is_empty() { fail YamlError {} }
+    if anchors.indexing && !source.is_empty() {
+        // An unescaped, closed single-quoted scalar needs no continuation
+        // state. An earlier quote may introduce a doubled quote or suffix.
+        let c = source.byte(0)
+        if c == 39 && source.len() > 1 && source.ends_with("'") &&
+           (source.find_from("'",1) ?? 0) == source.len()-1 {
+            return Value {kind:.Text,text:part(source,1,source.len()-1)}
+        }
+        // A top-level flow token starting with an ASCII letter/digit
+        // has no YAML indicator. In the absence of a colon or a deeper
+        // data line it is a single plain word or phrase. Its text is
+        // already trimmed. Use the same scalar resolver as flow_value.
+        if (digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && !source.contains(":") {
+            let n = next_data(lines,row)
+            if n == lines.len() || lines[n].indent <= parent { return plain(source) }
+        }
+    }
     let s = source.clone()
     let anchor = ""
     let tag = ""
@@ -344,13 +364,18 @@ priv fn duplicate_yaml_key(key: str,line: u64,column: u64) -> YamlError {
 }
 
 priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
-              offset: u64, mut layout: Vec<Entry>) -> Value fails { YamlError } {
+              offset: u64, mut layout: Vec<Entry>,editable: bool = false) -> Value fails { YamlError } {
     if depth >= 100 || row >= lines.len() { fail YamlError {} }
     let sequence = dash(lines[row].text,offset)
     // The Core parser enters a block node at every level and a separate
     // sequence frame for each list. Its recursion limit counts both.
     if sequence && depth >= 99 { fail YamlError {} }
     let out = if sequence { list() } else { obj() }
+    if depth == 0 {
+        let hint = if lines.len() > 32 { 32u64 } else { lines.len() }
+        out.items.reserve(hint)
+        if !sequence { out.keys.reserve(hint) }
+    }
     let seen: Set<str> = Set.new()
     let marker = anchors.budget.compose.len()
     if sequence && anchors.budget.active { anchors.budget.enter()? }
@@ -399,9 +424,9 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
             let begin = start
             while begin < sep.1 && white(at(line,begin)) { begin += 1 }
             let s = part(line,begin,sep.1).trim_end()
-            let child = next_data(lines,row)
             let v = read_node(lines,mut row,mut anchors,depth,offset,s,true)?
-            if depth == 0 && !anchors.budget.active {
+            if editable && depth == 0 && !anchors.budget.active {
+                let child = next_data(lines,n+1)
                 let gap = if begin > start && !s.is_empty() { part(line,start,begin) } else { " " }
                 let comment = if sep.1 == line.len() { "" } else { tail(line,if s.is_empty() { start } else { begin+s.len() }) }
                 let nested = if child < row && lines[child].indent >= offset { lines[child].indent-offset } else { 2u64 }
@@ -435,17 +460,17 @@ priv fn block(lines: Vec<YLine>, mut row: u64, mut anchors: Anchors, depth: u64,
     out
 }
 
-pub fn parse_yaml(s: str, mut layout: Vec<Entry>) -> Value fails { YamlError } {
-    let anchors = Anchors {yaml:true}
-    parse_yaml_with(s,mut layout,mut anchors)?
+pub fn parse_yaml(s: str, mut layout: Vec<Entry>,editable: bool = true) -> Value fails { YamlError } {
+    let anchors = Anchors {yaml:true,indexing:!editable}
+    parse_yaml_with(s,mut layout,mut anchors,editable)?
 }
-pub fn parse_yaml_with(s: str,mut layout: Vec<Entry>,mut anchors: Anchors) -> Value fails { YamlError } {
+pub fn parse_yaml_with(s: str,mut layout: Vec<Entry>,mut anchors: Anchors,editable: bool = true) -> Value fails { YamlError } {
     let lines = yaml_lines(s)?
     let row = next_data(lines,0)
     if row < lines.len() && document_marker(lines[row].text,"---") { row = next_data(lines,row+1) }
     if row == lines.len() || (document_marker(lines[row].text,"...") && next_data(lines,row+1) == lines.len()) { return missing() }
     let offset = lines[row].indent
-    let v = block(lines,mut row,mut anchors,0,offset,mut layout)?
+    let v = block(lines,mut row,mut anchors,0,offset,mut layout,editable)?
     row = next_data(lines,row)
     if row < lines.len() && document_marker(lines[row].text,"...") { row = next_data(lines,row+1) }
     if row < lines.len() && document_marker(lines[row].text,"---") {

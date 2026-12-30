@@ -139,7 +139,7 @@ priv fn Collection.default_overlay(c: Collection,names: Vec<str>,data: Value) ->
     out
 }
 pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
-    let doc = parse_document(path,source)
+    let doc = parse_document(path,source,false)
     let issues = list()
     let (names,explicit) = c.match_types(path,doc.fields,mut issues)
     let persisted = c.path_overlay(path,names,doc.fields,mut issues)
@@ -155,7 +155,7 @@ pub fn Collection.record(c: Collection, path: str, source: str) -> Record {
 }
 pub fn Collection.get_types(c: Collection, args: Value) -> Value {
     let path = args.field("path")
-    let fm = if c.files.has(path) { parse_document(path,c.files.field(path)).fields } else { args.get("frontmatter").or_empty() }
+    let fm = if c.files.has(path) { parse_document(path,c.files.field(path),false).fields } else { args.get("frontmatter").or_empty() }
     let diagnostics = list()
     let (names,_) = c.match_types(path,fm,mut diagnostics)
     let out = valid_result(true)
