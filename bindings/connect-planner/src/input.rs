@@ -5,6 +5,7 @@ use super::{Json, PROTOCOL, invalid};
 use mdbn_core::{
     ids::{Hash, Uuid},
     intent::*,
+    links::LinkKey,
     paths::path_key,
     plan::{Effect, PlanOptions, Planned, Stage},
     state::{Overlay, PathHolder, StateView, StoredFile, StoredRecord, Tombstone},
@@ -222,10 +223,26 @@ fn operation(
 pub(super) struct Paths {
     checked: BTreeSet<String>,
     holders: BTreeSet<Uuid>,
+    coverage: Option<Json>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lookups {
+    links: Vec<String>,
+    paths: Vec<String>,
+    values: Vec<FieldQuery>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldQuery {
+    field: String,
+    value: Json,
 }
 impl Paths {
     fn observe(&mut self, view: &dyn StateView, path: &str) -> bool {
-        let key = path_key(path);
+        self.observe_key(view, path_key(path))
+    }
+    fn observe_key(&mut self, view: &dyn StateView, key: String) -> bool {
         if !self.checked.insert(key.clone()) {
             return false;
         }
@@ -234,6 +251,35 @@ impl Paths {
             None => return false,
         };
         self.holders.insert(id)
+    }
+    // Index results may contain false positives. The engine reruns the
+    // same draft and inspects the returned documents. Only the host knows
+    // that it has answered every request against the same frozen view.
+    pub(super) fn candidates(&mut self, view: &dyn StateView, coverage: Json) -> io::Result<()> {
+        if self.coverage.is_some() {
+            return Err(invalid("repeated candidate request"));
+        }
+        let queries: Lookups = serde_json::from_value(coverage.clone())
+            .map_err(|e| invalid(format!("invalid candidate request: {e}")))?;
+        if queries.links.len() + queries.paths.len() > 1024
+            || queries.values.len() > 128
+            || queries.links.is_empty() && queries.paths.is_empty() && queries.values.is_empty()
+        {
+            return Err(invalid("invalid candidate count"));
+        }
+        for key in queries.paths {
+            self.observe_key(view, key);
+        }
+        if !queries.links.is_empty() {
+            let keys = queries.links.into_iter().map(LinkKey).collect::<Vec<_>>();
+            self.holders.extend(view.link_targets(&keys));
+        }
+        for pair in queries.values {
+            self.holders
+                .extend(view.with_value(&pair.field, &super::output::value(pair.value)?));
+        }
+        self.coverage = Some(coverage);
+        Ok(())
     }
     pub(super) fn discovered(&mut self, view: &dyn StateView, plan: &Planned) -> bool {
         let mut changed = false;
@@ -297,18 +343,31 @@ pub(super) fn check_effects(view: &dyn StateView, plan: &Planned) -> io::Result<
     Ok(())
 }
 
+// On a single API record edit the engine can prove whether local evidence
+// suffices while evaluating the lifecycle, uniqueness and link rules.
+pub(super) fn focused(m: &Mutation) -> bool {
+    m.source == Source::Api
+        && match &m.ops[..] {
+            [Op::Update(_)] => true,
+            [Op::Create(c)] => c.path.is_some(),
+            [Op::Document(d)] => d.new.is_some(),
+            _ => false,
+        }
+}
+
 // Avoid scanning every source for copies that cannot consult another record.
 // Uniqueness, link validation and backlinks still receive a complete view.
 pub(super) fn targeted(m: &Mutation, view: &dyn StateView, opts: &PlanOptions) -> bool {
-    m.ops.iter().all(|op| match op {
-        Op::FileAttach(_) | Op::FilePut(_) => true,
-        Op::Document(d) => m.source == Source::External && d.new.is_some(),
-        Op::UnindexedMarkdownPut(_) => matches!(opts.stage, Stage::Head),
-        Op::Create(_) | Op::OrdinaryFileToRecord(_) | Op::UnindexedMarkdownToRecord(_) => {
-            matches!(opts.stage, Stage::Head) && view.catalog().types().is_empty()
-        }
-        _ => false,
-    })
+    focused(m)
+        || m.ops.iter().all(|op| match op {
+            Op::FileAttach(_) | Op::FilePut(_) => true,
+            Op::Document(d) => m.source == Source::External && d.new.is_some(),
+            Op::UnindexedMarkdownPut(_) => matches!(opts.stage, Stage::Head),
+            Op::Create(_) | Op::OrdinaryFileToRecord(_) | Op::UnindexedMarkdownToRecord(_) => {
+                matches!(opts.stage, Stage::Head) && view.catalog().types().is_empty()
+            }
+            _ => false,
+        })
 }
 
 fn resources(state: &dyn StateView, targeted: bool) -> io::Result<Json> {
@@ -543,11 +602,14 @@ pub(super) fn encode(
         ConflictMode::Record => "record",
         ConflictMode::Reject => "reject",
     };
-    Ok(json!({"action":"plan_mutation","protocol":PROTOCOL,
+    Ok(
+        json!({"action":"plan_mutation","protocol":PROTOCOL,"focused":targeted && focused(m),
+        "coverage":if targeted {paths.coverage.as_ref()} else {None},
         "state":{"files":files,"ids":ids,"pinned_roles":true,"tombstones":deleted,
             "objects":objects,"file_tombstones":removed,"inclusion":settings(&state.settings()),
             "retained_bodies":bodies},
         "mutation":{"ops":ops,"source":origin,"stage":stage,"validation":validation,
             "clock_ms":m.clock.instant_ms,"timezone":m.clock.tz,"local_date":m.clock.local_date,
-            "seed":Hash(m.seed).to_hex(),"conflict_mode":mode}}))
+            "seed":Hash(m.seed).to_hex(),"conflict_mode":mode}}),
+    )
 }

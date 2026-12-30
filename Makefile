@@ -155,6 +155,12 @@ replica-bridge:
 	scripts/build-replica-oracle --bridge
 connect-parity: all
 	node scripts/replica-bridge.mjs
+.PHONY: planner-cost
+planner-cost: all
+	@for target in native wasm; do \
+		echo "$$target"; \
+		printf '%s\n' '{"size":10000,"rounds":7}' | build/history-bridge "$$target" --measure || exit 1; \
+	done
 history-bridge:
 	scripts/build-replica-oracle --histories
 typed-plans: all

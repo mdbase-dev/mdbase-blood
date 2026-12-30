@@ -15,6 +15,8 @@ pub struct ObservedRecord {
 pub struct RecordHistory {
     catalog: Collection
     planning_view: bool = false
+    focused: bool = false
+    coverage: Value = missing()
     track_times: bool = false
     capture_ms: Option<i64> = .None
     assets: Value = obj()
@@ -302,7 +304,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
         match try h.apply_typed(edit,mutation,mode,mut ids,mut stage,mut receipt) {
             .Ok => {}
             .Err(e) => {
-                if !mode.recover { fail e }
+                if !mode.recover || e.error.field("code") == "need_collection" || e.error.field("code") == "need_candidates" { fail e }
                 receipt.note("","resurrect_skipped")
             }
         }

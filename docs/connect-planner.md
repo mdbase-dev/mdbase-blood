@@ -60,6 +60,25 @@ The [additional fault test](../scripts/replica-faults.rs) blocks pending publica
 
 The separate device exercise compared 2,012 observations over 275 scenarios per run. Both single-engine runs and all six mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
 
+## Indexed edits
+
+An ordinary edit can start from one current record, explicit path holders and the catalog. Blood runs lifecycle logic before deciding which other documents may affect the draft. The adapter can answer a request for `candidates` with `StateView.link_targets`, `at_path_key` and `with_value`. Blood recomputes the required keys against the same view, verifies the returned query list and checks the actual candidates. A new write-enforced unique value requires this check even when validation is off. A separate response requests the whole collection when necessary. An intermediate request carries neither an accepted nor a rejected decision.
+
+A correct index may return extra IDs. An index that omits matches or changes underneath a request violates the host contract. Where a host cannot provide complete indexes, use `try_full_plan` and a complete file inventory. The independent typed replay checks the two results, including all diagnostic messages.
+
+To measure the adapter against the same frozen view, run `make planner-cost` after `make history-bridge`. The [fixture](../scripts/planner-cost.rs) supplies prebuilt title and link indexes and deliberately adds unrelated candidates. It verifies each decision against the pinned Core, checks the record reads and fails on any whole-collection enumeration by the focused planner.
+
+Median milliseconds for 10,000 notes on Linux x86-64 with seven measured calls after one warm-up per case. Readers observe the same pre-indexed in-memory store. Timings cover planning, including any round trips to the worker. They exclude opening the collection, building indexes, disk I/O and committing effects.
+
+| Submit operation | Rust in process | Native focused | Native full | WASM focused | WASM full | Record reads with focused Blood |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Status change | 0.093 | 0.290 | 48.905 | 0.768 | 50.373 | 2 |
+| Status on a linked note | 0.131 | 0.723 | 43.188 | 1.050 | 50.683 | 6 |
+| New unique title on a linked note | 0.110 | 0.599 | 67.361 | 1.010 | 107.935 | 7 |
+| Conflicting title | 0.058 | 0.358 | 61.422 | 1.011 | 118.272 | 7 |
+
+At 50,000 notes the same four operations still used 2, 6, 7 and 7 record reads respectively. These counts include repeated lookups and the temporary application of accepted effects. A high number of links or repeated field values can require many more candidates. The benchmark uses synthetic inputs and deliberately small edits.
+
 ## Host contract
 
 The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mutation"` and `protocol: "mdbase-blood/plan/1"`. The equivalent one-shot operation uses `op: "plan_mutation"`. The caller supplies a frozen `state` and one `mutation`. The request has no access to a running collection. The reply contains a plan or an attributed rejection. The rejection’s `reason` is independent of `details`, which can be absent, a record ID, a revision or a mapping. An operation-specific rejection carries a zero-based `op_index`. Error replies from malformed snapshots have no protocol success marker and are treated as host errors.

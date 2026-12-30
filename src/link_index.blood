@@ -89,15 +89,22 @@ priv fn resolve_stem(paths: Vec<str>,positions: Vec<u64>,origin: str) -> Resolut
     }
     Resolution {path:move first}
 }
+// Both the focused planner and resolver probe this exact ordered set.
+pub fn Collection.path_candidates(c: Collection,link: Link,origin: str) -> Vec<str> {
+    let target = link.target
+    let dir = if link.relative() { directory(origin) } else { "" }
+    let name = if target.starts_with("/") { tail(target,1) } else { target.clone() }
+    let p = relative_target(dir,name) ?? { return [] }
+    if p.is_empty() { return [] }
+    let probes: Vec<str> = [p.clone()]
+    if c.stem(p) == p { for ext in c.extensions { probes.push("$p.$ext") } }
+    probes
+}
 pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkIndex) -> Resolution {
     let target = link.target
     if link.kind != .Wiki || target.contains("/") {
-        let dir = if link.relative() { directory(origin) } else { "" }
-        let name = if target.starts_with("/") { tail(target,1) } else { target.clone() }
-        let p = relative_target(dir,name) ?? { return Resolution {invalid:true} }
-        if p.is_empty() { return Resolution {invalid:true} }
-        let probes: Vec<str> = [p.clone()]
-        if c.stem(p) == p { for ext in c.extensions { probes.push("$p.$ext") } }
+        let probes = c.path_candidates(link,origin)
+        if probes.is_empty() { return Resolution {invalid:true} }
         for probe in probes {
             let want = path_key(probe)
             if index.active {

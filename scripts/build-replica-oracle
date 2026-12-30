@@ -50,6 +50,7 @@ CARGO
 cp "$root/scripts/oracle-replica.rs" replica-oracle/src/main.rs
 cp "$root/scripts/replica-bridge.rs" replica-oracle/src/bridge.rs
 cp "$root/scripts/history-bridge.rs" replica-oracle/src/replay.rs
+cp "$root/scripts/planner-cost.rs" replica-oracle/src/cost.rs
 for mod in history planner files; do
   cp "$root/scripts/oracle-$mod.rs" "replica-oracle/src/$mod.rs"
 done

@@ -46,6 +46,39 @@ for(const [name,engine] of [['native',nativeEngine(exe)],['wasm',await wasmEngin
     assert.equal(tooSmall.error.reason,'not_oversized');
   });
 
+  test(name+' requests the exact link probes and new unique values before deciding',()=>{
+    const view={ids:{trip:'Trail.md'},pinned_roles:true,files:{
+      'mdbase.yaml':'spec_version: "0.3.0"\nsettings: {id_field: uid}\n',
+      '_types/task.md':readFileSync('examples/tasks/_types/task.md','utf8'),
+      'Trail.md':'---\ntype: task\nstatus: open\ntitle: Old\n---\n[[Camp]] and [Maps](Maps.md).\n',
+    }};
+    const q={...request([{id:'trip',op:'update',patch:{title:'New'}}],view),focused:true};
+    const needed=run(q);
+    assert.deepEqual(needed,{protocol,need:'candidates',coverage:{
+      links:['n:camp','i:Camp'],paths:['maps.md'],values:[{field:'title',value:'New'}],
+    }});
+    // A coverage list for a different draft cannot certify this one.
+    assert.deepEqual(run({...q,coverage:{...needed.coverage,values:[]}}),needed);
+    const bare=run({...q,coverage:needed.coverage});
+    assert.deepEqual(bare,run({...q,focused:false}));
+    assert.equal(bare.valid,true);
+    const more={...view,ids:{...view.ids,camp:'Camp.md',maps:'Maps.md',other:'Other.md'},files:{
+      ...view.files,'Camp.md':'Camp','Maps.md':'Map','Other.md':'---\ntitle: New\ntype: task\nstatus: open\n---\n',
+    }};
+    const clash=run({...q,state:more,coverage:needed.coverage});
+    assert.equal(clash.valid,false);
+    assert.equal(clash.error.reason,'duplicate_value');
+    assert.deepEqual(clash.error.details.paths,['Other.md']);
+    assert.deepEqual(clash,run({...q,state:more,focused:false}));
+    const change=request([{id:'trip',op:'update',patch:{status:'done'}}],view);
+    change.mutation.stage='head';
+    const result=run({...change,focused:true});
+    assert.equal(result.valid,true);
+    assert.deepEqual(result,run(change));
+    const invalid=run({...request([{op:'delete',id:'trip'}],view),focused:true});
+    assert(!('plan' in invalid || 'protocol' in invalid));
+  });
+
   test(name+' separates typed rejection reasons, details and recovery notes',()=>{
     const snapshot={...state,files:{...state.files,'Trail.md':'walking\n'},ids:{trip:'Trail.md'}};
     const create=request([{op:'create',id:'copy',path:'Trail.md'}],snapshot);

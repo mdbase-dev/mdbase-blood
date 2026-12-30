@@ -121,12 +121,14 @@ priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op:
     let draft = h.catalog.create_draft(op.overlay(clock),true,mut ids,mut r)?
     r.plan_warnings(mode,old.id,draft.diagnostics)
     let path = draft.to_path.clone()
+    if h.focused && path != op.field("path") { fail rejection("need_collection") }
     let record = h.catalog.record(path,draft.source)
     let stored = !h.catalog.stored_fields(record.names).is_empty()
     if !h.free(path,old.id) {
         if !mode.recover && (op.has("path") || stored) {
             fail planner_error(file_conflict_error(if stored { "path_conflict" } else { "path_taken" }),single("path",string(path)))
         }
+        if h.focused { fail rejection("need_collection") }
         path = h.available(path,h.records.len())
         if mode.recover { r.relocated(old.id,draft.to_path,path) }
     }

@@ -100,6 +100,7 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     let path = old.path.clone()
     if !old.live {
         if op.get("require_live").yes() { fail rejection_reason("not_found","deleted") }
+        if h.focused { fail rejection("need_collection") }
         path = h.available(path,slot)
         r.merged = true
         if mode.recover {
@@ -155,6 +156,8 @@ pub fn RecordHistory.update_record(mut h: RecordHistory,old: ObservedRecord,op: 
     if to != path { h.catalog.check_move_types(types,to,raw,mut r)? }
     source = reassemble(changed,raw,changed.body)?
     if old.live && source == old.document && to == path { return }
+    // A move needs the full incoming-link set and path namespace.
+    if h.focused && to != old.path { fail rejection("need_collection") }
     if !h.free(to,old.id) {
         if !mode.recover { fail file_conflict_error("path_conflict") }
         let available = h.available(to,slot)

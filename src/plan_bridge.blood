@@ -20,6 +20,21 @@ priv fn planner_rejection(e: WriteError) -> Value {
     error
 }
 
+// A single edit can start from the catalog, input identity and the owners
+// of any proposed paths. Request wider evidence before touching other
+// records. This is a host response, never a rejected or applied operation.
+priv fn focus_supported(m: Value) -> bool {
+    let ops = m.get("ops")
+    if m.field("source") != "api" || ops.items.len() != 1 { return false }
+    let op = ops.items[0]
+    match op.field("op") {
+        "update" => true
+        "create" => op.has("path")
+        "document" => op.get("new").kind is .Object
+        _ => false
+    }
+}
+
 // One call implements the semantic part of the Connect Planner boundary.
 // The supplied StateView is an immutable observation, even for a submit.
 // A malformed snapshot or RPC is a host error, never a mutation rejection.
@@ -33,11 +48,22 @@ pub fn plan_mutation(args: Value) -> Value {
         .Err(e) => return e.result().with("input_error",boolean(true))
     }
     let mutation = args.get("mutation")
+    if args.get("focused").yes() {
+        if !focus_supported(mutation) { return reject("invalid_request") }
+        h.focused = true
+        h.coverage = args.get("coverage")
+    }
     mutation.put("details",boolean(true))
     h.undo.position = std.u64.MAX
     let result = match try h.apply(mutation,"") {
         .Ok(receipt) => valid_result(true).with("plan",move receipt)
         .Err(e) => {
+            if e.error.field("code") == "need_candidates" {
+                return single("protocol",string(protocol)).with("need",string("candidates")).with("coverage",e.context.clone())
+            }
+            if e.error.field("code") == "need_collection" {
+                return single("protocol",string(protocol)).with("need",string("collection"))
+            }
             let rejected = invalid(planner_rejection(e)).with("issues",e.issues.clone())
             let pos = h.undo.position
             if e.resource_path != "" {

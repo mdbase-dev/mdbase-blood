@@ -34,7 +34,7 @@ impl TryFrom<String> for Digest {
         Hash::parse(&s).map(Digest).ok_or("invalid digest")
     }
 }
-fn value(v: Json) -> io::Result<Value> {
+pub(super) fn value(v: Json) -> io::Result<Value> {
     Ok(match v {
         Json::Null => Value::Null,
         Json::Bool(b) => Value::Bool(b),
@@ -492,23 +492,55 @@ impl Plan {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Reply {
     protocol: String,
-    valid: bool,
+    #[serde(rename = "version")]
+    _version: Option<u64>,
+    valid: Option<bool>,
+    need: Option<String>,
+    coverage: Option<Json>,
     plan: Option<Plan>,
     error: Option<Diagnostic>,
     issues: Option<Vec<Diagnostic>>,
     op_index: Option<u32>,
 }
-pub(super) fn decode(bytes: &[u8]) -> io::Result<Decision> {
+pub(super) enum Response {
+    Decision(Decision),
+    Collection,
+    Candidates(Json),
+}
+pub(super) fn decode(bytes: &[u8]) -> io::Result<Response> {
     let r: Reply = serde_json::from_slice(bytes)
         .map_err(|e| invalid(format!("invalid planner reply: {e}")))?;
     if r.protocol != PROTOCOL {
         return Err(invalid("wrong planner protocol"));
     }
-    match (r.valid, r.plan, r.error) {
+    if let Some(need) = r.need {
+        if r.valid.is_some()
+            || r.error.is_some()
+            || r.plan.is_some()
+            || r.issues.is_some()
+            || r.op_index.is_some()
+        {
+            return Err(invalid("ambiguous planner request"));
+        }
+        return match (need.as_str(), r.coverage) {
+            ("collection", None) => Ok(Response::Collection),
+            ("candidates", Some(c)) => Ok(Response::Candidates(c)),
+            _ => Err(invalid("unknown planner request")),
+        };
+    }
+    if r.coverage.is_some() {
+        return Err(invalid("unexpected coverage in decision"));
+    }
+    match (
+        r.valid.ok_or_else(|| invalid("missing planner decision"))?,
+        r.plan,
+        r.error,
+    ) {
         (true, Some(plan), None) if r.issues.is_none() && r.op_index.is_none() => {
-            Ok(Ok(plan.convert()?))
+            Ok(Response::Decision(Ok(plan.convert()?)))
         }
         (false, None, Some(e)) => {
             let code = match e.code.as_str() {
@@ -527,14 +559,14 @@ pub(super) fn decode(bytes: &[u8]) -> io::Result<Decision> {
                 .into_iter()
                 .map(|i| i.issue(Severity::Error))
                 .collect::<io::Result<_>>()?;
-            Ok(Err(Rejection {
+            Ok(Response::Decision(Err(Rejection {
                 code,
                 reason,
                 message: e.message.unwrap_or(e.code),
                 op_index: r.op_index,
                 issues,
                 details: e.details.map(value).transpose()?,
-            }))
+            })))
         }
         _ => Err(invalid("ambiguous planner response")),
     }

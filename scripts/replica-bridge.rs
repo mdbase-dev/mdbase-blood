@@ -137,7 +137,7 @@ pub fn report() {
         for (name, worker) in &h.workers {
             let s = worker.stats();
             counts[name] = json!({"submit":s.submits,"head":s.heads,"recovery":s.recoveries,
-                "rejections":s.rejections,"conflicts":s.conflicts,"effects":s.effects,"targeted":s.targeted,"retries":s.retries});
+                "rejections":s.rejections,"conflicts":s.conflicts,"effects":s.effects,"targeted":s.targeted,"expanded":s.expanded,"indexed":s.indexed,"sent_bytes":s.request_bytes,"retries":s.retries});
         }
         eprintln!("{counts}");
     });

@@ -11,6 +11,7 @@ use std::{
 
 #[path = "../../crates/conformance/src/collection.rs"]
 mod collection;
+mod cost;
 mod files;
 mod history;
 #[path = "../../crates/conformance/src/ops.rs"]
@@ -88,6 +89,10 @@ fn difference(a: &Decision, b: &Decision) -> &'static str {
 fn main() {
     let mut args = std::env::args().skip(1);
     let target = args.next().expect("pass native or wasm");
+    let measure = std::env::args().nth(2).as_deref() == Some("--measure");
+    if measure {
+        args.next();
+    }
     let worker = match target.as_str() {
         "native" => BloodPlanner::spawn(
             Command::new(args.next().unwrap_or_else(|| "build/mdbase".into())).arg("--session"),
@@ -102,6 +107,10 @@ fn main() {
         _ => panic!("unexpected backend {target}"),
     }
     .expect("unable to start worker");
+    if measure {
+        let settings = serde_json::from_reader(io::stdin().lock()).unwrap();
+        return cost::run(&worker, settings);
+    }
     let mut counts = BTreeMap::new();
     let mut count = |k: &'static str, n: u64| *counts.entry(k).or_insert(0u64) += n;
     for (i, line) in io::stdin().lock().lines().enumerate() {
@@ -157,6 +166,9 @@ fn main() {
         count("head", stats.heads);
         count("recovery", stats.recoveries);
         count("targeted", stats.targeted);
+        count("expanded", stats.expanded);
+        count("indexed", stats.indexed);
+        count("sent_bytes", stats.request_bytes);
         count("retried", stats.retries);
         count("rejected", stats.rejections);
         if &result != expected {

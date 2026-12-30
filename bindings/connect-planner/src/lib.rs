@@ -40,7 +40,7 @@ struct Worker {
     broken: bool,
 }
 impl Worker {
-    fn exchange(&mut self, request: Vec<u8>) -> io::Result<Decision> {
+    fn exchange(&mut self, request: Vec<u8>) -> io::Result<output::Response> {
         if self.broken {
             return Err(invalid("planner unavailable after transport failure"));
         }
@@ -87,6 +87,9 @@ pub struct Stats {
     pub effects: u64,
     pub targeted: u64,
     pub retries: u64,
+    pub expanded: u64,
+    pub indexed: u64,
+    pub request_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -170,10 +173,33 @@ impl BloodPlanner {
         let mut inventory = self.files.borrow_mut();
         let mut known = input::Paths::default();
         let mut retries = 0;
+        let mut expanded = false;
+        let mut indexed = false;
+        let mut request_bytes = 0;
+        let mut narrow = targeted;
         let plan = loop {
-            let request = input::encode(m, state, opts, &mut inventory, &mut known, targeted)?;
+            let request = input::encode(m, state, opts, &mut inventory, &mut known, narrow)?;
             let bytes = serde_json::to_vec(&request)?;
-            let plan = self.worker.borrow_mut().exchange(bytes)?;
+            request_bytes += bytes.len() as u64;
+            let plan = match self.worker.borrow_mut().exchange(bytes)? {
+                output::Response::Decision(d) => d,
+                output::Response::Candidates(c) if narrow && input::focused(m) => {
+                    known.candidates(state, c)?;
+                    indexed = true;
+                    continue;
+                }
+                output::Response::Candidates(_) => {
+                    return Err(invalid("unexpected candidate request"));
+                }
+                output::Response::Collection if narrow && input::focused(m) => {
+                    narrow = false;
+                    expanded = true;
+                    continue;
+                }
+                output::Response::Collection => {
+                    return Err(invalid("unexpected request for collection"));
+                }
+            };
             if let Ok(out) = &plan {
                 if known.discovered(state, out) {
                     retries += 1;
@@ -184,7 +210,10 @@ impl BloodPlanner {
             break plan;
         };
         let mut stats = self.stats.get();
-        stats.targeted += u64::from(targeted);
+        stats.targeted += u64::from(narrow);
+        stats.expanded += u64::from(expanded);
+        stats.indexed += u64::from(indexed);
+        stats.request_bytes += request_bytes;
         stats.retries += retries;
         match opts.stage {
             Stage::Submit { .. } => stats.submits += 1,

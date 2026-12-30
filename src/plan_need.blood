@@ -1,0 +1,60 @@
+namespace mdbase
+
+// A focused API edit starts with the affected ID and explicit paths. The
+// completed draft determines which additional records can affect it. Ask
+// once for a superset and let the ordinary checks decide on those records.
+priv struct ReadSet {
+    links: Value = list()
+    paths: Value = list()
+    values: Value = list()
+    seen: Set<str> = Set.new()
+}
+priv fn ReadSet.match_value(mut q: ReadSet,field: str,v: Value) fails { WriteError } {
+    if v.kind is .Missing | .Null { return }
+    let pair = single("field",string(field)).with("value",v.clone())
+    let token = pair.json()
+    if !q.seen.insert("v:$token") { return }
+    if q.values.items.len() >= 128 { fail rejection("need_collection") }
+    q.values.items.push(move pair)
+}
+priv fn ReadSet.target(mut q: ReadSet,c: Collection,l: Link,path: str) fails { WriteError } {
+    if l.kind is .Wiki && !l.target.contains("/") {
+        let name = path_key(c.stem(l.target))
+        if q.seen.insert("n:$name") { q.links.items.push(string("n:$name")) }
+        if c.settings.field("id_field") != "" && q.seen.insert("i:${l.target}") {
+            q.links.items.push(string("i:${l.target}"))
+        }
+    } else {
+        for candidate in c.path_candidates(l,path) {
+            let key = path_key(candidate)
+            if q.seen.insert("p:$key") { q.paths.items.push(string(key)) }
+        }
+    }
+    if q.links.items.len()+q.paths.items.len() > 1024 { fail rejection("need_collection") }
+}
+pub fn RecordHistory.require_candidates(h: RecordHistory,id: str,r: Record,mode: HistoryMode) fails { WriteError } {
+    let reads = ReadSet {}
+    let c = h.catalog
+    if !c.types.items.is_empty() {
+        let old = h.holder(id)
+        let before = if old.live && !old.file() { c.previous_values(old.path,old.document) }
+            else { PreviousValues {} }
+        for q in c.write_claims(r,before) {
+            for value in q.added.items { reads.match_value(q.rule.selector,value)? }
+            for value in q.promoted.items { reads.match_value(q.rule.selector,value)? }
+        }
+    }
+    if mode.submit && !mode.off {
+        for l in c.record_links(r) { reads.target(c,l,r.path)? }
+        for name in r.names {
+            for rule in c.type_named(name).get("collection").get("unique").items {
+                if rule.get("enforce").or_text("report") != "report" { continue }
+                let field = rule.field("field")
+                for value in select_fields(r.persisted(),field).items { reads.match_value(field,value)? }
+            }
+        }
+    }
+    if reads.links.items.is_empty() && reads.paths.items.is_empty() && reads.values.items.is_empty() { return }
+    let needed = single("links",reads.links.clone()).with("paths",reads.paths.clone()).with("values",reads.values.clone())
+    if !h.coverage.strict(needed) { fail planner_error(rejection("need_candidates"),move needed) }
+}
