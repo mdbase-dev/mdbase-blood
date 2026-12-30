@@ -5,7 +5,7 @@ compiler=$(command -v "${BLOOD:-blood}")
 [[ $compiler = /* ]] || compiler="$PWD/$compiler"
 work=build/codec
 mkdir -p "$work"
-cp .blood-version src/cbor.blood src/cbor_encode.blood test/codec/{package,probe}.blood "$work/"
+cp .blood-version bindings/wire/cbor.blood bindings/wire/cbor_encode.blood test/codec/{package,probe}.blood "$work/"
 cd "$work"
 "$compiler" test
 "$compiler" build mdbase.main -o ../wire-blood
