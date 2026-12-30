@@ -1,5 +1,7 @@
 # Offline collection browser
 
+For offline editing on two devices, lost replies and a shared log, see the [Creek survey example](exchange/README.md). The same build creates both pages.
+
 Build from the repository root with `make playground`, then open `build/playground.html` as a local file. There is no development server or package install. Use a current desktop browser with WebAssembly and dedicated workers. The generated HTML embeds the WASM binary, the example files, a worker, scripts, styles and licenses.
 
 ## Try the engine

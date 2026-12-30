@@ -49,6 +49,8 @@ The browser controls quota, eviction and the lifetime of an origin. Storage acce
 
 ## Saved offline peers
 
+For a complete example run `make exchange` and open `build/exchange.html`. The [walkthrough](../examples/browser/exchange/README.md) covers dropped replies, conflicting edits, stale tabs and archive transfer. `library.removeMany([a.info,b.info,log.info])` removes a group in one transaction only if every identity and version is current.
+
 Use `openBrowserReplicas` to keep a [resident peer or ordered log](replica.md#resident-peers) through reloads. This library has a separate IndexedDB database named `mdbase-blood-replicas/<database>`. It runs in a secure window or worker with IndexedDB, Web Crypto and WebAssembly.
 
 ```js

@@ -78,7 +78,7 @@ def build(frozen):
     extension = "dylib" if sys.platform == "darwin" else "so"
     files = sources()
     for name in ["mdbase", "mdbase.wasm", "mdbase.h", "libmdbase." + extension,
-                 "playground.html", release + ".tgz"]:
+                 "playground.html", "exchange.html", release + ".tgz"]:
         files["build/" + name] = BUILD / name
     version = (ROOT / ".blood-version").read_text().strip()
     details = {

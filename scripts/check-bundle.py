@@ -123,7 +123,7 @@ def check(rebuild):
             env["BLOOD_CACHE_DIR"] = empty
             subprocess.run(["make", "all", "shared", "test", "playground", "models"], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
-        for output in ["mdbase", "mdbase.wasm", "playground.html", "mdbase.h",
+        for output in ["mdbase", "mdbase.wasm", "playground.html", "exchange.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:
             name = "build/" + output
             identical = (here / name).read_bytes() == (ROOT / name).read_bytes()

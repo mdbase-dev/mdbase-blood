@@ -33,6 +33,8 @@ On Linux, `make local-demo` runs a complete [folder example](examples/local.mjs)
 
 Run `make replica-demo` for a [two-folder sync example](examples/replica.mjs). Change a task in one copy and rename it in the other, interrupt delivery after the log commit, then resume both on opposite backends. [Offline peers](docs/replica.md) explains the local exchange and the limits of the experiment.
 
+Open `build/exchange.html` for a [two-device experiment](examples/browser/exchange/README.md). Edit the same task offline, drop a reply after the log commits, reload and recover, or resolve conflicting titles and Markdown. Both copies and their log can move between the browser and native Blood as JSON files.
+
 Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Use **Open → Browser copies** to save edits across reloads or export the changed files as JSON. Imports always leave the original folder untouched.
 
 There are no npm dependencies. The command-line demo opens the three notes in [examples/tasks](examples/tasks). It returns **Print maps** with priority 1 and **Check permits** with priority 3. The type supplies the second priority at read time. It isn't written into the note.

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Creek survey · mdbase blood</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ba3457' d='M20 2C20 2 6 17 6 25a14 14 0 1 0 28 0C34 17 20 2 20 2Z'/%3E%3C/svg%3E">
+<style>/* STYLES */</style>
+</head>
+<body aria-busy="true">
+<header class="top"><div class="outer">
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 37 36" fill="none">
+      <path d="M2 12 16 5l14 7-14 7L2 12Zm0 6 14 7 13-7M2 24l14 7 13-7" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M28 11c-1 2-8 9-8 14a8 8 0 1 0 16 0c0-5-7-12-8-14Z" fill="var(--berry)" stroke="white" stroke-width="2"/>
+    </svg>
+    <strong>mdbase</strong><span>blood</span>
+  </div>
+  <span class="saved" id="saved">Opening storage…</span>
+  <nav aria-label="Workspace">
+    <button id="reload" data-icon="refresh" title="Refresh from browser storage">Refresh</button>
+    <button id="files" data-icon="archive">Archives</button>
+    <button id="reset" data-icon="restart">Reset</button>
+  </nav>
+</div></header>
+<main class="outer">
+  <section class="hero" aria-label="Offline exchange">
+    <div class="lead">
+      <div class="overline">Offline exchange</div>
+      <h1>Creek survey</h1>
+      <p>Edit one task on two devices. Queue your changes, then sync through a shared log in this browser.</p>
+      <div class="presets" aria-label="Queue an example">
+        <button id="move" data-icon="turn">Try an edit &amp; move</button>
+        <button id="titles" data-icon="split">Create a conflict</button>
+      </div>
+    </div>
+    <svg aria-hidden="true" id="map" viewBox="0 0 500 170" fill="none">
+      <defs>
+        <linearGradient id="river" x1="0" y1="0" x2="1" y2="1">
+          <stop stop-color="#5e95a1" stop-opacity=".1"/><stop offset=".25" stop-color="#5e95a1"/>
+          <stop offset=".77" stop-color="#5e95a1"/><stop offset="1" stop-color="#5e95a1" stop-opacity=".1"/>
+        </linearGradient>
+        <g id="pine" stroke-linecap="round" stroke="#477664" stroke-width="1.35">
+          <path d="m-4 8 4-8 4 8m-9 4 5-7 5 7M0 5v12" />
+        </g>
+      </defs>
+      <g id="contours" stroke="#9eb7a3" stroke-width=".72" opacity=".65"/>
+      <path d="M107-16C67 40 201 4 188 52S268 73 250 119s95-12 84 66" stroke="url(#river)" stroke-width="5"/>
+      <path d="M97 116Q116 71 158 89C215 114 206 55 258 58S330 118 396 45" stroke="#8b5b39" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="3 6" id="trail"/>
+      <g stroke-width="2" fill="#faf9f2">
+        <circle cx="97" cy="116" r="10" stroke="#226753"/><circle cx="97" cy="116" r="4.3" fill="#226753"/>
+        <circle cx="396" cy="45" r="10" stroke="#9f4e31"/><circle cx="396" cy="45" r="4.3" fill="#9f4e31"/>
+      </g>
+      <use href="#pine" x="131" y="30"/><use href="#pine" x="144" y="36"/><use href="#pine" x="119" y="42"/>
+      <use href="#pine" x="315" y="111"/><use href="#pine" x="328" y="118"/><use href="#pine" x="341" y="108"/>
+      <g font-size="11" font-family="monospace" font-weight="600" stroke="var(--bg)" stroke-width="5" paint-order="stroke" letter-spacing="1">
+        <text x="80" y="142" fill="#23624d">FIELD</text><text x="380" y="24" fill="#82452c">DESK</text>
+      </g>
+      <path d="M460 95v34m-15-17h30M455 102l5-8 5 8" stroke="#52645c" stroke-width="1.1"/>
+      <text x="460" y="88" text-anchor="middle" font-size="10" fill="#52645c">N</text>
+    </svg>
+  </section>
+  <section class="bridge" aria-label="Shared log">
+    <div class="meter"><span class="symbol" data-icon="layers"></span>
+      <div><div class="label">Shared log</div><strong id="depth">—</strong></div></div>
+    <div class="network"><span class="dot"></span><span id="network">Starting Blood…</span></div>
+    <label class="drop" title="Interrupt the next sync just after the log accepts it">
+      <input type="checkbox" id="drop"> Drop next reply</label>
+    <button class="primary" id="both" data-icon="sync">Sync both</button>
+  </section>
+  <div class="messages">
+    <div id="notice" role="status" aria-live="polite" tabindex="-1"></div>
+    <div id="warning" role="alert" tabindex="-1" hidden></div>
+  </div>
+  <section id="resolution" aria-label="Conflict review" hidden></section>
+  <div id="peers"></div>
+  <section class="history">
+    <div class="section-title"><h2>Log entries</h2><code id="fingerprint"></code></div>
+    <ol id="entries" reversed></ol>
+    <p id="empty">No entries yet. Changes stay on each device until you sync.</p>
+  </section>
+  <footer><span>Blood · WebAssembly · IndexedDB</span><button id="about" data-icon="help">How this works</button></footer>
+</main>
+<template id="copy">
+  <article>
+    <header class="peer-head">
+      <span class="emblem"></span>
+      <div class="stamp"><h2></h2><span class="seq"></span></div>
+      <span class="badge"></span>
+    </header>
+    <div class="filename">
+      <span class="file-icon" data-icon="file"></span><code class="path"></code>
+      <button class="rename" data-icon="pencil" title="Rename this file">Rename</button>
+      <button class="source" data-icon="code">Source</button>
+    </div>
+    <div class="writing">
+      <div class="row">
+        <input type="text" class="title" aria-label="Task title" maxlength="240" required>
+        <label class="done"><input type="checkbox"> Done</label>
+      </div>
+      <textarea class="body" rows="5" spellcheck="false" aria-label="Markdown body"></textarea>
+    </div>
+    <details class="link">
+      <summary><span data-icon="link"></span><span>Itinerary.md</span><code></code></summary>
+      <pre></pre>
+    </details>
+    <div class="controls">
+      <button class="enqueue" data-icon="plus">Queue edit</button>
+      <button class="cancel" title="Restore the last queued or synced version">Discard draft</button>
+      <button class="exchange" data-icon="sync">Sync</button>
+    </div>
+    <div class="refused" hidden></div>
+  </article>
+</template>
+<dialog id="modal" aria-labelledby="modal-title">
+  <div class="dialog-head"><h2 id="modal-title"></h2><button id="dismiss" data-icon="close" aria-label="Close"></button></div>
+  <div id="inside"></div>
+</dialog>
+<script type="application/json" id="samples">SAMPLES_HERE</script>
+<script type="text/plain" id="wasm">WASM_HERE</script>
+<script type="text/plain" id="worker">WORKER_HERE</script>
+<script type="module">
+/* APP */
+</script>
+</body>
+</html>

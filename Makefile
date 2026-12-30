@@ -180,7 +180,8 @@ test-vault: all
 legacy: all
 	node scripts/migrations.mjs --legacy
 
-.PHONY: playground
+.PHONY: playground exchange
+exchange: playground
 playground: wasm
 	node scripts/playground.mjs
 

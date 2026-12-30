@@ -4,6 +4,10 @@ This is a local experiment with optimistic editing and a single ordered log. Two
 
 [Finite models](models.md#offline-exchange) check every reachable state for two concurrent offline creates, lost append replies and retried delivery, with a separate native and WASM client walk. Run `make models` to reproduce the checks.
 
+## Two browser copies
+
+Open `build/exchange.html` after `make playground`. [Creek survey](../examples/browser/exchange/README.md) runs two independently persisted WebAssembly peers plus a log. Download a JSON archive for any endpoint. The native peer and log APIs can open it with `{backend:'native',archive:text}`. The [browser library](browser.md#saved-offline-peers) also works independently of this example.
+
 ## Two Markdown folders
 
 Run `make replica-demo` on Linux. The [example](../examples/replica.mjs) creates two disposable copies of a typed task, changes one in an ordinary editor, and renames the other through the API. It loses a reply after a successful append, closes all three databases, switches each client and the log to the other backend, and verifies the final note and its backlink.

@@ -6,14 +6,13 @@ import {resolve,dirname,join,relative} from 'node:path';
 
 const demo='examples/browser/';
 const read=file=>readFileSync(file,'utf8');
-const modules=new Map();
-function bundle(file) {
+function bundle(file,modules,sources) {
   const path=resolve(file);
   if(modules.has(path)) return modules.get(path);
   if(!/^(lib|examples\/browser)\//.test(relative('.',path))) throw Error('Unexpected module '+path);
   const names=[];
   const text=read(path).replace(/^import\s+\{([\w, ]+)\}\s+from\s+['"](\.[^'"]+)['"];/gm,(_,bindings,name)=>{
-    const dependency=bundle(resolve(dirname(path),name));
+    const dependency=bundle(resolve(dirname(path),name),modules,sources);
     return 'const {'+bindings+'}='+dependency+';';
   }).replace(/^export ((?:async )?(?:function\*?|class|const) (\w+))/gm,(_,declaration,name)=>{
     names.push(name);
@@ -25,8 +24,6 @@ function bundle(file) {
   sources.push('const '+id+'=(()=>{\n'+text+'\nreturn {'+names.join(',')+'};\n})();');
   return id;
 }
-const sources=['"use strict";'];
-bundle(demo+'worker.mjs');
 function example(name) {
   const root='examples/'+name;
   const files={};
@@ -40,20 +37,29 @@ if(!samples.tasks['Tasks/Print maps.md'] || !samples.bases['Views/Projects.base'
 const licenses=['LICENSE','PORT-LICENSE.txt','BLOOD-LICENSE.txt','UNICODE-LICENSE.txt'].map(file=>file+'\n'+read(file)).join('\n');
 const module=readFileSync('build/mdbase.wasm');
 if(WebAssembly.Module.imports(new WebAssembly.Module(module)).length) throw Error('The example needs freestanding WASM');
-const content={
-  '/* STYLES */':read(demo+'style.css'),
-  'WASM_HERE':module.toString('base64'),
-  'WORKER_HERE':sources.join('\n'),
-  'SAMPLES_HERE':JSON.stringify(samples).replaceAll('<','\\u003c'),
-  '/* APP */':read(demo+'app.mjs'),
-  '</body>':'<script type="text/plain" id="licenses">'+licenses+'</script>\n</body>'
-};
-let html=read(demo+'index.html');
-for(const [marker,text] of Object.entries(content)) {
-  if(!html.includes(marker)) throw Error('Missing '+marker);
-  if(marker!=='</body>' && /<\/(?:style|script)/i.test(text)) throw Error('Unescaped inline source');
-  html=html.replace(marker,()=>text);
+function buildPage(root,name){
+  const modules=new Map();
+  const sources=['"use strict";'];
+  bundle(root+'worker.mjs',modules,sources);
+  const content={
+    '/* STYLES */':read(root+'style.css'),
+    'WASM_HERE':module.toString('base64'),
+    'WORKER_HERE':sources.join('\n'),
+    'SAMPLES_HERE':JSON.stringify(samples).replaceAll('<','\\u003c'),
+    '/* APP */':read(root+'app.mjs'),
+    '</body>':'<script type="text/plain" id="licenses">'+licenses+'</script>\n</body>'
+  };
+  let html=read(root+'index.html');
+  for(const [marker,text] of Object.entries(content)) {
+    if(!html.includes(marker)) throw Error('Missing '+marker);
+    if(marker!=='</body>' && /<\/(?:style|script)/i.test(text)) throw Error('Unescaped inline source');
+    html=html.replace(marker,()=>text);
+  }
+  mkdirSync('build',{recursive:true});
+  const output='build/'+name+'.html';
+  writeFileSync(output,html);
+  console.log(output,Buffer.byteLength(html),'bytes,',modules.size,'embedded JS modules');
 }
-mkdirSync('build',{recursive:true});
-writeFileSync('build/playground.html',html);
-console.log('build/playground.html',Buffer.byteLength(html),'bytes,',modules.size,'embedded JS modules');
+
+buildPage(demo,'playground');
+buildPage(demo+'exchange/','exchange');
