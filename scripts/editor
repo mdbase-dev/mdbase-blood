@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Reproduce the downstream app in an isolated, ignored npm project. Read the
+# production and test code from the same reference commit as the Rust oracle.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+work="$root/.reference/editor"
+connect=${CONNECT:-"$root/../mdbase-connect"}
+rev=ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03
+mode=${1:-test}
+if [[ "$#" -gt 0 ]]; then shift; fi
+mkdir -p "$work" "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+if [[ $(node -p 'process.versions.node.split(".")[0]') -lt 24 ]]; then
+  for bin in "${FNM_DIR:-$HOME/.local/share/fnm}"/node-versions/v24.*/installation/bin; do
+    if [[ -x "$bin/node" ]]; then export PATH="$bin:$PATH"; break; fi
+  done
+fi
+if [[ $(node -p 'process.versions.node.split(".")[0]') -lt 24 ]]; then
+  echo 'Use Node 24 or later for the optional Editor integration.' >&2
+  exit 1
+fi
+git -C "$connect" cat-file -e "$rev^{commit}" || {
+  echo "Set CONNECT to the mdbase-connect checkout containing $rev" >&2
+  exit 1
+}
+git -C "$connect" archive "$rev:apps/editor" src direct scripts vendor public/.well-known/mdbase-app.json \
+  tsconfig.json tsconfig.app.json tsconfig.node.json | tar -xf - -C "$work"
+git -C "$connect" archive "$rev" packages/ui packages/i18n/src packages/i18n/scripts \
+  apps/portal/src/record-link.ts scripts/lib/managed-app-origins.mjs | tar -xf - -C "$work"
+cp test/editor/* examples/editor/* test/sdk/editor-fixture.mjs "$work/"
+cd "$work"
+digest=d1fb8387fdca2aaf1775f07c0b57a45f42ec5cf6d6ae8c7c4d612493354caf82
+hosted=9df3f92db395da1a1c61744f74846f756b6852511619e696c7c6bb9c32a7308f
+echo "$digest  vendor/sdk-2a11a6a0-production-0.9.138.tgz" | sha256sum -c -
+echo "$hosted  vendor/sdk-self-hosted-$hosted.tgz" | sha256sum -c -
+fingerprint=$(sha256sum package.json package-lock.json vendor/*.tgz | sha256sum)
+if [[ ! -x node_modules/.bin/vitest || ! -s .installed || $(cat .installed) != "$fingerprint" ]]; then
+  npm ci --ignore-scripts --legacy-peer-deps --prefer-offline --no-audit --no-fund
+  echo "$fingerprint" > .installed
+fi
+export RAYON_NUM_THREADS=1 VITEST_MAX_THREADS=1
+export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
+node_modules/.bin/lingui compile --workers 1 --config lingui.config.mjs
+case "$mode" in
+  setup) exit 0 ;;
+  build) exec node bundle.mjs ;;
+  test|storage) node storage.mjs ;;
+  reference) exec node gate.mjs reference "$@" ;;
+  strict|files|gate|integration) ;;
+  *) echo 'Usage: scripts/editor [test|gate|strict|reference|setup|files|storage|integration|build] [groups or vitest arguments]' >&2;exit 2 ;;
+esac
+if [[ "$mode" == storage ]]; then exit 0; fi
+tests=(src/App.native-gateway.test.tsx src/AttachmentUpload.test.tsx src/attachment-access.test.tsx)
+if [[ "$mode" == strict ]]; then
+  tests+=(src/note-room.test.tsx src/SdkEditorRoot.test.tsx src/SdkEditorRoot.unsynced.test.tsx
+    src/SettingsView.test.tsx src/i18n/LanguageSetting.test.tsx src/native-gateway.test.ts
+    src/native-file-download.test.ts src/native-file-preview-gateway.test.ts src/native-popup-lifetime.test.ts
+    src/note-comments.test.ts src/use-note-comments.test.tsx)
+fi
+if [[ "$mode" == integration ]]; then tests=(real-gateway.test.ts); fi
+for backend in ${MDBASE_SDK_BACKENDS:-wasm embedded}; do
+  export MDBASE_EDITOR_BACKEND="$backend" MDBASE_EDITOR_REFERENCE=0
+  echo "Editor UI on Blood $backend ($rev)"
+  if [[ "$mode" == test || "$mode" == gate ]]; then
+    node gate.mjs "$backend" "$@"
+    if [[ "$mode" == test ]]; then node_modules/.bin/vitest run real-gateway.test.ts; fi
+  else
+    node_modules/.bin/vitest run "${tests[@]}" --maxWorkers=1 --no-file-parallelism "$@"
+  fi
+done

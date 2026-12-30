@@ -255,6 +255,20 @@ planner-tests: shared
 upstream-planner: all shared
 	node scripts/test-upstream.mjs
 
+.PHONY: editor editor-tests editor-storage editor-planner editor-reference editor-integration
+editor: wasm
+	scripts/editor build
+editor-tests: all node-binding
+	scripts/editor test $(EDITOR_GROUPS)
+editor-storage: wasm
+	scripts/editor storage
+editor-planner: all
+	node scripts/sdk-crossing.mjs
+editor-reference:
+	scripts/editor reference $(EDITOR_GROUPS)
+editor-integration: all node-binding
+	scripts/editor integration
+
 .PHONY: sdk-tests sdk-editor sdk-demo sdk-client sdk-bench
 sdk-bench: all
 	scripts/sdk-tests bench $(BENCH_ARGS)

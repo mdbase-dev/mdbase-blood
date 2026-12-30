@@ -39,6 +39,8 @@ Run `make native-library` for [offline editing with a persistent log](docs/nativ
 
 Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host.
 
+Run `make editor` with a Connect checkout to build the [offline mdbase Editor](docs/offline-editor.md). Open `build/editor.html` in Chrome, import a copy of an existing folder or start with Field notes, and download a Markdown ZIP or a complete backup. Its Wasm engine and local IndexedDB store work without a server.
+
 Run `make sdk-demo` with a Connect checkout to use the [production mdbase SDK](docs/sdk.md) on local Blood peers. Queue a change offline, reopen it with the other engine and merge changes across two ordinary folders.
 
 Open `build/exchange.html` for a [two-device experiment](examples/browser/exchange/README.md). Edit the same task offline, drop a reply after the log commits, reload and recover, or resolve conflicting titles and Markdown. Both copies and their log can move between the browser and native Blood as JSON files. Use [`build/mdbase exchange`](docs/exchange.md) to join from the terminal without Node.js. The [`peer` commands](docs/exchange.md#edit-the-same-notes-in-ordinary-folders) can also check out the downloaded log into a Markdown folder and return your edits to the browser.

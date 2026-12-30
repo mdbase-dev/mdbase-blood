@@ -6,22 +6,28 @@ import {afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {nativeEngine} from '../../lib/native.mjs';
+import {openEmbedded} from '../../lib/embedded.mjs';
 import {wasmEngine} from '../../lib/engine.mjs';
 import {Replica,ReplicaLog} from '../../lib/replica.mjs';
+import {replicaFactory} from '../../lib/replica-session.mjs';
+import {openNativeSession} from '../../lib/native-session.mjs';
+import {openWasmSession} from '../../lib/session.mjs';
 import {MemoryFileStore,openSdkHost} from '../../lib/sdk.mjs';
 
 // Vite supplies HTTP module URLs in jsdom. Resolve the local binary against
 // the isolated test working directory in both the DOM and Node runners.
 const binary=resolve('../../build/mdbase');
 const backend=process.env.MDBASE_EDITOR_BACKEND??'wasm';
-if(!['native','wasm'].includes(backend))throw Error('Unknown test backend '+backend);
-const engine=backend==='native'?nativeEngine(binary):await wasmEngine(readFileSync(binary+'.wasm'));
+if(!['native','embedded','wasm'].includes(backend))throw Error('Unknown test backend '+backend);
+const embedded=backend==='embedded'?openEmbedded(binary+'-engine.node'):null;
+const engine=embedded?.engine??(backend==='native'?nativeEngine(binary):await wasmEngine(readFileSync(binary+'.wasm')));
 const hosts=new Set();
 if(typeof document==='undefined')i18n.loadAndActivate({locale:'en',messages:{}});
 afterEach(async()=>{for(const host of hosts)await host.close();hosts.clear();});
 
 export class MemoryReplica {
-  constructor({confirmDelayMs,collection=sdk.uuidv7(),capabilities,fileFolders,role,contracts=[],rooms}={}){
+  constructor({confirmDelayMs,collection=sdk.uuidv7(),capabilities,fileFolders,role,contracts=[],rooms,where}={}){
+    this.where=where;
     this.collection=collection;
     this.device=sdk.uuidv7();
     this.#initial({files:{},mtimes:{}});
@@ -46,9 +52,24 @@ export class MemoryReplica {
     const owner=this;
     return {
       device:this.device,collection:this.collection,
-      serialize:()=>this.peer.serialize(),
-      witness:id=>this.peer.witness(id),
-      view(){
+      get version(){return owner.bulk?owner.session?.version??0:undefined;},
+      async plan(operation,options){
+        const {peer,bodies}=await owner.bulk;
+        const result=await peer.plan(operation,options);
+        if(operation.method==='query'&&operation.query?.where&&owner.where){
+          // App tests may provide a tiny reference predicate. Check every
+          // returned row against it without letting it select the results.
+          for(const row of result.results?.[0]?.records??[]){
+            if(!owner.where(operation.query.where,{path:row.path,body:bodies.get(row.path)}))
+              throw Error('App predicate and Blood disagreed on '+row.path);
+          }
+        }
+        return result;
+      },
+      serialize:async()=>(owner.bulk?(await owner.bulk).peer:owner.peer).serialize(),
+      witness:async id=>(owner.bulk?(await owner.bulk).peer:owner.peer).witness(id),
+      async view(){
+        if(owner.bulk)return (await owner.bulk).peer.view();
         const view=owner.peer.view();
         for(const [id,problem] of owner.failed){
           const receipt={mutation:id,state:'rejected',problem};
@@ -61,6 +82,7 @@ export class MemoryReplica {
         return view;
       },
       submit(id,...args){
+        if(owner.bulk)return owner.bulk.then(({peer})=>peer.submit(id,...args));
         if(owner.rejection){
           const error=owner.rejection;
           owner.rejection=undefined;
@@ -77,6 +99,7 @@ export class MemoryReplica {
       sync(_log,options){
         if(owner.stalled||!owner.automatic)return;
         owner.awaiting=undefined;
+        if(owner.bulk)return owner.bulk.then(({peer,log})=>peer.sync(log,options));
         return owner.peer.sync(owner.log,options);
       },
     };
@@ -104,6 +127,8 @@ export class MemoryReplica {
   // Never confirm a held local draft to simulate a second device. Only
   // queue this change on the second peer, then read it back on both.
   #submit(op,mtime){
+    this.#finishSeed();
+    if(this.bulk)throw Error('Use the SDK to edit an imported collection');
     if(this.peer.pending&&this.host?.online&&this.automatic&&!this.stalled)this.confirmAll();
     const {other,log,peer}=this;
     other.receive(log.read(other.head).packet);
@@ -116,7 +141,68 @@ export class MemoryReplica {
     if(decision.state==='rejected')throw Error(JSON.stringify(decision));
     if(this.host)void this.host.refresh();
   }
+  // MemoryReplica.seed is synchronous. A burst of existing documents is
+  // one import, not thousands of individual log entries. Use the real
+  // session API for large fixtures, just like an open on-device collection.
+  async #importRows(rows){
+    const files=Object.create(null),ids=Object.create(null),mtimes=Object.create(null);
+    const bodies=new Map(),types=new Map();
+    for(const row of rows){
+      if(Object.hasOwn(files,row.path)||Object.hasOwn(ids,row.id))throw Error('Duplicate initial note');
+      files[row.path]=row.body;
+      ids[row.id]=row.path;
+      if(row.mtime!==undefined)mtimes[row.path]=row.mtime;
+      bodies.set(row.path,row.body);
+      for(const type of row.types){
+        if(!types.has(type))types.set(type,[]);
+        types.get(type).push(row.path);
+      }
+    }
+    for(const [type,paths] of types){
+      const parent=paths[0].slice(0,paths[0].lastIndexOf('/')+1);
+      const folder=paths.length===rows.length&&paths.every(p=>p.startsWith(parent)&&
+        !p.slice(parent.length).includes('/')&&p.endsWith('.md'));
+      const match={path_glob:folder?parent+'*.md':paths};
+      files['_types/'+type+'.md']='---\nkind: mdbase.type\nname: '+JSON.stringify(type)+
+        '\nmatch: '+JSON.stringify(match)+'\nschema: {dialect: json-schema-2020-12, value: {type: object}}\n---\n';
+    }
+    const options={initial:{files,ids,mtimes},collection:this.collection};
+    const open=embedded?embedded.openSession:backend==='native'?
+      (files,opts)=>openNativeSession(files,{...opts,executable:binary}):
+      (files,opts)=>openWasmSession(readFileSync(binary+'.wasm'),files,opts);
+    const factory=replicaFactory(open);
+    const peer=await factory.openReplica({...options,device:this.device});
+    this.session=peer;
+    const log=await factory.openReplicaLog(options).catch(async error=>{await peer.close();throw error;});
+    return {peer,log,bodies};
+  }
+  #finishSeed(){
+    if(!this.batch)return;
+    const rows=this.batch;
+    this.batch=undefined;
+    if(rows.length<32){
+      for(const row of rows)this.#seed(row);
+    }else{
+      this.bulk=this.#importRows(rows);
+      hosts.add({close:async()=>{
+        const {peer,log}=await this.bulk;
+        try{await peer.close();}finally{await log.close();}
+      }});
+      void this.host.refresh();
+    }
+  }
   seed({id=sdk.uuidv7(),path,frontmatter={},body='',types=[],mtime=this.seedTime}){
+    const row={id,path,frontmatter,body,types,mtime};
+    if(this.host&&!this.bulk&&!this.peer.head.seq&&!this.peer.pending&&
+       !this.seeds.size&&!this.contracts.length&&!Object.keys(frontmatter).length){
+      if(!this.batch){this.batch=[];queueMicrotask(()=>this.#finishSeed());}
+      this.batch.push(row);
+      return {...row,frontmatter:new Map(),pending:false,confirmedSeq:this.batch.length};
+    }
+    this.#finishSeed();
+    return this.#seed(row);
+  }
+  #seed({id,path,frontmatter,body,types,mtime}){
     // Keep timeless fixtures timeless. Timestamped imports can also have
     // an unversioned current sibling, recorded at the import time.
     if(mtime!==undefined)this.seedTime??=Date.now();
@@ -146,6 +232,7 @@ export class MemoryReplica {
     return this.allRecords.find(row=>row.id===id);
   }
   seedType(name,definition={}){
+    this.#finishSeed();
     const path='_types/'+name+'.md';
     const dialect='json-schema-2020-12';
     const mapping=this.contracts.filter(c=>c.type===name);
@@ -164,6 +251,7 @@ export class MemoryReplica {
     return path;
   }
   seedResource(path,document){
+    this.#finishSeed();
     const files=this.peer.view().visible.files;
     const guard=Object.hasOwn(files,path)?{base_revision:sdk.revisionOf(files[path])}:{must_not_exist:true};
     this.#submit({op:'resource_put',path,document,...guard});
@@ -174,6 +262,7 @@ export class MemoryReplica {
     this.#submit({op:'resource_put',path,document,...guard});
   }
   get allRecords(){
+    this.#finishSeed();
     const {visible:{ids},pending_records}=this.peer.view();
     const db=this.peer.asCollection();
     // A persisted invalid note still has a body and editable fields.
@@ -184,6 +273,7 @@ export class MemoryReplica {
     });
   }
   #id(ref){
+    this.#finishSeed();
     const ids=this.peer.view().visible.ids;
     if(Object.hasOwn(ids,ref))return ref;
     const id=Object.keys(ids).find(key=>ids[key]===ref);

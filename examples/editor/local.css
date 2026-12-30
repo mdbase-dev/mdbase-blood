@@ -1,0 +1,56 @@
+.blood-loading { height: 100%; display: grid; place-items: center; color: var(--muted); }
+.blood-mark,.blood-choose {
+  display: flex; align-items: center; min-width: 0; gap: 7px; font-size: 14px; color: var(--ink);
+}
+.blood-mark { white-space: nowrap; font-weight: 600; letter-spacing: -.32px; overflow: hidden; }
+.blood-mark svg { color: #b63335; flex-shrink: 0; }
+.blood-mark b { font-weight: 400; color: var(--muted); }
+.blood-choose {
+  text-align: left; justify-content: space-between; width: calc(100% + 12px); font-weight: 500;
+  background: transparent; margin: 0 -6px; padding: 7px 6px; border: 0; border-radius: 5px; cursor: pointer;
+}
+.blood-choose span,.blood-books button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.blood-choose svg,.blood-library button svg { color: var(--muted); flex-shrink: 0; }
+.blood-library {
+  margin: auto; border-radius: 12px; width: min(calc(100vw - 28px),440px); max-height: calc(100dvh - 28px);
+  color: var(--ink); background: var(--white); border: 1px solid var(--line); box-shadow: 0 14px 70px #1112;
+  padding: 20px 22px 14px; font: 14px/1.45 var(--sans); overscroll-behavior: contain; overflow: auto;
+}
+.blood-library::backdrop { background: rgb(21 24 28/.26); }
+.blood-library header,.blood-books button,.blood-export,.blood-buttons {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.blood-library h2,.blood-library h3 { font-size: 18px; line-height: 1.25; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.blood-library h3 { font-size: 15px; }
+.blood-library :is(p,small,footer) { color: var(--muted); font-size: 13px; margin: 6px 0 13px; }
+.blood-library p[role=alert] { color: var(--color-danger,#b63335); }
+.blood-library footer { font-size: 12px; margin: 14px 0 0; border-top: 1px solid var(--line); padding-top: 12px; }
+.blood-library button,.blood-library input { cursor: pointer; color: inherit; background: transparent; border: 0; border-radius: 5px; }
+.blood-library button { padding: 9px; text-align: left; font-size: 14px; }
+.blood-library button:hover,.blood-choose:hover { background: var(--hover); }
+.blood-library button:disabled { opacity: .56; cursor: wait; }
+.blood-library button.blood-close { font-size: 21px; line-height: 1; text-align: center; padding: 4px 8px; }
+.blood-books { margin: 0 -6px 12px; max-height: 24dvh; overflow: auto; }
+.blood-books button,.blood-export { width: 100%; }
+.blood-library button[aria-current] { background: var(--selected); }
+.blood-books small,.blood-export small { display: block; margin: 0; flex-shrink: 0; font-size: 12px; line-height: 1.4; }
+.blood-buttons { flex-wrap: wrap; justify-content: start; gap: 6px; }
+.blood-buttons button {
+  border: 1px solid var(--line); padding: 6px 10px; font-weight: 500; font-size: 13px;
+}
+.blood-library section { border-top: 1px solid var(--line); padding-top: 16px; margin: 19px 0 0; }
+.blood-library .blood-export { padding: 9px 8px; margin: 0 -8px; width: calc(100% + 16px); }
+.blood-export strong { font-weight: 500; }
+.blood-paths { padding: 0; list-style: none; font-size: 13px; max-height: 25dvh; overflow: auto; }
+.blood-paths li { padding: 3px 0; display: grid; grid-template-columns: 5em minmax(0,1fr); overflow-wrap: anywhere; }
+.blood-paths li span { color: var(--muted); }
+.blood-library form { margin: 12px 0; }
+.blood-library label { font-size: 13px; font-weight: 500; }
+.blood-library form input { display: block; max-width: 100%; margin: 6px 0 16px; }
+.blood-library form input[type=text] {
+  width: 100%; box-sizing: border-box; cursor: text; padding: 8px 10px; border: 1px solid var(--line); font-weight: 400;
+}
+.blood-library :is(button,input):focus-visible,.blood-choose:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.blood-library form button[type=submit] { background: var(--ink); color: var(--white); }
+@container (width < 170px) { .blood-mark b { display: none; } }
+@container (width < 126px) { .blood-mark span { display: none; } }
