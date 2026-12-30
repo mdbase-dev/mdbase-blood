@@ -19,20 +19,18 @@ priv fn Collection.duplicates_for(c: Collection,r: Record,enforce: str,index: Re
     c.unique_issues(r,enforce)
 }
 
-priv fn Collection.check_write(c: Collection, r: Record, previous: Value, index: RecordIndex, mut diagnostics: Value) fails { WriteError } {
+priv fn Collection.check_write(c: Collection, r: Record, before: PreviousValues, index: RecordIndex, mut diagnostics: Value) fails { WriteError } {
     let issues = level_issues(c.single_issues(r),c.level,false)
     if has_errors(issues) { fail WriteError {error:issue("invalid_record"),issues:move issues} }
     diagnostics.extend(issues)
-    for duplicate in c.duplicates_for(r,"write",index).items {
-        let field = duplicate.field("field")
-        if select_fields(previous,"/$field").equal(select_fields(r.persisted(),"/$field")) { continue }
+    for duplicate in c.write_conflicts(r,before,index).items {
         let details = duplicate.get("details").with("reason",string("duplicate_value"))
         fail WriteError {error:issue("duplicate_value").with("details",move details),issues:duplicate.array()}
     }
     if c.level == "off" { return }
     let resolved = obj()
     let id = index.refs.id
-    let links = if index.refs.active && (id.is_empty() || r.persisted().field(id) == previous.field(id)) {
+    let links = if index.refs.active && (id.is_empty() || r.persisted().field(id) == before.fields.field(id)) {
         c.link_issues_in(r,mut resolved,index.refs)
     } else { c.link_issues(r,mut resolved) }
     diagnostics.extend(level_issues(links,"warn",false))
@@ -44,8 +42,8 @@ priv fn write_result(move out: Value,move diagnostics: Value,refs: References) -
     out.put("broken_links",refs.broken.clone())
     out
 }
-priv fn Collection.review(c: Collection,r: Record,draft: Draft,changed: bool,index: RecordIndex,move diagnostics: Value,refs: References) -> Value fails { WriteError } {
-    if changed { c.check_write(r,draft.previous,index,mut diagnostics)? }
+priv fn Collection.review(c: Collection,r: Record,draft: Draft,changed: bool,before: PreviousValues,index: RecordIndex,move diagnostics: Value,refs: References) -> Value fails { WriteError } {
+    if changed { c.check_write(r,before,index,mut diagnostics)? }
     if draft.conflict is .Some(err) { fail err.clone() }
     let out = valid_result(true).overlay(r.result())
     out.put("frontmatter_changed",texts(document_delta(draft.previous,r.persisted()).keys))
@@ -69,7 +67,8 @@ pub fn Collection.review_update(c: Collection,index: RecordIndex,args: Value,mut
     let id = index.refs.id
     if !id.is_empty() && old.persisted().field(id) != r.persisted().field(id) { return .None }
     let changed = old.source != draft.source
-    let result = c.review(r,draft,changed,index,draft.diagnostics.clone(),References {})?
+    let previous = PreviousValues {path:path.clone(),names:old.names.clone(),fields:old.persisted().to_owned()}
+    let result = c.review(r,draft,changed,previous,index,draft.diagnostics.clone(),References {})?
     if args.get("dry_run").yes() { result.put("dry_run",boolean(true)) }
     else if changed { changes.put(path,string(draft.source)) }
     .Some(move result)
@@ -94,11 +93,13 @@ pub fn Collection.commit_draft(mut c: Collection, old: Collection, draft: Draft)
     }
     for ref in refs.drafts {
         if ref.to_path == after { continue }
-        c.check_write(c.record(ref.to_path,ref.source),ref.previous,RecordIndex {},mut diagnostics)?
+        let previous = old.previous_values(ref.from_path,old.files.field(ref.from_path))
+        c.check_write(c.record(ref.to_path,ref.source),previous,RecordIndex {},mut diagnostics)?
     }
     if !after.is_empty() {
         let r = c.record(after,c.files.field(after))
-        return c.review(r,draft,changed,RecordIndex {},move diagnostics,refs)?
+        let previous = old.previous_values(before,old.files.field(before))
+        return c.review(r,draft,changed,previous,RecordIndex {},move diagnostics,refs)?
     }
     let out = valid_result(true)
     out.put("deleted",boolean(true))

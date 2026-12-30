@@ -42,6 +42,15 @@ The conformance run needs Node 22.18+, Python 3.10+ with PyYAML and permission t
 
 Use `make replica-demo` for [two live Markdown folders](replica.md#two-markdown-folders), `make replica-interrupt` for process interruption, and `make replica-race` for four competing processes. `make replica-oracle` builds the pinned Rust reference used by `make replica-parity`. See [scope and measurement details](replica.md#evidence).
 
+## Enforced uniqueness
+
+The [collection rules](https://github.com/mdbase-dev/mdbase-spec/blob/5b01afa9e0c720e9bf5c57b60c5fd803cf423924/07-collection-semantics.md#enforcement) require rejecting new duplicates at every validation level. Both of these checks exercise the portable and resident planners on native and WASM.
+
+- [Paired edits](../scripts/unique-pairs.mjs) independently enumerate 12,288 before and after combinations of two notes. The expected answer comes from comparing sets of conflicting values across the pair. Type membership, folder, repeated elements, order and nulls can change. The expected 1,439 rejections comprise 344 type, 824 collection and 271 path glob cases. The test checks final bytes as well as the decision.
+- [Planner comparison](../scripts/unique-plans.mjs) checks 2,268 requests including late failure and recovery. 2,052 match the pinned Connect planner. On updates involving `authors[].name`, `/tags/0` or `/key~1id`, Blood rejects 144 claims that Connect accepts and includes 72 additional duplicate warnings during recovery. The check requires those precise differences. A diagnostic field path cannot reliably reconstruct the selector. Blood uses the original selector on both versions.
+
+The [host tests](../test/unique-write.test.mjs) also include two offline clients competing for one nested value. A single ordered writer accepts one claim, then returns the second edit intact for review after restart.
+
 ## Official black-box testbed
 
 `make testbed` runs the independently published mdbase-spec runner. All 16 scenarios passed on each backend, covering two data contract, eleven event/action and three runtime scenarios. See [scope, failure model and evidence checks](testbed.md).

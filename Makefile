@@ -93,6 +93,8 @@ conformance: offline embedding journal-model store-race local-race replica-race
 	node scripts/history-differential.mjs
 	node scripts/files.mjs --resident
 	node scripts/plans.mjs --resident
+	node scripts/unique-plans.mjs --resident
+	node scripts/unique-pairs.mjs --resident
 	node scripts/resource-history.mjs --resident
 	node scripts/lifecycle-plans.mjs --resident
 	node scripts/retained.mjs --resident

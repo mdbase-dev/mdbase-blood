@@ -95,14 +95,12 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
         }
     }
     h.merge_document(id,base,current.path,current.document,mode,mut proposal,mut r)?
-    let previous = missing()
     if mode.api {
         history_path(proposal.path)?
         let persisted = obj()
         if old.live {
             let prior = h.catalog.record(old.path,old.document)
             persisted = prior.persisted().to_owned()
-            previous = prior.doc.fields.clone()
         }
         let event = if old.live { "on_update" } else { "on_create" }
         let clock = h.catalog.operation_clock(history_clock(mutation)?)?
@@ -123,6 +121,6 @@ pub fn RecordHistory.document_op(mut h: RecordHistory,op: Value,mutation: Value,
         h.catalog.check_move_types(assigned,path,raw,mut r)?
     }
     if old.live && old.path == path && old.document == proposal.source { return }
-    h.admit_record(id,path,proposal.source,previous,mode,mut r)?
+    h.admit_record(id,path,proposal.source,mode,mut r)?
     h.put_record(ObservedRecord {id:move id,path:move path,document:proposal.source.clone(),live:true},true,mut r)?
 }

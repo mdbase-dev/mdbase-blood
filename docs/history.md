@@ -146,6 +146,12 @@ console.log(log.current('diary').document);
 
 Lifecycle actions use the mutation's `clock_ms` and optional `timezone` and `local_date`. Pass a fresh 32-byte `seed` encoded as 64 hex digits to generate IDs. All operations in the mutation share a stream. A retry of the same mutation must carry the original inputs. The pure engine never samples the machine clock or random device.
 
+### Unique values
+
+An API write checks `enforce: write` against the persisted values selected before and after the edit. Moving into a governed folder, acquiring a type, or changing an untyped record in a collection-wide comparison can introduce a duplicate. Reordering the same list or changing an unrelated field on a record with an existing duplicate is allowed. In a batch each operation sees earlier effects, and a failure rolls back the batch. External observations can include duplicates. Use validation to find them.
+
+[These checks](verification.md#enforced-uniqueness) are stricter than the pinned Rust planner in some cases. An archive written by an earlier build with an affected mutation can fail verification. Preserve the original archive and use the original build to export the documents before trying a migration.
+
 ### Rebase using prior Markdown bodies
 
 A host with older body versions can supply `retained_bodies` on the initial state. Each key is `sha256:` followed by 64 lowercase hex digits over the UTF-8 Markdown body, excluding the frontmatter and BOM. Each value is the exact body. The history rejects mismatched digests before applying any operation.

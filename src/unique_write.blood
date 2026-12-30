@@ -1,0 +1,142 @@
+namespace mdbase
+
+// Write enforcement concerns newly conflicting pairs. A rule may compare
+// a type with a larger set, so an untyped note can also introduce a pair.
+// Keep the original selector. A diagnostic path loses array traversal and
+// cannot be used to reselect the covered values.
+pub struct PreviousValues {
+    path: str = ""
+    fields: Value = missing()
+    names: Vec<str> = []
+}
+pub fn Collection.previous_values(c: Collection,path: str,source: str) -> PreviousValues {
+    if path == "" || c.types.items.is_empty() { return PreviousValues {} }
+    let r = c.record(path,source)
+    PreviousValues {path:path.clone(),fields:r.persisted().to_owned(),names:r.names.clone()}
+}
+
+pub struct UniqueClaim {
+    ordinal: u64
+    rule: UniqueRule
+    // Newly acquired values. An ungoverned writer can only conflict with
+    // another record governed by this rule.
+    added: Value = list()
+    governed: bool
+    // Values already in the set that became governed by a type change.
+    // A match with another governed note was already a duplicate.
+    promoted: Value = list()
+}
+pub fn Collection.write_claims(c: Collection,r: Record,before: PreviousValues) -> Vec<UniqueClaim> {
+    let out: Vec<UniqueClaim> = []
+    if c.types.items.is_empty() { return out }
+    let rules = c.unique_index()
+    for i in 0..rules.rules.len() {
+        let rule = rules.rules[i]
+        if rule.enforce != "write" || !rule.applies(r) { continue }
+        let now = r.names.contains(rule.owner)
+        let was = before.names.contains(rule.owner)
+        let inside = before.path != "" && match rule.scope {
+            "type" => was
+            "path_glob" => glob(rule.pattern,before.path)
+            _ => true
+        }
+        let previous = if inside { select_fields(before.fields,rule.selector) } else { list() }
+        let added = list()
+        let promoted = list()
+        for item in select_fields(r.persisted(),rule.selector).items {
+            if item.kind == .Null { continue }
+            if !previous.includes(item) { added.items.push(item.clone()) }
+            else if now && !was { promoted.items.push(item.clone()) }
+        }
+        if added.items.is_empty() && promoted.items.is_empty() { continue }
+        out.push(UniqueClaim {rule:rule.clone(),ordinal:i,governed:now,added:move added,promoted:move promoted})
+    }
+    out
+}
+priv fn UniqueClaim.clashes(q: UniqueClaim,other: Record) -> bool {
+    if !q.rule.applies(other) { return false }
+    let owned = other.names.contains(q.rule.owner)
+    for v in select_fields(other.persisted(),q.rule.selector).items {
+        if (owned || q.governed) && q.added.includes(v) { return true }
+        if !owned && q.promoted.includes(v) { return true }
+    }
+    false
+}
+priv fn UniqueClaim.report(q: UniqueClaim,move paths: Vec<str>,mut out: Value) {
+    if paths.is_empty() { return }
+    paths.sort()
+    out.items.push(duplicate_issue(q.rule.owner,q.rule.selector,paths))
+}
+priv fn UniqueClaim.indexed(q: UniqueClaim,path: str,index: RecordIndex,mut out: Value) {
+    let rule = index.unique.rules[q.ordinal]
+    let tested: Set<u64> = Set.new()
+    let paths: Vec<str> = []
+    for item in [q.added.clone(),q.promoted.clone()] {
+        for value in item.items {
+            let slot = rule.values.slots.get(equality_key(value)) ?? { continue }
+            for pos in rule.values.entries[slot] {
+                if !tested.insert(pos) { continue }
+                let other = index.records[pos]
+                if other.path != path && q.clashes(other) { paths.push(other.path.clone()) }
+            }
+        }
+    }
+    q.report(move paths,mut out)
+}
+pub fn Collection.write_conflicts(c: Collection,r: Record,before: PreviousValues,index: RecordIndex) -> Value {
+    let out = list()
+    for q in c.write_claims(r,before) {
+        if index.refs.active { q.indexed(r.path,index,mut out); continue }
+        let paths: Vec<str> = []
+        for i in 0..c.files.keys.len() {
+            let path = c.files.keys[i]
+            if path != r.path && q.clashes(c.record(path,c.files.items[i].text)) { paths.push(path.clone()) }
+        }
+        q.report(move paths,mut out)
+    }
+    out
+}
+pub fn RecordHistory.check_claims(h: RecordHistory,id: str,r: Record,mode: HistoryMode,mut receipt: Receipt)
+    fails { WriteError } {
+    if !mode.api || h.catalog.types.items.is_empty() { return }
+    let old = h.holder(id)
+    let before = if old.live && !old.file() { h.catalog.previous_values(old.path,old.document) }
+        else { PreviousValues {} }
+    let out = list()
+    for q in h.catalog.write_claims(r,before) {
+        if h.index.refs.active && before.path == r.path { q.indexed(r.path,h.index,mut out); continue }
+        let paths: Vec<str> = []
+        for other in h.records {
+            if !other.live || other.file() || other.id == id { continue }
+            if q.clashes(h.catalog.record(other.path,other.document)) { paths.push(other.path.clone()) }
+        }
+        q.report(move paths,mut out)
+    }
+    for duplicate in out.items {
+        if mode.recover { receipt.warn(id,"duplicate_value") }
+        else {
+            let e = file_conflict_error("duplicate_value")
+            e.member = duplicate.field("field")
+            fail move e
+        }
+    }
+}
+
+test "an existing pair survives reordering but a new leaf conflicts in a warm or cold view" {
+    let rules = flow("[{field:'authors[].name',scope:collection,enforce:write}]")?
+    let t = single("name",string("item")).with("collection",single("unique",move rules))
+    let fields = "---\ntype: item\nauthors: [{name: a}, {name: b}]\n---\n"
+    let files = single("a.md",string(fields)).with("b.md",string("---\nauthors: [{name: b}, {name: c}]\n---\n"))
+    let c = Collection {files:move files,types:single("item",move t)}
+    let warm = c.record_index()
+    let cold = RecordIndex {}
+    let prior = c.previous_values("a.md",fields)
+    let same = c.record("a.md","---\ntype: item\nauthors: [{name: b}, {name: a}, {name: null}]\n---\n")
+    let edit = c.record("a.md","---\ntype: item\nauthors: [{name: b}, {name: c}]\n---\n")
+    assert warm.refs.active
+    assert c.write_conflicts(same,prior,warm).items.is_empty()
+    let slow = c.write_conflicts(edit,prior,cold)
+    assert slow.items.len() == 1
+    assert slow.items[0].get("details").get("paths").strict(flow("['b.md']")?)
+    assert c.write_conflicts(edit,prior,warm).strict(slow)
+}

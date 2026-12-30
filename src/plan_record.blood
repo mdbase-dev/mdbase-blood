@@ -83,11 +83,19 @@ pub fn RecordHistory.record_move(mut h: RecordHistory,old: ObservedRecord,move d
             others.push(ObservedRecord {id:row.id.clone(),path:destination.clone(),document:change.source.clone(),live:true})
         }
     }
-    if validate { h.admit_record(old.id,to,draft.source,draft.previous,mode,mut r)? }
+    if validate { h.admit_record(old.id,to,draft.source,mode,mut r)? }
+    else if mode.api && !h.catalog.types.items.is_empty() {
+        h.check_claims(old.id,h.catalog.record(to,draft.source),mode,mut r)?
+    }
     if from != to { r.touch_path(from) }
     r.rewritten(h,changes,from,to)
     h.put_record(ObservedRecord {id:old.id.clone(),path:to.clone(),document:draft.source.clone(),live:true},true,mut r)?
-    for other in move others { h.put_record(move other,true,mut r)? }
+    for other in move others {
+        if mode.api && !h.catalog.types.items.is_empty() {
+            h.check_claims(other.id,h.catalog.record(other.path,other.document),mode,mut r)?
+        }
+        h.put_record(move other,true,mut r)?
+    }
 }
 
 priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mutation: Value,mode: HistoryMode,
@@ -108,7 +116,7 @@ priv fn RecordHistory.create_record(mut h: RecordHistory,old: ObservedRecord,op:
     }
     if h.asset_keys.contains(path_key(path)) { fail file_conflict_error("path_taken") }
     history_path(path)?
-    h.admit_record(old.id,path,draft.source,missing(),mode,mut r)?
+    h.admit_record(old.id,path,draft.source,mode,mut r)?
     h.put_record(ObservedRecord {id:old.id.clone(),path:move path,document:draft.source.clone(),live:true},false,mut r)?
 }
 priv fn RecordHistory.delete_record(mut h: RecordHistory,old: ObservedRecord,op: Value,mode: HistoryMode,mut r: Receipt)

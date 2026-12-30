@@ -24,7 +24,7 @@ pub fn Collection.unique_index(c: Collection) -> UniqueIndex {
     }
     result
 }
-priv fn UniqueRule.applies(rule: UniqueRule,r: Record) -> bool {
+pub fn UniqueRule.applies(rule: UniqueRule,r: Record) -> bool {
     if rule.scope == "type" { return r.names.contains(rule.owner) }
     rule.scope != "path_glob" || glob(rule.pattern,r.path)
 }
@@ -63,7 +63,7 @@ pub fn UniqueIndex.remove_record(mut index: UniqueIndex,r: Record,pos: u64) {
     }
 }
 pub fn duplicate_field(field: str) -> str {
-    if field.starts_with("/") { tail(field,1) } else { field.replace(".","/") }
+    if field.starts_with("/") { tail(field,1) } else { field.replace("[]","").replace(".","/") }
 }
 pub fn duplicate_issue(name: str,field: str,paths: Vec<str>) -> Value {
     let field_path = duplicate_field(field)
