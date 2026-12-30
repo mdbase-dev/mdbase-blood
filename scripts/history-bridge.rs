@@ -88,13 +88,16 @@ fn difference(a: &Decision, b: &Decision) -> &'static str {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let target = args.next().expect("pass native or wasm");
+    let target = args.next().expect("pass embedded, native or wasm");
     let measure = std::env::args().nth(2).as_deref() == Some("--measure");
     let probe = std::env::args().nth(2).as_deref() == Some("--probe");
     if measure || probe {
         args.next();
     }
     let worker = match target.as_str() {
+        "embedded" => mdbase_blood::Session::new().map(|mut session| {
+            BloodPlanner::with_transport(move |bytes| session.exchange(bytes), [])
+        }),
         "native" => BloodPlanner::spawn(
             Command::new(args.next().unwrap_or_else(|| "build/mdbase".into())).arg("--session"),
             [],

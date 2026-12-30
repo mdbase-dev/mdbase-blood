@@ -20,6 +20,7 @@ git -C "${CONNECT:-$root/../mdbase-connect}" archive "$ref" runtime/{Cargo.lock,
 cd "$work/runtime"
 git init -q
 sed -i 's/"crates\/\*", "xtask"/"crates\/core", "crates\/wire", "crates\/replica"/;s/default-members = .*/default-members = ["crates\/core"]/' Cargo.toml
+"$root/scripts/stage-binding" crates/core crates/replica
 cp "$root/scripts/upstream-planner.rs" crates/core/src/experiment.rs
 # Additional fault sweep uses the private DiskStore fixture. It is run and
 # counted separately from all the original, unmodified assertions.
@@ -28,7 +29,7 @@ cat "$root/scripts/replica-faults.rs" >> crates/replica/src/tests/disk.rs
 mkdir -p crates/core/src/blood
 cp "$root"/bindings/connect-planner/src/{input,output}.rs crates/core/src/blood/
 # Avoid a cyclic crate dependency. The host's try_plan is used directly.
-sed '/^use mdbn_replica::Planner;/d; /^impl Planner for BloodPlanner/,$d' \
+sed '/^use mdbn_replica::Planner;/d; /^pub use input::check_storage_roles;/d; /^impl Planner for BloodPlanner/,$d' \
   "$root/bindings/connect-planner/src/lib.rs" >crates/core/src/blood/mod.rs
 cat >>crates/core/src/lib.rs <<'RUST'
 
@@ -45,6 +46,7 @@ def edit(file,old,new):
     assert s.count(old)==1,old
     p.write_text(s.replace(old,new))
 edit("crates/core/Cargo.toml","[dependencies]\n",'''[dependencies]
+mdbase-blood = { path = "../blood-native" }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 serde = { version = "1", features = ["derive"] }
 ''')

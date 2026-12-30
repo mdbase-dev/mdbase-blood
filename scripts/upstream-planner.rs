@@ -19,6 +19,13 @@ impl Run {
         let target = std::env::var("MDBASE_PLANNER_TARGET").expect("planner target required");
         let worker = match target.as_str() {
             "rust" => None,
+            "embedded" => {
+                let mut session = mdbase_blood::Session::new().unwrap();
+                Some(BloodPlanner::with_transport(
+                    move |bytes| session.exchange(bytes),
+                    [],
+                ))
+            }
             "native" => Some(
                 BloodPlanner::spawn(Command::new("build/mdbase").arg("--session"), []).unwrap(),
             ),

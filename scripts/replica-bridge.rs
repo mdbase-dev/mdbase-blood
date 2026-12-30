@@ -30,6 +30,13 @@ impl Drivers {
             }
             let command = match name.as_str() {
                 "rust" => continue,
+                "embedded" => {
+                    let mut session = mdbase_blood::Session::new().unwrap();
+                    let local =
+                        BloodPlanner::with_transport(move |bytes| session.exchange(bytes), []);
+                    workers.insert(name.clone(), local);
+                    continue;
+                }
                 "native" => &mut command("build/mdbase", "--session"),
                 "wasm" => &mut command("node", "scripts/wasm-planner.mjs"),
                 _ => panic!("unexpected planner {name}"),

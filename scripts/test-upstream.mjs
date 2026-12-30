@@ -30,7 +30,7 @@ function run(suite,target,baseline){
   const text=read(log);
   const result=text.match(/^test result: ok\. (\d+) passed; 0 failed; 0 ignored;/m);
   if(!result||r.status!==0){
-    const tail=text.indexOf('\nfailures:\n');
+    const tail=suite==='faults'?-1:text.indexOf('\nfailures:\n');
     throw Error(log+' ('+(r.signal||r.status)+')\n'+
       (tail>=0?text.slice(tail,tail+2500):text.slice(-2500)));
   }
@@ -68,14 +68,15 @@ function run(suite,target,baseline){
   return {passed,calls};
 }
 
+const blood=['embedded','wasm','native'];
 const selected=process.argv.slice(2);
 for(const suite of selected.length?selected:['core','replica']){
   if(suite==='faults'){
-    for(const target of ['rust','native','wasm'])run('faults',target);
+    for(const target of ['rust',...blood])run('faults',target);
     continue;
   }
-  if(suite==='replica')for(const target of ['rust','native','wasm'])run('faults',target);
+  if(suite==='replica')for(const target of ['rust',...blood])run('faults',target);
   assert(['core','replica'].includes(suite),'expected core or replica');
   const baseline=run(suite,'rust');
-  for(const target of ['native','wasm'])run(suite,target,baseline);
+  for(const target of blood)run(suite,target,baseline);
 }

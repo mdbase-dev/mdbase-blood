@@ -202,12 +202,13 @@ for(const r of rows)groups.set(r.group,(groups.get(r.group)||0)+1);
 console.log(rows.length,'boundary cases',Object.fromEntries(groups));
 writeFileSync(input,rows.map(r=>JSON.stringify(r)+'\n').join(''));
 if(!options.includes('--capture')){
-  for(const backend of targets.length?targets:['native','wasm']){
+  for(const backend of targets.length?targets:['native','wasm','embedded']){
+    assert(['native','wasm','embedded'].includes(backend));
     const errors=resolve(dir,'planner-errors-'+backend+'.jsonl');
     const from=openSync(input,'r');
     const out=openSync(errors,'w');
     const args=[backend,'--probe'];
-    if(process.env.MDBASE_DEV)args.push(backend==='native'?'build/dev':'build/dev.wasm');
+    if(process.env.MDBASE_DEV&&backend!=='embedded')args.push(backend==='native'?'build/dev':'build/dev.wasm');
     let run;
     try{
       run=spawnSync('build/history-bridge',args,{stdio:[from,out,'pipe'],encoding:'utf8'});

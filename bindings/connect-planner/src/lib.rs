@@ -1,5 +1,5 @@
-//! Experimental, local adapter for Connect's Planner trait. Both workers
-//! speak one line of JSON per call. All decisions are computed in Blood.
+//! Experimental adapter for Connect's Planner trait. A resident process
+//! or a host callback exchanges one JSON request and response per call.
 //!
 //! Every request includes the effective view, including pending edits. Simple
 //! puts only fetch participating IDs and path holders. StateView enumerates
@@ -34,14 +34,21 @@ fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 
+type Exchange = dyn FnMut(&[u8]) -> io::Result<Vec<u8>>;
+enum Transport {
+    Process {
+        child: Child,
+        input: Option<ChildStdin>,
+        output: BufReader<ChildStdout>,
+    },
+    Local(Box<Exchange>),
+}
 struct Worker {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    transport: Transport,
     broken: bool,
 }
 impl Worker {
-    fn exchange(&mut self, request: Vec<u8>) -> io::Result<output::Response> {
+    fn exchange(&mut self, request: &[u8]) -> io::Result<output::Response> {
         if self.broken {
             return Err(invalid("planner unavailable after transport failure"));
         }
@@ -49,32 +56,40 @@ impl Worker {
             return Err(invalid("planner input exceeds 128 MiB"));
         }
         self.broken = true;
-        let pipe = self
-            .input
-            .as_mut()
-            .ok_or_else(|| invalid("closed planner"))?;
-        pipe.write_all(&request)?;
-        pipe.write_all(b"\n")?;
-        pipe.flush()?;
-        let mut line = Vec::new();
-        (&mut self.output)
-            .take((LIMIT + 1) as u64)
-            .read_until(b'\n', &mut line)?;
-        if line.last() != Some(&b'\n') {
-            return Err(invalid("missing, incomplete or oversized planner reply"));
+        let reply = match &mut self.transport {
+            Transport::Process { input, output, .. } => {
+                let pipe = input.as_mut().ok_or_else(|| invalid("closed planner"))?;
+                pipe.write_all(request)?;
+                pipe.write_all(b"\n")?;
+                pipe.flush()?;
+                let mut line = Vec::new();
+                output
+                    .take((LIMIT + 1) as u64)
+                    .read_until(b'\n', &mut line)?;
+                if line.pop() != Some(b'\n') {
+                    return Err(invalid("missing, incomplete or oversized planner reply"));
+                }
+                line
+            }
+            Transport::Local(exchange) => exchange(request)?,
+        };
+        if reply.len() > LIMIT {
+            return Err(invalid("planner reply exceeds 128 MiB"));
         }
-        let plan = output::decode(&line)?;
+        let plan = output::decode(&reply)?;
         self.broken = false;
         Ok(plan)
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.input.take();
-        if self.broken {
-            let _ = self.child.kill();
+        if let Transport::Process { child, input, .. } = &mut self.transport {
+            input.take();
+            if self.broken {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
         }
-        let _ = self.child.wait();
     }
 }
 
@@ -114,16 +129,35 @@ impl BloodPlanner {
             .spawn()?;
         let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
-        Ok(Self {
-            worker: Rc::new(RefCell::new(Worker {
+        Ok(Self::new(
+            Transport::Process {
                 child,
                 input,
                 output,
+            },
+            file_ids,
+        ))
+    }
+
+    /// Supply an in-process session (or another local host). Accepts one
+    /// JSON command and returns a single JSON reply, without line framing.
+    /// A transport or protocol failure permanently disables every clone.
+    pub fn with_transport(
+        exchange: impl FnMut(&[u8]) -> io::Result<Vec<u8>> + 'static,
+        file_ids: impl IntoIterator<Item = Uuid>,
+    ) -> Self {
+        Self::new(Transport::Local(Box::new(exchange)), file_ids)
+    }
+
+    fn new(transport: Transport, file_ids: impl IntoIterator<Item = Uuid>) -> Self {
+        Self {
+            worker: Rc::new(RefCell::new(Worker {
+                transport,
                 broken: false,
             })),
             files: Rc::new(RefCell::new(file_ids.into_iter().collect())),
             stats: Rc::new(Cell::new(Stats::default())),
-        })
+        }
     }
 
     /// Reuse a worker across independent histories. Neither the file
@@ -184,7 +218,7 @@ impl BloodPlanner {
             let request = input::encode(m, state, opts, &mut inventory, &mut known, narrow)?;
             let bytes = serde_json::to_vec(&request)?;
             request_bytes += bytes.len() as u64;
-            let plan = match self.worker.borrow_mut().exchange(bytes)? {
+            let plan = match self.worker.borrow_mut().exchange(&bytes)? {
                 output::Response::Decision(d) => d,
                 output::Response::Referrers(keys) if narrow && input::focused(m) => {
                     incoming = true;

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Called only inside a disposable workspace under .reference. Copy a path
+# dependency and the shared object needed by the linker on the build host.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+case "$PWD" in
+  "$root"/.reference/replica/runtime|"$root"/.reference/upstream/runtime) ;;
+  *) echo "Expected temporary replica or upstream workspace" >&2; exit 2 ;;
+esac
+lib=libmdbase.so
+[[ $(uname -s) != Darwin ]] || lib=libmdbase.dylib
+dest=crates/blood-native
+mkdir -p "$dest" build
+cp -Rp "$root"/bindings/rust/{Cargo.toml,build.rs,src,examples} "$dest/"
+if [[ $1 != --baseline ]]; then
+  test -s "$root/build/$lib" || { echo 'Run make shared first' >&2; exit 1; }
+  cp -p "$root/build/$lib" build/
+fi
+# On this host each fixture executable is installed beside libmdbase.
+# Keep that loader policy confined to test drivers.
+for crate in "$@"; do
+  [[ $crate != --baseline ]] || continue
+  case "$crate" in
+    replica-oracle|crates/core|crates/replica) ;;
+    *) exit 2 ;;
+  esac
+  loader="$crate/build.rs"
+  if [[ -f "$loader" ]] && ! grep -q '^// mdbase-blood fixture' "$loader"; then
+    echo "Existing build script for $crate" >&2
+    exit 1
+  fi
+  cat >"$loader" <<'RUST'
+// mdbase-blood fixture
+//! Link the local fixture to the matching Blood library.
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    if cfg!(target_os="linux") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+    } else if cfg!(target_os="macos") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path");
+    }
+}
+RUST
+done

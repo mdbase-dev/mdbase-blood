@@ -7,15 +7,17 @@ import baseline,{checkConvergence} from './replica-reference.mjs';
 
 const input=cases.map(c=>JSON.stringify(c)).join('\n')+'\n';
 const requested=process.argv.slice(2).filter(x=>!x.startsWith('--'));
+const engines=['native','wasm','embedded'];
+const all=[...engines,'rust'];
+// Every ordered three-device assignment of distinct implementations.
+// Two-device fixtures use the first two positions of each layout.
+const mixed=[];
+for(const a of all)for(const b of all)for(const c of all){
+  if(a!==b&&b!==c&&a!==c)mixed.push([[a,b,c].join(',')]);
+}
 const matrix=requested.length
   ?requested.map(name=>process.argv.includes('--audit')?[name,'--audit']:[name])
-  :[
-    ['native'],['wasm'],
-    ['rust,native,wasm'],['native,rust,wasm'],
-    ['rust,wasm,native'],['wasm,rust,native'],
-    ['native,wasm,rust'],['wasm,native,rust'],
-    ['native','--audit'],['wasm','--audit'],
-  ];
+  :[...engines.map(name=>[name]),...mixed,...engines.map(name=>[name,'--audit'])];
 for (const args of matrix) {
   const [layout]=args;
   const r=spawnSync('build/replica-bridge',args,{input,encoding:'utf8',maxBuffer:256*1024*1024});

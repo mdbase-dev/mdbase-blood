@@ -155,27 +155,27 @@ replica-parity: all
 	node scripts/replica-compare.mjs
 
 .PHONY: replica-bridge connect-parity planner-tests upstream-planner history-bridge typed-plans
-replica-bridge:
+replica-bridge: shared
 	scripts/build-replica-oracle --bridge
-connect-parity: all
+connect-parity: all shared
 	node scripts/replica-bridge.mjs
 .PHONY: planner-cost
-planner-cost: all
-	@for target in native wasm; do \
+planner-cost: all shared
+	@for target in native wasm embedded; do \
 		echo "$$target"; \
 		printf '%s\n' '{"size":10000,"rounds":7}' | build/history-bridge "$$target" --measure || exit 1; \
 	done
-history-bridge:
+history-bridge: shared
 	scripts/build-replica-oracle --histories
 .PHONY: planner-boundaries
-planner-boundaries: all
+planner-boundaries: all shared
 	node scripts/planner-boundaries.mjs
-typed-plans: all
+typed-plans: all shared
 	node scripts/typed-plans.mjs
-planner-tests:
+planner-tests: shared
 	scripts/build-planner-tests core
 	scripts/build-planner-tests replica
-upstream-planner: all
+upstream-planner: all shared
 	node scripts/test-upstream.mjs
 
 .PHONY: testbed standalone models interop workflow workflow-demo cel-host

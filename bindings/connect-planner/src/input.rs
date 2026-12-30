@@ -613,11 +613,19 @@ pub(super) fn encode(
         records.push((id, r));
     }
     for id in holders {
-        let held = if first.as_ref().is_some_and(|(key, _)| *key == id) {
+        let mut held = if first.as_ref().is_some_and(|(key, _)| *key == id) {
             first.take().unwrap().1
         } else {
             Held::any(state, id, touched.contains(&id))
         };
+        // A path lookup or a previous round on this same immutable view
+        // established a live owner. StoreView can return None on a failed
+        // row read. Recheck just that ID, as for enumerated records above.
+        // The enclosing replica checks its saved StoreError even if this
+        // second read succeeds. A persistently inconsistent view is fatal.
+        if held.record.is_none() && held.file.is_none() && paths.holders.contains(&id) {
+            held = Held::any(state, id, false);
+        }
         if let Some(r) = held.record {
             if touched.contains(&id) && focused(m) && state.file(&id).is_some() {
                 return Err(invalid("record and file share an identity"));

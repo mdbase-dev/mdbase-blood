@@ -27,6 +27,11 @@ cd "$d/runtime"
 git init -q
 sed -i 's/"crates\/\*", "xtask"/"crates\/core", "crates\/wire", "crates\/replica", "crates\/blood-planner", "replica-oracle"/; s/default-members = .*/default-members = ["replica-oracle"]/' Cargo.toml
 mkdir -p replica-oracle/src crates/blood-planner/src
+if (( ${#flags[@]} )); then
+  "$root/scripts/stage-binding" replica-oracle
+else
+  "$root/scripts/stage-binding" --baseline
+fi
 cp "$root/bindings/connect-planner/Cargo.toml" crates/blood-planner/
 cp "$root"/bindings/connect-planner/src/*.rs crates/blood-planner/src/
 cat > replica-oracle/Cargo.toml <<'CARGO'
@@ -40,12 +45,13 @@ mdbn-wire.workspace = true
 mdbn-replica = { workspace = true, features = ["test-fixtures"] }
 serde_json.workspace = true
 mdbase-blood-planner = { path = "../crates/blood-planner", optional = true }
+mdbase-blood = { path = "../crates/blood-native", optional = true }
 [[bin]]
 name = "history-bridge"
 path = "src/replay.rs"
 required-features = ["blood-planner"]
 [features]
-blood-planner = ["dep:mdbase-blood-planner"]
+blood-planner = ["dep:mdbase-blood-planner", "dep:mdbase-blood"]
 CARGO
 cp "$root/scripts/oracle-replica.rs" replica-oracle/src/main.rs
 cp "$root/scripts/replica-bridge.rs" replica-oracle/src/bridge.rs

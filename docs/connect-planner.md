@@ -17,10 +17,10 @@ make connect-parity
 
 The scripts extract the pinned source below `.reference` and use `rcargo` when present, otherwise Cargo. Each test executable stays in `build`. The default native and WASM builds have no Rust dependency.
 
-[The driver](../scripts/replica-bridge.rs) installs a planner for each device through Connect’s ordinary constructor. Runs with just one backend use it for every device. The mixed-device tests rotate Rust, native Blood and WASM through all six possible assignments. Each observation is compared with the original Rust replica, including the final state on each device. You can also request one assignment or a separate audit.
+[The driver](../scripts/replica-bridge.rs) installs a planner for each device through Connect’s ordinary constructor. Runs with just one backend use it for every device. The mixed-device tests assign three distinct backends to the three device slots. Rust, native Blood in a child process, Blood embedded in Rust, and WASM give 24 ordered assignments. Two-device cases use the first two slots. Each observation is compared with the original Rust replica, including the final state on each device. You can also request one assignment or a separate audit.
 
 ```sh
-node scripts/replica-bridge.mjs wasm,native,rust
+node scripts/replica-bridge.mjs wasm,embedded,rust
 node scripts/replica-bridge.mjs native --audit
 ```
 
@@ -47,25 +47,25 @@ make upstream-planner
 
 All figures below use the pinned Connect revision and Blood 0.0.26 on Linux x86-64. The comparisons cover overlapping sets of fixtures.
 
-| Check | Native Blood | WASM |
-| --- | --- | --- |
-| Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 |
-| Decisions including diagnostic wording | 18,668 / 20,663 | 18,668 / 20,663 |
-| Generated boundary decisions, excluding diagnostic wording | 8,004 / 8,004 | 8,004 / 8,004 |
-| Boundary decisions including diagnostic wording | 7,694 / 8,004 | 7,694 / 8,004 |
-| Core integration tests in eight modules | 151 / 151 | 151 / 151 |
-| Replica tests which call the planner | 464 / 464 | 464 / 464 |
-| Original record preserved after an injected pre-commit read failure | 10 / 10 | 10 / 10 |
+| Check | Native subprocess | Embedded | WASM |
+| --- | --- | --- | --- |
+| Typed decisions in 11,226 histories, excluding diagnostic wording | 20,663 / 20,663 | 20,663 / 20,663 | 20,663 / 20,663 |
+| Decisions including diagnostic wording | 18,668 / 20,663 | 18,668 / 20,663 | 18,668 / 20,663 |
+| Generated boundary decisions, excluding diagnostic wording | 8,004 / 8,004 | 8,004 / 8,004 | 8,004 / 8,004 |
+| Boundary decisions including diagnostic wording | 7,694 / 8,004 | 7,694 / 8,004 | 7,694 / 8,004 |
+| Core integration tests in eight modules | 151 / 151 | 151 / 151 | 151 / 151 |
+| Replica tests which call the planner | 464 / 464 | 464 / 464 | 464 / 464 |
+| Original record preserved after an injected pre-commit read failure | 11 / 11 | 11 / 11 | 11 / 11 |
 
 The typed replay included 4,528 submissions, 8,308 decisions at the head of the log and 7,827 recovery calls. It compared all fields including the 3,737 rejections, clearing only message strings for the structured check. This includes diagnostic order, locations, tiers, severity, the operation index and typed detail values. Final observations matched for every history. Blood includes the field, conflicting path, missing type or failing lifecycle expression when available. Use the code, reason and typed details for decisions. For example, Blood explains an unavailable Markdown base in prose where Core returns a machine label. These messages are specific to the verbose planner interface. Compact history receipts retain only the codes.
 
 The boundary run covered 4,442 rejections and 3,562 accepted plans. The extra storage role check blocked 54 of these proposals. It does not change the raw decision or affect the comparison. They include deliberately misclassified inputs. This exercise makes no claim about which operations an application or service would admit.
 
-Of the Core tests, 120 actually invoked the planner, making 18,306 calls per backend. All 1,527 replica tests passed with the original Rust planner. The 464 which called it made 27,929 calls per backend. The checks matched the number of submissions, head calls and recoveries **within each test**. The same pre-commit fault experiment also passed against Rust.
+Of the Core tests, 120 actually invoked the planner, making 18,306 calls per backend. All 1,527 replica tests passed with the original Rust planner. The 464 which called it made 27,929 calls per backend. The checks matched the number of submissions, head calls and recoveries **within each test**. The same pre-commit fault experiment also passed against Rust at all ten reads before its pending commit.
 
-The [additional fault test](../scripts/replica-faults.rs) blocks pending publication to find the actual boundary. It then reruns a deletion with each earlier store read failing in turn. Each time it requires the submission to fail, the queue to stay empty and the original document to remain present both in the store and on disk after settling. Reads after publication can fail while the deletion is already durable. This test makes no rollback claim for those failures.
+The [additional fault test](../scripts/replica-faults.rs) blocks pending publication to find the actual boundary. It then reruns a deletion with each earlier store read failing in turn. Each time it requires the submission to fail, the queue to stay empty and the original document to remain present both in the store and on disk after settling. A transient missing row in a later lookup of a known holder used to stop the adapter. It now re-reads that ID once within the frozen view. Connect retains the original store error and refuses the entire submission. A persistently missing owner still fails the host call. Reads after publication can fail while the deletion is already durable. This test makes no rollback claim for those failures.
 
-The separate device exercise compared 2,012 observations over 275 scenarios per run. Both single-engine runs and all six mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
+The separate device exercise compared 2,012 observations over 275 scenarios per run. All three single-engine runs and all 24 mixed assignments converged. Separate audits on each target compared 3,065 accepted plans and 85 refusals. Those plans included 4,053 effects and 60 recorded conflicts. All comparisons use a fake log and synthetic documents.
 
 ## Indexed edits
 
@@ -77,16 +77,34 @@ A correct index may return extra IDs. An index that omits matches or changes und
 
 To measure the adapter against the same frozen view, run `make planner-cost` after `make history-bridge`. The [fixture](../scripts/planner-cost.rs) supplies prebuilt title and link indexes and deliberately adds unrelated candidates. It verifies each decision against the pinned Core, checks the record reads and fails on any whole-collection enumeration by the focused planner.
 
-Median milliseconds for 10,000 notes on Linux x86-64 with seven measured calls after one warm-up per case. Readers observe the same pre-indexed in-memory store. Timings cover planning, including any round trips to the worker. They exclude opening the collection, building indexes, disk I/O and committing effects.
+Median milliseconds for 10,000 notes on a busy Linux x86-64 host with seven measured calls after one warm-up per case. Timings cover planning, including any round trips to the worker. They exclude opening the collection, building indexes, disk I/O and committing effects. The first four columns use focused reads. The full-view control serializes the entire collection for the same embedded library. Rust was timed during the embedded run.
 
-| Submit operation | Rust in process | Native focused | Native full | WASM focused | WASM full | Record reads with focused Blood |
+| Submit operation | Rust | Embedded | Native child | WASM via Node | Embedded full view | Focused Blood record reads |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Status change | 0.093 | 0.290 | 48.905 | 0.768 | 50.373 | 2 |
-| Status on a linked note | 0.131 | 0.723 | 43.188 | 1.050 | 50.683 | 6 |
-| New unique title on a linked note | 0.110 | 0.599 | 67.361 | 1.010 | 107.935 | 7 |
-| Conflicting title | 0.058 | 0.358 | 61.422 | 1.011 | 118.272 | 7 |
+| Status change | 0.119 | 0.316 | 0.485 | 6.434 | 109.326 | 2 |
+| Status on a linked note | 0.110 | 0.652 | 0.671 | 3.059 | 112.883 | 6 |
+| New unique title on a linked note | 0.128 | 0.726 | 0.723 | 2.132 | 157.814 | 7 |
+| Conflicting title | 0.065 | 0.692 | 0.782 | 2.978 | 152.656 | 7 |
+| Delete | 0.037 | 0.793 | 0.787 | 2.291 | 263.836 | 12 |
+| Move | 0.040 | 0.452 | 0.829 | 2.265 | 270.184 | 12 |
+| Move and rewrite links | 0.087 | 0.964 | 1.078 | 2.932 | 445.228 | 14 |
 
-At 50,000 notes the same four operations still used 2, 6, 7 and 7 record reads respectively. These counts include repeated lookups and the temporary application of accepted effects. The fixture also checks deletes, moves and moves with link rewriting. Two other notes refer to the target, one by a short name and one by a Markdown path. A high number of links or repeated field values can require many more candidates. The benchmark uses synthetic inputs and deliberately small edits.
+At 50,000 notes the first four operations still used 2, 6, 7 and 7 record reads respectively. These counts include repeated lookups and the temporary application of accepted effects. The fixture also checks deletes, moves and moves with link rewriting. Two other notes refer to the target, one by a short name and one by a Markdown path. A high number of links or repeated field values can require many more candidates. The benchmark uses synthetic inputs and deliberately small edits.
+
+## Embedding the planner in a Rust process
+
+The [Rust binding](embedding.md#rust) owns a Blood session on the caller’s thread. The callback below lets the typed planner reuse that session. It exchanges UTF-8 bytes directly and has no child process or Node dependency.
+
+```rust
+let mut session = mdbase_blood::Session::new()?;
+let planner = mdbase_blood_planner::BloodPlanner::with_transport(
+    move |bytes| session.exchange(bytes),
+    file_ids,
+);
+let decision = planner.try_plan(&mutation, &state, &options)?;
+```
+
+Use the same library and Rust sources as the driver. A standalone host should handle the outer I/O result before looking at the inner plan or refusal. It must check any error retained by its state view before acting on either result. The engine session can be reused across collections with `for_collection`, which gives each one a separate inventory. The test-only [staging script](../scripts/stage-binding) links the driver to the shared library beside it.
 
 ## Host contract
 
@@ -99,4 +117,4 @@ The worker accepts one UTF-8 JSON line per caller request with `action: "plan_mu
 - [Decoding](../bindings/connect-planner/src/output.rs) constructs the pinned Rust plan types. The adapter checks each accepted plan against a temporary Connect overlay. The caller remains responsible for checking store errors and committing atomically.
 - `try_plan` distinguishes a failed RPC from a domain rejection. The upstream trait has no channel for worker failure. A broken worker stops the isolated experiment and cannot produce a commit or silently dispatch to the Rust planner. Restart the worker after a transport error.
 
-This is a synchronous, single-threaded process bridge. It assumes a trusted worker, a consistent local state view, and at most 128 MiB per message. It has no worker watchdog. Large plans still copy full data. Keep this integration confined to a test process.
+The adapter is synchronous and bound to one thread. Clones share a single transport. A malformed reply or an I/O error in the exchange makes that transport unavailable to every clone. It assumes a trusted worker, a consistent local state view, and at most 128 MiB per message. It has no worker watchdog. Large plans still copy full data. Keep this integration confined to a test process.

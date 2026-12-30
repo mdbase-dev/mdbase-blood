@@ -23,8 +23,8 @@ if(!options.includes('--reuse')){
 }
 if(!options.includes('--capture')){
   const selected=options.filter(x=>!x.startsWith('--'));
-  for(const backend of selected.length?selected:['native','wasm']){
-    assert(['native','wasm'].includes(backend));
+  for(const backend of selected.length?selected:['native','wasm','embedded']){
+    assert(['native','wasm','embedded'].includes(backend));
     const diffs='build/typed-'+backend+'.jsonl';
     const from=openSync(input,'r');
     const out=openSync(diffs,'w');

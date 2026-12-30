@@ -162,7 +162,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 - Deterministic workflow and interop state transitions. A Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
 - [Finite model checks](docs/models.md) of worker, editor and offline exchange transitions, plus public-client replays on native and WASM.
 
-An optional [Connect planner](docs/connect-planner.md) feeds typed mutations and a read-only state view to Blood. You can run Connect’s own Rust replica with native Blood, WASM or a mixture of devices. This is an isolated integration experiment using a local test log.
+An optional [Connect planner](docs/connect-planner.md) feeds typed mutations and a read-only state view to Blood. You can run Connect’s own Rust replica with Blood linked into Rust, a native subprocess, WASM or a mixture of devices. This is an isolated integration experiment using a local test log.
 
 The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
 
@@ -182,7 +182,7 @@ make conformance
 make replica-oracle replica-bridge
 make connect-parity
 # Replay typed decisions and run Connect’s planner tests.
-make history-bridge typed-plans
+make history-bridge typed-plans planner-boundaries
 make planner-tests upstream-planner
 # Optional verification package from the pinned Blood release.
 make models
