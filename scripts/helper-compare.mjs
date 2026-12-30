@@ -8,8 +8,10 @@ import { nativeEngine } from '../lib/node.mjs';
 
 const file = process.argv.includes('--dev') ? 'build/dev' : 'build/mdbase';
 const native = nativeEngine(file);
-const rust = readFileSync('.reference/helpers/package/wasm/mdbase-core.wasm');
-const blood = readFileSync(file+'.wasm');
+const current=process.env.MDBASE_HELPERS_CURRENT==='1';
+const rust = readFileSync(current?'build/connect-helpers.wasm':'.reference/helpers/package/wasm/mdbase-core.wasm');
+const helperFile=process.argv.includes('--dev')?'build/helpers-dev.wasm':'build/current-helpers.wasm';
+const blood = readFileSync(current?helperFile:file+'.wasm');
 const rustModule = await WebAssembly.compile(rust);
 const bloodModule = await WebAssembly.compile(blood);
 assert.deepEqual(WebAssembly.Module.imports(bloodModule), []);
@@ -52,7 +54,9 @@ async function call({name,input}) {
 }
 
 export {api};
-export const request = (name,input={}) => ({op:'helper',name,input});
+export const request = (name,input={}) => ({op:current?'helper_current':'helper',name,input});
+// Verify that the source and archive really exercise different releases.
+assert.deepEqual((await api.info()).sem,current?[1,4]:[1,3]);
 export async function compare(section,cases) {
   await api.init({wasm:rustModule});
   const expected = [];
@@ -74,9 +78,9 @@ export async function compare(section,cases) {
       }
     }
   }
-  const output = 'build/helper-'+section+'-diffs.json';
+  const output = 'build/helper-'+(current?'current-':'')+section+'-diffs.json';
   writeFileSync(output,JSON.stringify(report,null,2)+'\n');
-  console.log('npm helpers ('+section+'), '+(cases.length-different)+'/'+cases.length+
+  console.log((current?'current':'npm')+' helpers ('+section+'), '+(cases.length-different)+'/'+cases.length+
     ' exact, '+rejected+' expected errors, '+JSON.stringify(counts));
   await api.init({wasm:rustModule});
   if (different) throw Error(different+' helper differences, see '+output);

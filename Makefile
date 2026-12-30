@@ -4,7 +4,7 @@ export BLOOD_TOOLCHAIN := local
 # Blood 0.0.28 also uses BLOOD_JOBS to limit the Wasm ThinLTO linker.
 # Keep an explicit environment or command-line cap for shared builders.
 ifeq ($(origin BLOOD_JOBS),undefined)
-build/mdbase.wasm: export BLOOD_JOBS := 4
+build/mdbase.wasm build/current-helpers.wasm: export BLOOD_JOBS := 4
 endif
 export BLOOD_JOBS ?= 2
 export BLOOD_CC ?= $(CURDIR)/scripts/clang-safe
@@ -245,13 +245,20 @@ embedding: shared
 	./build/embedding
 	PYTHONPATH=bindings/python python3 -m unittest discover -s test -p 'test_embedding.py' -v
 
-.PHONY: helpers
+.PHONY: helpers helpers-current helpers-module
+helpers-module: build/current-helpers.wasm
+build/current-helpers.wasm: $(SOURCES) scripts/helper-module bindings/wasm/current/package.blood bindings/wasm/current/helper_abi.blood | build
+	BLOOD="$(BLOOD)" scripts/helper-module
+helpers-current: all helpers-module
+	scripts/build-helper-wasm
+	MDBASE_HELPERS_CURRENT=1 $(MAKE) helpers
 helpers: all
 	scripts/helper-source
 	node scripts/helpers.mjs
 	node scripts/helper-catalog.mjs
 	node scripts/helper-packs.mjs
 	node scripts/helper-setup.mjs
+	node scripts/helper-tasknotes.mjs
 	node scripts/helper-query.mjs
 
 .PHONY: replica-oracle replica-reference replica-parity replica-demo
@@ -464,7 +471,7 @@ local-parity: all
 	scripts/package-tests --native
 
 .PHONY: package
-package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library) \
+package: all helpers-module $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library) \
     $(if $(or $(wildcard build/mdbase-data),$(filter 1,$(HOST_LIBRARY))),data-cli) \
     $(if $(or $(wildcard build/mdbase-engine.node),$(filter 1,$(NODE_BINDING))),node-binding)
 	node scripts/check-package.mjs

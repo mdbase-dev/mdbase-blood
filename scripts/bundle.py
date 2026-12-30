@@ -90,7 +90,7 @@ def build(frozen):
     prefix = release + "-" + host + ("-offline" if frozen else "")
     extension = "dylib" if sys.platform == "darwin" else "so"
     files = sources()
-    for name in ["mdbase", "mdbase.wasm", "mdbase.h", "libmdbase." + extension,
+    for name in ["mdbase", "mdbase.wasm", "current-helpers.wasm", "mdbase.h", "libmdbase." + extension,
                  "playground.html", "exchange.html", release + ".tgz"]:
         files["build/" + name] = BUILD / name
     if (BUILD / "mdbase-engine.node").is_file():

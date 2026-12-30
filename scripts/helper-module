@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The ABI entry point selects Core 1.4. Use a separate package so the
+# optimizer can discard the replay server and the compatibility branch.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$root/$compiler"
+dst="$root/build/current-helpers"
+mkdir -p "$dst/src"
+rm -f "$dst/src/"*.blood
+cp src/*.blood "$dst/src/"
+rm "$dst/src/"{main,session_abi,core_abi,helper_abi}.blood
+cp bindings/wasm/current/{package,helper_abi}.blood bindings/wasm/helpers.c .blood-version "$dst/"
+cd "$dst"
+"$compiler" check
+out=current-helpers.wasm
+if [[ ${1:-} == --dev ]]; then out=helpers-dev.wasm; fi
+"$compiler" build mdbase --target wasm32-unknown-unknown --emit cdylib "$@" -o "$root/build/$out"

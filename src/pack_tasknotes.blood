@@ -138,11 +138,11 @@ pub fn Collection.task_upgrade(c: Collection,scope: Value,r: Value,live: Value,a
 priv fn backup_already_saved(source: Value,path: str,live: Value) -> bool fails { WriteError } {
     if source.has(path) {
         if source.get(path).strict(live) { return true }
-        fail invalid_pack("The setup backup is already occupied: $path")
+        fail invalid_pack("setup backup path is occupied: $path")
     }
     let key = path_key(path)
     for p in source.keys {
-        if path_key(p) == key { fail invalid_pack("Setup backup name collision: $path") }
+        if path_key(p) == key { fail invalid_pack("setup backup path is occupied: $path") }
     }
     false
 }
@@ -152,7 +152,7 @@ pub fn Collection.task_backup(c: Collection,target: str,live: Value,mut updates:
     let name = basename(target)
     let path = "$folder/setup-backups/$hash/$name.bak"
     if !host_filename(path) || c.outside(path) || c.files.has(path) || c.ordinary.has(path) {
-        fail invalid_pack("Cannot create setup backup $path")
+        fail invalid_pack("setup backup path is occupied: $path")
     }
     if backup_already_saved(c.resources,path,live)? || backup_already_saved(updates,path,live)? { return }
     updates.put(path,live.clone())

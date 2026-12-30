@@ -9,8 +9,8 @@ priv fn helper_ops() -> Vec<str> {
 }
 // Must agree with the Core version guard in the planner adapter.
 priv fn connect_semantics() -> Value { Value {kind:.List,items:[integer(1),integer(4)]} }
-priv fn helper_info() -> Value {
-    let sem = connect_semantics()
+priv fn helper_info(published: bool) -> Value {
+    let sem = if published { Value {kind:.List,items:[integer(1),integer(3)]} } else { connect_semantics() }
     let out = single("abi",integer(1)).with("ops",texts(helper_ops()))
     out.put("sem",move sem)
     out.put("spec_versions",texts(["0.3.0"]))
@@ -59,21 +59,21 @@ priv fn helper_decimal(value: Value) -> Value {
 
 pub fn helper_input(message: str) -> WriteError { contract_failure("invalid_input",message) }
 
-priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
+priv fn helper_run(name: str,input: Value,published: bool) -> Value fails { WriteError } {
     match name {
-        "info" => helper_info()
-        "validate_schema" => helper_schema(input)?
+        "info" => helper_info(published)
+        "validate_schema" => helper_schema(input,published)?
         "contract_digest" => helper_digest(input)?
         "implementation_digest" => helper_implementation_digest(input)?
         "check_query" => helper_query(input)?
         "load_catalog" => helper_snapshot(helper_resources(input.get("resources"))?).helper_catalog()
-        "validate_record" => helper_record(input)?
+        "validate_record" => helper_record(input,published)?
         "parse_lock" => helper_parse_lock(input)?
         "load_pack" => helper_load_pack(input)?
-        "assess_type_pack" => helper_type_pack(input,false)?
-        "apply_type_pack" => helper_type_pack(input,true)?
-        "assess_collection_resources" => helper_setup(input,false)?
-        "apply_collection_resources" => helper_setup(input,true)?
+        "assess_type_pack" => helper_type_pack(input,false,published)?
+        "apply_type_pack" => helper_type_pack(input,true,published)?
+        "assess_collection_resources" => helper_setup(input,false,published)?
+        "apply_collection_resources" => helper_setup(input,true,published)?
         _ => {
             let known = join_text(helper_ops(),", ")
             fail contract_failure("unknown_op","unknown operation `$name`; this build knows: $known")
@@ -81,23 +81,26 @@ priv fn helper_run(name: str,input: Value) -> Value fails { WriteError } {
     }
 }
 pub fn helper_call(name: str,input: Value) -> Value {
-    let reply = match try helper_run(name,helper_order(input,true)) {
+    helper_profile(name,input,true)
+}
+
+pub fn helper_profile(name: str,input: Value,published: bool) -> Value {
+    let reply = match try helper_run(name,helper_order(input,true),published) {
         .Ok(value) => single("ok",move value)
         .Err(e) => single("error",e.error.clone())
     }
     helper_order(reply,false)
 }
 
-priv fn helper_json(op: [u8],input: [u8]) -> Value {
+priv fn helper_json(op: [u8],input: [u8],published: bool) -> Value {
     let bad = single("error",expr_error("invalid_utf8","the input is not UTF-8"))
     let name = std.text.from_utf8_slice(op) ?? { return bad }
     let json = std.text.from_utf8_slice(input) ?? { return bad }
     let args = strict_json(json) ?? { return single("error",expr_error("invalid_json","the input is not JSON")) }
-    helper_call(name,args)
+    helper_profile(name,args,published)
 }
-@export("mdbase_helper")
-pub fn helper_wire(op: [u8],input: [u8],mut dest: [u8]) -> u64 {
-    let result = helper_json(op,input).json()
+pub fn helper_bytes(op: [u8],input: [u8],mut dest: [u8],published: bool) -> u64 {
+    let result = helper_json(op,input,published).json()
     if result.len() <= dest.len() {
         for i in 0..result.len() { dest[i] = result.byte(i) }
     }

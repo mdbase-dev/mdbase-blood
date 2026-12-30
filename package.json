@@ -79,7 +79,8 @@
       "types": "./lib/runtime.d.mts",
       "import": "./lib/runtime.mjs"
     },
-    "./mdbase.wasm": "./build/mdbase.wasm"
+    "./mdbase.wasm": "./build/mdbase.wasm",
+    "./current-helpers.wasm": "./build/current-helpers.wasm"
   },
   "bin": {
     "mdbase-blood": "bin/mdbase-blood.mjs"
@@ -108,6 +109,7 @@
     "build/mdbase-engine.node",
     "build/libmdbase.so",
     "build/mdbase.wasm",
+    "build/current-helpers.wasm",
     "docs/*.md",
     "templates/mdbase/README.md",
     "examples/local.mjs",

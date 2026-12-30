@@ -1,0 +1,7 @@
+namespace mdbase
+
+// ABI 1 with the current Connect helper behavior.
+@export("mdbase_helper")
+pub fn helper_wire(op: [u8],input: [u8],mut dest: [u8]) -> u64 {
+    helper_bytes(op,input,mut dest,false)
+}

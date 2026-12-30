@@ -128,7 +128,7 @@ console.log(result.document); // in memory
 console.log(tasks.query({ where: 'status == "open"' }).paths);
 ```
 
-Existing `@mdbase-dev/mdbase` clients can [load Blood through the original package](docs/helpers.md). Its catalog, query, schema, digest, pack and collection setup helpers use the same WASM file.
+Existing `@mdbase-dev/mdbase` clients can [load Blood through the original package](docs/helpers.md). Use `mdbase.wasm` with the published 0.5.0 API. For the current Core 1.4 rules, `make helpers-module` builds a smaller `current-helpers.wasm` that exports just the package ABI.
 
 In a browser, import `Collection` and `wasmEngine` from [lib/index.mjs](lib/index.mjs), then call `await wasmEngine(await response.arrayBuffer())` with a response for `build/mdbase.wasm`. The module imports no host functions. You supply a map of relative paths to UTF-8 strings. The JavaScript adapter captures time and a random seed when required. Explicit inputs make an invocation repeatable.
 

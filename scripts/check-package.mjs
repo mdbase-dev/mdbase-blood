@@ -12,11 +12,11 @@ function run(cmd, args, cwd=dir) {
 try {
   const [pack] = JSON.parse(run('npm',['pack','--json','--ignore-scripts','--pack-destination',dir],'.'));
   const files = pack.files.map(f=>f.path);
-  for (const name of ['build/mdbase','build/mdbase.wasm','bin/mdbase-blood.mjs','LICENSE','BLOOD-LICENSE.txt',
+  for (const name of ['build/mdbase','build/mdbase.wasm','build/current-helpers.wasm','bin/mdbase-blood.mjs','LICENSE','BLOOD-LICENSE.txt',
                       'PORT-LICENSE.txt','UNICODE-LICENSE.txt','lib/packs.mjs','examples/legacy/mdbase.yaml','examples/legacy/Reading/The Waves.mdx','examples/setup/reading.json','examples/setup/Library.base','examples/setup/starters.json','examples/contracts/Cards/The Waves.md','examples/packs/reading/v2/mdbase-pack.yaml','lib/index.d.mts','lib/node.d.mts','lib/runtime.d.mts','lib/store.d.mts','lib/history-log.mjs','lib/replica.mjs','lib/replica.d.mts','lib/replica-store.mjs',
                       'lib/embedded.mjs','lib/embedded.d.mts','lib/sdk.mjs','lib/sdk.d.mts','lib/sdk/catalog.mjs','lib/sdk/bases.mjs','lib/sdk/holds.mjs','lib/backup.mjs','lib/backup.d.mts','docs/backup.md','lib/replica-store.d.mts','lib/replica-folder.mjs','lib/replica-folder.d.mts','docs/replica.md','examples/replica.mjs','templates/mdbase/README.md','lib/local.d.mts','lib/local-worker.mjs','lib/line-process.mjs','lib/host-env.mjs','lib/stdio.mjs','lib/stdio.d.mts','lib/library-process.mjs','lib/local-adapter.mjs','examples/local.mjs','examples/tasks/_types/task.md','docs/local.md','docs/browser.md','lib/browser.mjs','lib/browser.d.mts','lib/browser-idb.mjs','lib/saved-session.mjs','lib/interop.mjs','lib/interop.d.mts','lib/interop-errors.mjs','lib/profile.mjs','lib/profile.d.mts','lib/cel.mjs','lib/cel.d.mts','lib/workflow.mjs','lib/workflow.d.mts','lib/workflow-schemas.mjs','examples/workflow.mjs','examples/fieldwork.mjs','examples/tasks/Tasks/Print maps.md'])
     assert.ok(files.includes(name), 'Missing '+name);
-  for (const f of files) assert.match(f,/^(?:build\/(?:mdbase(?:\.wasm|-local|-data|-engine\.node)?|libmdbase\.so)|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|lib\/sdk\/[\w-]+\.mjs|docs\/[\w-]+\.md|templates\/mdbase\/README\.md|examples\/(?:local|fieldwork|workflow|replica)\.mjs|examples\/tasks\/(?:_types\/task|Tasks\/Print maps)\.md|examples\/legacy\/(?:mdbase\.yaml|Definitions\/(?:book|author)\.md|Reading\/The Waves\.mdx|Authors\/Virginia Woolf\.md)|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
+  for (const f of files) assert.match(f,/^(?:build\/(?:mdbase(?:\.wasm|-local|-data|-engine\.node)?|current-helpers\.wasm|libmdbase\.so)|bin\/mdbase-blood\.mjs|lib\/[\w.-]+\.(?:mjs|d\.mts)|lib\/sdk\/[\w-]+\.mjs|docs\/[\w-]+\.md|templates\/mdbase\/README\.md|examples\/(?:local|fieldwork|workflow|replica)\.mjs|examples\/tasks\/(?:_types\/task|Tasks\/Print maps)\.md|examples\/legacy\/(?:mdbase\.yaml|Definitions\/(?:book|author)\.md|Reading\/The Waves\.mdx|Authors\/Virginia Woolf\.md)|examples\/setup\/(?:reading\.json|starters\.json|Library\.base)|examples\/contracts\/(?:Cards\/The Waves\.md|_contracts\/reading\.md|_types\/book\.md|mdbase\.yaml)|examples\/packs\/reading\/v[12]\/(?:types\/book\.md|mdbase-pack\.yaml)|README\.md|LICENSE|[A-Z]+-LICENSE\.txt|package\.json)$/);
   writeFileSync(join(dir,'package.json'),JSON.stringify({private:true,type:'module'}));
   mkdirSync(join(dir,'notes'));
   copyFileSync('test/consumer.mts',join(dir,'consumer.mts'));
@@ -53,7 +53,22 @@ try {
     import {openWasmSession} from 'mdbase-blood';
     const session = await openWasmSession(readFileSync(new URL(import.meta.resolve('mdbase-blood/mdbase.wasm'))));
     if (session.catalog.records !== 0) throw new Error('assets');
-    await session.close();`]);
+    await session.close();
+    const bytes=readFileSync(new URL(import.meta.resolve('mdbase-blood/current-helpers.wasm')));
+    const mod=await WebAssembly.compile(bytes);
+    const api=new WebAssembly.Instance(mod).exports;
+    if(api.mdbase_abi()!==1 || 'mdbase_replay' in api || 'mdbase_session_new' in api)throw new Error('helper exports');
+    const put=text=>{
+      const buf=Buffer.from(text);
+      const ptr=api.alloc(buf.length);
+      new Uint8Array(api.memory.buffer,ptr,buf.length).set(buf);
+      return [ptr,buf.length];
+    };
+    const result=api.mdbase_call(...put('info'),...put('{}'));
+    const ptr=Number(result>>32n),size=Number(result&0xffffffffn);
+    const info=JSON.parse(Buffer.from(api.memory.buffer,ptr,size).toString()).ok;
+    api.dealloc(ptr,size);
+    if(info.sem.join('.')!=='1.4')throw new Error('current helper version');`]);
   const report = JSON.parse(run('node_modules/.bin/mdbase-blood',['-C','notes','--native','query','--where','priority == 7']));
   assert.deepEqual(report.paths,['Tasks/a.md']);
   renameSync(join(dir,pack.filename),join('build',pack.filename));

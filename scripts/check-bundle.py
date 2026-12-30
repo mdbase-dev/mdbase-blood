@@ -139,7 +139,7 @@ def check(rebuild):
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="mdbase-blood-check-", dir=base.resolve()) as empty:
             env["BLOOD_CACHE_DIR"] = empty
-            goals = ["all", "shared", "test", "playground", "models"]
+            goals = ["all", "helpers-module", "shared", "test", "playground", "models"]
             if identity.get("node_binding"):
                 goals.append("node-binding")
             if identity.get("data_cli"):
@@ -157,7 +157,7 @@ def check(rebuild):
             additional.append("mdbase-engine.node")
         if identity.get("folder_abi"):
             additional.extend(["libmdbase_local.so", "mdbase_local.h"])
-        for output in ["mdbase", "mdbase.wasm", *additional, "playground.html", "exchange.html", "mdbase.h",
+        for output in ["mdbase", "mdbase.wasm", "current-helpers.wasm", *additional, "playground.html", "exchange.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:
             name = "build/" + output
             identical = (here / name).read_bytes() == (ROOT / name).read_bytes()

@@ -1,0 +1,26 @@
+namespace mdbase
+
+@export("mdbase_replay")
+pub fn wasm_replay(input: [u8], mut dest: [u8]) -> u64 {
+    let source = std.text.from_utf8_slice(input) ?? { return 0 }
+    let result = replay(source)
+    if result.len() <= dest.len() {
+        for i in 0..result.len() { dest[i] = result.byte(i) }
+    }
+    result.len()
+}
+
+// A zero return indicates rejection. A short buffer is left untouched and
+// receives the required length, just like the replay interface.
+@export("mdbase_backup_zip")
+pub fn backup_zip(input: [u8],mut dest: [u8]) -> u64 {
+    if input.len() > 134217786 { return 0 }
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(input)
+    let backup = PortableBackup.open(move data) ?? { return 0 }
+    let zip = backup.folder_zip() ?? { return 0 }
+    if dest.len() >= zip.len() {
+        for i in 0..zip.len() { dest[i] = zip.byte(i) }
+    }
+    zip.len()
+}

@@ -37,6 +37,10 @@ pub fn render_lock(receipts: Value) -> str fails { WriteError } {
     if !load_yaml(source).strict(lock) { fail invalid_pack("Cannot render lock file") }
     source
 }
+// Both helper packages speak ABI 1. Only the published artifact needs
+// the older target selection, seed restoration and TaskNotes behavior.
+@derive(Copy,Eq)
+pub enum PackFormat { Installer, Package050, Current }
 pub struct PackOptions {
     installer: str
     overrides: Value
@@ -44,7 +48,7 @@ pub struct PackOptions {
     preserve: Vec<str>
     downgrade: bool
     setup: bool = false
-    package_050: bool = false
+    format: PackFormat = .Installer
 }
 pub fn pack_options(args: Value) -> PackOptions fails { WriteError } {
     let installer = args.get("installed_by").or_text("dev.mdbase.blood")

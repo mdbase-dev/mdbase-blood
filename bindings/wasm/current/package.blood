@@ -1,0 +1,1 @@
+Package { name: "mdbase", ffi: Ffi { symbols: ["mdbase_helper"], common: Link { c_sources: ["helpers.c"] } } }

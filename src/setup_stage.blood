@@ -10,9 +10,9 @@ pub struct SetupProducts {
 // A declaration and its nested documents form the durable provision.
 // Replacement votes belong to an individual review, never to that identity.
 pub fn Collection.stage_components(c: Collection,mut staged: Collection,args: Value,adopt: Value) -> SetupProducts fails { WriteError } {
-    c.stage_components_for(mut staged,args,adopt,false)?
+    c.stage_components_for(mut staged,args,adopt,.Installer)?
 }
-pub fn Collection.stage_components_for(c: Collection,mut staged: Collection,args: Value,adopt: Value,package_050: bool) -> SetupProducts fails { WriteError } {
+pub fn Collection.stage_components_for(c: Collection,mut staged: Collection,args: Value,adopt: Value,format: PackFormat) -> SetupProducts fails { WriteError } {
     let app = args.field("application_id")
     let packs = args.get("type_packs")
     let declaration = args.get("configuration")
@@ -31,15 +31,15 @@ pub fn Collection.stage_components_for(c: Collection,mut staged: Collection,args
     let bytes = 0u64
     let targets = 0u64
     let seen: Set<str> = Set.new()
-    let locks = if package_050 || packs.items.is_empty() { obj() } else { pack_lock(c.resources.get("mdbase.lock.yaml"))? }
+    let locks = if format != .Installer || packs.items.is_empty() { obj() } else { pack_lock(c.resources.get("mdbase.lock.yaml"))? }
     for request in packs.items {
         if request.has("installed_by") && request.field("installed_by") != app { fail setup_invalid() }
         let pack = input_pack(request)?
         if !seen.insert(pack.id.clone()) { fail setup_invalid() }
         let opts = pack_options(request.with("installed_by",string(app)))?
         opts.setup = true
-        opts.package_050 = package_050
-        if !package_050 && !request.has("target_overrides") { opts.overrides = c.installer_targets(pack,locks.get(pack.id)) }
+        opts.format = format
+        if format is .Installer && !request.has("target_overrides") { opts.overrides = c.installer_targets(pack,locks.get(pack.id)) }
         targets += pack.resources.items.len()
         bytes += setup_size(pack,opts)?
         if bytes > 8388608 || targets > 256 { fail setup_limit() }

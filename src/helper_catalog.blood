@@ -118,7 +118,7 @@ pub fn helper_implementation_digest(input: Value) -> Value fails { WriteError } 
     c.helper_implementation(c.implementors.items[0])
 }
 
-pub fn helper_record(input: Value) -> Value fails { WriteError } {
+pub fn helper_record(input: Value,published: bool) -> Value fails { WriteError } {
     let resources = helper_resources(input.get("resources"))?
     let path = helper_string(input,"path")?
     let source = helper_string(input,"source")?
@@ -129,7 +129,7 @@ pub fn helper_record(input: Value) -> Value fails { WriteError } {
         for name in record.names {
             let key = type_key(name)
             issues.extend(validate_schema_profile(c.roots.get(key),c.schemas.get(key),record.persisted(),
-                name,c.schema_entries.field(key),false,true))
+                name,c.schema_entries.field(key),false,published))
         }
     }
     let out = list()
@@ -137,7 +137,7 @@ pub fn helper_record(input: Value) -> Value fails { WriteError } {
         let item = helper_diagnostic(d,"single_record")
         // Unlike current Core, the JS 0.5.0 package reports unknown
         // explicit types at the selected validation level.
-        if d.field("code") == "unknown_type" { item.put("severity",string("error")) }
+        if published && d.field("code") == "unknown_type" { item.put("severity",string("error")) }
         out.items.push(move item)
     }
     single("issues",level_issues(out,c.level,true)).with("types",texts(record.names))

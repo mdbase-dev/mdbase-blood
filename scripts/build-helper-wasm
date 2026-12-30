@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Compare ABI 1 against the current source independently of the older
+# prebuilt index in the npm tarball pinned by that same checkout.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+source "$root/scripts/connect-version"
+work="$root/.reference/helper-wasm"
+mkdir -p "$work" "$root/build"
+if command -v flock >/dev/null; then
+  exec 8>"$work/.build-lock"
+  flock 8
+fi
+git -C "${CONNECT:-$root/../mdbase-connect}" archive "$connect_revision" runtime/{Cargo.lock,Cargo.toml,crates/core,crates/mdbase-wasm} |
+  tar xf - -C "$work"
+cd "$work/runtime"
+git init -q
+sed -i 's/"crates\/\*", "xtask"/"crates\/*"/' Cargo.toml
+file=wasm32-unknown-unknown/wasm-release/mdbase_wasm.wasm
+runner=(cargo)
+if command -v rcargo >/dev/null; then runner=(rcargo --pull "$file"); fi
+"${runner[@]}" build --profile wasm-release --target wasm32-unknown-unknown -p mdbase-wasm
+out="$root/build/connect-helpers.wasm"
+cp "target/$file" "$out.new"
+mv "$out.new" "$out"
+echo "Compiled $file from $connect_revision"

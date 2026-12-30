@@ -38,7 +38,7 @@ test('package helper ABI consumes input, handles invalid encodings and survives 
   assert.equal(raw('','{}').error.code,'unknown_op');
   const info=call('info').ok;
   assert.equal(info.abi,1);
-  assert.deepEqual(info.sem,[1,4]);
+  assert.deepEqual(info.sem,[1,3]);
   assert.equal(new Set(info.ops).size,13);
 });
 
@@ -61,9 +61,26 @@ test('large and small package calls reuse memory and agree with native replay',(
 
 test('package 0.5.0 compatibility does not change the Core schema profile',()=>{
   const args = {schema:{format:'local-date-time'},instance:'not a date'};
-  const [direct,pkg] = engine.batch([{op:'schema_check',...args},{op:'helper',name:'validate_schema',input:args}]);
+  const [direct,pkg,current,version]=engine.batch([{op:'schema_check',...args},
+    {op:'helper',name:'validate_schema',input:args},
+    {op:'helper_current',name:'validate_schema',input:args},
+    {op:'helper_current',name:'info',input:{}}]);
+  assert.deepEqual(version.ok.sem,[1,4]);
+  assert.equal(current.ok.valid,false);
+  assert.equal(current.ok.issues[0].code,'format_invalid');
   assert.equal(direct.valid,false);
   assert.deepEqual(pkg.ok,{valid:true,issues:[]});
+});
+
+test('each helper profile keeps the unknown type severity used by its callers',()=>{
+  const input={resources:{},path:'note.md',source:'---\ntype: missing\n---\n'};
+  const name='validate_record';
+  const [published,current]=engine.batch(['helper','helper_current'].map(op=>({op,name,input})));
+  assert.deepEqual(instantiate().call(name,input),published);
+  const [issue]=current.ok.issues;
+  assert.equal(issue.severity,'warning');
+  assert.equal(issue.code,'unknown_type');
+  assert.deepEqual(published.ok.issues,[{...issue,severity:'error'}]);
 });
 
 test('package checks distinguish parsing from compilation and preserve the spelling of names',()=>{

@@ -24,10 +24,10 @@ priv fn helper_keyword(code: str) -> str {
     }
 }
 
-pub fn helper_schema(input: Value) -> Value fails { WriteError } {
+pub fn helper_schema(input: Value,published: bool) -> Value fails { WriteError } {
     if !input.has("schema") { fail helper_input("`schema` (a JSON Schema document) is required") }
     if !input.has("instance") { fail helper_input("`instance` (the value to validate) is required") }
-    let result = schema_check_mode(input,true)
+    let result = schema_check_mode(input,published)
     let issues = result.get("issues")
     if !result.get("compiled").yes() {
         let errors = list()

@@ -20,7 +20,7 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
     for r in pack.resources.items {
         let from = r.field("target")
         let target = opts.overrides.get(from).or_text(from)
-        if opts.package_050 {
+        if opts.format != .Installer {
             if check_path(target) != "ok" { fail invalid_pack("target override `$from` → `$target` is not valid") }
         } else { c.check_target(target,r.field("kind"))? }
         if !used.insert(path_key(target)) { fail invalid_pack("target overrides would place two pack resources at one path") }
@@ -30,7 +30,7 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         let folder = c.types_folder
         // Published 0.5.0 predates the TaskNotes predecessor migrations
         // and their backup operations. Keep these on the current Core path.
-        if !opts.package_050 {
+        if opts.format != .Package050 {
             if opts.setup && task_seed(pack.id,r) && target != "$folder/task.md" { resolved.put("redirect",boolean(true)) }
             let previous = tasknotes_predecessor(pack.id,r)
             if !previous.is_empty() { resolved.put("previous",string(previous)) }
@@ -50,7 +50,7 @@ priv fn Collection.pack_targets(c: Collection, pack: TypePack, opts: PackOptions
         if !targets.has(key) { fail invalid_pack("`$key` is not a target of this pack") }
         if !hash_string(opts.adopt.field(key)) { fail invalid_pack("Invalid adoption digest") }
     }
-    if opts.package_050 { return targets }
+    if opts.format != .Installer { return targets }
     for receipt in receipts.items {
         if receipt.field("id") == pack.id { continue }
         for entry in receipt.get("resources").items {
@@ -146,8 +146,8 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
                     continue
                 }
             }
-            let seed = c.plan_seed(scope,r,live,entry,adopt,preserve,opts.package_050)
-            if opts.setup && !opts.package_050 && !preserve && seed.action == "preserve" && live.kind is .Missing &&
+            let seed = c.plan_seed(scope,r,live,entry,adopt,preserve,opts.format is .Package050)
+            if opts.setup && opts.format != .Package050 && !preserve && seed.action == "preserve" && live.kind is .Missing &&
                 r.field("kind") == "type" && c.restore_seed(scope,r) {
                 plan.restores.items.push(string(target))
                 seed = ResourcePlan {action:"create",content:r.get("document"),origin:r.get("digest")}
@@ -155,7 +155,10 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
             if seed.action == "conflict" { seed.origin = entry.get("origin_digest") }
             seed
         } else {
-            if adopt.kind is .Missing && r.has("previous") { adopt = r.get("previous") }
+            // Implicit adoption applies only to exact predecessor bytes.
+            // A changed document gets a stale digest error only for explicit adoption.
+            if adopt.kind is .Missing && live.kind is .Text && r.has("previous") &&
+                revision(live.text) == r.field("previous") { adopt = r.get("previous") }
             plan_managed(r,live,entry,adopt)
         }
         plan.add(item,r,live,false,c)
@@ -163,7 +166,7 @@ priv fn Collection.plan_resources(c: Collection, targets: Value, previous: Value
     for entry in old.items {
         let target = entry.field("target")
         if targets.has(target) { continue }
-        if !opts.package_050 { c.check_target(target,entry.field("kind"))? }
+        if opts.format is .Installer { c.check_target(target,entry.field("kind"))? }
         let live = c.resources.get(target)
         let item = plan_retirement(entry,live)
         item.origin = entry.get("origin_digest")
@@ -181,10 +184,10 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
     let lock = c.resources.get("mdbase.lock.yaml")
     let receipts = match try pack_lock(lock) {
         .Ok(rows) => rows
-        .Err(e) => { if opts.package_050 { fail invalid_pack("mdbase.lock.yaml is not a valid lock") }; fail e }
+        .Err(e) => { if opts.format != .Installer { fail invalid_pack("mdbase.lock.yaml is not a valid lock") }; fail e }
     }
     let prior = receipts.get(pack.id)
-    if !opts.setup && !opts.package_050 && !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
+    if !opts.setup && opts.format is .Installer && !args.has("target_overrides") { opts.overrides = c.default_pack_targets(pack,prior) }
     let targets = c.pack_targets(pack,opts,receipts)?
     let plan = c.plan_resources(targets,prior,opts)?
     let changed = for r in targets.items {
@@ -237,7 +240,7 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
         return client_pack_result(out,pack,plan,prior,opts,args.get("expected_digest"))
     }
     out.put("staged_catalog",staged.describe())
-    if opts.package_050 {
+    if opts.format != .Installer {
         let assessment = helper_assessment(out,prior,lock_text,plan.updates)
         if !opts.setup {
             if !args.has("expected_digest") { return assessment }
@@ -245,9 +248,9 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
         } else if !ok { return assessment }
         out = move assessment
     }
-    if opts.setup && !opts.package_050 && prior.kind is .Object { out.put("installed",prior.clone()) }
-    if (opts.setup && ok) || opts.package_050 || args.field("op") == "apply_type_pack" {
-        if !opts.setup && !opts.package_050 {
+    if opts.setup && opts.format is .Installer && prior.kind is .Object { out.put("installed",prior.clone()) }
+    if (opts.setup && ok) || opts.format != .Installer || args.field("op") == "apply_type_pack" {
+        if !opts.setup && opts.format is .Installer {
             if !args.has("assessment_digest") { fail rejected_field("invalid_request","assessment_digest") }
             if hash != args.field("assessment_digest") { fail rejection("concurrent_modification") }
             if !ok {
@@ -280,12 +283,12 @@ pub fn Collection.stage_pack(mut c: Collection, pack: TypePack, move opts: PackO
                 if !updates.has(path) { updates.put(path,plan.updates.items[i].clone()) }
             }
             plan.updates = move updates
-            if !opts.package_050 {
+            if opts.format is .Installer {
                 out.put("backups",move backups)
                 out.put("staged_catalog",staged.describe())
             }
         }
-        if opts.package_050 {
+        if opts.format != .Installer {
             if !opts.setup { return c.helper_apply_pack(out,plan.updates,plan.revisions)? }
             out.put("ops",helper_pack_ops(plan.updates,plan.revisions))
         } else { out.put("implementations",integer(staged.implementors.items.len().to_i64())) }

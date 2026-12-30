@@ -60,6 +60,7 @@ pub fn dispatch(args: Value) -> Value {
         "editor" => editor_replay(args)
         "local_config" => local_config(args)
         "helper" => helper_call(args.field("name"),args.get("input"))
+        "helper_current" => helper_profile(args.field("name"),args.get("input"),false)
         "history_log" => history_log(args.get("input"),args.get("archive").yes())
         "migration" => migration_request(args)
         "collection_setup" => setup_replay(args)

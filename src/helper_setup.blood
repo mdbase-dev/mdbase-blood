@@ -102,10 +102,10 @@ priv fn helper_setup_ops(config: Value,packs: Value,ledger: Value,prior: Value) 
     }
     ops
 }
-priv fn Collection.helper_setup_review(c: Collection,args: Value,expected: str) -> Value fails { WriteError } {
+priv fn Collection.helper_setup_review(c: Collection,args: Value,expected: str,published: bool) -> Value fails { WriteError } {
     let inventory = c.setup_resource_inventory()?
     let staged = c.clone()
-    let products = c.stage_components_for(mut staged,args,obj(),true)?
+    let products = c.stage_components_for(mut staged,args,obj(),if published { .Package050 } else { .Current })?
     let config = products.config
     let packs = products.packs
     let ok = products.applicable
@@ -147,7 +147,7 @@ priv fn Collection.helper_setup_review(c: Collection,args: Value,expected: str) 
     single("assessment",move result).with("ops",move ops)
 }
 
-pub fn helper_setup(input: Value,apply: bool) -> Value fails { WriteError } {
+pub fn helper_setup(input: Value,apply: bool,published: bool) -> Value fails { WriteError } {
     if input.kind != .Object || !input.except(["resources","setup","expected_digest"]).keys.is_empty() ||
        (!apply && input.has("expected_digest")) { fail inventory_error() }
     let files = helper_inventory(input.get("resources"))?
@@ -159,7 +159,7 @@ pub fn helper_setup(input: Value,apply: bool) -> Value fails { WriteError } {
     let expected = if apply { pack_hash(input.field("expected_digest")) } else { "" }
     if apply && expected.is_empty() { fail inventory_error() }
     let c = helper_snapshot(files)
-    match try c.helper_setup_review(args,expected) {
+    match try c.helper_setup_review(args,expected,published) {
         .Ok(result) => result
         .Err(e) => fail setup_wire_error(e)
     }

@@ -52,8 +52,10 @@ case "${1:---helpers}" in
         shift
         exec node --no-warnings scripts/local-compare.mjs "$@"
         ;;
-    --helpers)
-        cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
+    --helpers|--helpers-current)
+        bytes=mdbase
+        if [[ "${1:-}" == --helpers-current ]]; then bytes=current-helpers; fi
+        cp "$root/build/$bytes.wasm" wasm/mdbase-core.wasm
         exec node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000 test/{helpers,collection-resources,digest-parity}.test.ts
         ;;
     *) exit 2 ;;

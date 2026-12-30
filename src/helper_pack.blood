@@ -92,13 +92,13 @@ priv fn helper_options(raw: Value) -> PackOptions fails { WriteError } {
     args.put("preserve_seed_targets",move keep)
     args.put("allow_downgrade",boolean(raw.get("allow_downgrade").yes()))
     let opts = pack_options(args)?
-    opts.package_050 = true
     opts
 }
-priv fn helper_pack_call(input: Value,apply: bool) -> Value fails { WriteError } {
+priv fn helper_pack_call(input: Value,apply: bool,published: bool) -> Value fails { WriteError } {
     let pack = helper_prepared_pack(input)?
     let resources = helper_resources(input.get("resources"))?
     let opts = helper_options(input.get("options"))?
+    opts.format = if published { .Package050 } else { .Current }
     let args = obj()
     if apply {
         let expected = pack_hash(input.field("expected_digest"))
@@ -110,8 +110,8 @@ priv fn helper_pack_call(input: Value,apply: bool) -> Value fails { WriteError }
     let c = helper_snapshot(resources)
     c.stage_pack(pack,move opts,args)?
 }
-pub fn helper_type_pack(input: Value,apply: bool) -> Value fails { WriteError } {
-    match try helper_pack_call(input,apply) {
+pub fn helper_type_pack(input: Value,apply: bool,published: bool) -> Value fails { WriteError } {
+    match try helper_pack_call(input,apply,published) {
         .Ok(reply) => reply
         .Err(e) => fail pack_wire_error(e)
     }
@@ -122,6 +122,7 @@ priv fn helper_reason(item: Value) -> Value {
     if message.is_empty() { return nil() }
     let path = item.field("target")
     let reason = if message == "The retired managed resource was modified" { "retired managed resource was modified" }
+        else if message == "Review the existing TaskNotes type before upgrading" { "review the existing type before upgrading" }
         else { message.clone() }
     if at(reason,0) >= 128 { return string("$path: $reason") }
     let head = std.text.ascii_lower_str(part(reason,0,1))

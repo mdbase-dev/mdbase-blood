@@ -1,6 +1,6 @@
 # Verification
 
-The [published helper comparison](helpers.md) also runs the original 0.5.0 JavaScript loader with both WASM implementations and checks native Blood. The 13,769 comparisons include 4,107 structured errors across all 13 operations. This total excludes the separate Vitest run and optional local app fixtures.
+The [helper comparisons](helpers.md) use the original 0.5.0 JavaScript loader. The published Core 1.3 reference has 13,827 comparisons including 4,126 expected errors. Building the Core 1.4 reference from source gives 13,825 comparisons including 4,120 expected errors. Each compares native and Wasm Blood with its own Rust reference across 13 operations. These totals exclude Vitest and optional app fixtures.
 
 ## Offline review
 
