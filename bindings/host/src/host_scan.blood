@@ -83,13 +83,19 @@ priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityD
 // compare each source to the corresponding accepted *disk* bytes. Check
 // the name on both sides of the bounded read. This avoids constructing a
 // second copy of the whole collection or computing unneeded record IDs.
-priv fn compare_host_source(root: str,prior: HostScan,path: str) needs { std.sys.Fs } fails { CliError } {
+priv fn compare_host_source(root: str,dir: std.os.DirFd,prior: HostScan,path: str,mut scratch: std.bytes.Bytes)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let .Some(old) = view_file(prior.disk,path) else { fail journal_conflict(path) }
     let name = "$root/$path"
     let stamp = file_stamp(name)?
     if stamp.bytes != old.text.len() { fail journal_conflict(path) }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(name,stamp.bytes) ?? { fail journal_conflict(path) }
-    if !std.bytes.eq(bytes.view_of(),old.text) || file_stamp(name)? != stamp { fail journal_conflict(path) }
+    if std.os.linux() {
+        if !guard_bytes(dir,path,old.text,mut scratch) { fail journal_conflict(path) }
+    } else {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(name,stamp.bytes) ?? { fail journal_conflict(path) }
+        if !std.bytes.eq(bytes.view_of(),old.text) { fail journal_conflict(path) }
+    }
+    if file_stamp(name)? != stamp { fail journal_conflict(path) }
 }
 
 priv fn confirm_published(lease: HostLease,db: IdentityDb,prior: HostScan) needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
@@ -115,6 +121,7 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
     verify_lease(lease)?
     let warm = !cache.stamps.is_empty()
     let visited = 0u64
+    let scratch = std.bytes.Bytes.new()
     let root = lease.root
     let before = root_stat(root)?
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot open the collection") }
@@ -123,7 +130,7 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
     if !publishing && journal_stat("$root/.mdbase-blood-txn")?.is_some() { fail journal_busy() }
     if require_regular("$root/mdbase.yaml")? is .None { fail journal_conflict("mdbase.yaml") }
     if warm {
-        if publishing { compare_host_source(root,cache,"mdbase.yaml")? }
+        if publishing { compare_host_source(root,dir,cache,"mdbase.yaml",mut scratch)? }
         else {
             let prior = cache.stamps.get("mdbase.yaml") ?? { return .None }
             if prior != file_stamp("$root/mdbase.yaml")? { return .None }
@@ -173,7 +180,7 @@ priv fn scan_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: boo
             else if entry.kind is .File && key != "mdbase.yaml" && discovered_path(scan.layout,key) {
                 if warm {
                     visited += 1
-                    if publishing { compare_host_source(root,cache,key)?; continue }
+                    if publishing { compare_host_source(root,dir,cache,key,mut scratch)?; continue }
                     let prior = cache.stamps.get(key) ?? { return .None }
                     if prior == file_stamp("$root/$key")? { continue }
                     if scan.seen >= 1000 { return .None }

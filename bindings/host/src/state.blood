@@ -203,9 +203,9 @@ priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,c
 priv fn sync_bindings(db: IdentityDb,previous: Value,reply: Value,viewed: FolderView) -> Value
     needs { LocalSql } fails { CliError } {
     let known: Map<str,u64> = Map.new()
-    let before = previous.get("prior")
+    let .Some(before) = previous.peek("prior") else { fail store_failure("Missing previous records") }
     for i in 0..before.items.len() { known.insert(before.items[i].field("id"),i) }
-    let bindings = reply.get("bindings")
+    let .Some(bindings) = reply.peek("bindings") else { fail store_failure("Missing admitted records") }
     let put = list()
     let cache: Map<str,u64> = Map.new()
     let accepted = db.rows("SELECT path,digest,modified FROM accepted",[])?

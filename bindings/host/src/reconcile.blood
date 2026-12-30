@@ -19,18 +19,51 @@ priv fn records_by_id(bindings: Value) -> Map<str,Value> {
     for row in bindings.items { out.insert(row.field("id"),row.clone()) }
     out
 }
+// The engine checks the complete path set against newly observed records,
+// including classification and aliases, before assigning any previous ID.
+// Only the names are reused. Even an identical filename can be a new inode
+// or contain different bytes. On a miss, fall through to the usual matcher.
+priv fn reopen_bindings(mut engine: Session,viewed: FolderView,previous: Value) -> Option<Value>
+    fails { CliError } {
+    let .Some(prior) = previous.peek("prior") else { return .None }
+    if prior.items.len() < 128 { return .None }
+    let paths = obj()
+    for row in prior.items {
+        let path = row.field("path")
+        if !viewed.index.contains(path) || !viewed.ids.contains(path) { return .None }
+        paths.keys.push(move path)
+        paths.items.push(row.get("id"))
+    }
+    let args = single("action",string("local_attach")).with("admit",boolean(true))
+    args.put("paths",move paths)
+    args.put("aliases",previous.get("aliases"))
+    args.put("previous_resources",previous.get("previous_resources"))
+    let result = engine.command(args)
+    if !result.get("valid").yes() { fail observation_error(result) }
+    if result.get("retry").yes() { return .None }
+    if result.get("rebound").yes() {
+        let bindings = list()
+        for row in prior.items {
+            let path = row.field("path")
+            let .Some(source) = view_file(viewed,path) else { fail store_failure("Missing source at $path") }
+            let id = viewed.ids.get(path) ?? { fail store_failure("Missing observation at $path") }
+            let next = single("path",string(path)).with("id",row.get("id"))
+            next.put("file_id",string(id))
+            next.put("revision",string(revision(source.text)))
+            bindings.items.push(move next)
+        }
+        result.put("bindings",move bindings)
+    }
+    .Some(move result)
+}
+
 priv fn host_candidate(mut engine: Session,viewed: FolderView,previous: Value) -> Value
     needs { std.sys.Random,std.sys.Clock } fails { CliError } {
     let times = obj()
-    let ids = obj()
     for path in viewed.files.keys {
         if (try viewed.times.get(path)) is .Ok(ms) {
             times.keys.push(path.clone())
             times.items.push(integer(ms))
-        }
-        if (try viewed.ids.get(path)) is .Ok(id) {
-            ids.keys.push(path.clone())
-            ids.items.push(Value {kind:.Text,text:move id})
         }
     }
     let state = single("files",viewed.files.clone())
@@ -39,6 +72,14 @@ priv fn host_candidate(mut engine: Session,viewed: FolderView,previous: Value) -
     open.put("state",move state)
     let begun = engine.command(open)
     if !begun.get("valid").yes() { fail observation_error(begun) }
+    if reopen_bindings(mut engine,viewed,previous)? is .Some(reply) { return move reply }
+    let ids = obj()
+    for path in viewed.files.keys {
+        if (try viewed.ids.get(path)) is .Ok(id) {
+            ids.keys.push(path.clone())
+            ids.items.push(Value {kind:.Text,text:move id})
+        }
+    }
     let args = previous.clone()
     args.put("action",string("local_attach"))
     args.put("admit",boolean(true))
@@ -61,7 +102,8 @@ priv fn refuse_hosted(mut state: FolderState,db: IdentityDb,move live: HostScan,
         let candidate = host_candidate(mut engine,saved,previous)?
         if !candidate.get("accepted").yes() { fail cli_error("Cannot restore the last accepted catalog") }
         state.engine = move engine
-        state.records = records_by_id(candidate.get("bindings"))
+        let .Some(rows) = candidate.peek("bindings") else { fail store_failure("Missing admitted records") }
+        state.records = records_by_id(rows)
         state.resources = candidate.get("resources").strings()
         state.accepted = move saved
     }
@@ -151,15 +193,20 @@ priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db:
     let refusal = live.refusal.clone()
     if refusal.kind != .List {
         candidate = host_candidate(mut engine,viewed,previous)?
-        if candidate.get("accepted").yes() {
-            waiting = hold_disappearances(state,live,mut viewed,candidate.get("bindings"),previous.get("prior"))?
+        if state.ready && candidate.get("accepted").yes() {
+            let .Some(observed) = candidate.peek("bindings") else { fail store_failure("Missing admitted records") }
+            let .Some(prior) = previous.peek("prior") else { fail store_failure("Missing previous records") }
+            waiting = hold_disappearances(state,live,mut viewed,observed,prior)?
             if !waiting.is_empty() {
                 engine = Session {}
                 candidate = host_candidate(mut engine,viewed,previous)?
             }
         }
         if !candidate.get("accepted").yes() { refusal = candidate.get("diagnostics") }
-        else if !suspended_records(candidate.get("bindings"),holds) { refusal = lost_hold_issue() }
+        else if !holds.items.is_empty() {
+            let .Some(observed) = candidate.peek("bindings") else { fail store_failure("Missing admitted records") }
+            if !suspended_records(observed,holds) { refusal = lost_hold_issue() }
+        }
     }
     verify_lease(lease)?
     check_store(file)?
@@ -168,14 +215,21 @@ priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db:
         return
     }
     let delta = sync_bindings(db,previous,candidate,viewed)?
-    if !state.ready { state.records = records_by_id(previous.get("prior")) }
-    announce_scan(mut state,delta)
+    let .Some(put) = delta.peek("put") else { fail store_failure("Missing record delta") }
+    if !put.items.is_empty() || !delta.get("remove").items.is_empty() {
+        if !state.ready {
+            let .Some(prior) = previous.peek("prior") else { fail store_failure("Missing previous records") }
+            state.records = records_by_id(prior)
+        }
+        announce_scan(mut state,delta)
+    }
     state.engine = move engine
     state.accepted = move viewed
     state.live = move live
     state.holds = move holds
     state.resources = candidate.get("resources").strings()
-    state.records = records_by_id(candidate.get("bindings"))
+    let .Some(rows) = candidate.peek("bindings") else { fail store_failure("Missing admitted records") }
+    state.records = records_by_id(rows)
     state.missing = move waiting
     state.issues = missing()
     state.rejected = list()
