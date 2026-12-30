@@ -1,0 +1,89 @@
+namespace mdbase
+
+// Pair a trusted, previously materialized folder with a fresh observation.
+// Reuse the local host's identity rules. The paths and document bytes here
+// are the user's actual editor versions, even if the log has advanced.
+priv fn replica_inventory(input: Value) -> RecordHistory fails { WriteError } {
+    let files = input.get("files")
+    let seen = input.get("file_ids")
+    checked_arg(files.kind == .Object && seen.kind == .Object)?
+    for path in files.keys {
+        if check_path(path) != "ok" { fail rejection_reason("invalid_path",path) }
+        // An empty nested marker is a traversal sentinel, never a source.
+        if path.ends_with("/mdbase.yaml") { fail rejection_reason("nested_collection",path) }
+    }
+    let h = open_history(input.only(["files","ids"]))?
+    if has_errors(h.catalog.diagnostics) { fail rejection("collection_invalid") }
+    h
+}
+priv fn scan_doc(record: ObservedRecord) -> Value {
+    single("path",string(record.path)).with("document",string(record.document))
+}
+priv fn capture_folder(input: Value) -> Value fails { WriteError } {
+    let init = !input.has("before")
+    let previous = input.get("before")
+    let old = if init { RecordHistory {catalog:Collection {}} } else { replica_inventory(previous)? }
+    let live = input.get("after")
+    let next = replica_inventory(live)?
+    if !init && !old.assets.strict(next.assets) { fail rejection("outside_catalog_edit") }
+    let prior = list()
+    let evidence = previous.get("file_ids")
+    for record in old.records {
+        let item = single("path",string(record.path)).with("id",string(record.id))
+        item.put("file_id",string(evidence.field(record.path)))
+        item.put("revision",string(revision(record.document)))
+        prior.items.push(move item)
+    }
+    let context = input.only(["clock_ms","seed"])
+    context.put("prior",move prior)
+    context.put("aliases",obj())
+    context.put("file_ids",live.get("file_ids"))
+    let bindings = next.bind_folder(context,false)
+    if !bindings.get("valid").yes() { return bindings }
+    let ids = obj()
+    let ops = list()
+    for record in next.records {
+        ids.put(record.id,string(record.path))
+        if init { continue }
+        let op = single("op",string("document")).with("id",string(record.id))
+        if (try old.by_id.get(record.id)) is .Ok(i) {
+            let prior_record = old.records[i]
+            if prior_record.path == record.path && prior_record.document == record.document { continue }
+            op.put("base",scan_doc(prior_record))
+        }
+        op.put("new",scan_doc(record))
+        ops.items.push(move op)
+    }
+    for record in old.records {
+        if (try next.by_id.get(record.id)) is .Ok { continue }
+        let op = single("op",string("document")).with("id",string(record.id))
+        op.put("base",scan_doc(record))
+        op.put("new",nil())
+        ops.items.push(move op)
+    }
+    if init {
+        for record in next.records { let _ = check_record_source(record.path,record.document,true)? }
+    }
+    if ops.items.len() > 1000 { fail rejection("too_large") }
+    valid_result(true).with("ids",move ids).with("ops",move ops)
+}
+pub fn replica_scan(input: Value) -> Value {
+    match try capture_folder(input) {
+        .Ok(answer) => answer
+        .Err(e) => e.result()
+    }
+}
+
+test "a changed file keeps its identity over an outside move before sync" {
+    let input = flow("{before:{files:{a.md:start,b.md:end},ids:{story:a.md,old:b.md},file_ids:{a.md:original,b.md:b}},after:{files:{c.md:edited},file_ids:{c.md:original}}}")?
+    input.put("seed",string("0808080808080808080808080808080808080808080808080808080808080808"))
+    input.put("clock_ms",integer(1700000000000))
+    let result = replica_scan(input)
+    assert result.get("valid").yes() && result.get("ids").field("story") == "c.md"
+    let ops = result.get("ops")
+    assert ops.items.len() == 2 && ops.items[0].field("id") == "story"
+    assert ops.items[0].get("base").field("document") == "start" && ops.items[0].get("new").field("document") == "edited"
+    assert ops.items[1].field("id") == "old" && ops.items[1].get("new").kind == .Null
+    let after = input.get("after").with("files",flow("{mdbase.yaml:oops}")?)
+    assert !replica_scan(input.with("after",move after)).get("valid").yes()
+}

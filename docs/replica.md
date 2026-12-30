@@ -2,6 +2,52 @@
 
 This is a local experiment with optimistic editing and a single ordered log. Two clients can edit the same collection while disconnected, exchange their queues, and see the same confirmed files and conflicts. The planner, queue, replay checks and state transitions live in [Blood](../src/replica_peer.blood). The [host](../lib/replica.mjs) carries pages between them. Each endpoint can use either build.
 
+## Two Markdown folders
+
+Run `make replica-demo` on Linux. The [example](../examples/replica.mjs) creates two disposable copies of a typed task, changes one in an ordinary editor, and renames the other through the API. It loses a reply after a successful append, closes all three databases, switches each client and the log to the other backend, and verifies the final note and its backlink.
+
+For a local experiment create fresh directories `camp` and `office`. Put a few Markdown notes in `camp`. The second directory must be empty of managed files. Save this example inside the project and run it once.
+
+```js
+import {loadEngine} from 'mdbase-blood/node';
+import {ReplicaFolder} from 'mdbase-blood/replica-folder';
+import {StoredReplicaLog} from 'mdbase-blood/replica-store';
+
+const native=await loadEngine('native'), wasm=await loadEngine('wasm');
+const collection='survey';
+const camp=ReplicaFolder.create(native,'camp',{collection,device:'camp'});
+let office,log;
+try {
+  const {initial}=camp;
+  office=ReplicaFolder.create(wasm,'office',{collection,device:'office',initial});
+  log=new StoredReplicaLog(native,'survey.sqlite',{collection,initial});
+  // Make independent edits to either directory before the next exchange.
+  await camp.sync(log);
+  await office.sync(log);
+  await camp.sync(log);
+} finally {
+  log?.close();
+  office?.close();
+  camp.close();
+}
+```
+
+On subsequent runs use `ReplicaFolder.open(engine,directory)` for each folder and `new StoredReplicaLog(engine,'survey.sqlite',{collection})`. Each folder stores the peer and its saved file observation under `.mdbase/blood-replica/`. Keep that directory private. It contains the original documents, rejected work and earlier versions. Do not copy its contents into an active peer, move a registered directory or place the SQLite log inside a managed folder.
+
+`capture()` commits outside changes to the offline queue. `submit(key,edits,options)` captures first, then plans an API edit and updates disk through the journal. `sync(log)` captures, exchanges and writes the resulting view. To query it, use `asCollection()`. A separate host cannot open the folder while the peer holds its lock. Close all handles when finished. Monitor disk changes yourself or explicitly call these methods. No watcher or server starts.
+
+### Review and recovery
+
+- If a file changes during readback, `dirty_checkout` preserves the outside edit. Call `sync` again after the editor has finished. The next capture uses the document actually seen before the outside edit as its base.
+- `view().dirty` lists files that differ from the saved observation. A pending create that later fails leaves its original bytes in the folder. `view().held` lists requests whose rejection is awaiting review. Compare the written files with `view().confirmed.files` and save any desired copies. `acceptRemote([mutationId,...])` requires the exact held set and an unchanged folder before installing the log version. The rejected operations remain available in `view().rejections`. Submit a recovered draft with a new key and a free path.
+- Confirmed content conflicts are separate. Inspect `view().conflicts` to find the kept and lost versions. Use a corrective edit and a dismissal as described below.
+- On restart the host resumes an interrupted capture by key. It recovers only a file journal with its own saved transaction ID and compares the files against both known snapshots. An unrecognized third version stops with `ambiguous_checkout`. Copy all versions to a safe place before investigating the [journal](recovery.md). A replaced database with an earlier generation or inconsistent log prefix cannot roll back the checkout.
+- Outside moves are matched by name, then a unique filesystem identity, then unique identical bytes. Several identical candidates do not form a match. A symlink replacing a note stops capture instead of transmitting a deletion.
+
+### Folder scope
+
+Use trusted local directories on Linux, dedicated to this experiment. The initial scan reads the directory host's selected UTF-8 sources, including Markdown, configuration, type and contract sources, JSON, Bases and configured record extensions. It skips hidden files, symlinks and dependency directories. Check the seed before sharing it. The folder host exchanges document edits against this initial catalog. It stops for an outside catalog or other tracked asset change. Keep those files fixed. Do not join arbitrary peers that change schema resources or send file descriptors. Binary attachments, nested collections and non-record file sync are outside this adapter. Folder snapshots are capped at 16 MiB of selected sources and 50,000 files, with up to 1,000 document edits in a single scan. Serialized operations and accumulated history can reach the engine input limit earlier. Use small, disposable copies.
+
 ## Small example
 
 Run `make all` and save this example as an ES module inside the project.
@@ -76,6 +122,8 @@ The self-contained archive stores the seed, ordered requests, pending queue and 
 ## Evidence
 
 `make host` includes mixed native/WASM [exchange tests](../test/replica.test.mjs). They cover torn deliveries, retries against a later head, losing a race, stale guards, dependent queues, competing versions, body retention and conflicts across restarts. Blood unit tests also replace a decision and recompute its outer checksum to check that the independent replay rejects it.
+
+[Folder tests](../test/replica-folder.test.mjs) exercise plain editors, a two-device rename and merge, collision recovery, a concurrent outside write and stale database refusal. The [folder interruption suite](../test/replica-folder-interrupt.mjs) issues 47 process kills, including a second kill during recovery and a damaged intermediate state with unrelated new bytes.
 
 `make replica-interrupt` kills actual SQLite writers at 50 transaction boundaries spanning database creation, submission, append, readback and rejection. It reopens the interrupted files using the other backend, retries the request and checks for missing or duplicated effects. `make replica-race` races four separate processes on one log and another shared offline queue.
 

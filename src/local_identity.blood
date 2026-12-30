@@ -53,6 +53,12 @@ priv fn LocalIdentity.binding(item: LocalIdentity) -> Value {
 }
 
 pub fn RecordHistory.attach_local(mut h: RecordHistory,args: Value) -> Value {
+    h.bind_folder(args,true)
+}
+
+// Local stores issue UUIDs. A peer can start from an existing history
+// whose record IDs are arbitrary nonempty strings.
+pub fn RecordHistory.bind_folder(mut h: RecordHistory,args: Value,require_uuid: bool) -> Value {
     let prior = args.get("prior")
     let aliases = args.get("aliases")
     let observed = args.get("file_ids")
@@ -67,7 +73,7 @@ pub fn RecordHistory.attach_local(mut h: RecordHistory,args: Value) -> Value {
         let id = row.field("id")
         let path = row.field("path")
         let key = path_key(path)
-        if id.is_empty() || parsed_uuid(id) != id || key.is_empty() || used.contains(id) || paths.contains(key) {
+        if id.is_empty() || (require_uuid && parsed_uuid(id) != id) || key.is_empty() || used.contains(id) || paths.contains(key) {
             return reject("invalid_identity")
         }
         let _ = used.insert(id.clone())

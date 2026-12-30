@@ -31,6 +31,10 @@
       "types": "./lib/store.d.mts",
       "import": "./lib/store.mjs"
     },
+    "./replica-folder": {
+      "types": "./lib/replica-folder.d.mts",
+      "import": "./lib/replica-folder.mjs"
+    },
     "./replica-store": {
       "types": "./lib/replica-store.d.mts",
       "import": "./lib/replica-store.mjs"
@@ -68,6 +72,7 @@
     "test": "make offline",
     "demo": "node bin/mdbase-blood.mjs -C examples/tasks query --where 'status == \"open\"' --select title,priority --sort priority",
     "playground": "make playground",
+    "demo:replica": "node --no-warnings examples/replica.mjs",
     "demo:local": "node --no-warnings examples/local.mjs",
     "pack:local": "make package"
   },
@@ -81,6 +86,7 @@
     "docs/*.md",
     "templates/mdbase/README.md",
     "examples/local.mjs",
+    "examples/replica.mjs",
     "examples/fieldwork.mjs",
     "examples/workflow.mjs",
     "examples/tasks/Tasks/Print maps.md",

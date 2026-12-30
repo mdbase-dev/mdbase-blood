@@ -68,6 +68,7 @@ pub fn dispatch(args: Value) -> Value {
         "schema_check" => schema_check(args)
         "record_writes" => record_writes(args)
         "replica" => replica_request(args)
+        "replica_scan" => replica_scan(args)
         "record_history" => record_history(args)
         "bridge" => run_bridge(args)
         "interop" => run_interop(args)

@@ -4,6 +4,7 @@ import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, reco
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { ReplicaFolder } from 'mdbase-blood/replica-folder';
 import { StoredReplica, StoredReplicaLog } from 'mdbase-blood/replica-store';
 import { Replica, ReplicaLog, type Transport } from 'mdbase-blood/replica';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
@@ -160,6 +161,13 @@ try {
   } catch(e) { if(!(e instanceof MdbaseError) || e.code!=='not_found')throw e; }
   await opened.update(saved,{set:{title:'New'}});
 } finally { await opened.close(); }
+{
+  using checkout=ReplicaFolder.create(engine,'hosted',{device:'local',collection:'sample-folder'});
+  using history=new StoredReplicaLog(engine,'order.sqlite',{collection:checkout.collection,initial:checkout.initial});
+  checkout.submit('new-note',{op:'create',id:'item',path:'Another.md',body:'story'});
+  if((await checkout.sync(history)).pending||checkout.receipt('new-note')?.seq!==1)throw Error('checkout');
+  if (checkout.asCollection().read('Another.md').body!=='story')throw Error('materialization');
+}
 
 if (false) {
   // @ts-expect-error the public API takes revision strings

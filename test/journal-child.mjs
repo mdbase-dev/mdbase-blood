@@ -12,6 +12,13 @@ const {renameSync,linkSync,unlinkSync} = fs;
 fs.renameSync = (from,to)=>{
   renameSync(from,to);
   const file = basename(to);
+  if (phase==='replica'&&file==='checkout.json'){
+    const {payload}=JSON.parse(fs.readFileSync(to,'utf8'));
+    if(payload.capturing)stop('capturing');
+    else if(payload.writing)stop('projecting');
+    else if(payload.starting)stop('starting');
+    else stop('checkpoint');
+  }
   if (file==='.mdbase-blood-txn') stop('published');
   if (file.endsWith('.old')) stop('backup-'+file.split('.')[0]);
   if (file.startsWith('.mdbase-blood-retired-')) stop('retired');
@@ -27,12 +34,17 @@ fs.linkSync = (from,to)=>{
 fs.unlinkSync = path=>{
   unlinkSync(path);
   if (typeof path!=='string')return;
-  if (path.endsWith(phase==='local'?'1.new':'0.new')) stop('release-new');
+  if (path.endsWith(phase==='local'||phase==='replica'?'1.new':'0.new')) stop('release-new');
   if (path.endsWith('0.old')) stop('release-old');
   if (path.endsWith('.md')) stop('recovery-unlink');
 };
 syncBuiltinESMExports();
 
+if(phase==='replica'){
+  const {interruptReplica}=await import('./replica-folder-child.mjs');
+  await interruptReplica(root,process.argv[5],process.argv[6],stop);
+  throw Error('Missing replica crash point '+cut);
+}
 if(phase==='local'||phase==='resolve') {
   const {LocalFolder}=await import('../lib/local-folder.mjs');
   const {LocalState}=await import('../lib/local-state.mjs');

@@ -25,10 +25,13 @@ With Node.js 22.18 or newer, build the WebAssembly target, launch the same demo 
 make all
 npm run demo
 make local-demo
+make replica-demo
 make playground
 ```
 
 On Linux, `make local-demo` runs a complete [folder example](examples/local.mjs). It writes two notes together, follows a rename, handles an outside edit, and recovers both versions on the other backend. The demo cleans up its private copy.
+
+Run `make replica-demo` for a [two-folder sync example](examples/replica.mjs). Change a task in one copy and rename it in the other, interrupt delivery after the log commit, then resume both on opposite backends. [Offline peers](docs/replica.md) explains the local exchange and the limits of the experiment.
 
 Open `build/playground.html` directly in Chrome to [try the engine offline](examples/browser/README.md). Switch between editable field notes, a TaskNotes Bases collection and 10,000 generated notes. Use **Open → Browser copies** to save edits across reloads or export the changed files as JSON. Imports always leave the original folder untouched.
 

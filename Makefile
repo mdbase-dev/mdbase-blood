@@ -55,7 +55,7 @@ offline: check test compare host journal-interrupt store-interrupt local-interru
 replica-race: all
 	node --no-warnings scripts/replica-race.mjs
 replica-interrupt: all
-	node --no-warnings --test --test-concurrency=1 test/replica-interrupt.mjs
+	node --no-warnings --test --test-concurrency=1 test/replica-interrupt.mjs test/replica-folder-interrupt.mjs
 local-race: all
 	node --no-warnings scripts/local-race.mjs
 conformance: offline embedding journal-model store-race local-race replica-race
@@ -138,7 +138,9 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: replica-oracle replica-reference replica-parity
+.PHONY: replica-oracle replica-reference replica-parity replica-demo
+replica-demo: all
+	node --no-warnings examples/replica.mjs
 replica-oracle:
 	scripts/build-replica-oracle
 replica-reference:
