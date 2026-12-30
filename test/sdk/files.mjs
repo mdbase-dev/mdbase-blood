@@ -93,7 +93,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
 
   run('streams many chunks, enforces exact ranges, replaces by revision and rejects old reads',async({open})=>{
     const {files}=await open();
-    const bytes=Uint8Array.from({length:1397113},(_,i)=>i%251);
+    const bytes=Uint8Array.from({length:5*1024*1024+503},(_,i)=>i%251);
     const progress=[];
     const upload=await files.upload(path,bytes,{onProgress:p=>progress.push(p)});
     await upload.confirmed;
@@ -102,8 +102,8 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.equal(info.id,upload.fileId);
     assert.ok(progress.some(p=>p.done===bytes.length&&p.total===bytes.length));
     assert.deepEqual(await files.download(info),bytes);
-    const stream=files.downloadStream(info,{range:[623,383333],revision:info.digest});
-    assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()),bytes.slice(623,383956));
+    const stream=files.downloadStream(info,{range:[623,4*1024*1024+7121],revision:info.digest});
+    assert.deepEqual(new Uint8Array(await new Response(stream).arrayBuffer()),bytes.slice(623,623+4*1024*1024+7121));
     const stale=files.downloadStream(info,{range:[bytes.length-1,2]});
     await assert.rejects(()=>stale.file,{code:'invalid_request'});
     await assert.rejects(()=>new Response(stale).arrayBuffer(),{code:'invalid_request'});
@@ -112,7 +112,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     assert.equal((await files.get(info.id)).digest,hash(sample));
     await assert.rejects(()=>files.upload(path,bytes,{fileId:info.id,ifRevision:info.digest}),{code:'conflict',reason:'revision'});
     const read=files.downloadStream(info,{revision:info.digest});
-    await assert.rejects(()=>read.file,{code:'conflict',reason:'revision'});
+    await assert.rejects(()=>read.file,{code:'conflict',reason:'revision',message:/changed/});
     await assert.rejects(()=>new Response(read).arrayBuffer(),{code:'conflict'});
     assert.deepEqual(await files.download(info.id),sample);
   });
@@ -177,6 +177,7 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const chunk=(bytes,index=0)=>session.request('upload_chunk',w.uploadChunkParams.enc({transfer,index,bytes}));
     const token=new Map([[0,w.target.enc(transfer)]]);
     const one=await start(params);
+    assert.equal(one.chunkSize,1<<20);
     await assert.rejects(()=>chunk(sample,1),{reason:'chunk_size'});
     await assert.rejects(()=>chunk(sample.slice(1)),{reason:'chunk_size'});
     await assert.rejects(()=>session.request('commit_upload',token),{reason:'incomplete_upload'});

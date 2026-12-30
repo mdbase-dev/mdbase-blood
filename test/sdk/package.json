@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@mdbase-dev/sdk": "file:editor-sdk.tgz"
+    "@mdbase-dev/sdk": "file:editor-sdk.tgz",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@babel/core": "7.29.7",

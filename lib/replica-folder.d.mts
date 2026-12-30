@@ -4,6 +4,9 @@ import type {CaptureOptions,Head,Receipt,Witness,ReplicaOptions,Request,SyncOpti
 export interface HeldEdit extends Receipt {request:Request}
 export interface FolderView extends View {
   held:HeldEdit[];
+  /** The captured Markdown copies kept for review, keyed by affected path. */
+  record_holds?:Array<{id:string;record:string;path:string;since:number;saves:number;
+    reason:'conflict'|'deleted_elsewhere';mine:string;theirs?:string;base?:string}>;
   dirty:string[];
 }
 export interface FolderResult extends SyncResult {

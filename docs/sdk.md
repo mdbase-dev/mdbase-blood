@@ -55,6 +55,23 @@ For a browser, replace the Node loader with `await wasmEngine(bytes)` from `mdba
 - A contract write is mapped by Blood into ordinary edits. A nested replacement retains unmapped siblings and carries the observed base. A contract page filters projected fields and can return an empty page with a continuation. Continue until the cursor is absent.
 - Local data operations include get, query, validation, links, rename and deletion previews, contract selection and write mapping, type creation, definition resources, atomic record edits, subscriptions, pending write recovery and conflict resolution. Type and field hints come from the accepted catalog.
 
+## Live editing on one device
+
+Pass `{log,rooms:true}` when opening a host. Clients that negotiate `room-v1` and `presence-v1` can join the same note on this connector. Use the SDK's room client and its matching Yjs dependency. The SDK merges the live text. The [local relay](../lib/sdk/rooms.mjs) carries binary frames between members, identifies sessions separately, excludes each session from its own presence listing and removes it on disconnect. It advertises a local link only. Keep participants in one process with the same trusted owner.
+
+The starting text comes from the **confirmed** document. An offline flush can produce a pending edit while the log still holds the old source. Once Blood accepts the checkpoint the host sends the confirmed entry to the room. Reopening reads the durable Markdown. Typing between checkpoints, cursors and membership are ephemeral. A connector permits 16 active rooms and up to 16 members per room. Live frames are limited to 12 KiB, presence data to 4 KiB per update and a checkpoint to a 1 MiB budget for source, changes and metadata. Close each room and client before closing its host.
+
+```js
+import {joinRoom} from '@mdbase-dev/sdk/room';
+const room = await joinRoom(client, recordId);
+room.listen({changed() {}, ended(unsaved) { /* recover a draft if needed */ }});
+// After room.status becomes "live", integrations can bind to room.text.
+await room.flush();
+await room.close();
+```
+
+When a [folder peer](native-checkouts.md) keeps a rejected disk edit, `client.listHolds()`, `client.onHolds()` and the record state expose the retained copy. The host obtains it from the saved checkout manifest. Review that copy and the confirmed version before deciding what to keep. Reconciliation belongs to the owner of the checkout. A checked `folder.acceptRemote(mutationIds)` detects intervening edits. Call `await host.refresh()` after making that decision. Generic remote hold resolution is unsupported.
+
 ## Files and offline bytes
 
 Provide a separate content store to `openSdkHost` for attachments. All three options have the same three methods, `put`, `get` and `has`.
@@ -73,7 +90,7 @@ const bytes = await client.files.download(map);
 await (await client.files.move(map, 'maps/key.txt', {updateRefs:true})).confirmed;
 ```
 
-The connector stores and verifies bytes before admitting a file descriptor. Blood validates the path, inclusion policy, namespace, replacement revision, link rewrites and deletion. It also derives media classes, extension types and sorted pages. A move preserves identity across replicas. The transport accepts uploads and downloads up to 64 MiB, handles chunk retries, checks the full digest before returning ranges, and bounds unacknowledged data. A retry with the original mutation ID, file, path and bytes recovers the same identity.
+The connector stores and verifies bytes before admitting a file descriptor. Blood validates the path, inclusion policy, namespace, replacement revision, link rewrites and deletion. It also derives media classes, extension types and sorted pages. A move preserves identity across replicas. The transport accepts uploads and downloads up to 64 MiB, uses Connect's 1 MiB upload fragments, handles chunk retries, checks the full digest before returning ranges, and bounds unacknowledged data. A retry with the original mutation ID, file, path and bytes recovers the same identity.
 
 The log contains descriptors. Each collection owner chooses where to keep the **plaintext** bytes. Peers can share a trusted store. A peer with only the metadata reports `remote` and refuses downloads until the object is copied into its store. Retain the database with the collection and its backups. Stores are append-only, including old versions and objects left by failed submissions. There is no garbage collector, access control, encrypted transfer, Internet fetch or directory mirroring of attachment content. The ordinary Markdown checkout API still refuses file operations. Use standalone, stored or browser replicas for mixed content.
 
@@ -81,4 +98,4 @@ The log contains descriptors. Each collection owner chooses where to keep the **
 
 `make sdk-client` checks TypeScript declarations against the actual SDK and runs tests with in-memory, process and Wasm devices. `make sdk-editor` runs the original Editor `next-editor-records` and `native-note-observation` suites with the production SDK 0.9.138 from Connect `ee2e6890c78ad2f9db1f9870b0f63ce2fb579f03`. Only the testing helper import is redirected. The [fixture](../test/sdk/editor-fixture.mjs) seeds and edits a real Blood replica. One held-record condition is simulated at the SDK read boundary. These are application module tests. They cover neither the complete UI nor a deployed service.
 
-This is a local connector with a fixed editor grant. Do not expose it to other users, untrusted frames or a network. It provides no identity, grant enforcement, private collection protocol, remote publication, hosted attachment service, collaborative rooms or hold resolution. Unsupported methods fail. The local exchange archive and the production Connect store have different formats. Keep the original collection and a backup when experimenting.
+This is a local connector with a fixed editor grant. Do not expose it to other users, untrusted frames or a network. It provides no identity, grant enforcement, private collection protocol, remote publication, hosted attachment service, cross-host live rooms or remote hold resolution. Unsupported methods fail. The local exchange archive and the production Connect store have different formats. Keep the original collection and a backup when experimenting.

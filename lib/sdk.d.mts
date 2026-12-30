@@ -18,6 +18,8 @@ export class MemoryFileStore implements FileStore {
 export interface LocalOptions {
   /** A file store is required for uploads. Omit for remote-only metadata. */
   files?:FileStore;
+  /** Live rooms and presence for clients on this host only. */
+  rooms?:boolean;
   /** Caller-owned local log. Without one all writes stay pending. */
   log?:Transport;
   online?:boolean;
