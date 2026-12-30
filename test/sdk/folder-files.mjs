@@ -307,3 +307,46 @@ test('rejects stale file guards, an outside text edit and mixed batches before p
   assert.deepEqual(readBytes(f,'new.jpg'),changed);
   assert.equal(f.read('Other.md'),'changed outside\n');
 });
+
+test('resolves linked files in direct lookup, query and live projections across external renames',async t=>{
+  const f=fixture(t,{[map]:sample});
+  const s=await f.open({apply:true}),c=s.client;
+  const opts={include:{links:true}};
+  const note=await c.get({path:'Log.md'},opts);
+  const file=await c.files.get({path:map});
+  const expected={kind:'file',target:file.id,path:map};
+  const {resolutions}=await c.resolveLinks('Log.md',['[[maps/Loch.JPG]]','[map](maps/Loch.JPG)']);
+  assert.deepEqual(resolutions,[expected,expected]);
+  assert.deepEqual(note.links.map(l=>l.resolution),resolutions);
+  const first=await c.query({},opts);
+  assert.deepEqual(first.records[0].links,note.links);
+  const live=c.live({},opts);
+  const start=await c.changes();
+  const until=async(kind)=>{
+    const end=Date.now()+20000;
+    while(live.records[0]?.links[0]?.resolution.kind!==kind){
+      if(Date.now()>end)assert.fail('Missing live file resolution '+kind);
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+  };
+  try{
+    await live.ready;
+    assert.deepEqual(live.records[0].links,note.links);
+    renameSync(join(f.folder,map),join(f.folder,'new.png'));
+    await until('not_found');
+    const page=await c.changes({cursor:start.cursor});
+    const rows=page.changes.filter(r=>r.entity==='file');
+    assert.deepEqual(rows.map(r=>[r.id,r.kind,r.path]),[[file.id,'remove',map],[file.id,'put','new.png']]);
+    assert.equal(rows[0].version,rows[1].version);
+    assert.equal(live.records[0].revision,note.revision);
+    const outside=await c.files.get(file.id);
+    assert.equal(outside.path,'new.png');
+    await (await c.files.move(outside,map,{updateRefs:false})).confirmed;
+    await until('file');
+    assert.deepEqual(live.records[0].links,note.links);
+    const local=await c.changes({cursor:page.cursor});
+    assert.deepEqual(local.changes.map(e=>[e.kind,e.path]),[['remove','new.png'],['put',map]]);
+    await (await c.files.delete(file)).confirmed;
+    await until('not_found');
+  }finally{live.close()}
+});

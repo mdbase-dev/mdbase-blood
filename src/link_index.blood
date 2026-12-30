@@ -101,6 +101,11 @@ pub fn Collection.path_candidates(c: Collection,link: Link,origin: str) -> Vec<s
     probes
 }
 pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkIndex) -> Resolution {
+    c.resolve_objects(link,origin,index,index.objects)
+}
+// A folder read can borrow its current file names without rebuilding the
+// collection or mutating the text index used by other operations.
+pub fn Collection.resolve_objects(c: Collection,link: Link,origin: str,index: LinkIndex,objects: Map<str,str>) -> Resolution {
     let target = link.target
     if link.kind != .Wiki || target.contains("/") {
         let probes = c.path_candidates(link,origin)
@@ -109,7 +114,7 @@ pub fn Collection.resolve_in(c: Collection,link: Link,origin: str,index: LinkInd
             let want = path_key(probe)
             if index.active {
                 if (try index.folded.get(want)) is .Ok(i) { return Resolution {path:c.files.keys[i].clone()} }
-                if (try index.objects.get(want)) is .Ok(p) { return Resolution {path:p.clone()} }
+                if (try objects.get(want)) is .Ok(p) { return Resolution {path:p.clone()} }
                 continue
             }
             let best = ""

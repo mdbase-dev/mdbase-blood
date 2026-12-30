@@ -83,7 +83,7 @@ priv fn list_disk_assets(all: AssetIndex,root: str,p: Cbor) -> Cbor needs { std.
 
 priv fn start_file_read(folder: LocalFolder,mut peer: WirePeer,method: str,p: Cbor)
     -> Cbor needs { LibraryHost } fails { CliError } {
-    let all = asset_index(folder)?
+    let all = peer.assets
     if method == "list_files" { return list_disk_assets(all,folder.root(),p)? }
     client_fields(p,if method == "get_file" { 0 } else { 2 })?
     let file = asset_ref(all,p.field(0))?

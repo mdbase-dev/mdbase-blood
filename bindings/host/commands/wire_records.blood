@@ -37,9 +37,15 @@ priv fn wire_issues(items: Value,tiers: bool = false) -> Cbor fails { CliError }
     move out
 }
 
-priv fn wire_resolution(h: RecordHistory,v: Value) -> Cbor fails { CliError } {
+priv fn wire_resolution(h: RecordHistory,v: Value,files: AssetIndex) -> Cbor fails { CliError } {
     let out = cb_map()
     let path = v.field("path")
+    if v.field("kind") == "record" && files.assets.get_view(path) is .Some(file) {
+        out.add(0,cb_uint(1))
+        out.add(1,wire_id(file.id)?)
+        out.add(2,cb_text(path))
+        return move out
+    }
     let id = if path.is_empty() { "" } else { h.local_id(path) }
     let kind = match v.field("kind") {
         "record" => if !id.is_empty() { 0u64 } else { 3 }
@@ -56,20 +62,20 @@ priv fn wire_resolution(h: RecordHistory,v: Value) -> Cbor fails { CliError } {
     move out
 }
 
-priv fn wire_links(h: RecordHistory,links: Value) -> Cbor fails { CliError } {
+priv fn wire_links(h: RecordHistory,links: Value,files: AssetIndex) -> Cbor fails { CliError } {
     let out = cb_array()
     for link in links.items {
         let row = cb_map()
         row.add(0,cb_text(link.field("raw")))
         row.add(1,cb_bool(link.get("embed").yes()))
-        row.add(2,wire_resolution(h,link.get("resolution"))?)
+        row.add(2,wire_resolution(h,link.get("resolution"),files)?)
         if link.has("field") { row.add(3,cb_text(link.field("field"))) }
         out.items.push(move row)
     }
     move out
 }
 
-priv fn wire_record(h: RecordHistory,row: Value,held: Value = missing()) -> Cbor fails { CliError } {
+priv fn wire_record(h: RecordHistory,row: Value,held: Value = missing(),files: AssetIndex = AssetIndex {}) -> Cbor fails { CliError } {
     let path = row.field("path")
     let id = h.local_id(path)
     let out = cb_map()
@@ -94,13 +100,13 @@ priv fn wire_record(h: RecordHistory,row: Value,held: Value = missing()) -> Cbor
     if row.has("diagnostics") { out.add(9,wire_issues(row.get("diagnostics"))?) }
     if row.has("values") { out.add(10,wire_value(row.get("values"))?) }
     if row.has("mtime") { out.add(11,cb_int(row.get("mtime").i())) }
-    if row.has("links") { out.add(12,wire_links(h,row.get("links"))?) }
+    if row.has("links") { out.add(12,wire_links(h,row.get("links"),files)?) }
     move out
 }
 
-priv fn wire_records(h: RecordHistory,rows: Value,held: Value) -> Cbor fails { CliError } {
+priv fn wire_records(h: RecordHistory,rows: Value,held: Value,files: AssetIndex = AssetIndex {}) -> Cbor fails { CliError } {
     let out = cb_array()
-    for row in rows.items { out.items.push(wire_record(h,row,held)?) }
+    for row in rows.items { out.items.push(wire_record(h,row,held,files)?) }
     move out
 }
 

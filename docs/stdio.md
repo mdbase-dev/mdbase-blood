@@ -59,6 +59,7 @@ const copy = await files.download(moved);
 - Transfers can resume by chunk index on the same connection. Each upload expires after 15 minutes idle. One connection accepts eight incomplete uploads totalling up to 128 MiB, with 1 MiB chunks and a 64 MiB file limit. The buffer stays in process memory until commit or cancellation. After disconnect, retry from the start with the same mutation ID to recover a lost reply.
 - `move` defaults to repairing references. A move and every edited note share one journal, commit marker and change-feed version. File operations have separate `submit` requests. The host rejects a mixed record and file batch before publication. External edits and holds have the same protection as ordinary folder writes. A folder has no distributed file-conflict log.
 - A file write upgrades the side database to format 5. It keeps the UUID associated with a filesystem identity through SDK moves and replacements. External in-place changes and renames keep that identity. An outside program that swaps in a new inode creates a distinct file. Deleting the database loses the mappings and retry receipts. The native and Node/Wasm hosts understand format 5. Earlier builds refuse it.
+- Asking for links or reading a file activates attachment discovery on this connection. `get`, `query`, `resolveLinks` and live query projections can then resolve an explicit image path to a file UUID. Refresh observes external renames and replacement bytes. The change feed reports the old and new path of a move at the same version. A text-only subscription never needs to scan for attachments.
 - Discovery skips symbolic and multiply linked files. It also skips nested collections, internal directories and paths claimed by text ingestion. A rejected transfer never publishes a partial file. New uploads start with owner-only permissions. Replacements and moves preserve the file's permission bits.
 
 ## Following a folder
@@ -102,6 +103,14 @@ Supply the **same mutation ID and operations** on retry. Keep the same timezone,
 The first enabled submit upgrades the side database to format 4 before staging files. Earlier binaries cannot open a format 4 folder. The existing Markdown and host lock formats are unchanged. The file journal carries a mutation UUID, request digest and result alongside the pending identity update. Both the native and Node/Wasm recovery paths commit the receipt in the transaction that installs the recovered identities. Deleting the side database destroys that retry protection and the stable IDs.
 
 `receipt` and `awaitReceipt` return the compact result after reopening. The optional records are available only while cached on the original connection, up to 128 results or 4 MiB of encoded data. The receipt table keeps one compact row per accepted mutation. It does not keep historical document bytes. The separate accepted-view cache still holds current content for recovery.
+
+## Measuring linked reads
+
+`make sdk-stdio-bench BENCH_ARGS="1000 6"` opens one collection in six fresh processes. Set `MDBASE_COMPARE` to the absolute path of a second `mdbase-data` binary to alternate both orders. The test opens the same folder each time, reads the file metadata, then checks every link and returned row. Timings include framing, transfer and SDK decoding. Each warm figure is a median of seven requests.
+
+On a 1,000-note folder with one linked image, borrowing the folder's name index reduced the median warm `get` with links from 15.46 ms to 0.70 ms. Reading the second 100-record page fell from 26.33 ms to 9.21 ms and resolving one link fell from 17.01 ms to 0.96 ms. All six pairs improved in each operation at one-minute load 25.57–25.76. The [measurements](measurements/attachment-linked.csv) compare two `--dev` binaries from the same SDK port. The earlier implementation rebuilt the record index on each call. These timings exclude folder open and first discovery, and do not measure the production Rust runtime.
+
+In a separate [four-visit run](measurements/attachment-10k.csv) at load 12.99–13.47, the optimized native binary opened a folder with 10,000 linked notes. After file discovery it took a median 0.67 ms for a warm linked record read and 4.97 ms for the second 100-record page. The first sorted page took 19.70 ms.
 
 ## Checks
 

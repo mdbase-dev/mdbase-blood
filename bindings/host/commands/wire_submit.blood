@@ -16,7 +16,7 @@ priv fn client_batch(h: RecordHistory,change: Value) -> LocalBatch {
     move batch
 }
 
-priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,digest: str,mut files: FileIntent)
+priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,digest: str,mut files: FileIntent,assets: AssetIndex)
     -> ClientDraft fails { CliError } {
     if s.version == std.i64.MAX { fail cli_error("Session version exhausted") }
     let batch = client_batch(h,write.change)
@@ -37,7 +37,7 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     }
     let reply = file_local_result(h,batch,planned,files.expected)?
     client_check(reply)?
-    let applied = client_witness(h,write,planned)?
+    let applied = client_witness(h,write,planned,assets)?
     // Validate the full response envelope before crossing the commit point.
     // A committed reply must fit even with an eight-byte request ID.
     let raw = client_wire_bytes(applied)?
@@ -54,9 +54,9 @@ priv fn client_draft(mut s: Session,mut h: RecordHistory,write: ClientWrite,dige
     ClientDraft {reply:move reply,receipt:move applied,witness:move raw}
 }
 
-priv fn client_plan(mut s: Session,write: ClientWrite,digest: str,mut files: FileIntent) -> ClientDraft fails { CliError } {
+priv fn client_plan(mut s: Session,write: ClientWrite,digest: str,mut files: FileIntent,assets: AssetIndex) -> ClientDraft fails { CliError } {
     let .Some(history) = s.history.take() else { fail cli_error("The collection is not open") }
-    let attempt = try client_draft(mut s,mut history,write,digest,mut files)
+    let attempt = try client_draft(mut s,mut history,write,digest,mut files,assets)
     s.history = .Some(move history)
     match attempt {
         .Ok(draft) => move draft
@@ -97,9 +97,10 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
         enable_receipts(folder.db)?
     }
     let _ = data_ok(folder.types())?
+    if write.include.get("links").yes() && peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer,"")? }
     let files = file_intent(folder,write,replace)?
     if !write.dry && files.expected.kind != .Missing { enable_assets(folder.db)? }
-    let draft = client_plan(mut folder.state.engine,write,digest,mut files)?
+    let draft = client_plan(mut folder.state.engine,write,digest,mut files,peer.assets)?
     if !write.dry {
         let sent = if write.change.get("ops").items[0].field("op") == "file_move" {
             try deliver_draft(mut folder,draft.reply,write.change,missing(),files.prior)
@@ -111,6 +112,13 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,write: ClientW
             fail error
         }
         remember_client(mut peer,write.mutation,move draft.witness)
+        if draft.reply.has("asset") && !peer.assets.binding.is_empty() {
+            // A post-commit race cannot turn an accepted submission into a
+            // failure. Invalidate the snapshot and retry on the next read.
+            if (try observe_assets(mut folder,mut peer,draft.reply.get("asset").field("id"))) is .Err {
+                peer.assets = AssetIndex {}
+            }
+        }
     }
     move draft.receipt
 }

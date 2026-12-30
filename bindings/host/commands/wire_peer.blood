@@ -4,6 +4,7 @@ priv struct WirePeer {
     ready: bool = false
     reads: Vec<FileRead> = []
     uploads: Vec<LocalUpload> = []
+    assets: AssetIndex = AssetIndex {}
     stream: u64 = 0
     bases: ClientBases = ClientBases {}
     apply: bool = false
@@ -114,6 +115,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         "hello" => { fail bad_argument("Already connected") }
         "get" | "query" | "backlinks" | "resolve_links" => {
             let _ = data_ok(folder.types())?
+            start_link_reads(mut folder,mut peer,method,params)?
             wire_read(mut folder.state.engine,peer,method,params,hosted_now())?
         }
         "describe" | "describe_typing" | "validate" | "new_type_file" | "list_resources" | "get_resource" => {
@@ -152,6 +154,7 @@ priv fn wire_request(mut folder: LocalFolder,mut peer: WirePeer,method: str,para
         }
         "list_files" | "get_file" | "read_file" => {
             let _ = data_ok(folder.types())?
+            observe_assets(mut folder,mut peer,"")?
             start_file_read(folder,mut peer,method,params)?
         }
         "ack_chunks" | "cancel_stream" => file_read_control(mut peer,params,method=="cancel_stream")?

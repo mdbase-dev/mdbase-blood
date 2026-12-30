@@ -57,7 +57,7 @@ priv fn client_preview(details: Value) -> Cbor fails { CliError } {
     out.add(1,client_changes(details.get("broken_links"),true)?)
     move out
 }
-priv fn client_witness(h: RecordHistory,write: ClientWrite,receipt: Value) -> Cbor fails { CliError } {
+priv fn client_witness(h: RecordHistory,write: ClientWrite,receipt: Value,assets: AssetIndex) -> Cbor fails { CliError } {
     let rows = cb_array()
     let include = write.include
     let full = include.get("links").yes() || include.get("diagnostics").yes()
@@ -70,12 +70,12 @@ priv fn client_witness(h: RecordHistory,write: ClientWrite,receipt: Value) -> Cb
         if !holder.live || holder.file() { continue }
         let row = if full {
             let slot = index.refs.paths.get(holder.path) ?? { fail cli_error("Missing committed record") }
-            client_record(index,snapshot,index.records[slot],include)
+            client_record(index,snapshot,index.records[slot],include,assets.folded)
         } else {
             client_record(index,h.catalog,h.catalog.record(holder.path,holder.document),include)
         }
         if row.has("error") { client_check(row)? }
-        rows.items.push(wire_record(h,row)?)
+        rows.items.push(wire_record(h,row,missing(),assets)?)
     }
     let out = client_result(write.mutation,receipt.field("status"),write.dry,move rows)?
     if write.dry { out.add(8,client_preview(receipt.get("details"))?) }

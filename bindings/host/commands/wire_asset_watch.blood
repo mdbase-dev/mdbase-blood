@@ -1,0 +1,47 @@
+namespace mdbase
+
+// Text-only clients never have to walk directories again for files. A
+// client projecting links observes a file namespace at the same refresh
+// points as records, plus direct file requests and local publication.
+priv fn start_link_reads(mut folder: LocalFolder,mut peer: WirePeer,name: str,p: Cbor)
+    needs { LibraryHost } fails { CliError } {
+    if !peer.assets.binding.is_empty() { return }
+    if name == "resolve_links" || client_flag(p.field(1).field(4))? { observe_assets(mut folder,mut peer,"")? }
+}
+priv fn asset_event(mut feed: FolderFeed,file: DiskAsset,kind: str,version: u64,mut index: u64) {
+    let change = single("id",string(file.id)).with("path",string(file.path))
+    change.put("kind",string(kind))
+    change.put("entity",string("file"))
+    push_event(mut feed,FolderEvent {version,index,change:move change})
+    index += 1
+}
+priv fn diff_assets(mut feed: FolderFeed,old: AssetIndex,next: AssetIndex,committed: str) -> bool {
+    let version = feed.version+1
+    let index = 0u64
+    // A rename releases the old path before adding the new one. A
+    // replacement from outside may even change the ID at the same path.
+    for path in old.paths {
+        let .Some(file) = old.assets.get_view(path) else { continue }
+        if file.id == committed { continue }
+        if next.assets.get_view(path) is .Some(other) && other.id == file.id { continue }
+        asset_event(mut feed,file,"remove",version,mut index)
+    }
+    for path in next.paths {
+        let .Some(file) = next.assets.get_view(path) else { continue }
+        if file.id == committed { continue }
+        if old.assets.get_view(path) is .Some(other) && other.id == file.id && other.stamp == file.stamp { continue }
+        asset_event(mut feed,file,"put",version,mut index)
+    }
+    if index == 0 { return false }
+    feed.version += 2
+    true
+}
+priv fn observe_assets(mut folder: LocalFolder,mut peer: WirePeer,committed: str)
+    needs { LibraryHost } fails { CliError } {
+    let next = asset_index(folder)?
+    if next.binding == peer.assets.binding { return }
+    if !peer.assets.binding.is_empty() && diff_assets(mut folder.state.feed,peer.assets,next,committed) {
+        peer.version += 1
+    }
+    peer.assets = move next
+}

@@ -94,6 +94,7 @@ priv fn observe_client(mut folder: LocalFolder,mut peer: WirePeer) needs { Libra
     let previous = folder.state.engine.version
     let _ = data_ok(folder.rescan())?
     if before != folder.state.scans { peer.version += previous.to_u64()+1 }
+    if !peer.assets.binding.is_empty() { observe_assets(mut folder,mut peer,"")? }
     let done = std.sys.Clock.now()
     let ratio = (done-start)*12
     let delay = if ratio < 350000000 { 350000000u64 } else if ratio > 10000000000 { 10000000000u64 } else { ratio }

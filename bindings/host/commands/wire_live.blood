@@ -80,6 +80,7 @@ priv fn subscribe_query(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor)
         fail host_failure("too_large","Too many live queries on this connection")
     }
     let _ = data_ok(folder.types())?
+    start_link_reads(mut folder,mut peer,"query",params)?
     let page = wire_read(mut folder.state.engine,peer,"query",params,hosted_now())?
     let id = peer.serial+1
     let watch = WireWatch {id,params:params.clone(),charge:bytes}

@@ -42,9 +42,10 @@ case "$mode" in
     node --no-warnings --test --test-concurrency=1 stdio.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   views) shift;exec node --no-warnings views-bench.mjs "$@" ;;
+  folder-bench) shift;exec node --no-warnings bench-folder.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|stdio|client|editor|demo|bench|views]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|stdio|client|editor|demo|bench|folder-bench|views]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json

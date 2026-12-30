@@ -13,10 +13,14 @@ priv fn client_resolution(result: Resolution) -> Value {
     single("kind",string(if result.invalid { "invalid" } else { "not_found" }))
 }
 
-priv fn client_links(index: RecordIndex,c: Collection,source: Record,only: str) -> Value {
+priv fn projected_target(c: Collection,link: Link,origin: str,index: LinkIndex,files: Map<str,str>) -> Resolution {
+    if files.is_empty() { return c.resolve_in(link,origin,index) }
+    c.resolve_objects(link,origin,index,files)
+}
+priv fn client_links(index: RecordIndex,c: Collection,source: Record,only: str,files: Map<str,str>) -> Value {
     let links = list()
     for link in c.record_links(source) {
-        let result = c.resolve_in(link,source.path,index.refs)
+        let result = projected_target(c,link,source.path,index.refs,files)
         if !only.is_empty() && result.path != only { continue }
         let item = single("raw",string(link.raw)).with("embed",boolean(link.embed))
         if !link.field.is_empty() { item.put("field",string(link.field)) }
@@ -26,7 +30,7 @@ priv fn client_links(index: RecordIndex,c: Collection,source: Record,only: str) 
     move links
 }
 
-priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value) -> Value {
+priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value,files: Map<str,str> = Map.new()) -> Value {
     let out = single("path",string(r.path))
     out.put("frontmatter",r.doc.fields.clone())
     out.put("revision",string(revision(r.source)))
@@ -35,7 +39,7 @@ priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value)
     if include.get("body").yes() { out.put("body",string(r.doc.body)) }
     if include.get("document").yes() { out.put("document",string(r.source)) }
     if include.get("effective").yes() { out.put("effective",r.effective().to_owned()) }
-    if include.get("links").yes() { out.put("links",client_links(index,c,r,"")) }
+    if include.get("links").yes() { out.put("links",client_links(index,c,r,"",files)) }
     if include.get("diagnostics").yes() {
         let budget = 16777216u64
         let fields = obj()
@@ -45,13 +49,13 @@ priv fn client_record(index: RecordIndex,c: Collection,r: Record,include: Value)
     move out
 }
 
-priv fn client_records(index: RecordIndex,c: Collection,include: Value,move page: Value) -> Value {
+priv fn client_records(index: RecordIndex,c: Collection,include: Value,move page: Value,files: Map<str,str>) -> Value {
     if !page.get("valid").yes() { return move page }
     let selected = page.get("results")
     let records = list()
     for row in selected.items {
         let i = index.refs.paths.get(row.field("path")) ?? { return reject("not_found") }
-        let view = client_record(index,c,index.records[i],include)
+        let view = client_record(index,c,index.records[i],include,files)
         if view.has("error") { return move view }
         if row.has("values") { view.put("values",row.get("values")) }
         records.items.push(move view)
@@ -61,7 +65,7 @@ priv fn client_records(index: RecordIndex,c: Collection,include: Value,move page
     move answer
 }
 
-priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value) -> Value {
+priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value,files: Map<str,str>) -> Value {
     let incoming: Vec<str> = []
     for pos in index.graph.incoming[at] {
         if pos != at { incoming.push(index.records[pos].path.clone()) }
@@ -71,9 +75,9 @@ priv fn client_backlinks(index: RecordIndex,c: Collection,at: u64,include: Value
     for path in incoming {
         let i = index.refs.paths.get(path) ?? { return reject("not_found") }
         let r = index.records[i]
-        let view = client_record(index,c,r,include)
+        let view = client_record(index,c,r,include,files)
         if view.has("error") { return move view }
-        let links = client_links(index,c,r,index.records[at].path)
+        let links = client_links(index,c,r,index.records[at].path,files)
         rows.items.push(single("record",move view).with("links",move links))
     }
     valid_result(true).with("backlinks",move rows)
@@ -98,7 +102,8 @@ pub fn Collection.client_read(c: Collection,args: Value,mut index: RecordIndex,m
     }
     c.client_projection(args,mut index,mut pages,version)
 }
-priv fn Collection.client_projection(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64) -> Value {
+pub fn Collection.client_projection(c: Collection,args: Value,mut index: RecordIndex,mut pages: QueryIndex,version: i64,
+                                     files: Map<str,str> = Map.new()) -> Value {
     let name = args.field("method")
     if name == "describe" { return c.client_catalog(args.get("definitions").yes()) }
     if name == "describe_typing" { return c.client_typing(args) }
@@ -112,7 +117,7 @@ priv fn Collection.client_projection(c: Collection,args: Value,mut index: Record
         let results = list()
         for item in raw.items {
             if item.kind != .Text { return reject("invalid_request") }
-            let result = if parse_link(item.text,true) is .Some(link) { c.resolve_in(link,path,index.refs) }
+            let result = if parse_link(item.text,true) is .Some(link) { projected_target(c,link,path,index.refs,files) }
                          else { Resolution {invalid:true} }
             results.items.push(client_resolution(result))
         }
@@ -120,8 +125,8 @@ priv fn Collection.client_projection(c: Collection,args: Value,mut index: Record
     }
     if name == "get" || name == "backlinks" {
         let pos = index.refs.paths.get(path) ?? { return reject("not_found") }
-        if name == "backlinks" { return client_backlinks(index,c,pos,include) }
-        let row = client_record(index,c,index.records[pos],include)
+        if name == "backlinks" { return client_backlinks(index,c,pos,include,files) }
+        let row = client_record(index,c,index.records[pos],include,files)
         if row.has("error") { return move row }
         return valid_result(true).with("record",move row)
     }
@@ -132,14 +137,14 @@ priv fn Collection.client_projection(c: Collection,args: Value,mut index: Record
             q.put("timezone",string(c.clock_zone(args.field("session_timezone"))))
         }
         let page = pages.next_page(c,q,mut index,version)
-        return client_records(index,c,include,move page)
+        return client_records(index,c,include,move page,files)
     }
     if name == "many" {
         let paths = args.get("paths")
         if paths.kind != .List || paths.items.len() > 4096 { return reject("invalid_request") }
         let rows = list()
         for p in paths.items { rows.items.push(single("path",p.clone())) }
-        return client_records(index,c,include,valid_result(true).with("results",move rows))
+        return client_records(index,c,include,valid_result(true).with("results",move rows),files)
     }
     reject("invalid_request")
 }
