@@ -266,8 +266,9 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     let mode = history_mode(mutation)?
     h.check_ops(ops,mode)?
     h.capture_ms = if h.track_times && mode.timed { .Some(mode.clock) } else { .None }
-    let guard = mode.submit && admission != ""
-    if guard { admit_sources(ops,admission == "synced")? }
+    let guard = (mode.submit && admission != "") || admission == "replica"
+    let synced = admission == "synced" || admission == "replica"
+    if guard { admit_sources(ops,synced)? }
     let stage = h.stage_resources(ops,mode)?
     let ids = id_stream(mutation)
     let receipt = Receipt {details:mode.details,recovering:mode.recover}
@@ -295,7 +296,7 @@ pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str) 
     }
     h.finish_resources(mut stage,mode,mut receipt)?
     if mode.api && !mode.recover && mode.reject && !receipt.conflicts.items.is_empty() { fail file_conflict_error("field") }
-    if guard { admit_effects(receipt.effects,admission == "synced")? }
+    if guard { admit_effects(receipt.effects,synced)? }
     h.keep_bodies()
     receipt.result()
 }

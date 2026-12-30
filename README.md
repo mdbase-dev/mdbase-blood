@@ -65,6 +65,7 @@ Run `make package` with npm and TypeScript 6 available. This builds a private, m
 - Import `mdbase-blood` in browsers and workers. The `mdbase-blood/mdbase.wasm` export locates the asset for your bundler.
 - Import `mdbase-blood/browser` for [persistent browser collections](docs/browser.md) backed by WASM and IndexedDB, including guards against stale edits from another tab.
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
+- Import `mdbase-blood/replica` to [edit offline on multiple devices](docs/replica.md). Peers replay edits, merge concurrent changes and keep a record of competing versions. This experimental exchange uses a trusted local log.
 - Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
 - Import `mdbase-blood/indexed` for [indexed queries](docs/indexed.md) and `mdbase-blood/store` for [durable ordered history](docs/store.md).
 - Import `mdbase-blood/interop` for [events and actions](docs/interop.md). `createInteropProfile(engine)` provides a v0.1 `InteropClient` for existing applications. Run `make fieldwork` to complete a task, publish an event and create a linked review task.
@@ -155,7 +156,7 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 - Deterministic workflow and interop state transitions. A Node host uses SQLite to exercise retries, leases, recovery and concurrent claims.
 - [Finite model checks](docs/models.md) of real worker and editor transitions, plus public-client replays on native and WASM.
 
-The implementation covers a substantial part of Connect's core. Connect's network sync, replica storage, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
+The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services, apps, and device integrations remain separate. See [architecture and limits](docs/architecture.md).
 
 ## Check the port
 

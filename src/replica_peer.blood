@@ -1,0 +1,275 @@
+namespace mdbase
+
+// Only the confirmed prefix goes in the shared log. Compute the tentative
+// view by applying outstanding edits in order. A refused layer does not
+// hide a later independent edit. Final rejection happens at the head.
+priv fn Replica.overlay(mut s: Replica) -> Value {
+    let pending = obj()
+    let deferred = list()
+    for request in s.pending.items {
+        match try s.history.replica_plan(request.get("mutation"),false) {
+            .Ok(plan) => {
+                for effect in plan.get("effects").items {
+                    if effect.has("id") { pending.put(effect.field("id"),request.get("id")) }
+                }
+            }
+            .Err(e) => deferred.items.push(replica_rejected(request.field("id"),e.error))
+        }
+    }
+    let out = single("pending_records",move pending)
+    out.put("deferred",move deferred)
+    out
+}
+priv fn Replica.view(mut s: Replica) -> Value {
+    let result = valid_result(true).with("confirmed",s.history.state())
+    let overlay = s.overlay()
+    result.put("visible",s.history.state())
+    result.put("latest",s.latest.clone())
+    result.put("pending_records",overlay.get("pending_records"))
+    result.put("deferred",overlay.get("deferred"))
+    result.put("receipts",s.receipts.clone())
+    result.put("conflicts",s.conflicts.clone())
+    result
+}
+
+priv fn Replica.refuse(mut s: Replica,id: str,error: Value) -> Value {
+    let receipt = replica_rejected(id,error)
+    s.receipts.put(id,receipt.clone())
+    s.rejected.put(id,receipt.clone())
+    receipt
+}
+// Preserve the text observed at capture. A queue can outlive the local
+// retention window, even when all preceding writes are still replayable.
+priv fn RecordHistory.bind_body(h: RecordHistory,op: Value) -> Value {
+    if op.field("op") != "update" || op.has("body_base_text") || !op.has("body_base") { return op.clone() }
+    let token = op.field("body_base")
+    if (try h.by_id.get(op.field("id"))) is .Ok(i) {
+        let record = h.records[i]
+        let doc = parse_document(record.path,record.document)
+        if !doc.yaml_file && revision(doc.body) == token { return op.with("body_base_text",string(doc.body)) }
+    }
+    if h.prior_body(token) is .Some(body) { return op.with("body_base_text",string(body)) }
+    op.clone()
+}
+priv fn Replica.capture(mut s: Replica,input: Value) -> Value fails { WriteError } {
+    let id = input.field("id")
+    checked_arg(replica_name(id))?
+    if s.receipts.has(id) {
+        // A replay is a lookup, including when the first decision was a
+        // rejection. A peer's confirmation cannot act as a local retry key.
+        if (try s.positions.get(id)) is .Ok(n) && s.entries.items[n-1].get("request").field("origin") != s.device {
+            fail rejection("mutation_collision")
+        }
+        return valid_result(true).with("receipt",s.receipts.get(id)).with("replayed",boolean(true))
+    }
+    let change = input.get("mutation")
+    checked_arg(change.kind == .Object)?
+    if !change.has("source") { change.put("source",string("api")) }
+    let _ = s.overlay()
+    if change.get("ops").kind == .List {
+        let ops = list()
+        for op in change.get("ops").items { ops.items.push(s.history.bind_body(op)) }
+        change.put("ops",move ops)
+    }
+    let request = single("id",string(id)).with("origin",string(s.device))
+    request.put("base",s.head())
+    request.put("mutation",change.clone())
+    s.identity(request)?
+    let result = match try s.history.replica_plan(change,true) {
+        .Err(e) => s.refuse(id,e.error)
+        .Ok(_) => {
+            s.pending.items.push(move request)
+            replica_receipt(id,"pending")
+        }
+    }
+    valid_result(true).with("receipt",move result).with("replayed",boolean(false))
+}
+priv fn replica_limit(input: Value) -> u64 fails { WriteError } {
+    if !input.has("limit") { return 64 }
+    let n = input.get("limit")
+    checked_arg(file_count(n) && n.u() >= 1 && n.u() <= 64)?
+    n.u()
+}
+priv fn Replica.packet(s: Replica,base: Value,move rows: Value) -> Value {
+    let batch = single("format",string("mdbase-blood/exchange/1"))
+    batch.put("collection",string(s.collection))
+    batch.put("base",base.clone())
+    batch.put("entries",move rows)
+    batch
+}
+
+// Build a proposal without confirming any of it. A rejection following a
+// tentative success must wait until that success is durable and applied.
+// Otherwise a lost race could persist a refusal based on a nonexistent prefix.
+priv fn Replica.prepare(mut s: Replica,input: Value) -> Value fails { WriteError } {
+    let limit = replica_limit(input)?
+    let base = s.head()
+    let previous = base.clone()
+    let accepted = list()
+    let refused = list()
+    let queue = std.mem.replace(mut s.pending,list())
+    let deferred = false
+    for request in move queue.items {
+        if !deferred && accepted.items.len() < limit {
+            match try s.history.replica_plan(request.get("mutation"),false) {
+                .Ok(plan) => {
+                    let row = replica_entry(previous,request,plan)
+                    let seq = previous.get("seq").i()+1
+                    previous = single("seq",integer(seq)).with("hash",row.get("hash"))
+                    accepted.items.push(move row)
+                }
+                .Err(e) => {
+                    if accepted.items.is_empty() {
+                        refused.items.push(s.refuse(request.field("id"),e.error))
+                        continue
+                    }
+                    deferred = true
+                }
+            }
+        }
+        s.pending.items.push(move request)
+    }
+    let packet = s.packet(base,move accepted)
+    valid_result(true).with("packet",move packet).with("rejected",move refused)
+}
+priv fn Replica.read_page(s: Replica,input: Value) -> Value fails { WriteError } {
+    let head = input.get("after")
+    if !s.includes(head) { fail rejection("diverged") }
+    let start = head.get("seq").u()
+    let count = std.num.min(s.entries.items.len()-start,replica_limit(input)?)
+    let rows = list()
+    for i in start..start+count { rows.items.push(s.entries.items[i].clone()) }
+    valid_result(true).with("packet",s.packet(head,move rows))
+}
+priv fn Replica.has_queued(s: Replica,request: Value) -> bool {
+    let id = request.field("id")
+    for queued in s.pending.items {
+        if queued.field("id") == id { return queued.strict(request) }
+    }
+    false
+}
+
+// Merge only an exact, consecutive extension of this log. Repeated pages
+// must agree even for entries already seen. Retry of an accepted proposal
+// can succeed after an unrelated writer has advanced the log.
+priv fn Replica.receive(mut s: Replica,packet: Value,service: bool) -> Value fails { WriteError } {
+    history_fields(packet,["format","collection","base","entries"])?
+    if packet.field("format") != "mdbase-blood/exchange/1" || packet.field("collection") != s.collection {
+        fail rejection("wrong_collection")
+    }
+    let base = packet.get("base")
+    let rows = packet.get("entries")
+    checked_arg(rows.kind == .List && rows.items.len() <= 64)?
+    if !s.includes(base) { fail rejection("diverged") }
+    let start = base.get("seq").u()
+    let before = s.entries.items.len()
+    let accepted = list()
+    let acknowledged: Set<str> = Set.new()
+    for i in 0..rows.items.len() {
+        let row = rows.items[i]
+        let offset = start+i
+        if offset < before {
+            if !row.strict(s.entries.items[offset]) {
+                if service { return valid_result(true).with("status",string("head_moved")) }
+                fail rejection("diverged")
+            }
+            continue
+        }
+        if service && start != before { return valid_result(true).with("status",string("head_moved")) }
+        let request = row.get("request")
+        let id = request.field("id")
+        if s.receipts.has(id) && !s.has_queued(request) { fail rejection("mutation_collision") }
+        s.accept(row)?
+        if request.field("origin") == s.device { let _ = acknowledged.insert(id.clone()) }
+        accepted.items.push(s.receipts.get(id))
+    }
+    if !acknowledged.is_empty() {
+        let queue = std.mem.replace(mut s.pending,list())
+        for request in move queue.items {
+            if !acknowledged.contains(request.field("id")) { s.pending.items.push(move request) }
+        }
+    }
+    let status = if accepted.items.is_empty() { "unchanged" } else { "applied" }
+    valid_result(true).with("status",string(status)).with("receipts",move accepted)
+}
+
+priv fn Replica.reply(s: Replica,move answer: Value,save: bool) -> Value {
+    answer.put("head",s.head())
+    answer.put("pending",integer(s.pending.items.len().to_i64()))
+    if save { answer.put("state",s.archive()) }
+    answer
+}
+priv fn replica_command(input: Value) -> Value fails { WriteError } {
+    let action = input.field("action")
+    if action == "open" {
+        let device = input.field("device")
+        if input.has("device") { checked_arg(replica_name(device))? }
+        let initial = if input.has("initial") { input.get("initial") } else { single("files",obj()) }
+        let s = new_replica(input.field("collection"),device,initial)?
+        return s.reply(valid_result(true),true)
+    }
+    let s = open_replica(input.get("state"))?
+    let service = s.device.is_empty()
+    let out = match action {
+        "verify" => valid_result(true)
+        "view" => s.view()
+        "submit" if !service => s.capture(input)?
+        "offer" if !service => s.prepare(input)?
+        "receive" if !service => s.receive(input.get("packet"),false)?
+        "read" if service => s.read_page(input)?
+        "append" if service => s.receive(input.get("packet"),true)?
+        _ => fail rejection("invalid_request")
+    }
+    let save = action == "submit" || action == "offer" || action == "receive" || action == "append"
+    s.reply(move out,save)
+}
+pub fn replica_request(input: Value) -> Value {
+    match try replica_command(input) {
+        .Ok(answer) => answer
+        .Err(e) => e.result()
+    }
+}
+
+test "a proposal is not a confirmation and loss before readback leaves the queue intact" {
+    let origin = replica_request(flow("{action:open,device:a,collection:notes}")?)
+    let log = replica_request(flow("{action:open,collection:notes}")?)
+    let capture = flow("{action:submit,id:m,mutation:{ops:[{op:create,id:n,path:n.md,document:start}]}}")?
+    let submitted = replica_request(capture.with("state",origin.get("state")))
+    assert submitted.get("receipt").field("state") == "pending"
+    let offer = replica_request(single("action",string("offer")).with("state",submitted.get("state")))
+    let packet = offer.get("packet")
+    assert offer.get("state").strict(submitted.get("state"))
+    let append = single("action",string("append")).with("packet",packet.clone())
+    let first = replica_request(append.with("state",log.get("state")))
+    assert first.field("status") == "applied"
+    let retry = replica_request(append.with("state",first.get("state")))
+    assert retry.field("status") == "unchanged" && first.get("state").strict(retry.get("state"))
+    let deliver = single("action",string("receive")).with("packet",move packet)
+    let result = replica_request(deliver.with("state",submitted.get("state")))
+    assert result.get("pending").i() == 0 && result.get("head").strict(first.get("head"))
+    assert result.get("receipts").items[0].field("status") == "applied"
+}
+test "a wrong result digest fails even if the caller recomputed the entry hash" {
+    let origin = replica_request(flow("{action:open,device:a,collection:notes}")?)
+    let log = replica_request(flow("{action:open,collection:notes}")?)
+    let request = flow("{id:m,origin:a,mutation:{source:api,ops:[{op:create,id:n,path:n.md,document:start}]}}")?
+    request.put("base",origin.get("head"))
+    let bad = replica_entry(origin.get("head"),request,flow("{status:applied,effects:[]}")?)
+    let packet = flow("{format:mdbase-blood/exchange/1,collection:notes}")?
+    let rows = list()
+    rows.items.push(move bad)
+    packet.put("entries",move rows)
+    packet.put("base",origin.get("head"))
+    let append = single("action",string("append")).with("packet",move packet)
+    let reply = replica_request(append.with("state",log.get("state")))
+    assert reply.get("error").field("code") == "replay_mismatch" && !reply.has("state")
+}
+test "a queued mutation cannot request recovery or carry a supplied effect" {
+    let open = replica_request(flow("{action:open,device:a,collection:notes}")?)
+    let capture = flow("{action:submit,id:m,mutation:{ops:[{op:create,id:n,path:n.md,document:start}]}}")?
+    for field in ["stage","effects","details"] {
+        let m = capture.get("mutation").with(field,string("resurrect"))
+        let reply = replica_request(capture.with("state",open.get("state")).with("mutation",move m))
+        assert reply.get("error").field("code") == "invalid_request" && !reply.has("state")
+    }
+}

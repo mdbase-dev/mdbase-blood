@@ -1,0 +1,66 @@
+# Offline peers
+
+This is a local experiment with optimistic editing and a single ordered log. Two clients can edit the same collection while disconnected, exchange their queues, and see the same confirmed files and conflicts. The planner, queue, replay checks and state transitions live in [Blood](../src/replica_peer.blood). The [host](../lib/replica.mjs) carries pages between them. Each endpoint can use either build.
+
+## Small example
+
+Run `make all` and save this example as an ES module inside the project.
+
+```js
+import {loadEngine} from 'mdbase-blood/node';
+import {Replica, ReplicaLog} from 'mdbase-blood/replica';
+
+const collection='field notes';
+const native=await loadEngine('native'), wasm=await loadEngine('wasm');
+const log=new ReplicaLog(native,{collection});
+const laptop=new Replica(native,{collection,device:'laptop'});
+const phone=new Replica(wasm,{collection,device:'phone'});
+
+laptop.submit('laptop-create',{op:'create',id:'walk',path:'Track.md',body:'Creek\n'});
+await laptop.sync(log);
+await phone.sync(log);
+
+phone.submit('phone-save',{op:'update',id:'walk',patch:{status:'ready'}});
+laptop.submit('laptop-rename',{op:'rename',id:'walk',from:'Track.md',to:'Creek.md',update_refs:true});
+console.log(phone.view().pending_records);  // { walk: 'phone-save' }
+
+const resumed=Replica.restore(native,phone.serialize());
+await laptop.sync(log);
+await resumed.sync(log);
+await laptop.sync(log);
+console.log(resumed.asCollection().read('Creek.md').frontmatter.status);
+console.log(resumed.receipt('phone-save'));
+```
+
+Use a stable device name and a fresh mutation ID per logical request, unique across the collection. Keep the same ID when retrying. IDs in the examples are descriptive, and `crypto.randomUUID()` is a practical choice in an application. A repeated submission on its original device returns the stored receipt even with different arguments. Never reuse a key for a correction. Other devices can see a confirmed sequence number, while the detailed planner receipt stays with its writer.
+
+Peers start with the same `collection` and the same optional `initial` [history seed](history.md). An empty seed is the default. Supply stable record IDs if files arrive in the seed. `submit(id,ops,options)` takes one [history operation](../lib/index.d.mts) or a batch. If generators need a clock and randomness, supply `clock_ms`, `timezone` and a 32-byte hex `seed`. These inputs travel with the edit. For rename link maintenance pass `update_refs:true`. Use `if_revision` for an exact compare-and-set, `require_live:true` to reject an update after a deletion, and `body_base` to merge against the SHA-256 revision of a Markdown body. The submitting peer captures known base text, including text it would otherwise evict before reconnecting.
+
+## Observing progress
+
+- `view().confirmed` is the last verified state. `view().visible` includes the optimistic queue. `asCollection()` returns an independent queryable copy of that visible snapshot. Submit changes back through the peer.
+- `pending_records` identifies records affected by the queue. `deferred` lists the queued requests that currently fail on top of the confirmed state. A failed batch leaves no partial records. A later independent edit can still appear.
+- `receipt(id)` returns `undefined` for an unknown ID. A known request is pending, rejected with a problem, or confirmed at one sequence. A rejection stays local. A confirmed edit may itself have a `conflicted` status.
+- `view().conflicts` retains the base, kept and lost sides. To resolve, submit a corrective edit together with `{op:'conflict_dismiss',mutation:originalMutation,id:recordId}`. The original receipt still documents what happened. A conflict can also be dismissed without a corrective edit.
+
+## What crosses the boundary
+
+`sync` pulls entries after the peer's exact head, prepares an ordered proposal, asks the log to append it and reads the result back. `limit` controls the page size from 1 through 64. The default cap of 128 rounds keeps a busy log from running the client indefinitely. A round limit or transport error can occur after durable progress. Resume by syncing the same peer again. A transport only needs `read(after,{limit})` and `append(packet)`. Both can be asynchronous. Call sync in series on each peer.
+
+A packet binds the collection and starting head. An entry binds the previous head, originating request, writer's observed head and digest of the planned result. The log and receiving peers each rerun the planner. A changed previous head, gap, incompatible initial snapshot, wrong outcome or duplicate mutation in a different entry aborts the page. An identical already received prefix is safe to deliver again. When two writers race, the losing append returns `head_moved`. Its writer pulls and replans.
+
+The log's acknowledgment alone never removes a pending request. Only reading back the same request in the ordered history does that. When a tentative prefix succeeds, any subsequent rejection waits until that prefix has been confirmed. This prevents a rejection based on another writer losing a race that it actually won.
+
+## Scope
+
+Use this exchange among trusted local processes with small histories. The JSON format belongs to this experiment. It is independent of Connect's network protocol, production stores and identity system. Checksums identify inconsistent bytes or different planning results. They cannot establish who wrote an edit or prevent an authoritative log from serving different histories to disconnected participants. Store the files and archives as sensitive plaintext. Ordinary file descriptors carry metadata only. No attachment transport runs here.
+
+The self-contained archive stores the seed, ordered requests, pending queue and local rejection receipts. Opening it rebuilds confirmed state from the start and verifies each entry. The simple host repeats that step on every call. Use the indexed or resident collection APIs for large query workloads. There is no history pruning, cross-device authentication, background retry service or client for a hosted collection.
+
+## Evidence
+
+`make host` includes mixed native/WASM [exchange tests](../test/replica.test.mjs). They cover torn deliveries, retries against a later head, losing a race, stale guards, dependent queues, competing versions, body retention and conflicts across restarts. Blood unit tests also replace a decision and recompute its outer checksum to check that the independent replay rejects it.
+
+`make replica-oracle` builds [a reference driver](../scripts/oracle-replica.rs) against the pinned Connect checkout. It uses the real Rust replica and core planner with in-memory storage, a simulated ordered service and a plaintext test sealer. `make replica-reference` checks convergence and the upstream deletion fixture. `make replica-parity` compares both builds against that driver. The [cases](../scripts/replica-cases.mjs) include all pairs of 16 edit types, the six arrival orders of three writers, disconnection, restarts, duplicate IDs and rejected batches. All 275 scenarios and 2,012 observations per target agreed in the recorded run.
+
+The comparison translates fixture IDs and removes the Rust bootstrap sequence offset. It compares bytes, confirmation sequence, pending state, rejection codes and reasons, planner status, receipt conflict counts and open conflict counts at scripted reads. The fixture has no local disk holds and leaves per-record unresolved counts unset. The separate cross-build tests inspect actual conflict sides. This is a behavioral comparison, with no assertion that the envelopes or the real network interoperate.

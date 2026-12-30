@@ -134,11 +134,13 @@ helpers: all
 	node scripts/helper-setup.mjs
 	node scripts/helper-query.mjs
 
-.PHONY: replica-oracle replica-reference
+.PHONY: replica-oracle replica-reference replica-parity
 replica-oracle:
 	scripts/build-replica-oracle
 replica-reference:
 	node scripts/replica-reference.mjs
+replica-parity: all
+	node scripts/replica-compare.mjs
 
 .PHONY: testbed standalone models interop workflow workflow-demo cel-host
 cel-host: all

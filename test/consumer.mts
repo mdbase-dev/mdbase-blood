@@ -4,6 +4,7 @@ import { loadEngine, loadTypePack, openDirectory, openHistory, openSession, reco
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { Replica, ReplicaLog, type Transport } from 'mdbase-blood/replica';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
 
 const store=await openHistoryStore('durable.sqlite',{initial:{files:{'A.md':'entry\n'},body_cache:{max_entries:8,max_bytes:4096}}});
@@ -20,6 +21,15 @@ try {
 } finally { await durable.close(); }
 
 const engine = await loadEngine();
+{
+  const log:Transport=new ReplicaLog(engine,{collection:'sample'});
+  const peer=new Replica(await loadEngine('native'),{device:'local',collection:'sample'});
+  const edit=peer.submit('example',{op:'create',id:'n',path:'a.md',body:'First\n'});
+  if (edit.state!=='pending'||peer.view().confirmed.ids.n) throw Error('pending capture');
+  const online=Replica.restore(engine,peer.serialize());
+  if ((await online.sync(log)).pending || online.receipt('example')?.seq!==1) throw Error('sync');
+  if (online.asCollection().read('a.md').body!=='First\n') throw Error('replay');
+}
 const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
 const library=openDirectory(engine,'node_modules/mdbase-blood/examples/legacy');
 const review=library.migration();

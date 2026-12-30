@@ -30,7 +30,7 @@ pub fn RecordHistory.alias(mut h: RecordHistory,path: str,id: str) {
 pub fn RecordHistory.remember_assets(mut h: RecordHistory) {
     if h.undo.active && h.undo.assets.kind is .Missing { h.undo.assets = h.assets.clone() }
 }
-priv fn RecordHistory.restore(mut h: RecordHistory) {
+pub fn RecordHistory.restore(mut h: RecordHistory) {
     let undo = std.mem.replace(mut h.undo,HistoryUndo {})
     // Clear every new binding before restoring the old paths. This covers
     // both swaps through a temporary name and a new holder at a vacated path.
@@ -148,7 +148,7 @@ priv fn Session.plan_step(mut s: Session,mut h: RecordHistory,change: Value,alon
     }
 }
 
-priv fn RecordHistory.begin_change(mut h: RecordHistory) {
+pub fn RecordHistory.begin_change(mut h: RecordHistory) {
     let bodies = BodyUndo {kept:h.cache.stored.len(),bytes:h.cache.bytes}
     h.undo = HistoryUndo {active:true,count:h.records.len(),bodies:move bodies,inclusion:h.inclusion.clone(),check_roles:h.check_roles}
 }

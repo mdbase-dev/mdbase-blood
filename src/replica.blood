@@ -1,0 +1,162 @@
+namespace mdbase
+
+// A deterministic exchange between trusted replicas. A log has no local
+// device or pending edits. Every participant independently runs the planner.
+// The checksums detect corruption and inconsistent replay, not authorship.
+pub struct Replica {
+    collection: str
+    device: str
+    initial: Value
+    genesis: str
+    history: RecordHistory
+    entries: Value = list()
+    positions: Map<str,u64> = Map.new()
+    latest: Value = obj()
+    receipts: Value = obj()
+    conflicts: Value = list()
+    pending: Value = list()
+    rejected: Value = obj()
+}
+
+pub fn replica_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 256 && !name.contains("\u{0}")
+}
+pub fn new_replica(collection: str,device: str,initial: Value) -> Replica fails { WriteError } {
+    checked_arg(replica_name(collection) && (device.is_empty() || replica_name(device)))?
+    let history = open_history(initial)?
+    let seed = history.state()
+    let anchor = single("format",string("mdbase-blood/genesis/1"))
+    anchor.put("collection",string(collection))
+    anchor.put("initial",seed.clone())
+    Replica {collection:collection.clone(),device:device.clone(),initial:move seed,
+        genesis:digest(anchor),history:move history}
+}
+pub fn Replica.at(s: Replica,n: u64) -> Value {
+    let hash = if n == 0 { s.genesis.clone() } else { s.entries.items[n-1].field("hash") }
+    single("seq",integer(n.to_i64())).with("hash",string(hash))
+}
+pub fn Replica.head(s: Replica) -> Value { s.at(s.entries.items.len()) }
+pub fn Replica.includes(s: Replica,head: Value) -> bool {
+    let n = head.get("seq")
+    file_count(n) && n.u() <= s.entries.items.len() && head.strict(s.at(n.u()))
+}
+pub fn Replica.identity(s: Replica,request: Value) fails { WriteError } {
+    history_fields(request,["id","origin","base","mutation"])?
+    checked_arg(replica_name(request.field("id")) && replica_name(request.field("origin")))?
+    if !s.includes(request.get("base")) { fail rejection("wrong_base") }
+    let m = request.get("mutation")
+    history_fields(m,["source","clock_ms","timezone","ops","seed","conflict_mode","validation"])?
+    checked_arg(m.field("source") == "api" || m.field("source") == "external")?
+    checked_arg(m.get("timezone").kind is .Missing | .Text)?
+    let _ = history_mode(m)?
+}
+pub fn replica_receipt(id: str,state: str) -> Value {
+    single("mutation",string(id)).with("state",string(state))
+}
+pub fn replica_rejected(id: str,error: Value) -> Value {
+    let problem = single("code",error.get("code"))
+    if error.get("details").has("reason") { problem.put("reason",error.get("details").get("reason")) }
+    replica_receipt(id,"rejected").with("problem",move problem)
+}
+
+// A failed operation may have modified earlier rows of its batch. Always
+// unwind the whole attempt, including aliases, catalog and body retention,
+// before planning any later member of a queue.
+pub fn RecordHistory.replica_plan(mut h: RecordHistory,m: Value,submit: bool) -> Value fails { WriteError } {
+    let change = m.with("stage",string(if submit { "submit" } else { "head" }))
+    h.begin_change()
+    let plan = match try h.apply(change,"replica") {
+        .Ok(result) => result
+        .Err(error) => { h.restore(); fail error }
+    }
+    h.undo = HistoryUndo {}
+    plan
+}
+pub fn replica_entry(previous: Value,request: Value,plan: Value) -> Value {
+    let row = single("previous",previous.clone()).with("request",request.clone())
+    row.put("result",string(digest(plan)))
+    let key = digest(row)
+    row.put("hash",string(key))
+    row
+}
+pub fn Replica.accept(mut s: Replica,row: Value) fails { WriteError } {
+    if !s.head().strict(row.get("previous")) { fail rejection("wrong_predecessor") }
+    let request = row.get("request")
+    s.identity(request)?
+    let id = request.field("id")
+    if (try s.positions.get(id)) is .Ok { fail rejection("duplicate_mutation") }
+    if s.rejected.has(id) { fail rejection("mutation_collision") }
+    let planned = s.history.replica_plan(request.get("mutation"),false)?
+    if !row.strict(replica_entry(s.head(),request,planned)) { fail rejection("replay_mismatch") }
+    let n = s.entries.items.len()+1
+    s.positions.insert(id.clone(),n)
+    s.entries.items.push(row.clone())
+    let receipt = replica_receipt(id,"confirmed").with("seq",integer(n.to_i64()))
+    if request.field("origin") == s.device {
+        receipt.put("status",planned.get("status"))
+        receipt.put("conflicts",planned.get("conflicts"))
+    }
+    s.receipts.put(id,move receipt)
+    for effect in planned.get("effects").items {
+        if effect.has("id") { s.latest.put(effect.field("id"),integer(n.to_i64())) }
+    }
+    for op in request.get("mutation").get("ops").items {
+        if op.field("op") == "conflict_dismiss" {
+            let prior = std.mem.replace(mut s.conflicts,list())
+            for unresolved in move prior.items {
+                if unresolved.field("mutation") == op.field("mutation")
+                    && unresolved.get("conflict").field("id") == op.field("id") { continue }
+                s.conflicts.items.push(move unresolved)
+            }
+        }
+    }
+    for clash in planned.get("conflicts").items {
+        let entry = single("mutation",string(id)).with("seq",integer(n.to_i64()))
+        entry.put("conflict",clash.clone())
+        s.conflicts.items.push(move entry)
+    }
+}
+pub fn Replica.archive(s: Replica) -> Value {
+    let state = single("format",string("mdbase-blood/replica/1"))
+    state.put("collection",string(s.collection))
+    if !s.device.is_empty() { state.put("device",string(s.device)) }
+    state.put("initial",s.initial.clone())
+    state.put("entries",s.entries.clone())
+    state.put("pending",s.pending.clone())
+    state.put("rejected",s.rejected.clone())
+    let checksum = digest(state)
+    state.put("checksum",string(checksum))
+    state
+}
+pub fn open_replica(state: Value) -> Replica fails { WriteError } {
+    history_fields(state,["format","collection","device","initial","entries","pending","rejected","checksum"])?
+    if state.field("format") != "mdbase-blood/replica/1" ||
+        state.field("checksum") != digest(state.without("checksum")) { fail rejection("invalid_archive") }
+    let s = new_replica(state.field("collection"),state.field("device"),state.get("initial"))?
+    if state.has("device") && s.device.is_empty() { fail rejection("invalid_archive") }
+    let .Some(entries) = state.peek("entries") else { fail rejection("invalid_archive") }
+    if entries.kind != .List { fail rejection("invalid_archive") }
+    for row in entries.items { s.accept(row)? }
+    s.pending = state.get("pending")
+    s.rejected = state.get("rejected")
+    if s.pending.kind != .List || s.rejected.kind != .Object ||
+        (s.device.is_empty() && (!s.pending.items.is_empty() || !s.rejected.keys.is_empty())) {
+        fail rejection("invalid_archive")
+    }
+    for i in 0..s.rejected.keys.len() {
+        let id = s.rejected.keys[i]
+        let row = s.rejected.items[i]
+        if !replica_name(id) || s.receipts.has(id) || row.field("mutation") != id ||
+            row.field("state") != "rejected" || row.get("problem").field("code").is_empty() {
+            fail rejection("invalid_archive")
+        }
+        s.receipts.put(id,row.clone())
+    }
+    for request in s.pending.items {
+        s.identity(request)?
+        let id = request.field("id")
+        if request.field("origin") != s.device || s.receipts.has(id) { fail rejection("invalid_archive") }
+        s.receipts.put(id,replica_receipt(id,"pending"))
+    }
+    s
+}
