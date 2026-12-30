@@ -113,7 +113,7 @@ priv fn workflow_next(move state: Value) -> Value {
             .Ok(value) => value
         }
         if input.kind is .Missing {
-            let stop = workflow_record(mut state,step,single("status",string("skipped")),list())
+            let _ = workflow_record(mut state,step,single("status",string("skipped")),list())
             continue
         }
         let name = state.field("id")

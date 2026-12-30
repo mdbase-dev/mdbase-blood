@@ -66,7 +66,7 @@ pub fn workflow_order(raw: Value) -> Vec<str> fails { WriteError } {
     order
 }
 pub fn workflow_compile(w: Value) fails { WriteError } {
-    let order = workflow_order(w.get("vars"))?
+    let _ = workflow_order(w.get("vars"))?
     let discard: Vec<str> = []
     for trigger in w.get("triggers").items { workflow_expressions(trigger.get("if"),false,mut discard,0)? }
     for step in w.get("steps").items {
