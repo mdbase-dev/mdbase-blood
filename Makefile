@@ -399,7 +399,7 @@ fieldwork: all
 local-demo: all
 	node --no-warnings examples/local.mjs native
 	node --no-warnings examples/local.mjs wasm
-.PHONY: node-hybrid bench-hybrid hybrid-parity
+.PHONY: node-hybrid bench-hybrid hybrid-parity hybrid-switch
 node-oracle:
 	scripts/build-node-oracle
 node-hybrid: shared
@@ -407,6 +407,10 @@ node-hybrid: shared
 hybrid-parity: all shared
 	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
 	node scripts/check-hybrid.mjs $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
+hybrid-switch: all shared
+	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
+	scripts/package-tests --node-client
+	node scripts/switch-hybrid.mjs
 bench-hybrid: all shared
 	@test -f .reference/node/rust.node -a -f build/hybrid.node || { echo 'Build both storage hosts with make node-oracle node-hybrid first.' >&2; exit 1; }
 	node scripts/bench-pair.mjs rust:rust storage:hybrid $(BENCH_ARGS)

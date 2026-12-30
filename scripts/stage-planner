@@ -3,8 +3,10 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 case "$PWD" in
-  "$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime|"$root"/.reference/commands/runtime|"$root"/.reference/hybrid/runtime)
+  "$root"/.reference/upstream/runtime|"$root"/.reference/host-planner/runtime|"$root"/.reference/commands/runtime)
     kind=native; source_file=upstream-planner.rs ;;
+  "$root"/.reference/hybrid/runtime)
+    kind=native; source_file=node-planner.rs ;;
   "$root"/.reference/connect-wasm/runtime)
     kind=wasm; source_file=upstream-wasm-planner.rs ;;
   *) echo 'Expected an isolated planner test workspace' >&2; exit 2 ;;

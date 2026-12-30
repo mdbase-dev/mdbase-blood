@@ -78,6 +78,31 @@ The separate device exercise compared 2,012 observations over 275 scenarios per 
 
 ## Connect’s Node package with Blood planning
 
+For a disposable collection with the **existing Connect state directory**, build the two variants at the pinned Connect commit. Use Node 22, Rust, a C compiler, and a sibling `mdbase-connect` checkout or set `CONNECT`. The command stages a copy of the official TypeScript client. It leaves the checkout untouched.
+
+```sh
+make setup
+make node-oracle node-hybrid hybrid-switch
+MDBASE_NATIVE="$PWD/build/hybrid.node" node --input-type=module <<'JS'
+import {Collection} from './.reference/helpers/runtime/packages/mdbase/dist-node/node/index.js';
+import {mkdtemp,rm} from 'node:fs/promises';
+const root = await mkdtemp('build/hybrid-example-');
+try {
+  const col = await Collection.init(root, {timezone: 'UTC'});
+  try {
+    const a = await col.create({path: 'Walk.md', body: 'Walk to the pass.\n'});
+    console.log((await col.rename(a, 'Pass.md', {ifRevision: a.revision})).path);
+  } finally { await col.close(); }
+} finally { await rm(root, {recursive: true}); }
+JS
+```
+
+Keep `build/libmdbase.so` beside `build/hybrid.node`. The original addon is `.reference/node/rust.node`. Use separate processes when comparing libraries. The client's native loader tries other candidates when an addon fails to load. Use `make hybrid-parity` for positive evidence of dispatch. This integration is separate from `build/mdbase-blood.node`, which owns a different folder database.
+
+In the [hybrid driver](../scripts/node-planner.rs) each collection thread owns one session. The default always uses embedded Blood. Set `MDBASE_PLANNER_LOG` to a trusted path for a tab-separated timings file written at thread teardown. Only with that setting does `MDBASE_PLANNER_TARGET=rust` select a Rust control. No user-supplied process runs. A session or protocol failure unwinds the current job and drops the handle. The [worker boundary](../scripts/node-worker.rs) returns `planner_unavailable`. Other queued calls see `closed`. There is no fallback planner. **Reopen and check the document before retrying.** A submitted edit may still complete during recovery.
+
+[The switch test](../scripts/switch-hybrid.mjs) starts once with each client. It exercises 12 opens, ten changes of engine, four process deaths immediately after successful writes, atomic refusal, stale guards, preserved IDs and revisions, cursor reset, a rename with both link syntaxes, and an outside-edit hold resolved on the next engine. On Linux a [test-only library](../test/hybrid-interrupt.c) also forces a failure on open and three faults at each of submission and commit (refusal, inconsistent reply length and SIGKILL). Both stock Rust and the hybrid recover all seven cases. The original title survives a submission failure. After a commit-time failure the accepted title survives and a stale retry is rejected. The test checks subsequent writes and that no holds or pending work remain.
+
 `make node-oracle node-hybrid hybrid-parity` builds the original and instrumented Node addons in disposable extractions and exercises the public `Collection` API. This checks the real folder, index, planner calls, changes and SQLite history. The runner also uses [optional application declarations](verification.md#local-application-rehearsal) from `build/apps/*.json` when present. Each side gets an independent folder. The comparison normalizes generated identifiers, cursors and conflict filenames. It compares each public result and every visible file digest after **each** operation. No exceptions are made for the hybrid.
 
 On Linux x86-64 the instrumented addon matched 2,303 / 2,303 operations including 578 rejections and 179 application operations. The trace recorded 595 submissions and 456 head plans in Blood. All 35 package tests passed with a further 28 submissions and 25 head calls. In particular both versions accepted the outside edit after the Reader schema was repaired. The [standalone Blood folder](library.md) has a different policy for that case.

@@ -21,37 +21,35 @@ case "$(uname -s)" in
   *) lib=libmdbase_node.so; origin='$ORIGIN' ;;
 esac
 sed -i '/napi_build::setup();/a\    println!("cargo:rustc-link-arg=-Wl,-rpath,'"$origin"'");' crates/mdbase-node/build.rs
-# One append at thread teardown, outside the planner. Include all conversion,
-# storage callbacks and transport work inside each measured interval.
+# The worker catches only the adapter's transport error. The failed
+# collection must be dropped before responding to the caller.
+cp "$root/scripts/node-worker.rs" crates/mdbase-node/src/planner_worker.rs
 python3 - <<'PY'
 from pathlib import Path
-p = Path("crates/core/src/experiment.rs")
+p = Path("crates/mdbase-node/src/lib.rs")
 s = p.read_text()
-for a, b in [
-  ("calls: [usize; 3],", "calls: [usize; 3], nanos: [u128; 3], updates: [usize; 3], elapsed: [u128; 3], transfer: [u64; 3],"),
-  ("calls: [0; 3],", "calls: [0; 3], nanos: [0; 3], updates: [0; 3], elapsed: [0; 3], transfer: [0; 3],"),
-  ("let line = format!", "let [a,b,c]=self.nanos; let [d,e,u]=self.updates; let [g,i,j]=self.elapsed; let [bytes,refs,misses]=self.transfer; let line = format!"),
-  (r"{h}\t{r}\n", r"{h}\t{r}\t{a}\t{b}\t{c}\t{d}\t{e}\t{u}\t{g}\t{i}\t{j}\t{bytes}\t{refs}\t{misses}\n"),
-  ("driver.calls[slot] += 1;", """
-        driver.calls[slot] += 1;
-        let edit = m.source==crate::intent::Source::Api && matches!(&m.ops[..], [crate::intent::Op::Update(_)]);
-        if edit { driver.updates[slot]+=1; }
-  """),
-  ("let result = planner.try_plan", "let before=planner.stats(); let began=std::time::Instant::now(); let result = planner.try_plan"),
-  ("Some(result)", """
-        let ns=began.elapsed().as_nanos(); driver.nanos[slot]+=ns;
-        if edit {
-            driver.elapsed[slot]+=ns;
-            let after=planner.stats();
-            driver.transfer[0]+=after.request_bytes-before.request_bytes;
-            driver.transfer[1]+=after.catalog_refs-before.catalog_refs;
-            driver.transfer[2]+=after.catalog_misses-before.catalog_misses;
-        }
-        Some(result)
-  """),
+for before, after in [
+    ("mod ops;", "mod ops;\nmod planner_worker;"),
+    ("let col = match open() {", """let col = match planner_worker::run(open) {
+                Err(err) => {
+                    let _ = done_tx.send(err);
+                    return;
+                }
+                Ok(result) => match result {"""),
+    ("            };\n            let (tx, rx) = channel::<Msg>();", """                },
+            };
+            let (tx, rx) = channel::<Msg>();"""),
+    ("let _ = reply.send(job(&col));", """match planner_worker::run(|| job(&col)) {
+                            Ok(result) => { let _ = reply.send(result); }
+                            Err(err) => {
+                                drop(col);
+                                let _ = reply.send(err);
+                                return;
+                            }
+                        }"""),
 ]:
-    assert s.count(a)==1,a
-    s=s.replace(a,b)
+    assert s.count(before) == 1, before
+    s = s.replace(before, after)
 p.write_text(s)
 PY
 # The extracted workspace gains one local crate, mdbase-blood.
@@ -60,5 +58,6 @@ if command -v rcargo >/dev/null; then
 else
     cargo build --profile node-release -p mdbase-node
 fi
-cp "target/node-release/$lib" "$root/build/hybrid.node"
+cp "target/node-release/$lib" "$root/build/hybrid.node.next"
+mv "$root/build/hybrid.node.next" "$root/build/hybrid.node"
 node -e 'console.log("Loaded hybrid",Object.keys(require(process.argv[1])))' "$root/build/hybrid.node"

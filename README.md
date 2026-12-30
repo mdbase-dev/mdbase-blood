@@ -191,6 +191,8 @@ Use `make shared` for the [native library, C header and Python adapter](docs/emb
 
 An optional [Connect planner](docs/connect-planner.md) feeds typed mutations and a read-only state view to Blood. You can run Connect’s own Rust replica with Blood linked into Rust, a native subprocess, WASM or a mixture of devices. This is an isolated integration experiment using a local test log.
 
+For a [hybrid Node addon](docs/connect-planner.md#connects-node-package-with-blood-planning) that keeps Connect’s original SQLite history, use `make node-oracle node-hybrid hybrid-switch`. The switch test makes both clients recover the other's interrupted work. See [10,000-note comparisons](docs/folder-performance.md).
+
 The [linked WebAssembly runtime](docs/linked-runtime.md) tests a gradual migration. Connect keeps its original SDK, replica and SQLite database while Blood plans writes. The two builds took turns opening the same browser database, including interrupted renames with linked notes.
 
 The implementation covers a substantial part of Connect's core. Connect's network protocol, production replica database, authorization services and device integrations remain separate. See [architecture and limits](docs/architecture.md).

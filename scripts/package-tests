@@ -41,8 +41,9 @@ case "${1:---helpers}" in
             export MDBASE_BLOOD_BACKEND=wasm
         fi
         ;;
-    --compare)
+    --compare|--node-client)
         node_modules/.bin/tsc --module NodeNext --target ES2022 --types node --skipLibCheck --rootDir src --outDir dist-node src/node/index.ts
+        if [[ "$1" == --node-client ]]; then exit 0; fi
         if [[ "$*" == *addon* || "$*" == *hybrid* ]]; then
             mkdir -p dist-addon
             cp -a dist-node/. dist-addon/
