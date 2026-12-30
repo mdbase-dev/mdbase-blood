@@ -1,0 +1,71 @@
+namespace mdbase
+
+// A portable backup consists of one replayed log and a deterministic
+// sequence of plaintext objects. Only descriptors admitted by the planner
+// can name bytes. User metadata containing a "revision" is never followed.
+priv struct BackupIndex {
+    lengths: Map<str,u64> = Map.new()
+    keys: Vec<str> = []
+    total: u64 = 0
+}
+priv fn BackupIndex.include(mut b: BackupIndex,content: Value) fails { WriteError } {
+    if content.field("kind") != "blob" { fail rejection("unsupported_attachment") }
+    let revision = content.field("revision")
+    let size = content.get("size").u()
+    if (try b.lengths.get(revision)) is .Ok(old) {
+        if old != size { fail rejection("inconsistent_size") }
+        return
+    }
+    if b.keys.len() >= 16384 || size > 67108864 - b.total { fail rejection("backup_too_large") }
+    b.total += size
+    b.keys.push(revision.clone())
+    b.lengths.insert(move revision,size)
+}
+pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
+    if !s.device.is_empty() { fail rejection("wrong_endpoint") }
+    let b = BackupIndex {}
+    for key in ["objects","file_tombstones"] {
+        if s.initial.peek(key) is .Some(group) {
+            for item in group.items { b.include(item.get("content"))? }
+        }
+    }
+    // Include old uploads and recoverable conflict versions even when
+    // nothing in the current folder refers to those bytes any longer.
+    for entry in s.entries.items {
+        let .Some(request) = entry.peek("request") else { fail rejection("invalid_archive") }
+        let .Some(mutation) = request.peek("mutation") else { fail rejection("invalid_archive") }
+        let .Some(ops) = mutation.peek("ops") else { fail rejection("invalid_archive") }
+        for op in ops.items {
+            match op.field("op") {
+                "file_put" | "file_attach" | "ordinary_attachment_continuation" |
+                "unindexed_markdown_put" | "record_to_unindexed_markdown" => b.include(op.get("content"))?
+                _ => {}
+            }
+        }
+    }
+    b.keys.sort()
+    let attachments = list()
+    for key in b.keys {
+        let n = b.lengths.get(key) ?? { fail rejection("invalid_archive") }
+        attachments.items.push(single("revision",string(key)).with("size",integer(n.to_i64())))
+    }
+    valid_result(true).with("collection",string(s.collection)).with("bytes",integer(b.total.to_i64()))
+        .with("attachments",move attachments)
+}
+
+test "backups use the unique, sorted plaintext revisions of admitted attachments" {
+    let b = BackupIndex {}
+    let content = single("kind",string("blob")).with("revision",string(revision("123"))).with("size",integer(3))
+    b.include(content)?
+    b.include(content)?
+    assert b.total == 3 && b.keys.len() == 1
+    assert (try b.include(content.with("size",integer(4)))) is .Err
+    assert (try b.include(content.with("kind",string("attachment_v1")))) is .Err
+    assert (try b.include(content.with("revision",string(revision("other"))).with("size",integer(67108864)))) is .Err
+    assert b.total == 3 && b.keys.len() == 1
+    let initial = flow("{files:{a.md:'body'}}")?
+    let log = new_replica("local","",initial)?
+    assert log.backup_manifest()?.get("bytes").i() == 0
+    let peer = new_replica("local","person",initial)?
+    assert (try peer.backup_manifest()) is .Err
+}

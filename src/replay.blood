@@ -68,6 +68,10 @@ pub fn dispatch(args: Value) -> Value {
         "write_admission" => write_admission(args)
         "schema_check" => schema_check(args)
         "record_writes" => record_writes(args)
+        "backup_inventory" => match try backup_inventory(args) {
+            .Ok(plan) => plan
+            .Err(e) => e.result()
+        }
         "replica" => replica_request(args)
         "replica_scan" => replica_scan(args)
         "plan_mutation" => plan_mutation(args)

@@ -1,0 +1,92 @@
+namespace mdbase
+
+// Original files are read only. Finish the whole verification before
+// emitting a single byte. A path in an attachment descriptor is never
+// used for a filesystem lookup.
+priv fn backup_input(path: str) -> PortableBackup needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    let bytes = if path == "-" {
+        std.sys.Stdio.read_all_bytes(134217786) ?? { fail cli_error("Cannot read backup from stdin") }
+    } else {
+        std.sys.Fs.read_regular_bounded_nofollow(path,134217786) ?? { fail cli_error("Cannot read backup: $path") }
+    }
+    match try PortableBackup.open(move bytes) {
+        .Ok(b) => move b
+        .Err(e) => { fail exchange_problem(e.error) }
+    }
+}
+priv fn backup_binary(raw: [u8]) needs { std.sys.Stdio } fails { CliError } {
+    std.sys.Stdio.write_out_no_sigpipe(raw) ?? { fail cli_error("Cannot write backup output") }
+}
+priv fn backup_pack(text: str,log: Replica,folder: str,raw: std.bytes.Bytes,index: Map<str,BackupLocation>)
+    needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    if text.len() > 67108864 { fail cli_error("The backup log exceeds 64 MiB") }
+    let manifest = match try log.backup_manifest() {
+        .Ok(m) => move m
+        .Err(e) => { fail exchange_problem(e.error) }
+    }
+    let data = backup_header(text,manifest)
+    for item in manifest.get("attachments").items {
+        let key = item.field("revision")
+        let size = item.get("size").u()
+        if (try index.get(key)) is .Ok(loc) {
+            if loc.end-loc.start != size { fail cli_error("Unexpected size for $key") }
+            data.push_bytes(raw.view_range(loc.start,loc.end))
+        } else {
+            if folder.is_empty() { fail cli_error("Missing attachment bytes for $key") }
+            let path = "$folder/${tail(key,7)}"
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,size) ?? { fail cli_error("Cannot read object: $path") }
+            if bytes.len() != size || !backup_match(bytes.view_of(),key) { fail cli_error("Bad attachment data for $key") }
+            data.push_bytes(bytes.view_of())
+        }
+    }
+    backup_finish(mut data)
+    backup_binary(data.view_of())?
+}
+priv fn backup_cli(args: Vec<str>) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random } fails { CliError } {
+    let action = args[0]
+    let n = args.len()
+    if action == "from-folder" && n == 3 {
+        backup_from_folder(args[1],args[2])?
+        return
+    }
+    if action == "pack" && (n == 2 || n == 3) {
+        let text = cli_source(args[1])?
+        let log = backup_log(text) ?? { fail cli_error("Expected a verified log") }
+        let folder = if n == 3 { args[2].clone() } else { "" }
+        backup_pack(text,log,folder,std.bytes.Bytes.new(),Map.new<str,BackupLocation>())?
+        return
+    }
+    let file = backup_input(args[1])?
+    match action {
+        "inspect" if n == 2 => cli_output(file.describe())?
+        "log" if n == 2 => backup_binary(file.log_text())?
+        "object" if n == 3 => {
+            let bytes = file.object(args[2]) ?? { fail cli_error("No such attachment revision") }
+            backup_binary(bytes.view_of())?
+        }
+        "zip" if n == 2 => {
+            let data = match try file.folder_zip() {
+                .Ok(bytes) => move bytes
+                .Err(e) => { fail exchange_problem(e.error) }
+            }
+            backup_binary(data.view_of())?
+        }
+        "advance" if n == 3 || n == 4 => {
+            let text = cli_source(args[2])?
+            let log = backup_log(text) ?? { fail cli_error("Expected a verified log") }
+            if log.collection != file.log.collection || !log.includes(file.log.head()) {
+                fail cli_error("The new log must extend this backup's exact history")
+            }
+            let folder = if n == 4 { args[3].clone() } else { "" }
+            backup_pack(text,log,folder,file.data,file.by_revision)?
+        }
+        "edit" if n == 4 => {
+            let change = cli_mutation(args[3])?
+            let device = journal_id()?
+            if (try backup_edit(mut file.log,device,args[2],change)) is .Err(e) { fail exchange_problem(e.error) }
+            let text = file.log.archive().reply_json()
+            backup_pack(text,file.log,"",file.data,file.by_revision)?
+        }
+        _ => { fail cli_error("Unknown backup command or wrong argument count. See --help") }
+    }
+}

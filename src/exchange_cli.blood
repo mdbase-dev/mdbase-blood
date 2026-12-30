@@ -34,6 +34,19 @@ priv fn select_archive(report: Value,only: str) -> Value fails { CliError } {
     }
     archive
 }
+priv fn cli_mutation(path: str) -> Value needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random } fails { CliError } {
+    let edit = exchange_json(path)?
+    let mutation = if edit.kind == .List { single("ops",move edit) }
+        else if edit.kind == .Object && edit.has("ops") { move edit }
+        else if edit.kind == .Object && edit.has("op") {
+            let ops = list()
+            ops.items.push(move edit)
+            single("ops",move ops)
+        } else { fail cli_error("Expected an operation, an array or a mutation with ops") }
+    if !mutation.has("clock_ms") { mutation.put("clock_ms",integer(std.sys.Clock.wall().ns/1000000)) }
+    if !mutation.has("seed") { mutation.put("seed",string(cli_seed()?)) }
+    move mutation
+}
 priv fn exchange_request(args: Vec<str>,options: Value) -> Value
     needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Random } fails { CliError } {
     let action = args[0]
@@ -79,16 +92,7 @@ priv fn exchange_request(args: Vec<str>,options: Value) -> Value
             request.put("action",string("submit"))
             request.put("state",exchange_json(args[1])?)
             request.put("id",string(args[2]))
-            let edit = exchange_json(args[3])?
-            let mutation = if edit.kind == .List { single("ops",move edit) }
-                else if edit.kind == .Object && edit.has("ops") { move edit }
-                else if edit.kind == .Object && edit.has("op") {
-                    let ops = list()
-                    ops.items.push(move edit)
-                    single("ops",move ops)
-                } else { fail cli_error("Expected an operation, an array or a mutation with ops") }
-            if !mutation.has("clock_ms") { mutation.put("clock_ms",integer(std.sys.Clock.wall().ns/1000000)) }
-            if !mutation.has("seed") { mutation.put("seed",string(cli_seed()?)) }
+            let mutation = cli_mutation(args[3])?
             request.put("mutation",move mutation)
         }
         "sync" if n >= 3 => {

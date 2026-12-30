@@ -2,6 +2,8 @@
 
 The native Blood executable reads trusted JSON files and writes one result to standard output. Give each result a fresh filename. A shell can truncate an input before the command starts if you reuse its name. Each input has a 64 MiB limit. `-` reads one input from stdin.
 
+For a complete file with attachment bytes, use the [backup commands](backup.md). A portable JSON log by itself carries only the attachment descriptors.
+
 ## Send an offline browser edit to a native client
 
 Open `build/exchange.html` in Chrome, click **Try an edit & move**, then **Archives**. Download **Field** and **Shared log**. The two files contain the pending edit and the initial history. In a fresh directory with those downloads, set `MDB` to the absolute path of `build/mdbase`.

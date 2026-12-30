@@ -47,6 +47,10 @@
       "types": "./lib/sdk.d.mts",
       "import": "./lib/sdk.mjs"
     },
+    "./backup": {
+      "types": "./lib/backup.d.mts",
+      "import": "./lib/backup.mjs"
+    },
     "./replica": {
       "types": "./lib/replica.d.mts",
       "import": "./lib/replica.mjs"

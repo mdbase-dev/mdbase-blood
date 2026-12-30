@@ -1,0 +1,50 @@
+namespace mdbase
+
+// Both hosts enumerate their own trusted directory. Blood classifies
+// ordinary files, resources and oversized records using the root config.
+priv fn backup_class(catalog: Collection,definitions: Vec<str>,path: str,size: u64) -> str fails { WriteError } {
+    if size > 1048576 && catalog.record_path(path) { return "unindexed_markdown" }
+    let lower = std.text.ascii_lower_str(path)
+    if directory_candidate(path,definitions,catalog.extensions) || lower.ends_with(".markdown") ||
+        lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        if size > 1048576 { fail rejection("resource_too_large") }
+        return "text"
+    }
+    "ordinary"
+}
+
+priv fn backup_inventory(args: Value) -> Value fails { WriteError } {
+    let files = args.get("files")
+    let config = args.get("config")
+    checked_arg(config.kind is .Missing | .Text && config.text.len() <= 1048576)?
+    checked_arg(files.kind is .List && files.items.len() <= 50000)?
+    let resources = if config.kind is .Text { single("mdbase.yaml",config.clone()) } else { obj() }
+    let catalog = open_collection(single("files",move resources)).discovery()
+    let definitions: Vec<str> = ["${catalog.types_folder}/","${catalog.contracts_folder}/"]
+    let names = BackupZip {}
+    let total: u64 = 0
+    let kinds = list()
+    for file in files.items {
+        let path = file.field("path")
+        let n = file.get("size")
+        backup_claim(mut names,path)?
+        if path.ends_with("/mdbase.yaml") { fail rejection("nested_collection") }
+        if !file_count(n) || n.u() > 67108864-total { fail rejection("backup_too_large") }
+        total += n.u()
+        kinds.items.push(string(backup_class(catalog,definitions,path,n.u())?))
+    }
+    valid_result(true).with("kinds",move kinds).with("bytes",integer(total.to_i64()))
+}
+
+test "backup classification follows root settings and reserved names" {
+    let request = flow("{files:[{path:'n.todo',size:1050000},{path:'a.png',size:0},{path:'m.md',size:3}]}")?
+    let settings = "spec_version: \"0.3.0\"\nsettings:\n  record_extensions: [md, todo]\n"
+    let kinds = backup_inventory(request.with("config",string(settings)))?.get("kinds")
+    assert kinds.items[0].text == "unindexed_markdown"
+    assert kinds.items[1].text == "ordinary"
+    assert kinds.items[2].text == "text"
+    for input in ["{files:[{path:'aux.txt',size:0}]}","{files:[{path:'nested/mdbase.yaml',size:1}]}",
+        "{files:[{path:'img',size:1},{path:'IMG/a.bin',size:2}]}","{files:[{path:'large.bin',size:67108865}]}"] {
+        assert (try backup_inventory(flow(input)?)) is .Err
+    }
+}

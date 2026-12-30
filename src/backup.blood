@@ -1,0 +1,105 @@
+namespace mdbase
+
+// The browser and native CLI share the same envelope. The log's content
+// descriptors are the only index. Canonical order is ascending revision.
+// No content lengths, offsets or paths are taken from a second directory.
+priv fn backup_tag() -> str { "mdbase-blood/backup/1\n" }
+priv struct BackupLocation { start: u64,end: u64 }
+pub struct PortableBackup {
+    data: std.bytes.Bytes
+    archive: str
+    log: Replica
+    manifest: Value
+    by_revision: Map<str,BackupLocation> = Map.new()
+}
+priv fn backup_log(source: str) -> Replica fails { WriteError } {
+    if source.is_empty() || source.len() > 67108864 { fail rejection("invalid_backup") }
+    let state = history_json(source) ?? { fail rejection("invalid_archive") }
+    let log = open_replica(state)?
+    if !log.device.is_empty() { fail rejection("wrong_endpoint") }
+    move log
+}
+priv fn backup_match(bytes: [u8],key: str) -> bool {
+    let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+    key == "sha256:$hash"
+}
+pub fn PortableBackup.open(move data: std.bytes.Bytes) -> PortableBackup fails { WriteError } {
+    let magic = backup_tag()
+    let start = magic.len()+4
+    if data.len() < start+32 || data.len() > start+32+134217728 ||
+        !std.bytes.starts_with(data.view_of(),magic) { fail rejection("invalid_backup") }
+    let end = data.len()-32
+    let n = std.bytes.load_u32_le(data.view_of(),magic.len()).to_u64()
+    if n == 0 || n > 67108864 || start+n > end { fail rejection("invalid_backup") }
+    let checksum = std.crypto.sha256(data.view_range(0,end))
+    if !std.bytes.eq(data.view_range(end,data.len()),checksum) { fail rejection("backup_mismatch") }
+    let archive = data.to_str_range(start,start+n) ?? { fail rejection("invalid_backup") }
+    let log = backup_log(archive)?
+    let manifest = log.backup_manifest()?
+    if start+n+manifest.get("bytes").u() != end { fail rejection("invalid_backup") }
+    let index: Map<str,BackupLocation> = Map.new()
+    let offset = start+n
+    for item in manifest.get("attachments").items {
+        let revision = item.field("revision")
+        let until = offset+item.get("size").u()
+        if until > end || !backup_match(data.view_range(offset,until),revision) { fail rejection("content_mismatch") }
+        index.insert(move revision,BackupLocation {start:offset,end:until})
+        offset = until
+    }
+    PortableBackup {data:move data,archive:move archive,log:move log,manifest:move manifest,by_revision:move index}
+}
+pub fn PortableBackup.describe(b: PortableBackup) -> Value {
+    let result = b.manifest.with("head",b.log.head())
+    let inventory = obj()
+    for record in b.log.history.records {
+        if !record.live { continue }
+        let kind = if record.file_kind.is_empty() { "record" } else { record.file_kind.clone() }
+        let entry = single("kind",string(kind)).with("id",string(record.id))
+        entry.put("revision",if record.file_kind.is_empty() { string(revision(record.document)) } else { record.content.get("revision") })
+        inventory.keys.push(record.path.clone())
+        inventory.items.push(move entry)
+    }
+    for path in b.log.history.assets.keys {
+        inventory.keys.push(path.clone())
+        inventory.items.push(single("kind",string("resource")))
+    }
+    result.put("paths",move inventory)
+    move result
+}
+pub fn PortableBackup.log_text(move b: PortableBackup) -> str { move b.archive }
+pub fn PortableBackup.object(b: PortableBackup,key: str) -> std.bytes.Bytes fails { WriteError } {
+    let loc = b.by_revision.get(key) ?? { fail rejection("missing_attachment") }
+    let bytes = std.bytes.Bytes.with_capacity(loc.end-loc.start)
+    bytes.push_bytes(b.data.view_range(loc.start,loc.end))
+    move bytes
+}
+priv fn backup_header(archive: str,manifest: Value) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(archive.len()+manifest.get("bytes").u()+58)
+    b.push_str(backup_tag())
+    b.push_u32_le(archive.len().to_u32())
+    b.push_str(archive)
+    move b
+}
+priv fn backup_finish(mut body: std.bytes.Bytes) {
+    let hash = std.crypto.sha256(body.view_of())
+    body.push_bytes(hash)
+}
+
+test "a native backup verifies every layer before exposing the log" {
+    let log = new_replica("birds","",flow("{files:{trip.md:heron}}")?)?
+    let source = log.archive().reply_json()
+    let manifest = log.backup_manifest()?
+    let raw = backup_header(source,manifest)
+    backup_finish(mut raw)
+    let backup = PortableBackup.open(move raw)?
+    assert backup.describe().get("paths").get("trip.md").field("kind") == "record"
+    assert backup.log_text() == source
+    let altered = backup_header(source,manifest)
+    backup_finish(mut altered)
+    altered.set(altered.len()-1,altered.byte(altered.len()-1)^1)
+    assert (try PortableBackup.open(move altered)) is .Err
+    let extra = backup_header(source,manifest)
+    extra.push_byte(129)
+    backup_finish(mut extra)
+    assert (try PortableBackup.open(move extra)) is .Err
+}

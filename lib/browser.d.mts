@@ -75,7 +75,11 @@ interface SavedHandle {
   refresh():Promise<boolean>;
 }
 export type SavedReplica = ReplicaSession & SavedHandle;
-export type SavedReplicaLog = LogSession & SavedHandle;
+export type SavedReplicaLog = LogSession & SavedHandle & {
+  /** Publish an exact extension as a single IndexedDB transaction. */
+  extend(archive:string,options?:import('./index.mjs').CheckVersion):
+    Promise<{added:number;head:import('./replica.mjs').Head}>;
+};
 export interface ReplicaLibrary {
   list():Promise<SavedReplicaInfo[]>;
   create(name:string,options:PeerStart):Promise<SavedReplica>;

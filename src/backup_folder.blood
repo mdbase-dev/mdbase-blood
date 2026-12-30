@@ -1,0 +1,114 @@
+namespace mdbase
+
+// A collection backup includes regular attachments. The ordinary CLI
+// scanner intentionally ignores them. Enumerate before reading a byte,
+// and re-enumerate with the same file identities before publishing.
+priv struct BackupTree {
+    paths: Vec<str> = []
+    stamps: Vec<FileStamp> = []
+}
+priv fn backup_tree(root: str) -> BackupTree needs { std.sys.Fs } fails { CliError } {
+    let pending: Vec<str> = [""]
+    let tree = BackupTree {}
+    let remaining: u64 = 67108864
+    let dirs: u64 = 0
+    while !pending.is_empty() {
+        let prefix = pending.try_pop() ?? { break }
+        let entries = entries_in("$root/$prefix",!prefix.is_empty())?
+        if prefix.is_empty() { root_idle(entries)? }
+        for entry in entries {
+            let name = entry.name
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            if !prefix.is_empty() && name == "mdbase.yaml" { break }
+            let path = "$prefix$name"
+            if check_path(path) != "ok" { fail cli_error("Unsupported collection path: $path") }
+            if entry.kind is .Dir {
+                if dirs >= 50000 { fail cli_error("Too many directories for one backup") }
+                dirs += 1
+                pending.push("$path/")
+                continue
+            }
+            if !(entry.kind is .File) { fail cli_error("Expected a regular file or directory: $path") }
+            if tree.paths.len() >= 50000 { fail cli_error("Collection exceeds the 50000-file limit") }
+            let stamp = file_stamp("$root/$path")?
+            if stamp.bytes > remaining { fail cli_error("Collection exceeds the 64 MiB limit") }
+            remaining -= stamp.bytes
+            tree.paths.push(move path)
+            tree.stamps.push(stamp)
+        }
+    }
+    tree
+}
+
+priv struct BackupFolder {
+    files: Value = obj()
+    times: Value = obj()
+    objects: Value = obj()
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    index: Map<str,BackupLocation> = Map.new()
+}
+priv fn BackupFolder.attachment(mut b: BackupFolder,path: str,kind: str,raw: [u8]) {
+    let digest = std.enc.hex_32(std.crypto.sha256(raw))
+    let key = "sha256:$digest"
+    if (try b.index.get(key)) is .Err {
+        let start = b.data.len()
+        b.data.push_bytes(raw)
+        b.index.insert(key.clone(),BackupLocation {start,end:b.data.len()})
+    }
+    let content = single("kind",string("blob")).with("revision",string(key)).with("blob_id",string(digest))
+        .with("size",integer(raw.len().to_i64())).with("id_epoch",integer(0)).with("part_size",integer(1048576))
+    b.objects.keys.push(path.clone())
+    b.objects.items.push(single("path",string(path)).with("kind",string(kind)).with("content",move content))
+}
+priv fn backup_read_tree(root: str) -> BackupFolder needs { std.sys.Fs } fails { CliError } {
+    let first = backup_tree(root)?
+    if first.paths.is_empty() { fail cli_error("No collection files found") }
+    let b = BackupFolder {}
+    // The settings determine extensions and resource paths. Parse them
+    // ahead of the other files, irrespective of directory iteration order.
+    let config = obj()
+    if first.paths.contains("mdbase.yaml") {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$root/mdbase.yaml",1048576) ?? {
+            fail cli_error("Cannot read settings within the 1 MiB limit")
+        }
+        let text = bytes.to_str() ?? { fail cli_error("Expected UTF-8 in mdbase.yaml") }
+        config.put("mdbase.yaml",string(text))
+    }
+    let catalog = open_collection(single("files",move config)).discovery()
+    let definitions: Vec<str> = ["${catalog.types_folder}/","${catalog.contracts_folder}/"]
+    let names = BackupZip {}
+    for i in 0..first.paths.len() {
+        let path = first.paths[i]
+        let stamp = first.stamps[i]
+        if (try backup_claim(mut names,path)) is .Err { fail cli_error("Unsafe or colliding path: $path") }
+        let full = "$root/$path"
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(full,stamp.bytes) ?? { fail journal_conflict(path) }
+        if bytes.len() != stamp.bytes || file_stamp(full)? != stamp { fail journal_conflict(path) }
+        let kind = backup_class(catalog,definitions,path,stamp.bytes) ?? { fail cli_error("Text resource exceeds 1 MiB: $path") }
+        if kind == "text" {
+            let text = bytes.to_str() ?? { fail cli_error("Expected UTF-8 in $path") }
+            b.files.keys.push(path.clone())
+            b.files.items.push(string(text))
+            b.times.keys.push(path.clone())
+            b.times.items.push(integer(floor_div(stamp.modified,1000000)))
+        } else {
+            b.attachment(path,kind,bytes.view_of())
+        }
+    }
+    let last = backup_tree(root)?
+    if first.paths.len() != last.paths.len() { fail journal_conflict(root) }
+    for i in 0..first.paths.len() {
+        if first.paths[i] != last.paths[i] || first.stamps[i] != last.stamps[i] { fail journal_conflict(first.paths[i]) }
+    }
+    move b
+}
+priv fn backup_from_folder(collection: str,path: str) needs { std.sys.Fs,std.sys.Stdio } fails { CliError } {
+    let b = backup_read_tree(directory_root(path)?)?
+    let initial = single("files",move b.files).with("mtimes",move b.times).with("objects",move b.objects)
+    let log = match try new_replica(collection,"",initial) {
+        .Ok(peer) => move peer
+        .Err(e) => { fail exchange_problem(e.error) }
+    }
+    let archive = log.archive().reply_json()
+    backup_pack(archive,log,"",b.data,b.index)?
+}

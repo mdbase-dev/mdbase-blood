@@ -33,6 +33,8 @@ On Linux, `make local-demo` runs a complete [folder example](examples/local.mjs)
 
 Run `make replica-demo` for a [two-folder sync example](examples/replica.mjs). Change a task in one copy and rename it in the other, interrupt delivery after the log commit, then resume both on opposite backends. [Offline peers](docs/replica.md) explains the local exchange and the limits of the experiment.
 
+The [backup commands](docs/backup.md) verify an offline Editor backup, export the current Markdown folder as a ZIP, edit records without discarding earlier attachment versions and produce a new backup. The native executable performs these operations directly in Blood.
+
 Run `make native-library` for [offline editing with a persistent log](docs/native-peers.md). `build/mdbase-local peer --help` covers queuing, querying, retrying, and exchanging edits with the same SQLite stores as the Node clients.
 
 Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host.

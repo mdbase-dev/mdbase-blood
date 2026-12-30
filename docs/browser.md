@@ -87,4 +87,6 @@ The browser stores a full checked archive and up to 63 command rows. A row links
 
 A commit checks the saved identity and version and changes the rows and head together. Engine and digest work happens outside the IndexedDB transaction. If publication fails, queued readers wait for restoration of the old engine. If recovery itself fails the handle stops. Close it and reopen from a known good copy.
 
+A saved log can also accept `extend(archive, {ifVersion})`. This validates a complete [portable transfer](backup.md), proves that the current head is a prefix and publishes its replacement in one transaction. A failed quota check or a competing writer leaves the prior log intact. Use `openBrowserFiles` for the associated immutable attachments. The [offline Editor](offline-editor.md) stages those before advancing the log.
+
 These files are plaintext. Checksums detect accidental damage or different replay results. They provide no authentication, and a malicious writer with database access could replace the entire history. The tests include [a controlled storage adapter](../test/browser-replica.test.mjs) for quota failures, checkpoint interruption, stale snapshots and altered rows.

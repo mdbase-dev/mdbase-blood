@@ -4,6 +4,7 @@ import { openReplica, openReplicaLog, loadEngine, loadTypePack, openDirectory, o
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { openBackup,packBackup,zipBackup,type Backup } from 'mdbase-blood/backup';
 import { openBrowserReplicas, type ReplicaLibrary } from 'mdbase-blood/browser';
 import { ReplicaFolder } from 'mdbase-blood/replica-folder';
 import { StoredReplica, StoredReplicaLog } from 'mdbase-blood/replica-store';
@@ -18,6 +19,10 @@ async function inWorker(bytes:ArrayBuffer) {
     await desk.submit('first',{op:'create',id:'a',path:'Book.md',document:'A\n'},{ifVersion:desk.info.version});
     await desk.sync(log);
     await desk.refresh();
+    const {added}=await log.extend(await log.serialize(),{ifVersion:log.version});
+    if(added!==0)throw Error('unexpected extension');
+    const zip=await zipBackup(bytes,await packBackup(engine,log));
+    if(zip[0]!==80||zip[1]!==75)throw Error('backup ZIP');
     return await desk.record('Book.md');
   }finally{library.close();}
 }
@@ -59,6 +64,8 @@ const engine = await loadEngine();
   using server=new StoredReplicaLog(engine,'log.sqlite',{collection:'remote'});
   offline.submit('write',{op:'create',id:'n',path:'offline.md',body:'first'});
   if((await offline.sync(server)).pending || server.head.seq!==1) throw Error('durable sync');
+  const backup:Backup=await openBackup(engine,await packBackup(engine,server));
+  if(backup.head.seq!==1||backup.bytes!==0||backup.archive!==server.serialize())throw Error('backup round trip');
 }
 const pack = loadTypePack(engine,'node_modules/mdbase-blood/examples/packs/reading/v1');
 const library=openDirectory(engine,'node_modules/mdbase-blood/examples/legacy');

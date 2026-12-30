@@ -1,1 +1,1 @@
-Package { name: "mdbase", ffi: Ffi { symbols: ["mdbase_replay", "mdbase_session_*", "mdbase_helper"], common: Link { c_sources: ["bindings/wasm/helpers.c"] } } }
+Package { name: "mdbase", ffi: Ffi { symbols: ["mdbase_replay", "mdbase_backup_zip", "mdbase_session_*", "mdbase_helper"], common: Link { c_sources: ["bindings/wasm/helpers.c"] } } }

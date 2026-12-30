@@ -238,3 +238,58 @@ test('remove peers and log together only if all three branches are current',asyn
   await library.removeMany([a.info,b.info,log.info]);
   assert.deepEqual(await library.list(),[]);
 });
+
+test('a multi-page log import needs a matching prefix and commits once or not at all',async t=>{
+  const {library,track,store,writes}=fixture(t);
+  const target=await track(library.createLog('target',seed));
+  const incoming=await track(factory.openReplicaLog(seed));
+  const writer=await track(factory.openReplica(device));
+  const before=await target.serialize();
+  for(let i=1;i<=67;i++){
+    assert.equal((await writer.submit('edit'+i,edit(i))).state,'pending');
+    await writer.sync(incoming);
+    if(i===1)await target.append((await incoming.read(target.head)).packet);
+  }
+  const archive=await incoming.serialize();
+  const at=target.version,original=await target.serialize(),count=writes.length;
+  assert.equal(target.head.seq,1);
+  assert.equal(target.info.count,2);
+  await assert.rejects(()=>target.extend(before),{code:'diverged'});
+  await assert.rejects(()=>target.extend(archive.replace('edit67','changed')));
+  await assert.rejects(()=>target.extend(archive,{ifVersion:at-1}),conflict);
+  const unrelated=await track(factory.openReplicaLog({...seed,collection:'other'}));
+  await assert.rejects(()=>unrelated.serialize().then(text=>target.extend(text)),{code:'wrong_collection'});
+  const fork=await track(factory.openReplicaLog(seed));
+  const author=await track(factory.openReplica({...device,device:'other'}));
+  await author.submit('variant',edit(-1));
+  await author.sync(fork);
+  await assert.rejects(()=>fork.serialize().then(text=>target.extend(text)),{code:'diverged'});
+
+  const stale=await track(library.openLog('target'));
+  store.suspend=()=>{throw Error('quota');};
+  await assert.rejects(()=>target.extend(archive),/quota/);
+  assert.equal(await target.serialize(),original);
+  assert.equal(writes.length,count);
+  const ready=Promise.withResolvers(),resume=Promise.withResolvers();
+  store.suspend=async()=>{ready.resolve();await resume.promise;};
+  const pending=target.extend(archive,{ifVersion:at});
+  await ready.promise;
+  assert.equal(target.head.seq,1);
+  assert.equal((await track(library.openLog('target'))).head.seq,1);
+  resume.resolve();
+  assert.deepEqual(await pending,{added:66,head:incoming.head});
+  assert.equal(target.version,at+1);
+  assert.equal(writes.length,count+1);
+  assert.deepEqual(writes.at(-1),{rows:['3'],removed:['1','2']});
+  assert.equal(target.info.count,1);
+  await assert.rejects(()=>stale.extend(archive),conflict);
+  assert.equal(await stale.refresh(),true);
+  assert.equal(await stale.serialize(),archive);
+  assert.equal((await target.extend(archive)).added,0);
+  assert.equal(writes.length,count+1);
+  await writer.submit('after',edit(68));
+  await writer.sync(target);
+  const reopened=await track(library.openLog('target'));
+  assert.equal(reopened.head.seq,68);
+  assert.equal(await readCount(reopened),68);
+});

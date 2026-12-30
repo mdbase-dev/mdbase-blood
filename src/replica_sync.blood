@@ -50,6 +50,22 @@ priv fn Replica.upload(mut log: Replica,mut peer: Replica,options: Value) -> Val
     report
 }
 
+// Commit one terminal edit to an isolated, already verified portable
+// log. The caller publishes the result only after checking all file bytes.
+priv fn backup_edit(mut log: Replica,device: str,id: str,edit: Value) fails { WriteError } {
+    if log.receipt(id).kind != .Missing { fail rejection("duplicate_mutation") }
+    let peer = new_replica(log.collection,device,log.initial)?
+    peer.catch_up(log,obj())?
+    let request = single("id",string(id)).with("mutation",edit.clone())
+    let captured = peer.capture(request)?
+    let receipt = captured.get("receipt")
+    if receipt.field("state") != "pending" { fail WriteError {error:receipt.get("problem")} }
+    let _ = log.upload(mut peer,obj())?
+    let result = peer.receipt(id)
+    if result.field("state") == "rejected" { fail WriteError {error:result.get("problem")} }
+    if result.field("state") != "confirmed" { fail rejection("unresolved_queue") }
+}
+
 pub fn Replica.sync_archives(mut log: Replica,input: Value) -> Value fails { WriteError } {
     if !log.device.is_empty() { fail rejection("wrong_endpoint") }
     let .Some(peers) = input.peek("peers") else { fail rejection("invalid_request") }

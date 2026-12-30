@@ -45,6 +45,10 @@ priv fn usage() -> str {
     out.push("  rename FROM TO [--update-refs] | strategies PATH [--select LIST]\n")
     out.push("  merge PATH EDITED --base ORIGINAL [--base-path PATH] [--to PATH]\n")
     out.push("  save PATH EDITED --base ORIGINAL [--to PATH] [--resolution JSON]\n")
+    out.push("  backup from-folder COLLECTION DIRECTORY\n")
+    out.push("  backup inspect FILE | log FILE | object FILE REVISION | zip FILE\n")
+    out.push("  backup pack LOG [BLOBS] | advance FILE LOG [BLOBS] | edit FILE ID INPUT\n")
+    out.push("    Write binary output to a new file. BLOBS holds files named by SHA-256.\n")
     out.push("  exchange new COLLECTION [INITIAL] | from-folder COLLECTION DIRECTORY\n")
     out.push("  exchange fork LOG DEVICE | inspect ARCHIVE | edit PEER ID MUTATION\n")
     out.push("  exchange sync LOG PEER... [--only log|peer:NAME] [--limit 1..64]\n")
@@ -151,7 +155,7 @@ priv fn invocation(args: Vec<str>) -> Invocation fails { CliError } {
         "relinks" => n == 1
         "validate" | "contracts" => n <= 1
         "map-contract" | "create-contract" | "update-contract" => n == 3
-        "exchange" => n >= 2
+        "exchange" | "backup" => n >= 2
         "get-contract" => n == 2
         "history" | "strategies" | "read" | "delete" | "run" | "type-path" | "create-type" | "type" | "resource" | "delete-resource" | "assess-pack" | "apply-pack" |
         "assess-setup" | "assess-definitions" | "apply-setup" => n == 1
@@ -383,6 +387,11 @@ pub fn native_directory(args: Vec<str>) -> u8 needs { std.sys.Stdio,std.sys.Fs,s
         let result = vault_browse(v,args)
         cli_output(result)?
         return if result.get("valid").yes() { 0u8 } else { 1u8 }
+    }
+    if cmd.name == "backup" {
+        if cmd.root != "." { fail cli_error("backup accepts files without -C") }
+        backup_cli(cmd.positional)?
+        return 0
     }
     if cmd.name == "exchange" {
         if cmd.root != "." { fail cli_error("exchange accepts files without -C") }

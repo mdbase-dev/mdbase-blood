@@ -1,0 +1,129 @@
+namespace mdbase
+
+// Standard ZIP, stored entries, UTF-8 names, fixed DOS date (1980-01-01).
+// Only plain files are representable. Limit the expanded output, since
+// many names in the log may refer to the same immutable blob.
+priv struct BackupZip {
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    index: std.bytes.Bytes = std.bytes.Bytes.new()
+    files: Set<str> = Set.new()
+    dirs: Set<str> = Set.new()
+    count: u64 = 0
+}
+priv fn backup_claim(mut z: BackupZip,path: str) fails { WriteError } {
+    if check_path(path) != "ok" || path.starts_with(".") || path.contains("/.") { fail rejection("unsafe_backup_path") }
+    let key = path_key(path)
+    if z.dirs.contains(key) || !z.files.insert(key.clone()) { fail rejection("ambiguous_backup_path") }
+    for i in 0..key.len() {
+        if at(key,i) != '/' { continue }
+        let prefix = part(key,0,i)
+        if z.files.contains(prefix) { fail rejection("ambiguous_backup_path") }
+        let _ = z.dirs.insert(move prefix)
+    }
+}
+priv fn backup_zip_header(mut out: std.bytes.Bytes,crc: u32,length: u32,name: u16) {
+    out.push_u16_le(20)
+    out.push_u16_le(2048)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(33)
+    out.push_u32_le(crc)
+    out.push_u32_le(length)
+    out.push_u32_le(length)
+    out.push_u16_le(name)
+    out.push_u16_le(0)
+}
+priv fn BackupZip.add(mut z: BackupZip,path: str,content: [u8]) fails { WriteError } {
+    backup_claim(mut z,path)?
+    let offset = z.data.len()
+    if z.count >= 65534 || offset+z.index.len()+98+path.len()*2+content.len() > 134217728 {
+        fail rejection("backup_too_large")
+    }
+    let crc = std.hash.crc32(content)
+    let size = content.len().to_u32()
+    let name = path.len().to_u16()
+    z.data.push_u32_le(0x04034b50)
+    backup_zip_header(mut z.data,crc,size,name)
+    z.data.push_str(path)
+    z.data.push_bytes(content)
+    z.index.push_u32_le(0x02014b50)
+    z.index.push_u16_le(20)
+    backup_zip_header(mut z.index,crc,size,name)
+    z.index.push_u16_le(0)
+    z.index.push_u16_le(0)
+    z.index.push_u16_le(0)
+    z.index.push_u32_le(0)
+    z.index.push_u32_le(offset.to_u32())
+    z.index.push_str(path)
+    z.count += 1
+}
+priv fn BackupZip.finish(move z: BackupZip) -> std.bytes.Bytes {
+    let start = z.data.len().to_u32()
+    z.data.push_bytes(z.index.view_of())
+    z.data.push_u32_le(0x06054b50)
+    z.data.push_u16_le(0)
+    z.data.push_u16_le(0)
+    z.data.push_u16_le(z.count.to_u16())
+    z.data.push_u16_le(z.count.to_u16())
+    z.data.push_u32_le(z.index.len().to_u32())
+    z.data.push_u32_le(start)
+    z.data.push_u16_le(0)
+    move z.data
+}
+priv struct BackupSource { path: str, slot: u64, asset: bool }
+priv fn backup_order(a: BackupSource,b: BackupSource) -> std.Ordering {
+    std.text.cmp(a.path,b.path)
+}
+pub fn PortableBackup.folder_zip(b: PortableBackup) -> std.bytes.Bytes fails { WriteError } {
+    let z = BackupZip {}
+    let h = b.log.history
+    let sources: Vec<BackupSource> = []
+    for i in 0..h.assets.keys.len() {
+        sources.push(BackupSource {path:h.assets.keys[i].clone(),slot:i,asset:true})
+    }
+    for i in 0..h.records.len() {
+        if !h.records[i].live { continue }
+        sources.push(BackupSource {path:h.records[i].path.clone(),slot:i,asset:false})
+    }
+    sources.sort_by(backup_order)
+    for item in sources {
+        if item.asset { z.add(item.path,h.assets.items[item.slot].text)?; continue }
+        let r = h.records[item.slot]
+        if r.file_kind.is_empty() { z.add(r.path,r.document)? }
+        else {
+            let loc = b.by_revision.get(r.content.field("revision")) ?? { fail rejection("missing_attachment") }
+            z.add(r.path,b.data.view_range(loc.start,loc.end))?
+        }
+    }
+    z.finish()
+}
+
+// A zero return indicates rejection. A short buffer is left untouched and
+// receives the required length, just like the replay interface.
+@export("mdbase_backup_zip")
+pub fn backup_zip(input: [u8],mut dest: [u8]) -> u64 {
+    if input.len() > 134217786 { return 0 }
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(input)
+    let backup = PortableBackup.open(move data) ?? { return 0 }
+    let zip = backup.folder_zip() ?? { return 0 }
+    if dest.len() >= zip.len() {
+        for i in 0..zip.len() { dest[i] = zip.byte(i) }
+    }
+    zip.len()
+}
+
+test "a folder ZIP rejects path conflicts, hidden files and unsafe names" {
+    let zip = BackupZip {}
+    zip.add("Map.md","data")?
+    zip.add("docs/note.md","")?
+    assert (try zip.add("map.md/bad.md","")) is .Err
+    assert (try zip.add("map.MD","")) is .Err
+    assert (try zip.add("docs","")) is .Err
+    assert (try zip.add("dirs/.hidden/file","")) is .Err
+    assert (try zip.add("../unsafe","")) is .Err
+    assert (try zip.add("dir/file:stream","")) is .Err
+    let out = zip.finish()
+    assert std.bytes.load_u32_le(out.view_of(),0) == 0x04034b50
+    assert std.bytes.load_u32_le(out.view_of(),out.len()-22) == 0x06054b50
+}

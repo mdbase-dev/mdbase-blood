@@ -233,6 +233,7 @@ pub fn Replica.exchange(mut s: Replica,input: Value) -> Value fails { WriteError
     let service = s.device.is_empty()
     match action {
         "verify" => valid_result(true)
+        "backup" => s.backup_manifest()?
         "view" => s.view()
         "witness" => s.witness(input.field("id"))?
         "submit" if !service => s.capture(input)?
