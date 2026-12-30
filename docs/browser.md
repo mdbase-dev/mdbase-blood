@@ -46,3 +46,43 @@ Ordinary validation errors and a mismatched local `ifVersion` give the usual ses
 Each changing command first runs on the private WASM session. The host compares the resulting snapshot with the previous one. It then checks the expected identity and version and writes changed rows and the new head in **one IndexedDB transaction**. A change of position can rewrite rows even if their text stayed the same. Saves are serialized within a session. A successful reply is issued after the transaction completes. A failed transaction restores the last committed local snapshot before accepting more commands. A failure during restoration leaves the session unusable. Reopen from storage in that case.
 
 The browser controls quota, eviction and the lifetime of an origin. Storage access can be unavailable, especially for a file URL or private browsing. This is local plaintext accessible to scripts with the same origin. Keep independent backups. The browser library does not synchronize devices, save attachments or monitor a folder. Large collections need enough memory for the source map, engine and transient snapshots. The offline example also limits imports and saved copies to 15,000 files and 24 MiB of path and source bytes.
+
+## Saved offline peers
+
+Use `openBrowserReplicas` to keep a [resident peer or ordered log](replica.md#resident-peers) through reloads. This library has a separate IndexedDB database named `mdbase-blood-replicas/<database>`. It runs in a secure window or worker with IndexedDB, Web Crypto and WebAssembly.
+
+```js
+import {openBrowserReplicas} from 'mdbase-blood/browser';
+
+const library=await openBrowserReplicas(wasmBytes,{database:'expedition'});
+const options={collection:'survey'};
+let field,log;
+try {
+  const known=new Set((await library.list()).map(row=>row.name));
+  field=known.has('Field')?await library.open('Field'):
+    await library.create('Field',{...options,device:'phone'});
+  log=known.has('Order')?await library.openLog('Order'):
+    await library.createLog('Order',options);
+  await field.submit('new-station',{op:'create',id:'fern',path:'Fern.md',document:'First sample\n'});
+  await field.sync(log);
+  console.log(await field.record('Fern.md'),field.info.version);
+} finally {
+  await field?.close();
+  await log?.close();
+  library.close();
+}
+```
+
+Methods follow the async session client. Both `create` and `createLog` also accept `{archive}` from a compatible endpoint on either backend. This is a restore of the same identity. Give a new writer a fresh device ID and the same initial seed instead. `serialize()` produces a complete, portable archive. Keep a separate copy of important work. Local storage can be evicted.
+
+An open handle has its own last published snapshot. Call `refresh()` to load a newer commit from another tab. Serialize calls to `sync` per peer. An outdated writer fails with `concurrent_modification`. Keep draft text before refreshing or closing and review it against the new copy. A removed and recreated name has a new identity and requires an explicit open. To remove a saved copy, use `library.remove(peer.info)` with a current version.
+
+Each successful state change adds one local version, starting with version 1 at creation. A retry with no effect leaves the version alone. The version in `info` controls guards. The sequence in `head` identifies the confirmed log prefix. These can differ even when the queue is empty.
+
+### Replay and interrupted saves
+
+The browser stores a full checked archive and up to 63 command rows. A row links the preceding checksum, collection handle, version, exact command and the result returned by Blood. Only the final checksum is needed in the head. Reopening replays the commands and verifies all of this information. The next change after 64 rows replaces the journal with a new complete archive in one transaction. The archive still includes all confirmed entries and rejected work.
+
+A commit checks the saved identity and version and changes the rows and head together. Engine and digest work happens outside the IndexedDB transaction. If publication fails, queued readers wait for restoration of the old engine. If recovery itself fails the handle stops. Close it and reopen from a known good copy.
+
+These files are plaintext. Checksums detect accidental damage or different replay results. They provide no authentication, and a malicious writer with database access could replace the entire history. The tests include [a controlled storage adapter](../test/browser-replica.test.mjs) for quota failures, checkpoint interruption, stale snapshots and altered rows.

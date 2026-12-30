@@ -4,10 +4,24 @@ import { openReplica, openReplicaLog, loadEngine, loadTypePack, openDirectory, o
 import { openIndexedSession } from 'mdbase-blood/indexed';
 import { Collection as Local, MdbaseError, type Record as Note } from 'mdbase-blood/local';
 import { RuntimeStore } from 'mdbase-blood/runtime';
+import { openBrowserReplicas, type ReplicaLibrary } from 'mdbase-blood/browser';
 import { ReplicaFolder } from 'mdbase-blood/replica-folder';
 import { StoredReplica, StoredReplicaLog } from 'mdbase-blood/replica-store';
 import { Replica, ReplicaLog, type Transport } from 'mdbase-blood/replica';
 import { openHistoryStore, type Commit } from 'mdbase-blood/store';
+
+async function inWorker(bytes:ArrayBuffer) {
+  const library:ReplicaLibrary=await openBrowserReplicas(bytes,{database:'reading'});
+  try{
+    await using desk=await library.create('Desk',{device:'desk',collection:'books'});
+    await using log=await library.createLog('Order',{collection:'books'});
+    await desk.submit('first',{op:'create',id:'a',path:'Book.md',document:'A\n'},{ifVersion:desk.info.version});
+    await desk.sync(log);
+    await desk.refresh();
+    return await desk.record('Book.md');
+  }finally{library.close();}
+}
+void inWorker;
 
 {
   await using writer=await openReplica({device:'field',collection:'reports',backend:'wasm'});

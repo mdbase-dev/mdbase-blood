@@ -37,3 +37,44 @@ export class BrowserStoreError extends Error {
 }
 
 export function openBrowserLibrary(bytes: Source, options?: {database?: string}): Promise<BrowserLibrary>;
+
+import type {ReplicaSession, LogSession, LogStart, PeerStart} from './replica-session.mjs';
+
+export interface SavedReplicaInfo {
+  readonly name:string;
+  readonly id:string;
+  readonly kind:'log'|'peer';
+  readonly collection:string;
+  readonly device?:string|undefined;
+  /** Durable local version. Separate from the shared sequence. */
+  readonly version:number;
+  readonly seq:number;
+  readonly hash:string;
+  readonly pending:number;
+  readonly created:number;
+  readonly updated:number;
+  /** Version of the latest complete archive. */
+  readonly base:number;
+  /** Number of stored journal rows including the archive. */
+  readonly count:number;
+  /** UTF-8 bytes in the stored archive and command text. */
+  readonly bytes:number;
+  readonly checksum:string;
+}
+interface SavedHandle {
+  readonly info:SavedReplicaInfo;
+  readonly version:number;
+  refresh():Promise<boolean>;
+}
+export type SavedReplica = ReplicaSession & SavedHandle;
+export type SavedReplicaLog = LogSession & SavedHandle;
+export interface ReplicaLibrary {
+  list():Promise<SavedReplicaInfo[]>;
+  create(name:string,options:PeerStart):Promise<SavedReplica>;
+  createLog(name:string,options:LogStart):Promise<SavedReplicaLog>;
+  open(name:string):Promise<SavedReplica>;
+  openLog(name:string):Promise<SavedReplicaLog>;
+  remove(expected:SavedReplicaInfo):Promise<void>;
+  close():void;
+}
+export function openBrowserReplicas(bytes:Source,options?:{database?:string}):Promise<ReplicaLibrary>;
