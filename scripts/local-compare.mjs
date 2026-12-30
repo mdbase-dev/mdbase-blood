@@ -20,7 +20,7 @@ const steps=Number(values.steps);
 assert.ok(Number.isSafeInteger(steps)&&steps>=0&&steps<=5000);
 const suites=new RegExp(values.filter);
 const targets=values.backend?[values.backend]:['native','wasm'];
-for(const name of targets)assert.ok(['native','wasm'].includes(name));
+for(const name of targets)assert.ok(['native','wasm','standalone'].includes(name));
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const bytes=(a,b)=>Buffer.compare(Buffer.from(a),Buffer.from(b));

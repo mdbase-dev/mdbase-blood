@@ -321,6 +321,12 @@ The Rust client had the fastest saves and reopen. A warm metadata scan can use a
 
 Blood's default save checks the folder for outside edits. A separate run with `--vault --targets --runs 3` measured 9.30 ms for native saves and 4.33 ms for WASM saves. This opt-in mode narrows the check for eligible edits. It can miss changes in unrelated files until the next scan. See [folder write checks](local.md).
 
+### Direct Blood host
+
+`make library-tests` builds an independent Blood client and a separate interruption probe. The client creates linked notes, guards a revision, renames the target and reopens by ID and by its old path. The probe exercises 77 process deaths across three writer and recovery combinations. These cover interrupted renames with backlink updates and deletions, competing edits, held versions and interrupted SQL commits. This exercises process death on a live filesystem. Physical disk failure and power loss remain untested.
+
+With six app fixtures, `make library-parity` matched Rust on 2,273 of 2,275 folder operations, including all 179 application operations. Two checks intentionally preserve the previously accepted view after the same rejected schema reappears. The upstream JS suite passed all 35 tests. See [host usage](library.md).
+
 ## Offline browser
 
 [The browser suite](../scripts/test-browser.mjs) ran 49 named checks on the generated HTML over a local file URL in desktop Chrome, including 390 and 320 pixel layouts. It covered folder import, JSON export, input escaping, typed filters, renames, merges, saved Bases views, 10,000 generated records, saved collections across reloads, stale drafts and deletion followed by name reuse. A second tab injected a synchronous exception after requesting both IndexedDB puts. The pending file and metadata changes were absent on reload. The run recorded no page errors or HTTP requests. The separate [storage adapter tests](../test/browser-library.test.mjs) exercise queued operations, time-only changes, rollback, reordering, collection identity and restoration with real WASM. See [browser setup](../examples/browser/README.md).

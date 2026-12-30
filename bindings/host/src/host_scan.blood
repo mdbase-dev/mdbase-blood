@@ -1,0 +1,157 @@
+namespace mdbase
+
+// The live observation and the admitted read view may differ. Skipped
+// records, refused catalogs and conflicting edits all keep their disk
+// state separate from the bytes visible to a reader.
+priv struct HostScan {
+    disk: FolderView = FolderView {}
+    stamps: Map<str,FileStamp> = Map.new()
+    skipped: Map<str,str> = Map.new()
+    refusal: Value = missing()
+    layout: DirectoryCut = DirectoryCut {}
+    seen: u64 = 0
+}
+priv fn definition_issue(path: str,reason: str) -> Value {
+    let large = reason == "oversized"
+    let info = single("code",string(if large { "resource_ingest_document_limit" } else { "resource_rejected" }))
+    info.put("severity",string("error"))
+    info.put("location",string(path))
+    info.put("type",nil())
+    info.put("details",single("reason",string(reason)))
+    info.put("message",string(if large { "A definition or configuration file exceeds the 1 MiB limit." }
+                                else { "A configuration or definition file could not be admitted." }))
+    Value {kind:.List,items:[move info]}
+}
+priv fn skip_hosted(mut scan: HostScan,path: str,reason: str) {
+    scan.skipped.insert(path.clone(),reason.clone())
+    if scan.refusal.kind is .List { return }
+    if path == "mdbase.yaml" || path == "mdbase.lock.yaml" || path == "mdbase.provisions.yaml" {
+        scan.refusal = definition_issue(path,reason)
+        return
+    }
+    for prefix in scan.layout.definitions {
+        if path.starts_with(prefix) { scan.refusal = definition_issue(path,reason); return }
+    }
+}
+priv fn large_digests(db: IdentityDb,path: str,size: u64,pending: Value) -> Vec<str> needs { LocalSql } fails { CliError } {
+    let permitted: Vec<str> = []
+    if size > 67108864 { return move permitted }
+    let row = db.one("SELECT digest FROM accepted WHERE path=? AND length(content)=?",[string(path),integer(size.to_i64())])?
+    if row.kind is .Object { permitted.push(row.field("digest")) }
+    for entry in pending.items {
+        if entry.field("name") == path {
+            for key in ["old","new"] {
+                let value = entry.field(key)
+                if !value.is_empty() { permitted.push(move value) }
+            }
+            break
+        }
+    }
+    permitted
+}
+priv fn hosted_file_identity(dir: std.os.DirFd,path: str,stamp: FileStamp) -> str needs { std.os.Libc } fails { CliError } {
+    let birth = host_birth(dir,path,stamp)?
+    "${stamp.dev}:${stamp.lo}:$birth"
+}
+priv fn read_hosted(mut scan: HostScan,root: str,dir: std.os.DirFd,db: IdentityDb,path: str,pending: Value)
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    scan.seen += 1
+    if over_budget(scan.disk.constrained,scan.seen,0) { fail host_failure("too_large","Too many collection files") }
+    let reason = check_path(path)
+    if reason != "ok" { skip_hosted(mut scan,path,reason); return }
+    let absolute = "$root/$path"
+    let stamp = file_stamp(absolute)?
+    let allowed: Vec<str> = []
+    if stamp.bytes > 1048576 {
+        allowed = large_digests(db,path,stamp.bytes,pending)?
+        if allowed.is_empty() { skip_hosted(mut scan,path,"oversized"); return }
+    }
+    if over_budget(scan.disk.constrained,0,scan.disk.bytes+stamp.bytes) { fail host_failure("too_large","Collection exceeds the local snapshot limit") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(absolute,stamp.bytes) ?? { fail journal_conflict(path) }
+    if bytes.len() != stamp.bytes || file_stamp(absolute)? != stamp { fail journal_conflict(path) }
+    let text = bytes.to_str() ?? { skip_hosted(mut scan,path,"invalid_utf8"); return }
+    if stamp.bytes > 1048576 && !allowed.contains(journal_hash(text)) {
+        skip_hosted(mut scan,path,"oversized")
+        return
+    }
+    let id = hosted_file_identity(dir,path,stamp)?
+    scan.stamps.insert(path.clone(),stamp)
+    view_put(mut scan.disk,path,move text,id,integer(floor_div(stamp.modified,1000000)))?
+}
+
+priv fn observe_host(lease: HostLease,db: IdentityDb,pending: Value,publishing: bool)
+    -> HostScan needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    verify_lease(lease)?
+    let root = lease.root
+    let before = root_stat(root)?
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot open the collection") }
+    defer dir.close_quiet()
+    let scan = HostScan {disk:FolderView {constrained:lease.constrained}}
+    if !publishing && journal_stat("$root/.mdbase-blood-txn")?.is_some() { fail journal_busy() }
+    if require_regular("$root/mdbase.yaml")? is .None { fail journal_conflict("mdbase.yaml") }
+    read_hosted(mut scan,root,dir,db,"mdbase.yaml",pending)?
+    let catalog = open_collection(single("files",scan.disk.files.clone())).discovery()
+    for ext in catalog.extensions { add_unique(mut scan.layout.extensions,ext) }
+    let types = catalog.types_folder
+    let contracts = catalog.contracts_folder
+    scan.layout.definitions = ["$types/","$contracts/"]
+    let folders: Vec<str> = [""]
+    while !folders.is_empty() {
+        let prefix = folders.try_pop() ?? { break }
+        let sub = if prefix.is_empty() { root.clone() } else { "$root/" }
+        if !prefix.is_empty() { sub.push(prefix[0..prefix.len()-1]) }
+        let local = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if local.kind != .Dir { fail journal_conflict(sub) }
+        // Names without a UTF-8 spelling cannot be addressed by the
+        // collection API. Leave them on disk as the Node host does.
+        let listing = std.sys.Fs.list_lossless(sub) ?? { fail cli_error("Cannot list directory: $sub") }
+        let entries = listing.entries
+        if !prefix.is_empty() {
+            let nested = for entry in entries { if entry.name == "mdbase.yaml" { break true } } else { false }
+            if nested {
+                let marker = "${prefix}mdbase.yaml"
+                view_put(mut scan.disk,marker,"","",nil())?
+                scan.stamps.insert(marker.clone(),FileStamp {})
+                continue
+            }
+        }
+        entries.sort_by(dir_entry_order)
+        for entry in entries {
+            let name = entry.name
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            let key = "$prefix$name"
+            if entry.kind is .Dir { folders.push("$key/") }
+            else if entry.kind is .File && key != "mdbase.yaml" && discovered_path(scan.layout,key) {
+                read_hosted(mut scan,root,dir,db,key,pending)?
+            }
+        }
+        let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if !same_directory(local,after) || after.changed.ns != local.changed.ns { fail journal_conflict(sub) }
+    }
+    if !publishing && journal_stat("$root/.mdbase-blood-txn")?.is_some() { fail journal_busy() }
+    if before.changed.ns != root_stat(root)?.changed.ns { fail journal_conflict(root) }
+    verify_lease(lease)?
+    scan
+}
+priv fn scan_skipped(scan: HostScan) -> Value {
+    let names = scan.skipped.keys()
+    names.sort()
+    let rows = list()
+    for key in names {
+        let reason = scan.skipped.get(key) ?? { continue }
+        rows.items.push(single("path",string(key)).with("reason",string(reason)))
+    }
+    rows
+}
+priv fn scan_unchanged(old: HostScan,now: HostScan) -> bool {
+    if old.stamps.len() != now.stamps.len() || old.skipped.len() != now.skipped.len() { return false }
+    for path in old.disk.files.keys {
+        let a = old.stamps.get(path) ?? { return false }
+        let b = now.stamps.get(path) ?? { return false }
+        if a != b { return false }
+    }
+    for path in old.skipped.keys() {
+        if (old.skipped.get(path) ?? "") != (now.skipped.get(path) ?? "") { return false }
+    }
+    true
+}

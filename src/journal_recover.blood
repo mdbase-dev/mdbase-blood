@@ -82,11 +82,15 @@ priv fn journal_recover(root: str,apply: bool) -> Value
     let held = lock_writer(root,fd)?
     recover_owned(root,apply,held)?
 }
-priv fn recover_owned(root: str,apply: bool,held: Option<std.sys.Stat>) -> Value
+priv fn recover_owned(root: str,apply: bool,held: Option<std.sys.Stat>,expected_id: str = "",expected_digest: str = "") -> Value
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
     let owner = journal_owner()?
     let host = owner.field("host")
     let inspected = journal_inspect(root,host)?
+    if (!expected_id.is_empty() && inspected.id != expected_id) ||
+       (!expected_digest.is_empty() && inspected.digest != expected_digest) {
+        fail journal_invalid("a different file transaction needs recovery")
+    }
     inspected.require_dead()?
     let result = inspected.plan()
     if !apply { return result }

@@ -1,4 +1,4 @@
-// Run with "node examples/local.mjs [native|wasm]". All edits happen in
+// Run with "node examples/local.mjs [native|wasm|standalone]". All edits happen in
 // one fresh disposable folder under the working directory.
 import assert from 'node:assert/strict';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {Collection} from 'mdbase-blood/local';
 
 const backend=process.argv[2]??'wasm';
-const root=mkdtempSync(join(process.cwd(),'mdbase-demo-'));
+const root=mkdtempSync(join(process.env.MDBASE_TEST_DIR||process.cwd(),'mdbase-demo-'));
 let db;
 try {
   db=await Collection.init(root,{name:'Field notes',timezone:'UTC'},{backend});

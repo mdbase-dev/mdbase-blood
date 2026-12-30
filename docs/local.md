@@ -1,6 +1,6 @@
 # Host a Markdown folder
 
-`mdbase-blood/local` is an asynchronous Node library for the on-disk collection API of [mdbase](https://mdbase.dev). It keeps a Blood session alive for repeated reads and writes. Each open handle uses a dedicated worker. The host supplies the clock, entropy, SQLite, file operations and a Linux lock helper. The engine can run natively or in WebAssembly. There is no cloud account or background service.
+`mdbase-blood/local` is an asynchronous Node library for the on-disk collection API of [mdbase](https://mdbase.dev). It keeps a Blood session alive for repeated reads and writes. Each open handle uses a dedicated worker. With `backend:"wasm"` (default) or `"native"` the worker supplies the clock, entropy, SQLite, file operations and a Linux lock helper. With `backend:"standalone"` it starts the [Blood folder host](library.md), which handles the complete operation including SQLite. Build the latter with `make native-library`. There is no cloud account or background service.
 
 Use a disposable, trusted local folder. An existing collection with no configuration must be initialized explicitly. Build both targets and run [the example](../examples/local.mjs) with Node.js 22.18 or newer on Linux.
 
@@ -69,6 +69,8 @@ Resolutions pass through normal validation. Multiple affected records, unrelated
 - A tracked definition or configuration file can use up to 1 MiB. The combined registry can use 8 MiB across 1,024 files. Blood checks dependent operations and the intermediate catalog if changes must cross the 1,000-operation boundary. A rejected scan retains the last accepted view, including record text. Repair the files and rescan. The accepted catalog can be empty after a failed first scan.
 - `.mdbase/blood/blood-v1.sqlite` contains UUIDs, path aliases, file metadata, a pending journal decision and **one plaintext copy of accepted document contents**. Protect it like the notes. A held API save may be present only there. Use `stateDir` to select a private directory on a trusted local filesystem. A custom location binds to the root filesystem identity. The store is independent of the Rust library's IDs and cache. Do not swap their databases or mix hosts on an active collection.
 - The OS lock at `.mdbase/host.lock` coordinates library and command-line writers. A descriptor for another app can block opening. `takeOver:true` can override a leftover descriptor after the other host has closed. It cannot override the OS lock. If a process dies during a batch, reopen with the same state location so the journal and identity update can be reconciled. Back up the folder and state together before manual recovery.
+
+The three backends share the same local identity store and accepted bytes. You can switch at a close and reopen. Blood clients can also import [LocalFolder](library.md#link-it-into-a-blood-application) and own the host directly.
 
 ## Try the existing JavaScript package
 

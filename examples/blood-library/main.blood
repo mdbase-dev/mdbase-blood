@@ -1,0 +1,63 @@
+namespace fieldnotes
+
+// This example is a separate application, linked to the source package.
+// Give it a fresh directory, or open a collection to read the saved view.
+priv fn ok(reply: mdbase.Value) -> mdbase.Value fails { mdbase.CliError } {
+    if reply.has("ok") { return reply.get("ok") }
+    let error = reply.get("error")
+    fail mdbase.CliError {code:error.field("code"),message:error.field("message")}
+}
+priv fn create_demo(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { mdbase.CliError } {
+    std.sys.Fs.create_dir(root) ?? { fail mdbase.CliError {message:"Supply a new directory for --demo"} }
+    let init = mdbase.single("name",mdbase.string("Field notes"))
+    let folder = mdbase.LocalFolder.open(root,mdbase.single("init",move init))?
+    defer mdbase.close_folder(move folder)
+
+    let sample = mdbase.strict_json(
+        "[{\"op\":\"create\",\"path\":\"Camp.md\",\"frontmatter\":{\"region\":\"East\",\"n\":1}},{\"op\":\"create\",\"path\":\"Plan.md\",\"body\":\"Meet at [[Camp]].\\n\"}]"
+    ) ?? { fail mdbase.CliError {message:"Invalid example batch"} }
+    let _ = ok(folder.batch(sample))?
+    let camp = ok(folder.get(mdbase.string("Camp.md")))?
+    let guard = mdbase.single("ifRevision",camp.get("revision"))
+    let patch = guard.with("set",mdbase.single("n",mdbase.integer(2)))
+    let current = ok(folder.update(camp,patch))?
+    let stale = folder.rename(camp,"Wrong.md",guard)
+    if stale.get("error").field("code") != "conflict" {
+        fail mdbase.CliError {message:"The stale save should have been refused"}
+    }
+    let cursor = ok(folder.changes(""))?.field("cursor")
+    let latest = mdbase.single("ifRevision",current.get("revision")).with("updateRefs",mdbase.boolean(true))
+    let _ = ok(folder.rename(camp,"Ridge.md",latest))?
+    let linked = ok(folder.document(mdbase.string("Plan.md")))?
+    let receipt = mdbase.single("id",camp.get("id")).with("link",move linked)
+    receipt.put("changes",ok(folder.changes(cursor))?.get("changes"))
+    receipt.put("backlinks",ok(folder.links(camp))?.get("backlinks"))
+    receipt.put("refused",stale.get("error").get("code"))
+    move receipt
+}
+
+priv fn run(args: Vec<str>) -> mdbase.Value needs { mdbase.LibraryHost } fails { mdbase.CliError } {
+    if args.len() < 1 || args.len() > 2 || (args.len() == 2 && args[1] != "--demo") {
+        fail mdbase.CliError {message:"Usage: example FOLDER [--demo]"}
+    }
+    let result = if args.len() == 2 { create_demo(args[0])? } else { mdbase.obj() }
+    // Open another connection to show the stored ID and old name survive.
+    let folder = mdbase.LocalFolder.open(args[0],mdbase.obj())?
+    defer mdbase.close_folder(move folder)
+    result.put("byOldName",ok(folder.get(mdbase.string("Camp.md")))?)
+    let filter = mdbase.single("where",mdbase.string("region == \"East\" && n == 2"))
+    result.put("view",ok(folder.query(filter))?)
+    result.put("problems",ok(folder.validate())?)
+    move result
+}
+pub fn main() {
+    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql } {
+        match try run(std.os.args()) {
+            .Ok(result) => { let _ = try std.sys.Stdio.write_out(result.reply_json()) }
+            .Err(e) => {
+                std.sys.Stdio.eprintln(e.message)
+                std.sys.Process.exit(1u8)
+            }
+        }
+    }
+}

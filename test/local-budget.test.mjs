@@ -25,7 +25,8 @@ async function refusal(db,reason) {
   assert.equal(report.diagnostics[0].severity,'error');
 }
 
-for(const backend of ['native','wasm']) {
+const localBackends=process.env.MDBASE_TEST_STANDALONE?['standalone']:['native','wasm'];
+for(const backend of localBackends) {
   test(backend+' bootstrap rejects 1,025 tracked resources, then validates 1,024 across the operation boundary',async t=>{
     const root=directory(t);
     for(let i=0;i<1024;i++) {

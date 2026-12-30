@@ -1,0 +1,43 @@
+// Only included in the separately staged interruption executable.
+// Exercise the real statements and real SQLite commits, including
+// rollback of an uncommitted replacement of identity rows.
+#include <sqlite3.h>
+#include <signal.h>
+#include <string.h>
+#include <stdlib.h>
+
+static _Thread_local int transaction;
+static void interrupt_after(const char *point) {
+    const char *cut = getenv("MDBASE_TEST_KILL_AFTER");
+    if (cut && !strcmp(cut,point)) raise(SIGKILL);
+}
+
+static int observed_step(sqlite3_stmt *statement) {
+    const char *sql = sqlite3_sql(statement);
+    int prepare = sql && !strncmp(sql,"INSERT INTO pending ",20);
+    int finish = sql && !strncmp(sql,"DELETE FROM pending ",20);
+    if (prepare) interrupt_after("before-prepare");
+    if (finish) interrupt_after("before-identity");
+    int rc = sqlite3_step(statement);
+    if (rc == SQLITE_DONE) {
+        if (prepare) interrupt_after("prepared");
+        if (finish) {
+            transaction = 1;
+            interrupt_after("during-identity");
+        }
+    }
+    return rc;
+}
+
+static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void *arg, char **message) {
+    int finish = transaction && !strcmp(sql,"COMMIT");
+    if (finish) interrupt_after("before-commit");
+    int rc = sqlite3_exec(db,sql,f,arg,message);
+    if (finish && rc == SQLITE_OK) {
+        transaction=0;
+        interrupt_after("identity");
+    }
+    return rc;
+}
+#define sqlite3_step observed_step
+#define sqlite3_exec observed_exec

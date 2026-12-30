@@ -55,7 +55,7 @@ const common=new Map();
 const median=xs=>xs.toSorted((a,b)=>a-b)[Math.floor(xs.length/2)];
 console.log('Fixture',values.vault?'migrated':'synthetic',Object.keys(files).length,'files,',tasks,'tasks,',runs,'samples');
 for(const backend of targets) {
-  assert.ok(['native','wasm','rust'].includes(backend));
+  assert.ok(['native','wasm','standalone','rust'].includes(backend));
   let api=Collection,options={backend,writeCheck:values.targets?'targets':'folder'};
   if(backend==='rust') {
     process.env.MDBASE_NATIVE=resolve('.reference/node/rust.node');

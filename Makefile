@@ -47,6 +47,35 @@ blood-bench:
 desktop-client:
 	BLOOD="$(BLOOD)" scripts/test-desktop-client
 
+# Optional direct SQLite host. The plain CLI and Wasm have no SQLite link.
+HOST_SOURCES := $(SOURCES) $(wildcard bindings/host/src/*.blood) bindings/host/package.blood bindings/host/sqlite.c scripts/blood-host templates/mdbase/README.md
+.PHONY: native-library library-race library-package library-client library-check library-interrupt library-tests library-parity
+native-library: build/mdbase-local
+build/mdbase-local: $(HOST_SOURCES) | build
+	BLOOD="$(BLOOD)" scripts/blood-host build
+	touch $@
+build/host-probe: $(HOST_SOURCES) bindings/host/test/library_probe.blood test/journal_probe.blood bindings/host/test/host_probe.h | build
+	BLOOD="$(BLOOD)" scripts/blood-host probe
+	touch $@
+library-package:
+	BLOOD="$(BLOOD)" scripts/blood-host package
+library-client:
+	BLOOD="$(BLOOD)" scripts/blood-host client
+library-check:
+	BLOOD="$(BLOOD)" scripts/blood-host check
+	BLOOD="$(BLOOD)" scripts/blood-host test
+library-interrupt: all native-library build/host-probe
+	MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
+library-tests: all native-library library-check library-client library-interrupt
+	MDBASE_BLOOD_BACKEND=standalone MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local.test.mjs test/local-budget.test.mjs test/native-library.mjs
+	node --no-warnings examples/local.mjs standalone
+library-race: all native-library
+	node --no-warnings scripts/local-race.mjs --standalone
+library-parity: all native-library
+	@test -f .reference/node/rust.node || { echo 'Build the Connect reference with make node-oracle first.' >&2; exit 1; }
+	scripts/package-tests --compare --backend standalone --steps 1536 $(foreach path,$(wildcard build/apps/*.json),--apps $(path))
+	scripts/package-tests --standalone
+
 .PHONY: offline conformance host journal-model journal-interrupt store-interrupt store-race local-interrupt
 host: all
 	node --no-warnings --test --test-concurrency=1 test/*.test.mjs
@@ -243,7 +272,7 @@ local-parity: all
 	scripts/package-tests --native
 
 .PHONY: package
-package: all
+package: all $(if $(or $(wildcard build/mdbase-local),$(filter 1,$(HOST_LIBRARY))),native-library)
 	node scripts/check-package.mjs
 
 .PHONY: bundle offline-kit

@@ -1,0 +1,88 @@
+namespace mdbase
+
+priv fn host_failure(code: str,message: str) -> CliError { CliError {code:code.clone(),message:message.clone()} }
+priv fn store_failure(message: str) -> CliError { host_failure("store",message) }
+pub fn library_failure(error: CliError) -> Value {
+    let help = match error.code {
+        "conflict" => "The folder changed. Rescan and check the record before retrying."
+        "store" => "Check the identity database and file journal. Keep a copy of the collection."
+        "invalid_path" => "Use a regular file or real directory without redirects."
+        "already_hosted" => "Close the other host, or open the collection through it."
+        "invalid_json" | "invalid_input" => "Pass a valid command and a JSON object."
+        "not_a_collection" => "Use init to create the collection or choose a folder containing mdbase.yaml."
+        _ => "Check the folder, the host lock and any interrupted file transaction."
+    }
+    let detail = local_error(error.code,error.message,help)
+    if error.code == "conflict" { detail.put("reason",string("concurrent_modification")) }
+    if error.code == "already_hosted" {
+        detail.put("host",if error.host.is_empty() { nil() } else { string(error.host) })
+        detail.put("stale",boolean(error.stale))
+    }
+    if !error.path.is_empty() { detail.put("path",string(error.path)) }
+    single("error",move detail)
+}
+priv fn library_writes(name: str) -> bool { name == "apply" || name == "batch" || name == "resolve_hold" }
+
+priv fn hosted_call(mut folder: LocalFolder,name: str,input: Value) -> Value needs { LibraryHost } fails { CliError } {
+    if !folder.state.fault.is_empty() { fail store_failure(folder.state.fault) }
+    assert_ownership(folder)?
+    match name {
+        "root" => return single("ok",string(folder.lease.root))
+        "changes" => return single("ok",feed_since(folder.state.feed,input.get("cursor")))
+        "scan_report" => return single("ok",scan_report(folder.state))
+        "status" => {
+            let out = single("holds",integer(folder.state.holds.items.len().to_i64()))
+            out.put("pending",integer(0))
+            out.put("unresolved",integer(0))
+            return single("ok",move out)
+        }
+        "holds" => return single("ok",folder.state.holds.clone())
+        "rescan" => {
+            refresh_host(mut folder.state,folder.lease,folder.file,folder.db,false)?
+            return single("ok",nil())
+        }
+        "settle" => return single("ok",boolean(settle_host(mut folder,input)?))
+        _ => {}
+    }
+    let now = hosted_now()
+    let args = single("action",string("local_call")).with("name",string(name))
+    args.put("input",input.clone())
+    args.put("clock_ms",integer(now))
+    args.put("clock",string(format_timestamp(now/1000,(now%1000)*1000000)))
+    if !folder.timezone.is_empty() { args.put("timezone",string(folder.timezone)) }
+    let resolution = missing()
+    if library_writes(name) {
+        args.put("seed",string(cli_seed()?))
+        args.put("identity_seed",string(cli_seed()?))
+    }
+    if name == "resolve_hold" {
+        resolution = held_input(folder.state,parsed_uuid(input.field("id")))
+        args.put("action",string("local_resolve"))
+        if resolution.kind is .Object { args.put("held",resolution.clone()) }
+    }
+    let reply = folder.state.engine.command(args)
+    if reply.has("error") { return single("error",reply.get("error")) }
+    if !reply.get("valid").yes() || !reply.has("ok") { fail observation_error(reply) }
+    if reply.has("effects") { deliver_draft(mut folder,reply,input,resolution)? }
+    let answer = reply.get("ok")
+    if name == "validate" && !folder.state.rejected.items.is_empty() {
+        for row in folder.state.rejected.items { answer.items.push(row.clone()) }
+        answer.items.sort_by(local_path_order)
+    }
+    single("ok",move answer)
+}
+
+// Match the ok/error envelope of the other folder host, including
+// structured query issues and missing records (a successful null).
+pub fn LocalFolder.call(mut folder: LocalFolder,name: str,input: Value) -> Value needs { LibraryHost } {
+    match try hosted_call(mut folder,name,input) {
+        .Ok(answer) => move answer
+        .Err(problem) => library_failure(problem)
+    }
+}
+pub fn LocalFolder.get(mut folder: LocalFolder,target: Value) -> Value needs { LibraryHost } {
+    folder.call("get",single("target",as_local_target(target)))
+}
+pub fn LocalFolder.query(mut folder: LocalFolder,query: Value) -> Value needs { LibraryHost } {
+    folder.call("query",single("query",query.clone()))
+}

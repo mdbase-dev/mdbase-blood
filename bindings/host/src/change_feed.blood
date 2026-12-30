@@ -1,0 +1,109 @@
+namespace mdbase
+
+// Cursors belong to one open host. Versions between groups identify
+// complete snapshots. A third component resumes part of a large group.
+// Bound memory, including when an initial scan observes 100,000 writes.
+priv struct FolderEvent { version: u64, index: u64, change: Value }
+priv struct FolderFeed {
+    epoch: u64
+    version: u64 = 0
+    low: u64 = 0
+    oldest: u64 = 0
+    events: Vec<FolderEvent> = []
+    seen: Map<str,str> = Map.new()
+}
+priv fn feed_epoch() -> u64 needs { std.sys.Random } fails { CliError } {
+    let bytes = std.sys.Random.bytes(8) ?? { fail cli_error("Cannot start the change feed") }
+    let out = 0u64
+    for b in bytes { out = out*256+b.to_u64() }
+    out
+}
+priv fn append_feed(mut feed: FolderFeed,old: Map<str,Value>,delta: Value,touched: Value) {
+    let visible: Map<str,Value> = Map.new()
+    for row in touched.items { visible.insert(row.field("id"),row.clone()) }
+    for row in delta.get("put").items { visible.insert(row.field("id"),row.clone()) }
+    for id in delta.get("remove").items {
+        let prior = old.get(id.text) ?? missing()
+        visible.insert(id.text.clone(),single("path",string(prior.field("path"))))
+    }
+    if visible.is_empty() { return }
+    let version = feed.version+1
+    feed.version += 2
+    let keys = visible.keys()
+    keys.sort()
+    let index = 0u64
+    for id in keys {
+        let row = visible.get(id) ?? { continue }
+        let path = row.field("path")
+        let revision = row.field("revision")
+        let fingerprint = "$revision\u{0}$path"
+        let known = feed.seen.get(id) ?? ""
+        if known == fingerprint { continue }
+        if feed.seen.len() >= 8192 && known.is_empty() { feed.seen.clear() }
+        feed.seen.insert(id.clone(),move fingerprint)
+        let change = single("id",string(id)).with("path",string(path))
+        change.put("kind",string(if revision.is_empty() { "remove" } else { "put" }))
+        let event = FolderEvent {version,index,change:move change}
+        if feed.events.len() == 10000 {
+            feed.low = feed.events[feed.oldest].version
+            feed.events[feed.oldest] = move event
+            feed.oldest = (feed.oldest+1)%10000
+        } else { feed.events.push(move event) }
+        index += 1
+    }
+}
+priv fn cursor_number(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 32 { return .None }
+    let start = if text.starts_with("+") { 1u64 } else { 0u64 }
+    if text.len() == start { return .None }
+    for i in start..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return .None } }
+    .Some(std.num.parse_u64(tail(text,start)) ?? { return .None })
+}
+priv fn feed_reply(cursor: str,reset: bool,move changes: Value) -> Value {
+    let out = single("cursor",string(cursor)).with("reset",boolean(reset))
+    out.put("changes",move changes)
+    out
+}
+priv fn feed_since(feed: FolderFeed,cursor: Value) -> Value {
+    let epoch = feed.epoch
+    let end = "$epoch:${feed.version}"
+    if cursor.kind != .Text { return feed_reply(end,false,list()) }
+    let parts = cursor.text.split(":")
+    if parts.len() < 2 || parts.len() > 3 || cursor_number(parts[0]) != .Some(epoch) { return feed_reply(end,true,list()) }
+    let at = cursor_number(parts[1]) ?? { return feed_reply(end,true,list()) }
+    let inside = parts.len() == 3
+    if at < feed.low || at > feed.version || (inside && at == feed.low) { return feed_reply(end,true,list()) }
+    let skip = if inside { cursor_number(parts[2]) ?? { return feed_reply(end,true,list()) } } else { 0u64 }
+    let page = list()
+    let last = 0u64
+    let offset = 0u64
+    for i in 0..feed.events.len() {
+        let e = feed.events[(feed.oldest+i)%10000]
+        if e.version < at || (e.version == at && (!inside || e.index <= skip)) { continue }
+        if page.items.len() >= 1000 {
+            let suffix = if last == e.version { ":$offset" } else { "" }
+            return feed_reply("$epoch:$last$suffix",false,move page)
+        }
+        page.items.push(e.change.clone())
+        last = e.version
+        offset = e.index
+    }
+    feed_reply(end,false,move page)
+}
+
+test "local host cursors resume inside a group and reject expired offsets" {
+    let feed = FolderFeed {epoch:12}
+    let before: Map<str,Value> = Map.new()
+    let puts = list()
+    for i in 0..1002u64 {
+        puts.items.push(single("id",string("r$i")).with("path",string("$i.md")).with("revision",string("r1")))
+    }
+    append_feed(mut feed,before,single("put",move puts),list())
+    let page = feed_since(feed,string("+12:0"))
+    assert page.get("changes").items.len() == 1000 && page.field("cursor") == "12:1:999"
+    let tail_page = feed_since(feed,page.get("cursor"))
+    assert tail_page.get("changes").items.len() == 2 && tail_page.field("cursor") == "12:2"
+    for bad in ["12:0:0","12:3","11:1","12::","12:1:18446744073709551616","12:1:2:3","zz"] {
+        assert feed_since(feed,string(bad)).get("reset").yes()
+    }
+}

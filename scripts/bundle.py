@@ -80,12 +80,15 @@ def build(frozen):
     for name in ["mdbase", "mdbase.wasm", "mdbase.h", "libmdbase." + extension,
                  "playground.html", "exchange.html", release + ".tgz"]:
         files["build/" + name] = BUILD / name
+    if (BUILD / "mdbase-local").is_file():
+        files["build/mdbase-local"] = BUILD / "mdbase-local"
     version = (ROOT / ".blood-version").read_text().strip()
     details = {
         "name": package["name"], "version": package["version"], "platform": host,
         "source_commit": output("git", "rev-parse", "HEAD"),
         "tracked_edits": bool(output("git", "status", "--porcelain", "-uno")),
         "blood_version": version, "offline_toolchain": frozen,
+        "native_library": "build/mdbase-local" in files,
     }
     report = BUILD / "testbed.json"
     if report.is_file():

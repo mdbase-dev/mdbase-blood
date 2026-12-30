@@ -1,0 +1,114 @@
+namespace mdbase
+
+// One bound statement per connection. SQL text is internal to the host.
+// Content crosses the boundary only as bound values with explicit lengths.
+extern service LocalSql {
+    fn open(path: [u8],mut key: u64) -> i32 = "mbdb_open"
+    fn close(key: u64) = "mbdb_close"
+    fn execute(key: u64,sql: [u8]) -> i32 = "mbdb_execute"
+    fn prepare(key: u64,sql: [u8]) -> i32 = "mbdb_prepare"
+    fn reset(key: u64,n: u64) -> i32 = "mbdb_reset"
+    fn bind(key: u64,col: i32,kind: i32,number: i64,text: [u8]) -> i32 = "mbdb_bind"
+    fn step(key: u64) -> i32 = "mbdb_step"
+    fn changes(key: u64) -> i64 = "mbdb_changes"
+    fn columns(key: u64) -> i32 = "mbdb_columns"
+    fn read(key: u64,col: i32,name: i32,mut data: [u8],mut kind: i32) -> i64 = "mbdb_read"
+}
+
+pub linear struct IdentityDb { priv key: u64 }
+priv fn sql_check(code: i32) fails { CliError } {
+    if code != 0 { fail store_failure("SQLite error $code in the local identity store") }
+}
+priv fn identity_connection(path: str) -> IdentityDb needs { LocalSql } fails { CliError } {
+    let key = 0u64
+    sql_check(LocalSql.open(path,mut key))?
+    IdentityDb { key }
+}
+priv fn close_identities(move db: IdentityDb) needs { LocalSql } { let IdentityDb {key} = move db; LocalSql.close(key) }
+
+pub fn IdentityDb.execute(db: IdentityDb,sql: str) needs { LocalSql } fails { CliError } {
+    sql_check(LocalSql.execute(db.key,sql))?
+}
+pub fn IdentityDb.prepare(db: IdentityDb,sql: str) needs { LocalSql } fails { CliError } {
+    sql_check(LocalSql.prepare(db.key,sql))?
+}
+priv fn IdentityDb.bind(db: IdentityDb,values: Vec<Value>) needs { LocalSql } fails { CliError } {
+    sql_check(LocalSql.reset(db.key,values.len()))?
+    let empty: [u8;0] = []
+    for i in 0..values.len() {
+        let cell = values[i]
+        let column = (i+1).to_i32()
+        let code = match cell.kind {
+            .Null => LocalSql.bind(db.key,column,5,0,empty)
+            .Int => LocalSql.bind(db.key,column,1,cell.i(),empty)
+            .Text | .Bytes => {
+                LocalSql.bind(db.key,column,if cell.kind is .Text { 3i32 } else { 4i32 },0,cell.text)
+            }
+            _ => { fail store_failure("Invalid local SQLite parameter") }
+        }
+        sql_check(code)?
+    }
+}
+pub fn IdentityDb.update(db: IdentityDb,values: Vec<Value>) -> i64 needs { LocalSql } fails { CliError } {
+    db.bind(values)?
+    let done = LocalSql.step(db.key)
+    if done != 101 { fail store_failure("SQLite update failed ($done)") }
+    LocalSql.changes(db.key)
+}
+pub fn IdentityDb.write(db: IdentityDb,sql: str,values: Vec<Value>) -> i64 needs { LocalSql } fails { CliError } {
+    db.prepare(sql)?
+    db.update(values)?
+}
+
+priv fn IdentityDb.cell(db: IdentityDb,col: i32,name: i32) -> Value needs { LocalSql } fails { CliError } {
+    let small: [u8;128] = [0;128]
+    let kind = 0i32
+    let n = LocalSql.read(db.key,col,name,mut small,mut kind)
+    if n < 0 || n > 134217728 { fail store_failure("Invalid SQLite column size") }
+    if kind == 5 { return nil() }
+    let text = if n <= 128 {
+        std.text.from_utf8_slice(small[0..n.to_u64()]) ?? { fail store_failure("Invalid UTF-8 in local store") }
+    } else {
+        let buffer = Vec.zeroed_u8(n.to_u64())
+        if LocalSql.read(db.key,col,name,mut buffer.view_of_mut(),mut kind) != n {
+            fail store_failure("SQLite column changed during read")
+        }
+        buffer.to_str() ?? { fail store_failure("Invalid UTF-8 in stored document") }
+    }
+    if kind == 1 { return Value {kind:.Int,text:move text} }
+    if kind != 3 && kind != 4 { fail store_failure("Unexpected SQLite column type") }
+    Value {kind:.Text,text:move text}
+}
+pub fn IdentityDb.rows(db: IdentityDb,sql: str,values: Vec<Value>) -> Value needs { LocalSql } fails { CliError } {
+    db.prepare(sql)?
+    db.bind(values)?
+    let out = list()
+    let names: Vec<str> = []
+    let remaining = 134217728u64
+    while true {
+        let code = LocalSql.step(db.key)
+        if code == 101 { break }
+        if code != 100 { fail store_failure("SQLite query failed ($code)") }
+        if out.items.len() >= 200000 { fail store_failure("Too many rows in local store") }
+        if names.is_empty() {
+            let cols = LocalSql.columns(db.key)
+            if cols <= 0 || cols > 50 { fail store_failure("Invalid SQLite row") }
+            for i in 0..cols.to_u64() { names.push(db.cell(i.to_i32(),1)?.text.clone()) }
+        }
+        let row = Value {kind:.Object,keys:names.clone()}
+        for i in 0..names.len() {
+            let cell = db.cell(i.to_i32(),0)?
+            if cell.text.len() > remaining { fail store_failure("Local query exceeds size limit") }
+            remaining -= cell.text.len()
+            row.items.push(move cell)
+        }
+        out.items.push(move row)
+    }
+    out
+}
+pub fn IdentityDb.one(db: IdentityDb,sql: str,values: Vec<Value>) -> Value needs { LocalSql } fails { CliError } {
+    let rows = db.rows(sql,values)?
+    if rows.items.len() > 1 { fail store_failure("Ambiguous local query") }
+    rows.items.try_pop() ?? missing()
+}
+priv fn stored_bytes(text: str) -> Value { Value {kind:.Bytes,text:text.clone()} }

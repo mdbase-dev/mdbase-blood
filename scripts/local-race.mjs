@@ -11,6 +11,7 @@ import {Collection} from 'mdbase-blood/local';
 const path='Log.md',width=8;
 const module=new URL(import.meta.url);
 const targets=['native','wasm'];
+if (process.argv.includes('--standalone')) targets.push('standalone');
 const file=(root,name=path)=>readFileSync(join(root,name),'utf8');
 
 async function contender(root,backend) {
@@ -89,17 +90,17 @@ function launch(root,backend) {
 async function exercise() {
   const root=resolve(mkdtempSync(join(process.env.MDBASE_TEST_DIR??'build','folder-race-')));
   let id,revision,body='initial\n',deaths=0,contests=0,blocked=0;
-  const rounds=12,wins={native:0,wasm:0};
+  const rounds=12,wins=Object.fromEntries(targets.map(name=>[name,0]));
   try {
     writeFileSync(join(root,'mdbase.yaml'),'spec_version: "0.3.0"\nsettings:\n  timezone: UTC\n');
     writeFileSync(join(root,path),body);
     for(let i=0;i<130;i++)writeFileSync(join(root,'test-'+i+'.md'),'source '+i+'\n');
     const reference=process.argv.includes('--reference');
     // Include both acquisition orders against the real local host. The
-    // other rounds start both Blood targets at the same barrier.
+    // other rounds start all Blood targets at the same barrier.
     for(let round=0;round<rounds+(reference?1:0);round++){
       const clients=(reference?[...targets,'rust']:targets).map(b=>launch(root,b));
-      const expected=round===rounds?'rust':round%3===0?targets[(round/3)%2]:undefined;
+      const expected=round===rounds?'rust':round%3===0?targets[(round/3)%targets.length]:undefined;
       try {
         for(const value of await Promise.all(clients.map(c=>c.request({round,body,takeOver:round%2===1}))))
           assert.equal(value,'ready');

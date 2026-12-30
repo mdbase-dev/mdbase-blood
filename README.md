@@ -65,6 +65,8 @@ If an interruption leaves a journal, inspect it with `build/mdbase -C DIRECTORY 
 
 ## Embed it
 
+Use [LocalFolder](docs/library.md) to host a folder directly in a Blood application. It keeps IDs across restarts and renames, publishes changes, repairs backlinks and preserves both versions after conflicting saves. Run `make library-client` to test a separate Blood package or `make native-library` to build `build/mdbase-local`. This optional Linux host uses system SQLite.
+
 To embed the database in [another Blood application](docs/blood.md), run `make blood-client`. The example links the engine as a normal package, opens a collection and queries it without a server. `make blood-package` stages a source-only copy in `build/blood/mdbase`.
 
 ```sh
@@ -78,7 +80,7 @@ Run `make package` with npm and TypeScript 6 available. This builds a private, m
 - Import `mdbase-blood/node` for the local filesystem, bundled WASM loader and native process adapters.
 - Import `mdbase-blood/replica` to [edit offline on multiple devices](docs/replica.md). Peers replay edits, merge concurrent changes and keep a record of competing versions. This experimental exchange uses a trusted local log.
 - Use `openReplica` and `openReplicaLog` from `mdbase-blood/node` or `wasmReplicas(bytes)` from `mdbase-blood/replica-session` for [resident peers](docs/replica.md#resident-peers). These can exchange the same packets and archives while keeping the active collections in memory.
-- Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
+- Import `mdbase-blood/local` for the [asynchronous folder API](docs/local.md) with persistent IDs, guarded batches, links, change notifications, holds and recovery. Choose `backend:"standalone"` for the full Blood host. [Existing package clients](docs/local.md#try-the-existing-javascript-package) can also load the adapter.
 - Import `mdbase-blood/indexed` for [indexed queries](docs/indexed.md) and `mdbase-blood/store` for [durable ordered history](docs/store.md).
 - Import `mdbase-blood/interop` for [events and actions](docs/interop.md). `createInteropProfile(engine)` provides a v0.1 `InteropClient` for existing applications. Run `make fieldwork` to complete a task, publish an event and create a linked review task.
 - Import `mdbase-blood/cel` to [evaluate CEL on one standalone Markdown record or workflow activation](docs/cel.md).

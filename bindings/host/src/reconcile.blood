@@ -1,0 +1,207 @@
+namespace mdbase
+
+priv struct FolderState {
+    ready: bool = false
+    fault: str = ""
+    engine: Session = Session {}
+    live: HostScan = HostScan {}
+    accepted: FolderView = FolderView {}
+    records: Map<str,Value> = Map.new()
+    resources: Vec<str> = []
+    holds: Value = list()
+    missing: Map<str,i64> = Map.new()
+    issues: Value = missing()
+    rejected: Value = list()
+    feed: FolderFeed
+}
+priv fn records_by_id(bindings: Value) -> Map<str,Value> {
+    let out: Map<str,Value> = Map.new()
+    for row in bindings.items { out.insert(row.field("id"),row.clone()) }
+    out
+}
+priv fn host_candidate(mut engine: Session,viewed: FolderView,previous: Value) -> Value
+    needs { std.sys.Random,std.sys.Clock } fails { CliError } {
+    let times = obj()
+    let ids = obj()
+    for path in viewed.files.keys {
+        if (try viewed.times.get(path)) is .Ok(ms) {
+            times.keys.push(path.clone())
+            times.items.push(integer(ms))
+        }
+        if (try viewed.ids.get(path)) is .Ok(id) {
+            ids.keys.push(path.clone())
+            ids.items.push(Value {kind:.Text,text:move id})
+        }
+    }
+    let state = single("files",viewed.files.clone())
+    state.put("mtimes",move times)
+    let open = single("action",string("history_open")).with("policy",string("local"))
+    open.put("state",move state)
+    let begun = engine.command(open)
+    if !begun.get("valid").yes() { fail observation_error(begun) }
+    let args = previous.clone()
+    args.put("action",string("local_attach"))
+    args.put("admit",boolean(true))
+    args.put("file_ids",move ids)
+    args.put("clock_ms",integer(hosted_now()))
+    args.put("seed",string(cli_seed()?))
+    let result = engine.command(args)
+    if !result.get("valid").yes() { fail observation_error(result) }
+    result
+}
+
+// Restore the last accepted *whole* view across restarts. Reporting a
+// rejected catalog must not adopt an unrelated disk edit as a side effect.
+priv fn refuse_hosted(mut state: FolderState,db: IdentityDb,move live: HostScan,previous: Value,
+                      move issues: Value,move holds: Value,discard: bool)
+    needs { LocalSql,std.sys.Random,std.sys.Clock } fails { CliError } {
+    if discard || !state.ready {
+        let saved = restore_previous(db,previous,live.disk.constrained)?
+        let engine = Session {}
+        let candidate = host_candidate(mut engine,saved,previous)?
+        if !candidate.get("accepted").yes() { fail cli_error("Cannot restore the last accepted catalog") }
+        state.engine = move engine
+        state.records = records_by_id(candidate.get("bindings"))
+        state.resources = candidate.get("resources").strings()
+        state.accepted = move saved
+    }
+    let files = obj()
+    for i in 0..live.disk.files.keys.len() {
+        let path = live.disk.files.keys[i]
+        if !path.ends_with(".md") { continue }
+        let now = live.disk.files.items[i]
+        if view_file(state.accepted,path) is .Some(old) && old.text == now.text { continue }
+        files.keys.push(path.clone())
+        files.items.push(now.clone())
+    }
+    let request = single("action",string("local_refusals"))
+    request.put("files",move files)
+    let reply = state.engine.command(request)
+    if !reply.get("valid").yes() { fail observation_error(reply) }
+    state.rejected = reply.get("rejected")
+    state.issues = move issues
+    state.holds = move holds
+    state.live = move live
+    state.missing.clear()
+    state.ready = true
+}
+
+priv fn suspended_records(bindings: Value,holds: Value) -> bool {
+    if holds.items.is_empty() { return true }
+    let paths: Map<str,str> = Map.new()
+    for row in bindings.items { paths.insert(row.field("id"),row.field("path")) }
+    for hold in holds.items {
+        if (paths.get(hold.field("id")) ?? "") != hold.field("path") { return false }
+    }
+    true
+}
+priv fn lost_hold_issue() -> Value {
+    let info = single("code",string("held_record")).with("severity",string("error"))
+    info.put("location",nil())
+    info.put("type",nil())
+    info.put("details",nil())
+    info.put("message",string("Resolve held records before changing the folder layout."))
+    Value {kind:.List,items:[move info]}
+}
+
+// Pair actual moves first. Short gaps between the old name vanishing
+// and a new name becoming visible retain the ID for three seconds.
+priv fn hold_disappearances(state: FolderState,disk: HostScan,mut viewed: FolderView,bindings: Value,prior: Value)
+    -> Map<str,i64> needs { std.sys.Clock } fails { CliError } {
+    let waiting: Map<str,i64> = Map.new()
+    if !state.ready { return move waiting }
+    let seen: Set<str> = Set.new()
+    for row in bindings.items { let _ = seen.insert(row.field("id")) }
+    let now = hosted_now()
+    for old in prior.items {
+        let path = old.field("path")
+        if seen.contains(old.field("id")) || disk.disk.index.get_view(path).is_some() ||
+           disk.skipped.get_view(path).is_some() { continue }
+        let deadline = state.missing.get(path) ?? now+3000
+        if now >= deadline { continue }
+        let .Some(before) = view_file(state.accepted,path) else { continue }
+        view_put(mut viewed,path,before.text.clone(),old.field("file_id"),view_time(state.accepted,path))?
+        waiting.insert(path.clone(),deadline)
+    }
+    waiting
+}
+
+priv fn announce_scan(mut state: FolderState,delta: Value) {
+    let changed = list()
+    for row in delta.get("put").items {
+        if state.records.get_view(row.field("id")) is .Some(old) &&
+            old.field("path") == row.field("path") && old.field("revision") == row.field("revision") { continue }
+        changed.items.push(row.clone())
+    }
+    let updates = single("put",move changed).with("remove",delta.get("remove"))
+    append_feed(mut state.feed,state.records,updates,list())
+}
+priv fn refresh_host(mut state: FolderState,lease: HostLease,file: StoreFile,db: IdentityDb,discard: bool)
+    needs { LibraryHost } fails { CliError } {
+    let live = observe_host(lease,db,missing(),false)?
+    if !discard && state.ready && state.missing.is_empty() && state.issues.kind is .Missing &&
+       scan_unchanged(state.live,live) { return }
+    let previous = previous_bindings(db)?
+    let viewed = live.disk.clone()
+    let holds = restore_held(db,mut viewed,live.skipped.keys())?
+    let engine = Session {}
+    let waiting: Map<str,i64> = Map.new()
+    let candidate = missing()
+    let refusal = live.refusal.clone()
+    if refusal.kind != .List {
+        candidate = host_candidate(mut engine,viewed,previous)?
+        if candidate.get("accepted").yes() {
+            waiting = hold_disappearances(state,live,mut viewed,candidate.get("bindings"),previous.get("prior"))?
+            if !waiting.is_empty() {
+                engine = Session {}
+                candidate = host_candidate(mut engine,viewed,previous)?
+            }
+        }
+        if !candidate.get("accepted").yes() { refusal = candidate.get("diagnostics") }
+        else if !suspended_records(candidate.get("bindings"),holds) { refusal = lost_hold_issue() }
+    }
+    verify_lease(lease)?
+    check_store(file)?
+    if refusal.kind is .List {
+        refuse_hosted(mut state,db,move live,previous,move refusal,move holds,discard)?
+        return
+    }
+    let delta = sync_bindings(db,previous,candidate,viewed)?
+    if !state.ready { state.records = records_by_id(previous.get("prior")) }
+    announce_scan(mut state,delta)
+    state.engine = move engine
+    state.accepted = move viewed
+    state.live = move live
+    state.holds = move holds
+    state.resources = candidate.get("resources").strings()
+    state.records = records_by_id(candidate.get("bindings"))
+    state.missing = move waiting
+    state.issues = missing()
+    state.rejected = list()
+    state.ready = true
+}
+
+priv fn scan_report(state: FolderState) -> Value {
+    let out = single("accepted",boolean(state.issues.kind is .Missing))
+    out.put("diagnostics",if state.issues.kind is .List { state.issues.clone() } else { list() })
+    out.put("rejected",state.rejected.clone())
+    if !state.live.skipped.is_empty() { out.put("skipped",scan_skipped(state.live)) }
+    out
+}
+priv fn settle_host(mut folder: LocalFolder,input: Value) -> bool needs { LibraryHost } fails { CliError } {
+    let wait = input.get("maxWaitMs")
+    let budget = if wait.kind is .Int && wait.i() >= 0 && wait.i() <= 9007199254740991 { wait.i() } else { 5000i64 }
+    let deadline = hosted_now()+budget
+    while !folder.state.missing.is_empty() {
+        let next = 9223372036854775807i64
+        for ms in folder.state.missing.values() { if ms < next { next = ms } }
+        if next > deadline { return false }
+        let now = hosted_now()
+        if next > now {
+            let ms = next-now
+            std.sys.Clock.sleep(std.time.Duration {ns:if ms > 3000 { 3000000000i64 } else { ms*1000000 }})
+        }
+        refresh_host(mut folder.state,folder.lease,folder.file,folder.db,false)?
+    }
+    true
+}

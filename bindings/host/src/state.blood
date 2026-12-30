@@ -1,0 +1,241 @@
+namespace mdbase
+
+// A view owns the read bytes. Keep modification times for CEL and
+// platform identities for pairing renames independent of one another.
+// The path index makes a 10,000-note scan linear in the collection size.
+priv struct FolderView {
+    files: Value = obj()
+    index: Map<str,u64> = Map.new()
+    ids: Map<str,str> = Map.new()
+    times: Map<str,i64> = Map.new()
+    bytes: u64 = 0
+    constrained: bool = false
+}
+priv fn over_budget(constrained: bool,count: u64,bytes: u64) -> bool {
+    if constrained { count > 10000 || bytes > 16777216 }
+    else { count > 100000 || bytes > 67108864 }
+}
+priv fn view_file(s: FolderView,path: str) -> Option<view Value> {
+    let i = s.index.get(path) ?? { return .None }
+    s.files.items.get_view(i)
+}
+priv fn view_put(mut s: FolderView,path: str,move text: str,id: str,modified: Value) fails { CliError } {
+    let size = text.len()
+    if (try s.index.get(path)) is .Ok(i) {
+        s.bytes -= s.files.items[i].text.len()
+        s.files.items[i] = Value {kind:.Text,text:move text}
+    } else {
+        s.index.insert(path.clone(),s.files.keys.len())
+        s.files.keys.push(path.clone())
+        s.files.items.push(Value {kind:.Text,text:move text})
+    }
+    s.bytes += size
+    if over_budget(s.constrained,s.files.keys.len(),s.bytes) { fail host_failure("too_large","Folder exceeds the local snapshot budget") }
+    s.ids.insert(path.clone(),id.clone())
+    if modified.kind is .Int { s.times.insert(path.clone(),modified.i()) }
+    else { let _ = s.times.remove(path) }
+}
+priv fn view_time(viewed: FolderView,path: str) -> Value {
+    if (try viewed.times.get(path)) is .Ok(ms) { integer(ms) } else { nil() }
+}
+priv fn cached_record(row: Value) -> str fails { CliError } {
+    let path = row.field("path")
+    let .Some(text) = row.peek("content") else { fail store_failure("Missing accepted document at $path") }
+    let digest = row.field("digest")
+    if text.kind != .Text || journal_hash(text.text) != digest ||
+        (row.has("revision") && row.field("revision") != "sha256:$digest") {
+        fail store_failure("Damaged accepted document at $path")
+    }
+    text.text.clone()
+}
+
+priv fn require_settled(db: IdentityDb) needs { LocalSql } fails { CliError } {
+    if db.one("SELECT 1 FROM pending LIMIT 1",[])?.kind != .Missing {
+        fail store_failure("An interrupted write needs recovery. Close and reopen the collection")
+    }
+}
+priv fn previous_bindings(db: IdentityDb) -> Value needs { LocalSql } fails { CliError } {
+    require_settled(db)?
+    let records = db.rows("SELECT id,path,revision,file_id FROM records ORDER BY path",[])?
+    let aliases = obj()
+    for row in db.rows("SELECT name,id FROM aliases ORDER BY name",[])?.items {
+        aliases.keys.push(row.field("name"))
+        aliases.items.push(row.get("id"))
+    }
+    let previous = obj()
+    let rows = db.rows("SELECT a.path,a.digest,a.content FROM accepted a LEFT JOIN records r ON a.path=r.path WHERE r.id IS NULL ORDER BY a.path",[])?
+    for row in rows.items {
+        previous.keys.push(row.field("path"))
+        previous.items.push(Value {kind:.Text,text:cached_record(row)?})
+    }
+    let out = single("prior",move records)
+    out.put("aliases",move aliases)
+    out.put("previous_resources",move previous)
+    out
+}
+
+// A failed definition scan may require the entire previous collection.
+// A normal startup reads only the records' fingerprints from SQLite.
+priv fn restore_previous(db: IdentityDb,previous: Value,constrained: bool) -> FolderView needs { LocalSql } fails { CliError } {
+    let size = db.one("SELECT count(*) AS n,coalesce(sum(length(content)),0) AS bytes FROM accepted",[])?
+    if over_budget(constrained,size.get("n").u(),size.get("bytes").u()) {
+        fail store_failure("Last accepted view exceeds the local snapshot budget")
+    }
+    let records: Map<str,u64> = Map.new()
+    let prior = previous.get("prior")
+    for i in 0..prior.items.len() { records.insert(prior.items[i].field("path"),i) }
+    let out = FolderView {constrained}
+    for row in db.rows("SELECT path,digest,modified,content FROM accepted ORDER BY path",[])?.items {
+        let path = row.field("path")
+        let text = cached_record(row)?
+        let file_id = ""
+        if records.remove(path) is .Some(i) {
+            let digest = row.field("digest")
+            if prior.items[i].field("revision") != "sha256:$digest" {
+                fail store_failure("Damaged accepted revision at $path")
+            }
+            file_id = prior.items[i].field("file_id")
+        }
+        view_put(mut out,path,move text,file_id,row.get("modified"))?
+    }
+    if !records.is_empty() { fail store_failure("Incomplete accepted view. Repair the catalog before reopening") }
+    out
+}
+
+priv fn restore_held(db: IdentityDb,mut live: FolderView,blocked: Vec<str>) -> Value needs { LocalSql } fails { CliError } {
+    let holds = list()
+    let held: Set<str> = Set.new()
+    let rows = db.rows("SELECT h.id,h.path,h.since,h.reason,r.revision,r.file_id,a.digest,a.modified,a.content FROM file_holds h LEFT JOIN records r ON h.id=r.id AND h.path=r.path LEFT JOIN accepted a ON a.path=h.path ORDER BY h.id",[])?
+    for row in rows.items {
+        let path = row.field("path")
+        let _ = held.insert(path.clone())
+        view_put(mut live,path,cached_record(row)?,row.field("file_id"),row.get("modified"))?
+        holds.items.push(row.except(["revision","file_id","digest","modified","content"]))
+    }
+    // Inadmissible records retain their last accepted value. The user
+    // must repair the actual file before a subsequent write can claim it.
+    for path in blocked {
+        if held.contains(path) { continue }
+        let row = db.one("SELECT r.revision,r.file_id,r.path,a.digest,a.modified,a.content FROM records r LEFT JOIN accepted a ON r.path=a.path WHERE r.path=?",[string(path)])?
+        if row.kind is .Object { view_put(mut live,path,cached_record(row)?,row.field("file_id"),row.get("modified"))? }
+    }
+    holds
+}
+
+priv fn identity_delta(effects: Value,aliases: Value) -> Value {
+    let drop = list()
+    let put = list()
+    for effect in effects.items {
+        if effect.field("revision").is_empty() { drop.items.push(effect.get("id")); continue }
+        let row = single("id",effect.get("id"))
+        row.put("path",effect.get("path"))
+        row.put("revision",effect.get("revision"))
+        row.put("file_id",string(""))
+        put.items.push(move row)
+    }
+    let out = single("remove",move drop)
+    out.put("put",move put)
+    if aliases.kind is .Object { out.put("aliases",aliases.clone()) }
+    out
+}
+priv fn pending_identities(db: IdentityDb,tx: NativeJournal,delta: Value) needs { LocalSql } fails { CliError } {
+    let files = list()
+    let id = tx.id
+    for entry in tx.entries {
+        let pair = single("name",string(entry.name))
+        pair.put("old",if entry.original.kind is .Null { nil() } else { entry.original.get("hash") })
+        pair.put("new",if entry.next.kind is .Null { nil() } else { entry.next.get("hash") })
+        files.items.push(move pair)
+    }
+    let payload = single("files",move files).with("delta",delta.clone()).json()
+    let _ = db.write("INSERT INTO pending VALUES(1,?,?,?)",[string(id),string(payload),string(journal_hash("$id$payload"))])?
+}
+priv fn forget_pending(db: IdentityDb,id: str) needs { LocalSql } fails { CliError } {
+    if db.write("DELETE FROM pending WHERE id=?",[string(id)])? != 1 { fail store_failure("Missing prepared identity update") }
+}
+
+// Every path in changed is reconciled against the accepted bytes. A
+// missing document deletes the corresponding cache entry. Vacate old
+// identity paths before inserting any new ones, including for swaps.
+priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,changed: Vec<str>)
+    needs { LocalSql } fails { CliError } {
+    db.execute("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.execute("ROLLBACK") }
+    if id.is_empty() { require_settled(db)? } else { forget_pending(db,id)? }
+    if !changed.is_empty() {
+        db.prepare("DELETE FROM accepted WHERE path=?")?
+        for path in changed { if (try viewed.index.get(path)) is .Err { let _ = db.update([string(path)])? } }
+        db.prepare("INSERT OR REPLACE INTO accepted(path,digest,modified,content) VALUES(?,?,?,?)")?
+        for path in changed {
+            let .Some(value) = view_file(viewed,path) else { continue }
+            let _ = db.update([string(path),string(journal_hash(value.text)),view_time(viewed,path),stored_bytes(value.text)])?
+        }
+    }
+    if delta.has("release") && db.write("DELETE FROM file_holds WHERE id=?",[delta.get("release")])? != 1 {
+        fail store_failure("Missing hold during resolution")
+    }
+    if delta.peek("hold") is .Some(h) {
+        let _ = db.write("INSERT INTO file_holds VALUES(?,?,?,?)",[h.get("id"),h.get("path"),h.get("since"),h.get("reason")])?
+    }
+    let remove = delta.get("remove")
+    let put = delta.get("put")
+    db.prepare("DELETE FROM records WHERE id=?")?
+    for key in remove.items { let _ = db.update([key.clone()])? }
+    for row in put.items { let _ = db.update([row.get("id")])? }
+    db.prepare("INSERT INTO records(id,path,revision,file_id) VALUES(?,?,?,?)")?
+    for row in put.items {
+        let _ = db.update([row.get("id"),row.get("path"),row.get("revision"),row.get("file_id")])?
+    }
+    if db.one("SELECT 1 FROM file_holds h LEFT JOIN records r ON h.id=r.id AND h.path=r.path WHERE r.id IS NULL LIMIT 1",[])?.kind != .Missing {
+        fail store_failure("A held record would be lost. Resolve the hold first")
+    }
+    if delta.peek("aliases") is .Some(aliases) {
+        db.execute("DELETE FROM aliases")?
+        db.prepare("INSERT INTO aliases VALUES(?,?)")?
+        for i in 0..aliases.keys.len() { let _ = db.update([string(aliases.keys[i]),aliases.items[i].clone()])? }
+    }
+    if delta.has("aliases") || !remove.items.is_empty() {
+        db.execute("DELETE FROM aliases WHERE id NOT IN (SELECT id FROM records)")?
+    }
+    db.execute("COMMIT")?
+}
+
+priv fn sync_bindings(db: IdentityDb,previous: Value,reply: Value,viewed: FolderView) -> Value
+    needs { LocalSql } fails { CliError } {
+    let known: Map<str,u64> = Map.new()
+    let before = previous.get("prior")
+    for i in 0..before.items.len() { known.insert(before.items[i].field("id"),i) }
+    let bindings = reply.get("bindings")
+    let put = list()
+    let cache: Map<str,u64> = Map.new()
+    let accepted = db.rows("SELECT path,digest,modified FROM accepted",[])?
+    for i in 0..accepted.items.len() { cache.insert(accepted.items[i].field("path"),i) }
+    let changed: Vec<str> = []
+    let resources = reply.get("resources")
+    for i in 0..bindings.items.len()+resources.items.len() {
+        let path = ""
+        let digest = ""
+        if i < bindings.items.len() {
+            let row = bindings.items[i]
+            path = row.field("path")
+            digest = tail(row.field("revision"),7)
+            let id = row.field("id")
+            if !(known.remove(id) is .Some(j) && row.strict(before.items[j])) { put.items.push(row.clone()) }
+        } else {
+            path = resources.items[i-bindings.items.len()].text.clone()
+            let .Some(source) = view_file(viewed,path) else { fail store_failure("Missing accepted resource at $path") }
+            digest = journal_hash(source.text)
+        }
+        if cache.remove(path) is .Some(k) && accepted.items[k].field("digest") == digest &&
+           accepted.items[k].get("modified").strict(view_time(viewed,path)) { continue }
+        changed.push(move path)
+    }
+    for name in cache.keys() { changed.push(name.clone()) }
+    let delta = single("remove",texts(known.keys()))
+    let needed = !put.items.is_empty() || !known.is_empty() || !changed.is_empty()
+    delta.put("put",move put)
+    let aliases = reply.get("aliases")
+    if !previous.get("aliases").strict(aliases) { delta.put("aliases",move aliases) }
+    if needed || delta.has("aliases") { finish_bindings(db,"",delta,viewed,changed)? }
+    delta
+}

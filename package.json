@@ -86,6 +86,7 @@
     "lib/*.d.mts",
     "bin/mdbase-blood.mjs",
     "build/mdbase",
+    "build/mdbase-local",
     "build/mdbase.wasm",
     "docs/*.md",
     "templates/mdbase/README.md",

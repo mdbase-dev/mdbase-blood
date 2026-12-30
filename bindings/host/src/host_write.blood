@@ -1,0 +1,299 @@
+namespace mdbase
+
+// Compute the final replacement set from the planner's complete effects,
+// including repaired references. Vacate old names before reusing any.
+priv fn hosted_changes(state: FolderState,effects: Value,resolution: Value) -> Value fails { CliError } {
+    let changes = obj()
+    for effect in effects.items {
+        let id = effect.field("id")
+        let .Some(old) = state.records.get_view(id) else { continue }
+        let path = old.field("path")
+        if !effect.has("revision") || path != effect.field("path") { changes.put(path,nil()) }
+    }
+    for effect in effects.items {
+        if effect.has("document") { changes.put(effect.field("path"),effect.get("document")) }
+    }
+    let resolving = resolution.field("path")
+    if !resolving.is_empty() && !changes.has(resolving) {
+        let .Some(source) = view_file(state.accepted,resolving) else { fail journal_conflict(resolving) }
+        changes.put(resolving,string(source.text))
+    }
+    for held in state.holds.items {
+        let path = held.field("path")
+        if changes.has(path) && held.field("id") != resolution.field("id") { fail journal_conflict(path) }
+    }
+    for path in changes.keys {
+        if state.live.skipped.get_view(path).is_some() { fail journal_conflict(path) }
+        if path == resolving { continue }
+        if state.missing.get_view(path).is_some() { fail journal_conflict(path) }
+        let prior = view_file(state.accepted,path)
+        let current = view_file(state.live.disk,path)
+        if prior.is_some() != current.is_some() || (prior is .Some(a) && current is .Some(b) && a.text != b.text) {
+            fail journal_conflict(path)
+        }
+    }
+    changes
+}
+priv fn verify_budget(viewed: FolderView,changes: Value) fails { CliError } {
+    let bytes = viewed.bytes
+    let count = viewed.files.keys.len()
+    for i in 0..changes.keys.len() {
+        let path = changes.keys[i]
+        if view_file(viewed,path) is .Some(old) { count -= 1;bytes -= old.text.len() }
+        if changes.items[i].kind is .Text { count += 1;bytes += changes.items[i].text.len() }
+    }
+    if over_budget(viewed.constrained,count,bytes) { fail host_failure("too_large","Result exceeds the local snapshot budget") }
+}
+
+// Names that were never readable do not become safe write targets.
+// The final comparison reads every actual input even on a stamp hit.
+priv fn compare_live(old: HostScan,current: HostScan,except: str) fails { CliError } {
+    for path in current.skipped.keys() {
+        if !old.skipped.get_view(path).is_some() || path == except { fail journal_conflict(path) }
+    }
+    for path in current.disk.files.keys {
+        if path != except && old.disk.index.get_view(path).is_none() { fail journal_conflict(path) }
+    }
+    for i in 0..old.disk.files.keys.len() {
+        let path = old.disk.files.keys[i]
+        if path == except { continue }
+        let .Some(text) = view_file(current.disk,path) else { fail journal_conflict(path) }
+        if text.text != old.disk.files.items[i].text { fail journal_conflict(path) }
+    }
+}
+
+// The optional target policy permits an editor to save against its last
+// scan. Never use it for a creation, rename, removal or disputed view.
+priv fn check_only_targets(folder: LocalFolder,input: Value,changes: Value,resolving: bool) -> bool {
+    let state = folder.state
+    if !folder.targets || resolving || !state.holds.items.is_empty() || !state.missing.is_empty() ||
+        !state.live.skipped.is_empty() || state.issues.kind is .List { return false }
+    let ops = input.get("ops")
+    if ops.items.is_empty() { return false }
+    for op in ops.items { if op.field("op") != "update" && op.field("op") != "replace" { return false } }
+    for i in 0..changes.keys.len() {
+        if changes.items[i].kind != .Text || view_file(state.live.disk,changes.keys[i]).is_none() { return false }
+    }
+    true
+}
+priv fn verify_host_target(root: str,disk: FolderView,path: str) needs { std.sys.Fs } fails { CliError } {
+    let .Some(old) = view_file(disk,path) else { fail journal_conflict(path) }
+    if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
+    let file = journal_stat("$root/$path")? ?? { fail journal_conflict(path) }
+    if file.kind != .File || file.nlink != 1 || file.len != old.text.len() || journal_read("$root/$path",file.len)? != old.text {
+        fail journal_conflict(path)
+    }
+}
+priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str>,changes: Value,delta: Value,
+                       targets: bool,mut prepared: bool) needs { LibraryHost } fails { CliError } {
+    prepare_staged(mut tx,names,folder.state.live.disk.files,changes)?
+    assert_ownership(folder)?
+    pending_identities(folder.db,tx.journal,delta)?
+    prepared = true
+    publish_staged(mut tx)?
+    if targets {
+        let root = folder.lease.root
+        for path in folder.state.resources { verify_host_target(root,folder.state.live.disk,path)? }
+        for path in changes.keys { verify_host_target(root,folder.state.live.disk,path)? }
+    } else {
+        let checked = observe_host(folder.lease,folder.db,missing(),true)?
+        compare_live(folder.state.live,checked,"")?
+    }
+    assert_ownership(folder)?
+    install_staged(mut tx)?
+    assert_ownership(folder)?
+    mark_commit(mut tx)?
+}
+priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool) -> str
+    needs { LibraryHost } fails { CliError } {
+    let names = changed_paths(folder.state.live.disk.files,changes,100000)?
+    if names.is_empty() {
+        // Keeping the outside version can be an identity-only transaction.
+        // Check that the user is still accepting the exact version shown.
+        if resolving {
+            let checked = observe_host(folder.lease,folder.db,missing(),false)?
+            compare_live(folder.state.live,checked,"")?
+        }
+        return ""
+    }
+    let tx = begin_staging(folder.lease.root,missing(),folder.lease.held)?
+    let prepared = false
+    if (try install_hosted(mut tx,folder,names,changes,delta,targets,mut prepared)) is .Err(e) {
+        if tx.journal.committed { fail store_failure("Commit recorded. Reopen the folder to finish recovery") }
+        if (try rollback_staged(tx)) is .Err(problem) {
+            fail store_failure("Rollback stopped. Inspect the file journal. ${problem.message}")
+        }
+        if prepared { forget_pending(folder.db,tx.journal.id)? }
+        fail e
+    }
+    if (try tx.journal.retire()) is .Err(e) {
+        fail store_failure("Commit recorded. Reopen the folder and inspect journal cleanup. ${e.message}")
+    }
+    tx.journal.id.clone()
+}
+
+priv fn view_remove(mut viewed: FolderView,path: str) {
+    let .Some(i) = viewed.index.remove(path) else { return }
+    let _ = viewed.ids.remove(path)
+    let _ = viewed.times.remove(path)
+    viewed.bytes -= viewed.files.items[i].text.len()
+    let _ = try viewed.files.keys.swap_remove(i)
+    let _ = try viewed.files.items.swap_remove(i)
+    if i < viewed.files.keys.len() { viewed.index.insert(viewed.files.keys[i].clone(),i) }
+}
+priv fn read_installed(dir: std.os.DirFd,root: str,path: str,text: str) -> (FileStamp,str)
+    needs { std.os.Libc,std.sys.Fs } fails { CliError } {
+    let name = "$root/$path"
+    let stamp = file_stamp(name)?
+    if stamp.bytes != text.len() || journal_read(name,stamp.bytes)? != text || file_stamp(name)? != stamp {
+        fail journal_conflict(path)
+    }
+    (stamp,hosted_file_identity(dir,path,stamp)?)
+}
+
+priv fn update_installed(mut state: FolderState,root: str,changes: Value) -> Value
+    needs { std.os.Libc,std.sys.Fs } fails { CliError } {
+    let times = obj()
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail cli_error("Cannot reopen the collection") }
+    defer dir.close_quiet()
+    // Subtract every old entry first. Two individually large replacements
+    // must fit in the final snapshot, independent of the operation order.
+    for path in changes.keys {
+        view_remove(mut state.live.disk,path)
+        view_remove(mut state.accepted,path)
+        let _ = state.live.stamps.remove(path)
+    }
+    for i in 0..changes.keys.len() {
+        let path = changes.keys[i]
+        let value = changes.items[i]
+        if value.kind is .Null { continue }
+        let id = ""
+        let modified = nil()
+        // A late editor save is a new observation. Never give its stamp to
+        // the installed bytes or use that stamp as proof of a later write.
+        if (try read_installed(dir,root,path,value.text)) is .Ok(pair) {
+            let (stamp,identity) = move pair
+            state.live.stamps.insert(path.clone(),stamp)
+            id = move identity
+            modified = integer(floor_div(stamp.modified,1000000))
+            times.put(path,modified.clone())
+        }
+        view_put(mut state.live.disk,path,value.text.clone(),id,modified)?
+        view_put(mut state.accepted,path,value.text.clone(),id,modified)?
+    }
+    times
+}
+priv fn publish_identities(mut state: FolderState,delta: Value,times: Value,touched: Value) fails { CliError } {
+    append_feed(mut state.feed,state.records,delta,touched)
+    for id in delta.get("remove").items { let _ = state.records.remove(id.text) }
+    for row in delta.get("put").items { state.records.insert(row.field("id"),row.clone()) }
+    if delta.has("release") {
+        let next = list()
+        for row in state.holds.items { if row.field("id") != delta.field("release") { next.items.push(row.clone()) } }
+        state.holds = move next
+    }
+    if delta.has("hold") {
+        state.holds.items.push(delta.get("hold"))
+        state.holds.items.sort_by { a,b => std.text.cmp(a.field("id"),b.field("id")) }
+    }
+    if !times.keys.is_empty() {
+        let action = single("action",string("local_times")).with("mtimes",times.clone())
+        let result = state.engine.command(action)
+        if !result.get("valid").yes() { fail observation_error(result) }
+    }
+}
+priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,input: Value) needs { LibraryHost } fails { CliError } {
+    let effects = reply.get("effects")
+    let resolving = resolution.kind is .Object
+    let delta = identity_delta(effects,reply.get("aliases"))
+    if effects.items.is_empty() && !resolving {
+        append_feed(mut folder.state.feed,folder.state.records,delta,reply.get("ok"))
+        return
+    }
+    let changes = hosted_changes(folder.state,effects,resolution)?
+    verify_budget(folder.state.live.disk,changes)?
+    verify_budget(folder.state.accepted,changes)?
+    if resolving { delta.put("release",resolution.get("id")) }
+    assert_ownership(folder)?
+    let targets = check_only_targets(folder,input,changes,resolving)
+    let id = write_hosted(folder,changes,delta,resolving,targets)?
+    let times = update_installed(mut folder.state,folder.lease.root,changes)?
+    assign_file_ids(mut delta,folder.state.live.disk)
+    assert_ownership(folder)?
+    finish_bindings(folder.db,id,delta,folder.state.live.disk,changes.keys)?
+    publish_identities(mut folder.state,delta,times,reply.get("ok"))?
+}
+
+// Only a single conflicting update can retain two unambiguous versions.
+// The on-disk file stays untouched. Later API calls read the accepted
+// document, even after closing this handle or switching implementations.
+priv fn hold_conflict(mut folder: LocalFolder,error: CliError,reply: Value,input: Value) -> bool
+    needs { LibraryHost } fails { CliError } {
+    if error.code != "conflict" || folder.state.issues.kind is .List || !folder.state.missing.is_empty() { return false }
+    let effects = reply.get("effects")
+    let ops = input.get("ops")
+    if effects.items.len() != 1 || ops.items.len() != 1 { return false }
+    let kind = ops.items[0].field("op")
+    if kind != "update" && kind != "replace" { return false }
+    let effect = effects.items[0]
+    let path = effect.field("path")
+    let id = effect.field("id")
+    let .Some(old) = folder.state.records.get_view(id) else { return false }
+    if error.path != path || path != old.field("path") || effect.get("document").kind != .Text { return false }
+    let held = for h in folder.state.holds.items { if h.field("id") == id { break true } } else { false }
+    assert_ownership(folder)?
+    let disk = observe_host(folder.lease,folder.db,missing(),false)?
+    if disk.skipped.get_view(path).is_some() || (try compare_live(folder.state.live,disk,path)) is .Err { return false }
+    let present = view_file(disk.disk,path)
+    if !held {
+        let .Some(current) = present else { return false }
+        if view_file(folder.state.live.disk,path) is .Some(last) && current.text == last.text { return false }
+    }
+    let root = folder.lease.root
+    if present.is_some() {
+        let .Some(file) = journal_stat("$root/$path")? else { return false }
+        if file.kind != .File || file.nlink != 1 { return false }
+    } else if journal_stat("$root/$path")?.is_some() { return false }
+    let now = hosted_now()
+    let viewed = folder.state.accepted.clone()
+    view_put(mut viewed,path,effect.field("document"),old.field("file_id"),integer(now))?
+    let delta = identity_delta(effects,missing())
+    assign_file_ids(mut delta,viewed)
+    if !held {
+        let hold = single("id",string(id)).with("path",string(path))
+        hold.put("since",integer(now))
+        hold.put("reason",string("unknownprovenance"))
+        delta.put("hold",move hold)
+    }
+    assert_ownership(folder)?
+    finish_bindings(folder.db,"",delta,viewed,[path.clone()])?
+    folder.state.accepted = move viewed
+    folder.state.live = move disk
+    publish_identities(mut folder.state,delta,single(path,integer(now)),list())?
+    true
+}
+priv fn publish_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {
+    if (try commit_hosted(mut folder,reply,resolution,input)) is .Err(e) {
+        if resolution.kind is .Object || !hold_conflict(mut folder,e,reply,input)? { fail e }
+    }
+}
+priv fn deliver_draft(mut folder: LocalFolder,reply: Value,input: Value,resolution: Value) needs { LibraryHost } fails { CliError } {
+    if (try publish_draft(mut folder,reply,input,resolution)) is .Err(error) {
+        // The speculative Session may include dependents and cached query
+        // indices. Reconstruct the entire reader or prohibit further calls.
+        if (try refresh_host(mut folder.state,folder.lease,folder.file,folder.db,true)) is .Err(problem) {
+            folder.state.fault = problem.message
+        }
+        fail error
+    }
+}
+priv fn held_input(state: FolderState,id: str) -> Value {
+    for hold in state.holds.items {
+        if hold.field("id") == id {
+            let path = hold.field("path")
+            let outside = if view_file(state.live.disk,path) is .Some(file) { string(file.text) } else { nil() }
+            return hold.with("outside",move outside)
+        }
+    }
+    missing()
+}

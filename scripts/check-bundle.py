@@ -42,6 +42,9 @@ def check_clients(folder, env, stage, package=None):
         if actual != result:
             raise SystemExit("JS and native queries differ")
     print(run("node", "scripts/compare.mjs").strip())
+    if (folder / "build/mdbase-local").is_file():
+        run("node", "--no-warnings", "examples/local.mjs", "standalone")
+        print("Verified standalone SQLite folder client")
     for backend in ["native", "wasm"]:
         run("node", "--no-warnings", "examples/local.mjs", backend)
         run("node", "--no-warnings", "examples/fieldwork.mjs", backend)
@@ -121,9 +124,13 @@ def check(rebuild):
         base.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="mdbase-blood-check-", dir=base.resolve()) as empty:
             env["BLOOD_CACHE_DIR"] = empty
-            subprocess.run(["make", "all", "shared", "test", "playground", "models"], check=True, env=env, cwd=here)
+            goals = ["all", "shared", "test", "playground", "models"]
+            if identity.get("native_library"):
+                goals.extend(["native-library", "library-client"])
+            subprocess.run(["make", *goals], check=True, env=env, cwd=here)
         check_clients(here, env, stage)
-        for output in ["mdbase", "mdbase.wasm", "playground.html", "exchange.html", "mdbase.h",
+        additional = ["mdbase-local"] if identity.get("native_library") else []
+        for output in ["mdbase", "mdbase.wasm", *additional, "playground.html", "exchange.html", "mdbase.h",
                        "libmdbase.dylib" if sys.platform == "darwin" else "libmdbase.so"]:
             name = "build/" + output
             identical = (here / name).read_bytes() == (ROOT / name).read_bytes()

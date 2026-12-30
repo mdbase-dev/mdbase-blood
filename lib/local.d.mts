@@ -81,7 +81,8 @@ export interface Catalog {
 }
 export interface InitOptions { name?:string; timezone?:string }
 export interface OpenOptions {
-  backend?:'native'|'wasm';
+  /** standalone runs the entire folder host inside mdbase-local (make native-library). */
+  backend?:'native'|'wasm'|'standalone';
   /** Defaults to a private .mdbase/blood directory under the root. */
   stateDir?:string;
   timezone?:string;

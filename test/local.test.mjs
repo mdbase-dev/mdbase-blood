@@ -14,7 +14,8 @@ const problem=code=>error=>error instanceof MdbaseError && error.name==='MdbaseE
 const file=(dir,name)=>fs.readFileSync(join(dir,name),'utf8');
 const start=(root,backend)=>Collection.init(root,{name:'Notes',timezone:'UTC'},{backend});
 
-for(const backend of ['native','wasm']) {
+const localBackends=process.env.MDBASE_TEST_STANDALONE?['standalone']:['native','wasm'];
+for(const backend of localBackends) {
   const other=backend==='native'?'wasm':'native';
   test(backend+' outside files are never mistaken for missing data or permission to overwrite',async t=>{
     const root=folder(t),first=await start(root,backend);
@@ -289,7 +290,7 @@ test('wire transport attaches only once, rejects malformed JSON and keeps servin
   } finally { await a.close(); }
 });
 
-for(const backend of ['native','wasm']) {
+for(const backend of localBackends) {
   const other=backend==='native'?'wasm':'native';
   test(backend+' rejects a whole outside batch, preserves the accepted view, and admits it on repair',async t=>{
     const root=folder(t),type='_mdbase/types/task.md';
@@ -367,7 +368,7 @@ for(const backend of ['native','wasm']) {
   });
 }
 
-for(const backend of ['native','wasm']) {
+for(const backend of localBackends) {
   const other=backend==='native'?'wasm':'native';
   test(backend+' all five hold resolutions preserve both sides through a restart',async t=>{
     const root=folder(t);
@@ -447,7 +448,7 @@ test('reject unknown write checks before opening a folder',async t=>{
   await assert.rejects(Collection.init(folder(t),{timezone:'UTC'},{writeCheck:'quick'}),problem('invalid_input'));
 });
 
-for(const backend of ['native','wasm']) {
+for(const backend of localBackends) {
   test(backend+' editor saves use the observed view for untouched records and rescan all structural changes',async t=>{
     const root=folder(t),db=await Collection.init(root,{timezone:'UTC'},{backend,writeCheck:'targets'});
     t.after(()=>db.close());

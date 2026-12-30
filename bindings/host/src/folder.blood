@@ -1,0 +1,171 @@
+namespace mdbase
+
+// A descriptor can refuse a writer. Only flock can grant the lease.
+// Check both before observing or committing, even for an idle host.
+priv struct HostLease {
+    root: str
+    root_id: std.sys.Stat
+    parent: std.sys.Stat
+    held: Option<std.sys.Stat>
+    descriptor: str
+    published: std.sys.Stat
+    constrained: bool
+}
+priv fn hosted_now() -> i64 needs { std.sys.Clock } { floor_div(std.sys.Clock.wall().ns,1000000) }
+priv fn lease_directory(root: str,root_id: std.sys.Stat,parent: std.sys.Stat) needs { std.sys.Fs } fails { CliError } {
+    let current = journal_stat(root)? ?? { fail host_error() }
+    let state = journal_stat("$root/.mdbase")? ?? { fail host_error() }
+    if !same_directory(root_id,current) || !same_directory(parent,state) { fail host_error() }
+}
+priv fn verify_lease(lease: HostLease) needs { std.sys.Fs } fails { CliError } {
+    let root = lease.root
+    lease_directory(root,lease.root_id,lease.parent)?
+    let path = "$root/.mdbase/host.json"
+    let info = require_regular(path)? ?? { fail host_error() }
+    let lock = require_regular("$root/.mdbase/host.lock")? ?? { fail host_error() }
+    if !journal_same(lock,lease.held ?? { fail host_error() }) ||
+       !journal_same(info,lease.published) || journal_read(path,4096)? != lease.descriptor {
+        fail host_error()
+    }
+}
+priv fn relinquish(lease: HostLease) needs { std.sys.Fs } {
+    if (try verify_lease(lease)) is .Err { return }
+    let root = lease.root
+    if (try journal_unlink("$root/.mdbase/host.json")) is .Ok { let _ = try journal_sync("$root/.mdbase") }
+}
+
+// Only attribute contention when an actual, well-formed announcement was
+// read. A lease can be busy while the other writer is still starting.
+priv fn describe_busy(root: str,root_id: std.sys.Stat,parent: std.sys.Stat,move problem: CliError) -> CliError
+    needs { std.sys.Fs,std.sys.Clock } {
+    if problem.code != "already_hosted" { return move problem }
+    let _ = lease_directory(root,root_id,parent) ?? { return move problem }
+    let path = "$root/.mdbase/host.json"
+    let st = require_regular(path) ?? { return move problem }
+    if !(st is .Some(info) && info.len <= 4096) { return move problem }
+    let text = journal_read(path,4096) ?? { return move problem }
+    let descriptor = strict_json(text) ?? { return move problem }
+    if valid_host_descriptor(descriptor) {
+        problem.host = descriptor.field("host")
+        problem.stale = hosted_now() - descriptor.get("heartbeat_ms").i() > 60000
+    }
+    move problem
+}
+
+priv fn announce_host(root: str,root_id: std.sys.Stat,parent: std.sys.Stat,fd: std.os.Fd,options: Value) -> HostLease
+    needs { VaultHost } fails { CliError } {
+    let held: Option<std.sys.Stat> = .Some(acquire_writer_fd(fd)?)
+    let takeover = options.get("take_over").yes()
+    let path = "$root/.mdbase/host.json"
+    let before = require_regular(path)?
+    if !takeover { check_host(root,held)? }
+    lease_directory(root,root_id,parent)?
+    let pid = std.sys.Process.pid().to_i64()
+    std.sys.Fs.truncate(fd,0) ?? { fail cli_error("Cannot truncate the host lock") }
+    std.sys.Fs.write_all(fd,"$pid\n") ?? { fail cli_error("Cannot record the host PID") }
+    let now = hosted_now()
+    let d = single("host",string("library")).with("pid",integer(pid))
+    let text = d.with("since_ms",integer(now)).with("heartbeat_ms",integer(now)).json()
+    let token = journal_id()?
+    let dir = "$root/.mdbase"
+    let temp = "$dir/.blood-$token.tmp"
+    journal_file(temp,text,384)?
+    errdefer { let _ = try journal_unlink(temp) }
+    let published = require_regular(temp)? ?? { fail host_error() }
+    lease_directory(root,root_id,parent)?
+    if takeover {
+        let lock = require_regular("$root/.mdbase/host.lock")? ?? { fail host_error() }
+        if !journal_same(lock,held ?? { fail host_error() }) { fail host_error() }
+        let current = require_regular(path)?
+        if current.is_some() != before.is_some() || (before is .Some(a) && current is .Some(b) &&
+            (!journal_same(a,b) || a.changed.ns != b.changed.ns)) { fail host_error() }
+    } else { check_host(root,held)? }
+    journal_move(temp,"$dir/host.json")?
+    let lease = HostLease {root:root.clone(),root_id,parent,held,
+        descriptor:move text,published:move published,constrained:options.get("constrained").yes()}
+    errdefer relinquish(lease)
+    journal_sync(dir)?
+    verify_lease(lease)?
+    move lease
+}
+
+priv fn create_initial_file(lease: HostLease,dir: str,name: str,text: str) -> bool needs { VaultHost } fails { CliError } {
+    let path = "$dir/$name"
+    if require_regular(path)?.is_some() { return false }
+    let token = journal_id()?
+    let temp = "$dir/.blood-$token.tmp"
+    journal_file(temp,text,384)?
+    errdefer { let _ = try journal_unlink(temp) }
+    verify_lease(lease)?
+    journal_link(temp,path)?
+    journal_unlink(temp)?
+    journal_sync(dir)?
+    true
+}
+priv fn initialize_layout(lease: HostLease,init: Value) needs { VaultHost } fails { CliError } {
+    let root = lease.root
+    if require_regular("$root/mdbase.yaml")?.is_some() { return }
+    if init.kind != .Object { fail host_failure("not_a_collection","Missing mdbase.yaml. Initialize the collection first") }
+    let config = local_config(init.with("detected",string("UTC")))
+    if !config.get("valid").yes() { fail cli_error("Expected an IANA time zone") }
+    let dir = "$root/_mdbase"
+    let _ = private_directory(dir)?
+    let _ = require_regular("$dir/README.md")?
+    if create_initial_file(lease,root,"mdbase.yaml",config.field("source"))? {
+        let _ = create_initial_file(lease,dir,"README.md",collection_guide())?
+    }
+}
+
+// The fd is linear. Callers must transfer the folder into close_folder.
+// No outside code can construct or duplicate a handle to a live database.
+pub linear struct LocalFolder {
+    priv fd: std.os.Fd
+    priv db: IdentityDb
+    priv lease: HostLease
+    priv file: StoreFile
+    priv timezone: str = ""
+    priv state: FolderState
+    priv targets: bool
+}
+pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { LibraryHost } fails { CliError } {
+    let policy = options.get("write_check")
+    if policy.kind != .Missing && policy.text != "folder" && policy.text != "targets" {
+        fail host_failure("invalid_input","Unknown write check policy")
+    }
+    let init = options.get("init")
+    let create = init.kind is .Object
+    let root = host_path(directory,create)?
+    let root_id = root_stat(root)?
+    if require_regular("$root/mdbase.yaml")? is .None && !create {
+        fail host_failure("not_a_collection","Missing mdbase.yaml. Initialize the collection first")
+    }
+    let parent = private_directory("$root/.mdbase")?
+    let fd = writer_fd(root)?
+    errdefer unlock_writer(move fd)
+    let lease = match try announce_host(root,root_id,parent,fd,options) {
+        .Ok(current) => move current
+        .Err(e) => { fail describe_busy(root,root_id,parent,move e) }
+    }
+    errdefer relinquish(lease)
+    initialize_layout(lease,init)?
+    verify_lease(lease)?
+    let file = store_file(root,options.field("state_dir"))?
+    let db = open_identities(file)?
+    errdefer close_identities(move db)
+    verify_lease(lease)?
+    recover_host(lease,file,db)?
+    let state = FolderState {feed:FolderFeed {epoch:feed_epoch()?}}
+    refresh_host(mut state,lease,file,db,false)?
+    LocalFolder {state:move state,targets:policy.text == "targets",fd:move fd,db:move db,lease:move lease,file:move file,timezone:options.field("timezone")}
+}
+pub fn close_folder(move folder: LocalFolder) needs { std.sys.Fs,LocalSql } {
+    let LocalFolder {fd,db,lease,..} = move folder
+    close_identities(move db)
+    relinquish(lease)
+    unlock_writer(move fd)
+}
+pub fn LocalFolder.root(folder: LocalFolder) -> str { folder.lease.root.clone() }
+priv fn assert_ownership(folder: LocalFolder) needs { std.sys.Fs } fails { CliError } {
+    verify_lease(folder.lease)?
+    check_store(folder.file)?
+}

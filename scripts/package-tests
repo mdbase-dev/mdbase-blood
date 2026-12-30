@@ -18,10 +18,12 @@ case "${1:---helpers}" in
         export MDBASE_NATIVE="$root/.reference/node/rust.node"
         [[ -f "$MDBASE_NATIVE" ]] || { echo 'Run scripts/build-node-oracle first.' >&2; exit 1; }
         ;;
-    --blood|--native)
+    --blood|--native|--standalone)
         cp "$root/build/mdbase.wasm" wasm/mdbase-core.wasm
         export MDBASE_NATIVE="$root/lib/local-adapter.mjs"
-        if [[ "$1" == --native ]]; then
+        if [[ "$1" == --standalone ]]; then
+            export MDBASE_BLOOD_BACKEND=standalone
+        elif [[ "$1" == --native ]]; then
             export MDBASE_BLOOD_BACKEND=native
         else
             export MDBASE_BLOOD_BACKEND=wasm
@@ -39,4 +41,16 @@ case "${1:---helpers}" in
         ;;
     *) exit 2 ;;
 esac
-exec node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000
+# Keep the upstream tests intact. They create and fsync collections
+# directly next to their source, so an explicitly supplied test directory
+# needs its own package tree. Share the installed dependencies read-only.
+if [[ -n ${MDBASE_TEST_DIR:-} ]]; then
+    scratch=$(mktemp -d "$(cd "$MDBASE_TEST_DIR" && pwd)/package-tests-XXXXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    mkdir -p "$scratch/packages/mdbase"
+    ln -s "$directory/conformance" "$scratch/conformance"
+    ln -s "$PWD/node_modules" "$scratch/packages/mdbase/node_modules"
+    cp -R src test wasm package.json tsconfig*.json "$scratch/packages/mdbase/"
+    cd "$scratch/packages/mdbase"
+fi
+node_modules/.bin/vitest run --maxWorkers=1 --testTimeout=90000

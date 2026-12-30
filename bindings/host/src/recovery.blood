@@ -1,0 +1,116 @@
+namespace mdbase
+
+// The durable SQL row bridges two independent commits. It is inserted
+// after staging and before publishing the directory journal. Delete it
+// in the same SQLite transaction that installs the accepted cache and IDs.
+priv fn invalid_pending() -> CliError { store_failure("Damaged pending identity update") }
+priv fn pending_data(id: str,payload: str,checksum: str) -> Value fails { CliError } {
+    if !uuid_text(id) || journal_hash("$id$payload") != checksum { fail invalid_pending() }
+    let data = strict_json(payload) ?? { fail invalid_pending() }
+    let files = data.get("files")
+    let delta = data.get("delta")
+    if files.kind != .List || files.items.is_empty() || files.items.len() > 100000 ||
+       delta.get("put").kind != .List || delta.get("remove").kind != .List { fail invalid_pending() }
+    let names: Set<str> = Set.new()
+    for entry in files.items {
+        let name = entry.field("name")
+        if !host_filename(name) || !names.insert(name.clone()) { fail invalid_pending() }
+        for side in ["old","new"] {
+            let digest = entry.get(side)
+            if digest.kind != .Null && !(digest.kind is .Text && hash_string("sha256:${digest.text}")) {
+                fail invalid_pending()
+            }
+        }
+        if entry.get("old").strict(entry.get("new")) { fail invalid_pending() }
+    }
+    let ids: Set<str> = Set.new()
+    for key in delta.get("remove").items {
+        if key.kind != .Text || !uuid_text(key.text) || !ids.insert(key.text.clone()) { fail invalid_pending() }
+    }
+    for row in delta.get("put").items {
+        let key = row.field("id")
+        if !uuid_text(key) || !ids.insert(key.clone()) || !host_filename(row.field("path")) ||
+            !hash_string(row.field("revision")) { fail invalid_pending() }
+    }
+    if delta.has("aliases") {
+        let aliases = delta.get("aliases")
+        if aliases.kind != .Object { fail invalid_pending() }
+        for i in 0..aliases.keys.len() {
+            let key = aliases.keys[i]
+            if key.is_empty() || key != path_key(key) || !uuid_text(aliases.items[i].text) { fail invalid_pending() }
+        }
+    }
+    if (delta.has("release") && !uuid_text(delta.field("release"))) || delta.has("hold") { fail invalid_pending() }
+    data
+}
+priv fn pending_matches_journal(files: Value,journal: NativeJournal) -> bool {
+    if files.items.len() != journal.entries.len() { return false }
+    for i in 0..files.items.len() {
+        let file = files.items[i]
+        let entry = journal.entries[i]
+        if entry.name != file.field("name") { return false }
+        let old = if entry.original.kind is .Null { nil() } else { entry.original.get("hash") }
+        let next = if entry.next.kind is .Null { nil() } else { entry.next.get("hash") }
+        if !old.strict(file.get("old")) || !next.strict(file.get("new")) { return false }
+    }
+    true
+}
+priv fn observed_side(disk: HostScan,pending: Value,side: str) -> bool {
+    for file in pending.items {
+        let path = file.field("name")
+        if disk.skipped.get_view(path).is_some() { return false }
+        let expect = file.get(side)
+        if view_file(disk.disk,path) is .Some(source) {
+            if expect.kind != .Text || journal_hash(source.text) != expect.text { return false }
+        } else if expect.kind != .Null { return false }
+    }
+    true
+}
+
+priv fn assign_file_ids(mut delta: Value,viewed: FolderView) {
+    for i in 0..delta.keys.len() {
+        if delta.keys[i] != "put" { continue }
+        for row in mut delta.items[i].items {
+            let path = row.field("path")
+            row.put("file_id",string(viewed.ids.get(path) ?? ""))
+        }
+    }
+}
+
+priv fn recover_host(lease: HostLease,file: StoreFile,db: IdentityDb) needs { LibraryHost } fails { CliError } {
+    let saved = db.one("SELECT id,payload,checksum FROM pending WHERE singleton=1",[])?
+    if saved.kind is .Missing { return }
+    let id = saved.field("id")
+    let payload = pending_data(id,saved.field("payload"),saved.field("checksum"))?
+    let files = payload.get("files")
+    let delta = payload.get("delta")
+    let root = lease.root
+    let published = journal_stat("$root/.mdbase-blood-txn")?.is_some()
+    let committed = false
+    if published {
+        let journal = journal_inspect(root,journal_owner()?.field("host"))?
+        if id != journal.id || !pending_matches_journal(files,journal) {
+            fail store_failure("A different file transaction needs recovery")
+        }
+        verify_lease(lease)?
+        check_store(file)?
+        let result = recover_owned(root,true,lease.held,id,journal.digest)?
+        committed = result.field("status") == "committed"
+    }
+    verify_lease(lease)?
+    check_store(file)?
+    if published && !committed { forget_pending(db,id)?; return }
+    // Without a published manifest the writer may have died just before
+    // publication, or after retiring it. Refuse mixed or unrelated bytes.
+    let disk = observe_host(lease,db,files,false)?
+    if !observed_side(disk,files,"new") {
+        if !published && observed_side(disk,files,"old") { forget_pending(db,id)?; return }
+        fail store_failure("The files do not match the prepared identity update")
+    }
+    let changed: Vec<str> = []
+    for item in files.items { changed.push(item.field("name")) }
+    assign_file_ids(mut delta,disk.disk)
+    verify_lease(lease)?
+    check_store(file)?
+    finish_bindings(db,id,delta,disk.disk,changed)?
+}

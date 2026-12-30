@@ -2,7 +2,7 @@ namespace mdbase
 
 // Native directory scanner. All paths handed to the engine remain
 // relative. Do not normalize document text, BOMs or newline spelling.
-pub struct CliError { message: str }
+pub struct CliError { message: str, code: str = "io", path: str = "", host: str = "", stale: bool = false }
 priv fn cli_error(message: str) -> CliError { CliError {message:message.clone()} }
 // File stamps are hints only. Reads for the journal and normal commands
 // always check the bytes. The watcher compares two accepted generations.
@@ -135,7 +135,7 @@ priv fn reread_installed(mut cut: DirectoryCut,root: str,name: str) needs { std.
     cut.read_file(root,name,Map.new<str,FileStamp>())?
 }
 
-priv fn DirectoryCut.matches(cut: DirectoryCut,name: str) -> bool {
+priv fn discovered_path(cut: DirectoryCut,name: str) -> bool {
     if name == "mdbase.lock.yaml" || name == "mdbase.provisions.yaml" { return true }
     for prefix in cut.definitions { if name.starts_with(prefix) { return true } }
     let dot = name.rfind(".") ?? { return false }
@@ -159,7 +159,7 @@ priv fn DirectoryCut.visit(mut cut: DirectoryCut,root: str,prefix: str,entries: 
         if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
         let relative = "$prefix$name"
         if e.kind is .Dir { pending.push("$relative/") }
-        else if e.kind is .File && relative != "mdbase.yaml" && cut.matches(relative) {
+        else if e.kind is .File && relative != "mdbase.yaml" && discovered_path(cut,relative) {
             cut.read_file(root,relative,cache)?
         }
     }
@@ -205,7 +205,7 @@ priv fn host_ns(sec: i64,nsec: u32) -> i64 fails { CliError } {
     }
     sec*1000000000+nsec.to_i64()
 }
-priv fn host_entry(dir: std.os.DirFd,name: str,stamp: FileStamp) -> str needs { std.os.Libc } fails { CliError } {
+priv fn host_birth(dir: std.os.DirFd,name: str,stamp: FileStamp) -> i64 needs { std.os.Libc } fails { CliError } {
     let mask = std.os.STATX_INO | std.os.STATX_SIZE | std.os.STATX_MTIME | std.os.STATX_BTIME | 128u32
     let st = std.os.zero_statx()
     let buf = std.bytes.Bytes.new()
@@ -218,7 +218,10 @@ priv fn host_entry(dir: std.os.DirFd,name: str,stamp: FileStamp) -> str needs { 
         host_ns(st.ctime_sec,st.ctime_nsec)? != stamp.changed || host_ns(st.mtime_sec,st.mtime_nsec)? != stamp.modified {
         fail cli_error("Entry changed during observation")
     }
-    let birth = host_ns(st.btime_sec,st.btime_nsec)?
+    host_ns(st.btime_sec,st.btime_nsec)?
+}
+priv fn host_entry(dir: std.os.DirFd,name: str,stamp: FileStamp) -> str needs { std.os.Libc } fails { CliError } {
+    let birth = host_birth(dir,name,stamp)?
     let id = "${stamp.dev}:${stamp.lo}"
     let signature = ""
     stamp.write_key(mut signature)

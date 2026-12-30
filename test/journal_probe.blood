@@ -29,7 +29,7 @@ priv fn probe_pause(step: str,pause: str) needs { std.sys.Stdio } fails { std.sy
     let reply = std.bytes.Bytes.new()
     if std.sys.Stdio.read_in(mut reply)? == 0 { fail std.sys.IoError {kind:.UnexpectedEof,path:step.clone()} }
 }
-priv layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.Fs
+pub layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.Fs
     needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } {
     fn open_mode_os(path: std.path.OsPath,how: std.sys.OpenHow,mode: u32) -> std.os.Fd fails { std.sys.IoError } {
         if mdbase.basename(path.to_str_lossy()).starts_with("pending-") { probe_pause("pending",pause)? }
@@ -56,7 +56,7 @@ priv layer JournalProbe(move cut: str,move deny: str,move pause: str): std.sys.F
         probe_stop(step,cut)
     }
     fn remove(path: str) fails { std.sys.IoError } {
-        let step = if path.ends_with("/0.new") { "release-new" }
+        let step = if path.ends_with(".new") { "release-new" }
             else if path.ends_with("/0.old") { "release-old" }
             else if path.ends_with(".md") { "recovery-unlink" }
             else { "" }

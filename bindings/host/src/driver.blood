@@ -1,0 +1,146 @@
+namespace mdbase
+
+priv fn library_usage() -> str {
+    let out = "Usage: mdbase-local -C DIRECTORY [OPTIONS] COMMAND [INPUT]\n\n"
+    out.push("  init                       Create the collection if missing\n")
+    out.push("  serve                      One {name,input} JSON request per line\n")
+    out.push("  root | types | catalog | validate | scan_report | status | holds\n")
+    out.push("  get | document | links | validate_one   {\"target\":\"Note.md\"}\n")
+    out.push("  query                      {\"query\":{\"where\":\"done == false\"}}\n")
+    out.push("  apply | batch              {\"ops\":[{\"op\":\"create\",\"path\":\"New.md\"}]}\n")
+    out.push("  resolve_hold               {\"id\":\"...\",\"how\":\"keep_both\"}\n")
+    out.push("  changes | rescan | settle  Read the live host state\n\n")
+    out.push("Pass input as a JSON object or - to read it from stdin.\n")
+    out.push("Add --apply to enable apply, batch and resolve_hold, including in serve.\n")
+    out.push("Options: --state-dir DIRECTORY, --timezone ZONE, --name NAME (init).\n")
+    out.push("         --write-check folder|targets, --constrained, --init JSON (serve).\n")
+    out.push("         --take-over replaces a stale host announcement only if the OS lock is free.\n")
+    out
+}
+priv struct HostArgs {
+    root: str = "."
+    options: Value = obj()
+    name: str = ""
+    apply: bool = false
+    input: Value = obj()
+}
+priv fn parse_host_args(words: Vec<str>) -> HostArgs needs { std.sys.Stdio } fails { CliError } {
+    let command = HostArgs {}
+    let init = obj()
+    let has_input = false
+    let seen: Set<str> = Set.new()
+    let i = 0u64
+    while i < words.len() {
+        let word = words[i]
+        i += 1
+        if word.starts_with("-") && word != "-" {
+            if !seen.insert(word.clone()) { fail host_failure("invalid_input","Repeated option $word") }
+            if word == "--apply" { command.apply = true;continue }
+            if word == "--take-over" { command.options.put("take_over",boolean(true));continue }
+            if word == "--constrained" { command.options.put("constrained",boolean(true));continue }
+            if i >= words.len() { fail host_failure("invalid_input","Expected a value after $word") }
+            let value = words[i]
+            i += 1
+            match word {
+                "-C" => command.root = value.clone()
+                "--init" => {
+                    let layout = strict_json(value) ?? { fail host_failure("invalid_input","--init expects a JSON object") }
+                    if layout.kind != .Object { fail host_failure("invalid_input","--init expects a JSON object") }
+                    command.options.put("init",move layout)
+                }
+                "--write-check" => command.options.put("write_check",string(value))
+                "--name" => init.put("name",string(value))
+                "--timezone" => command.options.put("timezone",string(value))
+                "--state-dir" => command.options.put("state_dir",string(value))
+                _ => fail host_failure("invalid_input","Unknown option $word")
+            }
+        } else if command.name.is_empty() { command.name = word.clone() }
+        else {
+            if has_input { fail host_failure("invalid_input","Expected only one JSON argument") }
+            has_input = true
+            let text = if word == "-" {
+                let bytes = std.sys.Stdio.read_all_bytes(134217728) ?? { fail cli_error("Cannot read input") }
+                bytes.to_str() ?? { fail host_failure("invalid_json","Expected UTF-8") }
+            } else { word.clone() }
+            command.input = history_json(text) ?? { fail host_failure("invalid_json","Expected a JSON object") }
+            if command.input.kind != .Object { fail host_failure("invalid_input","Expected a JSON object") }
+        }
+    }
+    if command.name.is_empty() { fail host_failure("invalid_input","Expected a command") }
+    if command.options.has("init") && command.name != "serve" { fail host_failure("invalid_input","Use --init only with serve") }
+    if command.name == "init" {
+        if command.options.has("timezone") { init.put("timezone",command.options.get("timezone")) }
+        command.options.put("init",move init)
+    } else if init.has("name") { fail host_failure("invalid_input","Use --name only with init") }
+    if has_input && (command.name == "serve" || command.name == "init") {
+        fail host_failure("invalid_input","Unexpected input for this command")
+    }
+    command
+}
+priv fn host_dispatch(mut folder: LocalFolder,name: str,input: Value,apply: bool) -> Value needs { LibraryHost } {
+    if library_writes(name) && !apply { return library_failure(host_failure("invalid_input","Pass --apply to enable writes")) }
+    folder.call(name,input)
+}
+priv fn host_frame(mut folder: LocalFolder,text: str,apply: bool) -> Value needs { LibraryHost } {
+    let request = history_json(text) ?? { return library_failure(host_failure("invalid_json","Malformed JSON request")) }
+    let name = request.field("name")
+    let input = request.get("input")
+    if name.is_empty() || !(input.kind is .Object | .Missing) {
+        return library_failure(host_failure("invalid_input","Expected {name,input}"))
+    }
+    host_dispatch(mut folder,name,if input.kind is .Missing { obj() } else { move input },apply)
+}
+priv fn write_host_reply(answer: Value) needs { std.sys.Stdio } fails { CliError } {
+    let text = answer.reply_json()
+    std.sys.Stdio.write_out(text) ?? { fail cli_error("Cannot write reply") }
+    std.sys.Stdio.write_out("\n") ?? { fail cli_error("Cannot write newline") }
+}
+priv fn serve_local(mut folder: LocalFolder,apply: bool) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    write_host_reply(single("ok",string(folder.root())))?
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let oversized = false
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) ?? { fail cli_error("Cannot read request") }
+        let start = 0u64
+        for i in 0..n+1 {
+            if i < n && chunk.byte(i) != 10 { continue }
+            if !oversized {
+                if line.len() + (i-start) > 134217728 { oversized = true }
+                else { line.push_bytes(chunk.view_range(start,i)) }
+            }
+            if i == n && (n != 0 || (line.is_empty() && !oversized)) { break }
+            let answer = if oversized { library_failure(host_failure("too_large","Request exceeds 128 MiB")) }
+                         else { host_frame(mut folder,line.to_str() ?? "",apply) }
+            write_host_reply(answer)?
+            start = i+1
+            line.clear()
+            oversized = false
+        }
+        if n == 0 { break }
+    }
+}
+priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    if words.is_empty() || words.contains("--help") || words.contains("-h") {
+        std.sys.Stdio.write_out(library_usage()) ?? { fail cli_error("Cannot write help") }
+        return true
+    }
+    let command = parse_host_args(words)?
+    let folder = LocalFolder.open(command.root,command.options)?
+    defer close_folder(move folder)
+    if command.name == "serve" { serve_local(mut folder,command.apply)?;return true }
+    let name = if command.name == "init" { "root" } else { command.name.clone() }
+    let result = host_dispatch(mut folder,name,command.input,command.apply)
+    write_host_reply(result)?
+    result.has("ok")
+}
+pub fn main() {
+    provide { std.sys.Host,std.os.Libc,LocalSql } {
+        let success = match try run_host(std.os.args()) {
+            .Ok(ok) => ok
+            .Err(problem) => { let _ = try write_host_reply(library_failure(problem));false }
+        }
+        if !success { std.sys.Process.exit(1u8) }
+    }
+}

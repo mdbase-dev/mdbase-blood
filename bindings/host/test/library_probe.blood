@@ -1,0 +1,25 @@
+namespace mdbase.host_probe
+
+// Production LocalFolder and its real filesystem, with a layer which cuts
+// power at selected journal transitions. Built only by blood-host probe.
+priv fn issue(args: Vec<str>) needs { mdbase.LibraryHost,std.sys.Stdio } fails { mdbase.CliError } {
+    if args.len() != 3 { std.sys.Process.exit(96) }
+    let input = mdbase.strict_json(args[2]) ?? { std.sys.Process.exit(95);return }
+    let folder = mdbase.LocalFolder.open(args[0],mdbase.obj())?
+    defer mdbase.close_folder(move folder)
+    let answer = folder.call(args[1],input)
+    std.sys.Stdio.eprintln(answer.reply_json())
+}
+pub fn main() {
+    provide { std.sys.Host,std.os.Libc,mdbase.LocalSql } {
+        let cut = std.sys.Env.var("MDBASE_TEST_KILL_AFTER") ?? ""
+        let deny = std.sys.Env.var("MDBASE_TEST_FAIL_BEFORE") ?? ""
+        let pause = std.sys.Env.var("MDBASE_TEST_PAUSE") ?? ""
+        provide { mdbase.journal_probe.JournalProbe(move cut,move deny,move pause) } {
+            if (try issue(std.os.args())) is .Err(e) {
+                std.sys.Stdio.eprintln(e.message)
+                std.sys.Process.exit(98)
+            }
+        }
+    }
+}

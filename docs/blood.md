@@ -1,5 +1,7 @@
 # Embedding mdbase in Blood
 
+For durable IDs, exclusive hosting, recoverable editor conflicts or an application sharing a database with the Node library, use [LocalFolder](library.md). This page describes the lighter `Vault` API for snapshots, previews and journaled files.
+
 The [example client](../examples/blood/main.blood) opens a Markdown directory, prepares a query or edit and optionally commits the preview. The compiler sees two distinct packages. There is no Node, Rust, SQLite or service dependency at runtime. Start with a disposable directory.
 
 ```sh

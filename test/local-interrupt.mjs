@@ -5,21 +5,37 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
+import {openLibraryProcess} from '../lib/library-process.mjs';
 import {LocalFolder} from '../lib/local-folder.mjs';
 
 const child=fileURLToPath(new URL('./journal-child.mjs',import.meta.url));
 const before=['before-prepare','prepared','published','backup-0','backup-1','install-1','install-2','backup-3'];
 const after=['committed','release-new','retired','before-identity','identity'];
 const folder=()=>mkdtempSync(join(process.env.MDBASE_TEST_DIR||'build','local-crash-'));
-const open=(root,backend)=>LocalFolder.open(root,null,{backend});
-function kill(root,phase,backend,op='local') {
-  const result=spawnSync(process.execPath,['--no-warnings',child,root,phase,op,backend],
-    {encoding:'utf8',timeout:30000});
+const pairs=process.env.MDBASE_TEST_STANDALONE
+  ? [['standalone','native'],['wasm','standalone'],['standalone','standalone']]
+  : [['native','wasm'],['wasm','native']];
+function launch(root,backend,init=null) {
+  return backend==='standalone'?openLibraryProcess(root,init):LocalFolder.open(root,init,{backend});
+}
+const open=(root,backend)=>launch(root,backend);
+const identityCuts=backend=>backend==='standalone'?['during-identity','before-commit']:[];
+function kill(root,phase,backend,op='local',id) {
+  const hosted=backend==='standalone';
+  const input=op==='resolve'?{id,how:'take_theirs'}:{ops:[
+    {op:'rename',target:'A.md',to:'C.md'},
+    {op:'delete',target:'D.md'},
+  ]};
+  const args=hosted?[root,op==='resolve'?'resolve_hold':'batch',JSON.stringify(input)]
+    :['--no-warnings',child,root,phase,op,backend];
+  const result=spawnSync(hosted?'build/host-probe':process.execPath,args,{
+    encoding:'utf8',timeout:30000,env:{...process.env,MDBASE_TEST_KILL_AFTER:phase},
+  });
   assert.equal(result.error,undefined);
   assert.equal(result.signal,'SIGKILL',phase+' '+result.stderr);
 }
 async function initial(root,backend) {
-  const c=await LocalFolder.open(root,{timezone:'UTC'},{backend});
+  const c=await launch(root,backend,{timezone:'UTC'});
   try {
     const res=await c.call('batch',{ops:[
       {op:'create',path:'A.md',body:'original\n'},
@@ -38,12 +54,12 @@ function inspect(root) {
   } finally { db.close(); }
 }
 
-for(const backend of ['wasm','native']) {
-  const other=backend==='wasm'?'native':'wasm';
+for(const [backend,other] of pairs) {
+  const post=[...after,...identityCuts(backend)];
   test(backend+' SIGKILL and open with '+other+' preserves record IDs and backlink bytes',async t=>{
-    for(const phase of [...before,...after]) {
+    for(const phase of [...before,...post]) {
       const root=folder();
-      const committed=after.includes(phase);
+      const committed=post.includes(phase);
       const file=path=>join(root,path);
       try {
         const [a,b,d]=await initial(root,other);
@@ -75,10 +91,10 @@ for(const backend of ['wasm','native']) {
         assert.deepEqual(inspect(root),[],phase);
       } finally { rmSync(root,{recursive:true,force:true}); }
     }
-    t.diagnostic((before.length+after.length)+' process deaths across publication, rollback and metadata commit');
+    t.diagnostic((before.length+post.length)+' process deaths across publication, rollback and metadata commit');
   });
 
-  test(backend+' refuses to infer a commit from unrelated file edits',async t=>{
+  test(other+' refuses to infer a '+backend+' commit from unrelated file edits',async t=>{
     const root=folder();
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     const [a]=await initial(root,other);
@@ -86,7 +102,7 @@ for(const backend of ['wasm','native']) {
     const file=join(root,'B.md');
     const intended=readFileSync(file,'utf8');
     writeFileSync(file,'outside edit');
-    await assert.rejects(open(root,other),/neither side/);
+    await assert.rejects(open(root,other),/neither side|do not match the prepared identity/);
     assert.equal(readFileSync(file,'utf8'),'outside edit');
     assert.equal(inspect(root).length,1);
     writeFileSync(file,intended);
@@ -99,11 +115,11 @@ for(const backend of ['wasm','native']) {
 
 const resolveBefore=['prepared','published','backup-0','install-0'];
 const resolveAfter=['committed','release-new','retired','before-identity','identity'];
-for(const backend of ['native','wasm']) {
-  const other=backend==='wasm'?'native':'wasm';
-  test(backend+' interrupted hold resolution keeps or releases the hold with the file transaction',async t=>{
-    for(const phase of [...resolveBefore,...resolveAfter]) {
-      const root=folder(),resolved=resolveAfter.includes(phase);
+for(const [backend,other] of pairs) {
+  const post=[...resolveAfter,...identityCuts(backend)];
+  test(backend+' interrupted hold resolution keeps or releases the hold on '+other+' reopen',async t=>{
+    for(const phase of [...resolveBefore,...post]) {
+      const root=folder(),resolved=post.includes(phase);
       const file=join(root,'A.md');
       try {
         const [r]=await initial(root,other);
@@ -114,7 +130,7 @@ for(const backend of ['native','wasm']) {
           assert.equal(saved.ok[0].body,'inside\n');
           assert.equal((await db.call('holds',{})).ok[0].id,r.id);
         } finally { await db.close(); }
-        kill(root,phase,backend,'resolve');
+        kill(root,phase,backend,'resolve',r.id);
         const next=await open(root,other);
         try {
           assert.equal((await next.call('get',{target:r})).ok.body,'inside\n',phase);
@@ -128,6 +144,6 @@ for(const backend of ['native','wasm']) {
         assert.deepEqual(inspect(root),[]);
       } finally { rmSync(root,{recursive:true,force:true}); }
     }
-    t.diagnostic((resolveBefore.length+resolveAfter.length)+' interruptions with a live hold');
+    t.diagnostic((resolveBefore.length+post.length)+' interruptions with a live hold');
   });
 }

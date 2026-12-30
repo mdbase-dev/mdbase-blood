@@ -52,7 +52,7 @@ priv fn journal_recheck(root: str,prior: Value,extra: Vec<str>) needs { std.sys.
         }
     }
 }
-priv fn changed_paths(prior: Value,changes: Value) -> Vec<str> fails { CliError } {
+priv fn changed_paths(prior: Value,changes: Value,max_files: u64 = 50000) -> Vec<str> fails { CliError } {
     let names: Vec<str> = []
     let total = 0u64
     let count = prior.keys.len()
@@ -69,11 +69,11 @@ priv fn changed_paths(prior: Value,changes: Value) -> Vec<str> fails { CliError 
         if value.kind is .Text { total += value.text.len(); count += 1 }
         names.push(name.clone())
     }
-    if total > 67108864 || count > 50000 { fail cli_error("Change would exceed the collection size limit") }
+    if total > 67108864 || count > max_files { fail cli_error("Change would exceed the collection size limit") }
     names.sort_by(jcs_order)
     names
 }
-priv fn DirectoryWrite.prepare(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
+priv fn prepare_staged(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let staging = tx.staging
     let root = tx.journal.root
@@ -122,9 +122,7 @@ priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<
         journal_sync(directory(dest))?
     }
 }
-priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value,extra: Vec<str>,mut check: DirectoryCheck)
-    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
-    tx.prepare(names,prior,changes)?
+priv fn publish_staged(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliError } {
     let dir = tx.journal.dir
     let root = tx.journal.root
     if journal_stat(dir)?.is_some() { fail journal_busy() }
@@ -132,10 +130,11 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
     journal_move(tx.staging,dir)?
     tx.published = true
     journal_sync(root)?
-    if check.resident { recheck_resident(root,prior,check)? }
-    else { journal_recheck(root,prior,extra)? }
+}
+priv fn install_staged(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliError } {
+    let root = tx.journal.root
+    let dir = tx.journal.dir
     check_host(root,tx.held)?
-    check.touched = true
     tx.touched = true
     for entry in tx.journal.entries {
         journal_install(root,dir,entry,mut tx.created)?
@@ -143,6 +142,23 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
             let _ = journal_verify("$root/${entry.name}",entry.next)?
         }
     }
+}
+priv fn mark_commit(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliError } {
+    let dir = tx.journal.dir
+    check_host(tx.journal.root,tx.held)?
+    journal_link("$dir/manifest.json","$dir/committed")?
+    tx.journal.committed = true
+    journal_sync(dir)?
+}
+priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value,extra: Vec<str>,mut check: DirectoryCheck)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    prepare_staged(mut tx,names,prior,changes)?
+    publish_staged(mut tx)?
+    let root = tx.journal.root
+    if check.resident { recheck_resident(root,prior,check)? }
+    else { journal_recheck(root,prior,extra)? }
+    check.touched = true
+    install_staged(mut tx)?
     // A migration is only committed after reopening the resulting
     // directory and checking the bytes and proposed record validation.
     if tx.verification.kind is .Object {
@@ -151,12 +167,9 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
             fail cli_error("Post-migration verification failed. Rolling back.")
         }
     }
-    check_host(root,tx.held)?
-    journal_link("$dir/manifest.json","$dir/committed")?
-    tx.journal.committed = true
-    journal_sync(dir)?
+    mark_commit(mut tx)?
 }
-priv fn DirectoryWrite.rollback(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
+priv fn rollback_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
     if !tx.published {
         std.sys.Fs.remove_tree(tx.staging) ?? { fail cli_error("Cannot remove staging directory") }
         return
@@ -174,6 +187,16 @@ priv fn DirectoryWrite.rollback(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.R
         }
     }
     tx.journal.retire()?
+}
+priv fn begin_staging(root: str,verification: Value,held: Option<std.sys.Stat>) -> DirectoryWrite
+    needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process } fails { CliError } {
+    let dir = "$root/.mdbase-blood-txn"
+    if journal_stat(dir)?.is_some() { fail journal_busy() }
+    let id = journal_id()?
+    let staging = "$root/.mdbase-blood-preparing-$id"
+    let j = NativeJournal {root:root.clone(),dir:move dir,id:move id,owner:journal_owner()?}
+    journal_mkdir(staging)?
+    DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held}
 }
 priv fn journal_commit(root: str,prior: Value,changes: Value,extra: Vec<str>,verification: Value) -> Value
     needs { std.sys.Fs,std.sys.Random,std.sys.Env,std.sys.Process,std.os.Libc } fails { CliError } {
@@ -200,17 +223,12 @@ priv fn commit_owned(root: str,prior: Value,changes: Value,extra: Vec<str>,verif
         for name in names { if name != first { ordered.push(name.clone()) } }
         names = move ordered
     }
-    let dir = "$root/.mdbase-blood-txn"
-    if journal_stat(dir)?.is_some() { fail journal_busy() }
-    let id = journal_id()?
-    let staging = "$root/.mdbase-blood-preparing-$id"
-    let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:journal_owner()?}
-    let tx = DirectoryWrite {journal:move j,staging:move staging,verification:verification.clone(),held}
-    journal_mkdir(tx.staging)?
+    let tx = begin_staging(root,verification,held)?
+    let dir = tx.journal.dir
     if (try tx.run(names,prior,changes,extra,mut check)) is .Err(e) {
         let why = e.message
         if tx.journal.committed { fail cli_error("Commit recorded. Inspect cleanup at $dir. $why") }
-        if (try tx.rollback()) is .Err(problem) {
+        if (try rollback_staged(tx)) is .Err(problem) {
             let detail = problem.message
             fail cli_error("Rollback stopped. Inspect $dir. $why. $detail")
         }

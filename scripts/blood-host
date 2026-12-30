@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Stage the optional SQLite host separately. Keep all native-only imports
+# and link inputs out of the freestanding WASM and ordinary CLI builds.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+target=build/host
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$root/$compiler"
+mkdir -p "$target/src" "$target/bindings/wasm"
+if command -v flock >/dev/null; then
+  exec 8>"$target/.build-lock"
+  flock 8
+fi
+rm -f "$target/src"/*.blood
+cp src/*.blood "$target/src/"
+rm "$target/src/main.blood"
+files=()
+for unit in bindings/host/src/*.blood; do
+  file="src/${unit##*/}"
+  if [[ -e $file ]]; then echo "Duplicate Blood source $file" >&2; exit 1; fi
+  files+=("$file")
+  cp "$unit" "$target/$file"
+done
+python3 - "$target/src/guide.blood" <<'PYGUIDE'
+from pathlib import Path
+import json,sys
+guide=json.dumps(Path('templates/mdbase/README.md').read_text(),ensure_ascii=False).replace('$','$$')
+Path(sys.argv[1]).write_text('namespace mdbase\npriv fn collection_guide() -> str { '+guide+' }\n')
+PYGUIDE
+cp .blood-version "$target/"
+cp bindings/wasm/helpers.c "$target/bindings/wasm/"
+cp bindings/host/{package.blood,sqlite.c} "$target/"
+cd "$target"
+case "${1:-build}" in
+  check) "$compiler" check; "$compiler" lint "${files[@]}" ;;
+  test) "$compiler" test -k 'local host' ;;
+  package|client)
+    base="$root/build/library"
+    dest="$base/mdbase"
+    mkdir -p "$base/fieldnotes" "$dest/src" "$dest/bindings/wasm"
+    rm -f "$dest/src"/*.blood
+    cp src/*.blood "$dest/src/"
+    rm "$dest/src/driver.blood"
+    sed '/^    entry:/d' package.blood >"$dest/package.blood"
+    cp sqlite.c .blood-version "$dest/"
+    cp bindings/wasm/helpers.c "$dest/bindings/wasm/"
+    cp "$root"/{LICENSE,BLOOD-LICENSE.txt,PORT-LICENSE.txt,UNICODE-LICENSE.txt} "$dest/"
+    cp "$root"/examples/blood-library/{main,package}.blood "$base/fieldnotes/"
+    cp .blood-version "$base/"
+    echo 'Workspace { members: ["fieldnotes", "mdbase"] }' >"$base/workspace.blood"
+    if [[ "$1" = client ]]; then
+      cd "$base"
+      "$compiler" build fieldnotes.main --dev -o example
+      cd "$root"
+      node --no-warnings scripts/test-library-client.mjs
+    fi ;;
+  probe)
+    cp "$root/test/journal_probe.blood" "$root/bindings/host/test/library_probe.blood" src/
+    cat "$root/bindings/host/test/host_probe.h" "$root/bindings/host/sqlite.c" >sqlite.c
+    "$compiler" build mdbase.host_probe.main --dev -o ../host-probe ;;
+  dev) "$compiler" build mdbase.main --dev -o ../local-dev ;;
+  build) "$compiler" build mdbase.main -o ../mdbase-local ;;
+  *) echo 'usage: scripts/blood-host [build|dev|test|check|probe|package|client]' >&2;exit 2;;
+esac

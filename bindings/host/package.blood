@@ -1,0 +1,8 @@
+Package {
+    name: "mdbase"
+    entry: "mdbase.main"
+    ffi: Ffi {
+        symbols: ["mdbase_replay", "mdbase_session_*", "mdbase_helper", "mbdb_*"]
+        common: Link { c_sources: ["bindings/wasm/helpers.c", "sqlite.c"], libs: ["sqlite3"] }
+    }
+}

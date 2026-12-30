@@ -1,0 +1,69 @@
+namespace mdbase
+
+// The methods return {ok: ...} or {error: ...}. Keep the original record
+// ID as a target when the caller supplies a record read before a rename.
+priv fn as_local_target(target: Value) -> Value {
+    if target.get("id").kind is .Text { return single("id",target.get("id")) }
+    if target.get("path").kind is .Text { return single("path",target.get("path")) }
+    target.clone()
+}
+priv fn apply_one(mut folder: LocalFolder,move op: Value) -> Value needs { LibraryHost } {
+    let reply = folder.call("apply",single("ops",Value {kind:.List,items:[move op]}))
+    if reply.has("error") { return move reply }
+    let values = reply.get("ok")
+    single("ok",if values.items.is_empty() { nil() } else { values.items[0].clone() })
+}
+pub fn LocalFolder.create(mut folder: LocalFolder,input: Value) -> Value needs { LibraryHost } {
+    apply_one(mut folder,input.with("op",string("create")))
+}
+pub fn LocalFolder.update(mut folder: LocalFolder,target: Value,input: Value) -> Value needs { LibraryHost } {
+    apply_one(mut folder,input.with("op",string("update")).with("target",as_local_target(target)))
+}
+pub fn LocalFolder.replace(mut folder: LocalFolder,target: Value,document: str,options: Value) -> Value needs { LibraryHost } {
+    let op = options.with("op",string("replace")).with("target",as_local_target(target))
+    op.put("document",string(document))
+    apply_one(mut folder,move op)
+}
+pub fn LocalFolder.rename(mut folder: LocalFolder,target: Value,to: str,options: Value) -> Value needs { LibraryHost } {
+    let op = options.with("op",string("rename")).with("target",as_local_target(target))
+    op.put("to",string(to))
+    apply_one(mut folder,move op)
+}
+pub fn LocalFolder.delete(mut folder: LocalFolder,target: Value,options: Value) -> Value needs { LibraryHost } {
+    apply_one(mut folder,options.with("op",string("delete")).with("target",as_local_target(target)))
+}
+pub fn LocalFolder.batch(mut folder: LocalFolder,operations: Value) -> Value needs { LibraryHost } {
+    let ops = operations.clone()
+    for op in mut ops.items {
+        if op.has("target") {
+            let target = as_local_target(op.get("target"))
+            op.put("target",move target)
+        }
+    }
+    folder.call("batch",single("ops",move ops))
+}
+pub fn LocalFolder.document(mut folder: LocalFolder,target: Value) -> Value needs { LibraryHost } {
+    folder.call("document",single("target",as_local_target(target)))
+}
+pub fn LocalFolder.links(mut folder: LocalFolder,target: Value) -> Value needs { LibraryHost } {
+    folder.call("links",single("target",as_local_target(target)))
+}
+pub fn LocalFolder.validate_one(mut folder: LocalFolder,target: Value) -> Value needs { LibraryHost } {
+    folder.call("validate_one",single("target",as_local_target(target)))
+}
+pub fn LocalFolder.changes(mut folder: LocalFolder,cursor: str) -> Value needs { LibraryHost } {
+    folder.call("changes",if cursor.is_empty() { obj() } else { single("cursor",string(cursor)) })
+}
+pub fn LocalFolder.resolve_hold(mut folder: LocalFolder,id: str,resolution: Value) -> Value needs { LibraryHost } {
+    folder.call("resolve_hold",resolution.with("id",string(id)))
+}
+pub fn LocalFolder.settle(mut folder: LocalFolder,max_wait_ms: i64) -> Value needs { LibraryHost } {
+    folder.call("settle",single("maxWaitMs",integer(max_wait_ms)))
+}
+pub fn LocalFolder.types(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("types",obj()) }
+pub fn LocalFolder.catalog(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("catalog",obj()) }
+pub fn LocalFolder.validate(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("validate",obj()) }
+pub fn LocalFolder.scan_report(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("scan_report",obj()) }
+pub fn LocalFolder.holds(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("holds",obj()) }
+pub fn LocalFolder.rescan(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("rescan",obj()) }
+pub fn LocalFolder.status(mut folder: LocalFolder) -> Value needs { LibraryHost } { folder.call("status",obj()) }

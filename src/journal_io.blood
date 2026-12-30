@@ -6,7 +6,7 @@ priv fn journal_busy() -> CliError {
     cli_error("Busy or interrupted transaction. Inspect with recover.")
 }
 priv fn journal_conflict(name: str) -> CliError {
-    cli_error("Collection changed or file is unsafe: $name")
+    CliError {code:"conflict",path:name.clone(),message:"Collection changed or file is unsafe: $name"}
 }
 priv fn journal_invalid(reason: str) -> CliError {
     cli_error("Unsafe or incomplete transaction: $reason")
