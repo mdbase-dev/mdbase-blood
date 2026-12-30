@@ -1,0 +1,70 @@
+namespace mdbase
+
+// A submit can request one receipt per operation. A known retry must
+// survive changes to current admission policy. A known conflicting key
+// or malformed source should not commit an earlier part of the request.
+priv fn precheck_partial(db: IdentityDb,writes: Vec<ClientWrite>) needs { LocalSql } fails { CliError } {
+    for write in writes {
+        if !write.dry {
+            let prior = client_row(db,write.mutation)?
+            if prior.kind != .Missing {
+                check_reuse(prior,request_digest(write))?
+                continue
+            }
+        }
+        if (try admit_sources(write.change.get("ops"),false)) is .Err(err) {
+            let reason = err.error.get("details").field("reason")
+            fail CliError {code:"invalid_request",reason,message:"Document exceeds the local record budget"}
+        }
+    }
+}
+
+priv fn check_reuse(prior: Value,digest: str) fails { CliError } {
+    if !prior.field("outcome").starts_with("rejected:") && prior.field("digest") != digest {
+        fail CliError {code:"conflict",reason:"mutation_reused",message:"This mutation ID was already used for another write"}
+    }
+}
+
+// Encoding permits 16 MiB and 524,288 items including the outer frame.
+// Repeating a small update with include.document could otherwise build
+// a gigabyte of projections before the transport ever sees the reply.
+priv struct ReceiptSpace { bytes: u64 = 16777088, nodes: u64 = 524272 }
+priv fn response_nodes(value: Cbor) -> u64 {
+    let count = 1u64
+    for item in value.items { count += response_nodes(item) }
+    count
+}
+priv fn compact_outcome(row: Cbor) -> Cbor {
+    let out = cb_map()
+    for k in [0u64,1u64,2u64,3u64,7u64] {
+        let item = row.field(k)
+        if item.kind != .Missing { out.add(k,move item) }
+    }
+    if row.field(1).arg == 2 {
+        let original = row.field(6)
+        let problem = cb_map()
+        problem.add(0,original.field(0))
+        problem.add(1,original.field(1))
+        problem.add(2,cb_text("Use receipt with this mutation ID for the full rejection."))
+        if original.field(3).kind == .Text { problem.add(3,original.field(3)) }
+        out.add(6,move problem)
+    }
+    move out
+}
+priv fn fit_partial(mut space: ReceiptSpace,move row: Cbor,dry: bool,remaining: u64)
+    -> Cbor fails { CliError } {
+    let size = client_wire_bytes(row)?.len()
+    let count = response_nodes(row)
+    // Reserve room for a compact decision with its ID for every operation.
+    // All decisions are durable by this point except for previews.
+    if size+1024*remaining > space.bytes || count+64*remaining > space.nodes {
+        if dry { fail host_failure("too_large","Preview does not fit in a single response. Use a smaller batch.") }
+        row = compact_outcome(row)
+        size = client_wire_bytes(row)?.len()
+        count = response_nodes(row)
+        if size > 1024 || count > 64 { fail store_failure("Cannot encode compact receipt") }
+    }
+    space.bytes -= size
+    space.nodes -= count
+    move row
+}

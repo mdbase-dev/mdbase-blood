@@ -109,27 +109,26 @@ priv struct ClientWrite {
     include: Value
     dry: bool
 }
-priv fn client_write(peer: WirePeer,params: Cbor,now: i64) -> ClientWrite
+priv fn client_writes(peer: WirePeer,params: Cbor,now: i64) -> Vec<ClientWrite>
     needs { std.sys.Random } fails { CliError } {
     client_fields(params,11)?
     let dry = client_flag(params.field(6))?
     if !peer.apply && !dry {
         fail CliError {code:"forbidden",reason:"read_only",message:"Open the folder with --apply to enable writes"}
     }
-    if client_flag(params.field(4))? || params.field(5).kind != .Missing || params.field(11).kind != .Missing {
-        fail host_failure("upgrade_required","Partial batches and rooms require a different host")
-    }
+    if params.field(11).kind != .Missing { fail host_failure("upgrade_required","Rooms require a different host") }
+    let partial = client_flag(params.field(4))?
+    let all = params.field(5)
+    if partial && params.field(1).kind != .Missing { fail bad_argument("Specify one ID per operation for partial writes") }
+    if !partial && all.kind != .Missing { fail bad_argument("Multiple IDs require allow_partial") }
+    if all.kind != .Missing && all.kind != .Array { fail bad_argument("Expected a list of mutation IDs") }
     if params.field(8).kind != .Missing { let _ = client_enum(params.field(8),["pending","confirmed","published"])? }
     let raw = params.field(0)
     if raw.kind != .Array || raw.items.is_empty() { fail bad_argument("Expected a non-empty batch") }
     if raw.items.len() > 1000 { fail host_failure("too_large","The limit is 1000 operations") }
     let ops = list()
     for item in raw.items { ops.items.push(client_op(item)?) }
-    let id = if params.field(1).kind == .Missing {
-        let ids = id_stream(single("seed",string(cli_seed()?)))
-        ids.uuid_v7(now)
-    } else { client_id(params.field(1))? }
-    let change = single("ops",move ops).with("source",string("api"))
+    let change = single("source",string("api"))
     if params.field(10).kind != .Missing {
         let source = client_enum(params.field(10),["api","external"])?
         if source != "api" { fail host_failure("upgrade_required","External ingestion is handled by the folder scanner") }
@@ -145,6 +144,33 @@ priv fn client_write(peer: WirePeer,params: Cbor,now: i64) -> ClientWrite
     change.put("clock_ms",integer(now))
     change.put("stage",string("submit"))
     change.put("details",boolean(dry))
-    change.put("seed",string(cli_seed()?))
-    ClientWrite {mutation:move id,change:move change,dry,include:client_include(params.field(7))?}
+    let include = client_include(params.field(7))?
+    if !partial {
+        let id = if params.field(1).kind == .Missing {
+            let ids = id_stream(single("seed",string(cli_seed()?)))
+            ids.uuid_v7(now)
+        } else { client_id(params.field(1))? }
+        change.put("ops",move ops)
+        change.put("seed",string(cli_seed()?))
+        return [ClientWrite {mutation:move id,change:move change,dry,include:move include}]
+    }
+    let count = ops.items.len()
+    if !all.items.is_empty() && all.items.len() != count {
+        fail bad_argument("mutation_ids must have one ID per op")
+    }
+    // Decode the whole envelope, including all preconditions and IDs, and
+    // obtain the randomness for every group before attempting the first one.
+    let ids = id_stream(single("seed",string(cli_seed()?)))
+    let writes: Vec<ClientWrite> = []
+    let used = obj()
+    for i in 0..count {
+        let raw_id = all.at(i)
+        let id = if raw_id.kind == .Missing { ids.uuid_v7(now) } else { client_id(raw_id)? }
+        if used.has(id) { fail bad_argument("Partial operations need distinct mutation IDs") }
+        used.put(id,boolean(true))
+        let next = change.with("seed",string(cli_seed()?))
+        next.put("ops",ops.items[i].array())
+        writes.push(ClientWrite {mutation:move id,change:move next,dry,include:include.clone()})
+    }
+    move writes
 }

@@ -78,9 +78,20 @@ priv fn rejected_catalog() -> CliError {
 priv fn wire_submit(mut folder: LocalFolder,mut peer: WirePeer,params: Cbor) -> Cbor
     needs { LibraryHost } fails { CliError } {
     assert_ownership(folder)?
-    let write = client_write(peer,params,hosted_now())?
-    let receipt = client_execute(mut folder,mut peer,move write,false,std.bytes.Bytes.new())?
-    Cbor {kind:.Array,items:[move receipt]}
+    let writes = client_writes(peer,params,hosted_now())?
+    let total = writes.len()
+    if total > 1 { precheck_partial(folder.db,writes)? }
+    let space = ReceiptSpace {}
+    let out = cb_array()
+    for i in 0..total {
+        let write = ClientWrite {mutation:"",change:missing(),dry:false,include:missing()}
+        std.mem.swap(mut write,mut writes[i])
+        let dry = write.dry
+        let result = client_execute(mut folder,mut peer,move write,false,std.bytes.Bytes.new())?
+        if total > 1 { out.items.push(fit_partial(mut space,move result,dry,total-i-1)?) }
+        else { out.items.push(move result) }
+    }
+    move out
 }
 priv fn request_digest(write: ClientWrite) -> str {
     let fingerprint = write.change.only(["ops","timezone","validation","source","conflict_mode"])
@@ -101,10 +112,7 @@ priv fn client_execute(mut folder: LocalFolder,mut peer: WirePeer,move write: Cl
     if !write.dry {
         let prior = client_row(folder.db,write.mutation)?
         if prior.kind != .Missing {
-            if prior.field("outcome").starts_with("rejected:") { return prior_result(peer,prior)? }
-            if prior.field("digest") != digest {
-                fail CliError {code:"conflict",reason:"mutation_reused",message:"This mutation ID was already used for another write"}
-            }
+            check_reuse(prior,digest)?
             return prior_result(peer,prior)?
         }
         if state_blocked(folder.state) { fail rejected_catalog() }

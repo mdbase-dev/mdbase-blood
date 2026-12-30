@@ -88,6 +88,30 @@ Use disjoint file paths and one operation per file. A move cannot take over an o
 
 Format 5 retains the single-file representation for a single change. A group uses a list of file descriptors in the pending SQL row. Earlier format 5 hosts reject the list during recovery. Finish recovery with an updated native or Node host before switching back. Both hosts check the complete set of bytes, names and IDs before completing a pending group. If an outside program changes the committed bytes before recovery, preserve both copies and reconcile the unexpected change before retrying.
 
+## Per-operation receipts
+
+`client.submit(ops)` is atomic. An importer using the SDK's lower-level
+`wire.submitParams` codec can set `allowPartial: true` to process up to
+1,000 operations in order. Each gets its own commit, revision checks,
+journal and receipt. A later operation sees earlier successful writes.
+A planner refusal leaves that group unchanged and the host continues
+with the next group. Each dry run sees the same starting collection.
+
+Use a distinct `mutationIds` entry per operation, and keep that list before
+sending. A singular `mutationId` is invalid in this mode. The host can
+generate IDs if none were supplied, but a caller that loses the response
+then has no retry keys. The host checks the whole envelope, ID list,
+accepted keys and source document budgets before the first group.
+Storage, publication or transport failure can still leave a prefix
+committed. Retry the identical request with the same IDs after recovery.
+
+If all projections together exceed the frame or encoding limits, the
+reply still carries every decision in order. It can omit optional records
+and abbreviate a large error. Request `receipt(id)` for the stored
+decision or `get` for the current record. Oversized previews fail without
+committing. Tests cover earlier successes surviving a later refusal and
+eight process kills in the second commit, with native and Wasm recovery.
+
 ## Following a folder
 
 `client.live(query, {include})` sends a snapshot, then incremental updates to membership, records, order and metadata. Complete projected records are compared, including resolved links. `live.setQuery` replaces the window. Close subscriptions with `live.close()`. A connection allows up to 32 active queries and 4 MiB of query parameters.
@@ -180,4 +204,4 @@ In a separate [four-visit run](measurements/attachment-10k.csv) at load 12.99–
 
 `make sdk-stdio-interrupt` also runs a test-only binary with crash injection. It kills a guarded rename, backlink repair and delete at 15 file and SQLite boundaries, then recovers through Blood and through the Node/Wasm folder host. Both runs check document bytes, UUIDs, receipt visibility and idempotent retry. Another 24 interruptions cover creating a definition with its first typed note and installing a pack with its lock. Another 52 kill the process while moving an image with link repair or replacing its non-UTF-8 bytes, then check both recovery hosts and repeat the original request. The grouped tests interrupt 17 stages on each host for two moves, one removal, a rewritten note and a new note. They also exercise six interrupted batches with damaged metadata or an intervening outside edit. Both recovery hosts check the ordered names and before/after hashes against the directory journal before repair. No crash controls are compiled into the release command.
 
-The local server rejects unsupported operations, partial batches and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).
+The local server rejects unsupported operations and remote features. For local replicas, offline exchange, Yjs rooms and embedded application rehearsals see [the replica SDK host](sdk.md).

@@ -10,6 +10,7 @@ static _Thread_local int transaction;
 static _Thread_local int replica;
 static _Thread_local int entries;
 static _Thread_local int publications;
+static _Thread_local int groups;
 static int starts_with(const char *sql,const char *start) {
     return sql && !strncmp(sql,start,strlen(start));
 }
@@ -22,7 +23,10 @@ static int observed_step(sqlite3_stmt *statement) {
     const char *sql = sqlite3_sql(statement);
     int prepare = sql && !strncmp(sql,"INSERT INTO pending ",20);
     int finish = sql && !strncmp(sql,"DELETE FROM pending ",20);
-    if (prepare) interrupt_after("before-prepare");
+    if (prepare) {
+        interrupt_after("before-prepare");
+        if (groups==1) interrupt_after("batch-before-second");
+    }
     if (finish) interrupt_after("before-identity");
     int seed = starts_with(sql,"INSERT INTO mdb_replica_seed ");
     int entry = starts_with(sql,"INSERT INTO mdb_replica_entry ");
@@ -43,7 +47,10 @@ static int observed_step(sqlite3_stmt *statement) {
             replica=1;
             interrupt_after("peer-state");
         }
-        if (prepare) interrupt_after("prepared");
+        if (prepare) {
+            interrupt_after("prepared");
+            if (groups==1) interrupt_after("batch-second-prepared");
+        }
         if (finish) {
             transaction = 1;
             interrupt_after("during-identity");
@@ -59,7 +66,10 @@ static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void 
         if (publications==1) interrupt_after("peer-before-second");
     }
     int finish = transaction && !strcmp(sql,"COMMIT");
-    if (finish) interrupt_after("before-commit");
+    if (finish) {
+        interrupt_after("before-commit");
+        if (groups==1) interrupt_after("batch-second-committing");
+    }
     int rc = sqlite3_exec(db,sql,f,arg,message);
     if (peer && rc == SQLITE_OK) {
         ++publications;
@@ -69,7 +79,9 @@ static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void 
     }
     if (finish && rc == SQLITE_OK) {
         transaction=0;
+        ++groups;
         interrupt_after("identity");
+        if (groups==2) interrupt_after("batch-second-committed");
     }
     return rc;
 }
