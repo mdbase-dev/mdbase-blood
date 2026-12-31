@@ -123,7 +123,7 @@ native-peer-tests: all native-library build/host-probe
 native-peer-race: all native-library
 	node --no-warnings scripts/replica-race.mjs --standalone
 native-checkout-tests: all native-library build/host-probe
-	MDBASE_TEST_CHECKOUT=1 node --no-warnings --test --test-concurrency=1 test/native-checkout.mjs test/replica-folder-interrupt.mjs test/native-checkout-files.mjs test/replica-folder-files.test.mjs
+	MDBASE_TEST_CHECKOUT=1 node --no-warnings --test --test-concurrency=1 test/native-checkout.mjs test/replica-folder-interrupt.mjs test/native-checkout-files.mjs test/replica-folder-files.test.mjs test/mixed-folder-races.mjs
 .PHONY: library-read-races
 library-read-races: native-library
 	python3 -B test/test_host_read.py

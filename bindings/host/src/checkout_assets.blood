@@ -115,21 +115,13 @@ priv fn cache_checkout_bytes(site: CheckoutData,disk: Value,prior: Value) needs 
     checkout_check(site)?
 }
 
-priv fn stage_checkout_assets(mut tx: DirectoryWrite,site: CheckoutData,next: Value,patch: Value)
+priv fn stage_checkout_assets(mut tx: DirectoryWrite,site: CheckoutData,patch: Value)
     needs { LibraryHost } fails { CliError } {
     if patch.keys.is_empty() { return }
     let prior = site.data.get("disk")
     let old = prior.get("assets")
     let slots: Map<str,u64> = Map.new()
     for i in 0..old.keys.len() { slots.insert(old.keys[i].clone(),i) }
-    let from: Map<str,str> = Map.new()
-    let previous = prior.get("object_ids")
-    let ids = next.get("object_ids")
-    let by_id: Map<str,str> = Map.new()
-    for i in 0..previous.keys.len() { by_id.insert(previous.keys[i].clone(),previous.items[i].text.clone()) }
-    for i in 0..ids.keys.len() {
-        if (try by_id.get(ids.keys[i])) is .Ok(path) { from.insert(ids.items[i].text.clone(),path.clone()) }
-    }
     let files = AttachmentStore.open(asset_file(site),false)?
     defer close_attachments(move files)
     for i in 0..patch.keys.len() {
@@ -140,11 +132,6 @@ priv fn stage_checkout_assets(mut tx: DirectoryWrite,site: CheckoutData,next: Va
         if (try slots.get(path)) is .Ok(slot) {
             entry.put("from",string(path))
             entry.put("before",string(tail(old.items[slot].field("revision"),7)))
-        } else if (try from.get(path)) is .Ok(source) && journal_parent_exists(site.root,source)? {
-            // A materialized move keeps the permissions of the old name.
-            let root = site.root
-            let st = require_regular("$root/$source")? ?? { fail journal_conflict(source) }
-            mode = st.mode.to_u32() & 511
         }
         if after.kind is .Object {
             let key = after.field("revision")

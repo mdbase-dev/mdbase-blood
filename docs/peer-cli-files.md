@@ -51,7 +51,7 @@ If the log arrives before its bytes, `sync` exits with status 1, `error: "file_m
 
 ## Review held edits
 
-Most overlapping note edits merge, and any overlap is listed under `conflicts`. Two devices replacing the same attachment can't merge, so the second edit is refused along with any notes captured with it. A refused edit stays in the folder. The command exits with status 1 and lists `record_holds` for notes and `file_holds` for attachments. Each row has an `id`, the `revision` of the review, and the two versions as `mine` and `theirs`. A missing `theirs` means that the other device deleted it.
+Most overlapping note edits merge, and any overlap is listed under `conflicts`. Two devices replacing the same attachment can't merge, so the second edit is refused along with any notes captured with it. A refused edit stays in the folder. The command exits with status 1 and lists `record_holds` for notes and `file_holds` for attachments. Each row has an `id`, the `revision` of the review, and the two versions as `mine` and `theirs`. If `theirs` is absent, check `reason`. The value `deleted_elsewhere` means the logged version was deleted. The value `not_logged` means a new local item never made it into the log. Choosing `take_theirs` in either case removes the local item from the folder.
 
 Notes include their text. To look at an attachment, save a version to a new file outside the checkout. This also works for a version that lost, on the device that made it:
 

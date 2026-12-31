@@ -6,7 +6,7 @@ namespace mdbase
 priv fn write_projection(mut site: CheckoutData,store: ReplicaStore,mut tx: DirectoryWrite,
                          prior: Value,next: Value,patch: Value,names: Vec<str>,assets: Value) needs { LibraryHost } fails { CliError } {
     stage_documents(mut tx,names,prior,patch)?
-    stage_checkout_assets(mut tx,site,next,assets)?
+    stage_checkout_assets(mut tx,site,assets)?
     seal_staged(tx)?
     let intent = single("journal",string(tx.journal.id)).with("next",next.clone())
     intent.put("digest",string(journal_hash(tx.journal.encode())))
@@ -25,9 +25,10 @@ priv fn write_projection(mut site: CheckoutData,store: ReplicaStore,mut tx: Dire
     check_store(store.file)?
     mark_commit(mut tx)?
 }
-priv fn checkout_commit(mut site: CheckoutData,store: ReplicaStore,prior: Value,next: Value,delta: Value,names: Vec<str>,assets: Value)
+priv fn checkout_commit(mut site: CheckoutData,store: ReplicaStore,prior: Value,next: Value,delta: Value,names: Vec<str>,assets: Value,move incoming: Map<str,str>)
     needs { LibraryHost } fails { CliError } {
     let tx = begin_staging(site.root,missing(),site.held)?
+    tx.incoming = move incoming
     if (try write_projection(mut site,store,mut tx,prior,next,delta,names,assets)) is .Err(e) {
         if tx.journal.committed { fail e }
         // Retain the writing marker whenever rollback cannot prove that
@@ -54,11 +55,14 @@ priv fn apply_projection(mut site: CheckoutData,mut store: ReplicaStore) -> Valu
     let prior = live.get("files")
     if !same_sources(live,before) { fail peer_fault("dirty_checkout") }
     let next = project_checkout(view.get("visible"),site.attachments)?
-    let delta = checkout_delta(prior,next.get("files"))
-    let names = changed_paths(prior,delta)?
-    let assets = if site.attachments { checkout_delta(live.get("assets"),next.get("assets")) } else { obj() }
+    let incoming: Map<str,str> = Map.new()
+    checkout_arrivals(mut incoming,before.get("ids"),next.get("ids"))
+    if site.attachments { checkout_arrivals(mut incoming,before.get("object_ids"),next.get("object_ids")) }
+    let delta = checkout_updates(prior,next.get("files"),incoming)
+    let names = changed_paths(prior,delta,50000,true)?
+    let assets = if site.attachments { checkout_updates(live.get("assets"),next.get("assets"),incoming) } else { obj() }
     if !names.is_empty() || !assets.keys.is_empty() {
-        checkout_commit(mut site,store,prior,next,delta,names,assets)?
+        checkout_commit(mut site,store,prior,next,delta,names,assets,move incoming)?
         for path in assets.keys { names.push(path.clone()) }
     } else if !checkout_equal(before.get("ids"),next.get("ids")) ||
               (site.attachments && !checkout_equal(before.get("object_ids"),next.get("object_ids"))) ||

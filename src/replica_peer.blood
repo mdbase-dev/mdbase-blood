@@ -59,7 +59,22 @@ pub fn Replica.capture(mut s: Replica,input: Value) -> Value fails { WriteError 
     request.put("mutation",change.clone())
     s.identity(request)?
     let result = match try s.test_capture(change) {
-        .Err(e) => s.refuse(id,e.error,e.member)
+        .Err(e) => {
+            let receipt = s.refuse(id,e.error,e.member)
+            // An editor can change the previous snapshot after a newer
+            // prefix is durable. Its bytes already exist on disk. Give a
+            // refused capture the same review path as a refused offer.
+            if input.get("retain_capture").yes() && change.field("source") == "external" {
+                for op in change.get("ops").items {
+                    let kind = op.field("op")
+                    if kind == "file_put" || kind == "file_move" || kind == "file_delete" {
+                        s.rejected.put(id,receipt.with("request",move request))
+                        break
+                    }
+                }
+            }
+            move receipt
+        }
         .Ok(_) => {
             s.pending.items.push(move request)
             let receipt = replica_receipt(id,"pending")

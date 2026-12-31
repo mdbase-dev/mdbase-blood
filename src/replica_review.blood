@@ -11,13 +11,20 @@ pub fn retained_rejections(data: Value,rejected: Value) -> Value {
     move held
 }
 
-pub fn checkout_after_capture(data: Value,receipt: Value) -> Value {
+pub fn checkout_after_capture(data: Value,receipt: Value,retained: bool = false) -> Value {
     let capture = data.get("capturing")
     let key = capture.field("key")
     if key.is_empty() || receipt.field("mutation") != key { return missing() }
     let prior = data.without("capturing")
     let state = receipt.field("state")
-    if state == "rejected" { return move prior }
+    if state == "rejected" {
+        // Only a durable refusal carrying the original external request
+        // can take ownership of the editor's newer disk snapshot.
+        if retained && !capture.has("release") && capture.get("options").field("source") == "external" {
+            prior.put("disk",capture.get("disk"))
+        }
+        return move prior
+    }
     if state != "confirmed" && state != "pending" { return missing() }
     if capture.peek("release") is .Some(keys) {
         let accepted = prior.get("accepted")
@@ -108,7 +115,8 @@ priv fn review_copies(data: Value,visible: Value,held: Value) -> CheckoutReview 
                 row.put("mine",string(""))
             } else { row.put("mine",move mine) }
             if target.is_empty() {
-                row.put("reason",string("deleted_elsewhere"))
+                let fresh = op.field("op") == "create" || (op.has("new") && !op.has("base"))
+                row.put("reason",string(if fresh && !visible.get("tombstones").has(record) { "not_logged" } else { "deleted_elsewhere" }))
             } else {
                 row.put("reason",string("conflict"))
                 row.put("theirs",files.get(target))

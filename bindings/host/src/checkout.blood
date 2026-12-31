@@ -67,6 +67,10 @@ pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value 
         "capture" | "submit" => {
             if action == "submit" { supported_folder_edit(folder.site,request)? }
             let outside = capture_checkout(mut folder.site,mut folder.store)?
+            if outside.field("state") == "rejected" {
+                if action == "submit" { fail peer_fault("checkout_held") }
+                return checkout_details(mut folder,false)?.with("captured",move outside).with("written",list())
+            }
             let answer = if action == "submit" { folder.store.command(request)? } else { sync_status(mut folder.store)? }
             if !answer.get("valid").yes() { return move answer }
             if outside.kind != .Missing { answer.put("captured",move outside) }

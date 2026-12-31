@@ -27,7 +27,7 @@ priv fn asset_entry(mut tx: DirectoryWrite,asset: Value,path: str,data: std.byte
         let digest = std.enc.hex_32(std.crypto.sha256(data.view_of()))
         if digest != asset.field("after") { fail journal_conflict(path) }
         next = single("hash",string(digest)).with("bytes",integer(data.len().to_i64()))
-        journal_file_bytes("${tx.staging}/$index.new",data.view_of(),mode)?
+        journal_file_bytes("${tx.staging}/$index.new",data.view_of(),staged_mode(tx,path,mode)?)?
     }
     tx.journal.entries.push(JournalEntry {index,name:path.clone(),original:move original,next:move next})
 }

@@ -4,6 +4,7 @@ priv struct DirectoryWrite {
     journal: NativeJournal
     staging: str
     created: Vec<str> = []
+    incoming: Map<str,str> = Map.new()
     published: bool = false
     touched: bool = false
     verification: Value = missing()
@@ -52,7 +53,7 @@ priv fn journal_recheck(root: str,prior: Value,extra: Vec<str>) needs { std.sys.
         }
     }
 }
-priv fn changed_paths(prior: Value,changes: Value,max_files: u64 = 50000) -> Vec<str> fails { CliError } {
+priv fn changed_paths(prior: Value,changes: Value,max_files: u64 = 50000,stage_equal: bool = false) -> Vec<str> fails { CliError } {
     let names: Vec<str> = []
     let total = 0u64
     let count = prior.keys.len()
@@ -62,7 +63,7 @@ priv fn changed_paths(prior: Value,changes: Value,max_files: u64 = 50000) -> Vec
         let value = changes.items[i]
         if !host_filename(name) || !(value.kind is .Null | .Text) { fail journal_invalid("unsupported path or contents") }
         if prior.peek(name) is .Some(v) {
-            if value.strict(v) { continue }
+            if !stage_equal && value.strict(v) { continue }
             total -= v.text.len()
             count -= 1
         } else if value.kind is .Null { continue }
@@ -77,6 +78,18 @@ priv fn prepare_staged(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,chang
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     stage_documents(mut tx,names,prior,changes)?
     seal_staged(tx)?
+}
+// A checkout can move one identity onto a name vacated by another.
+// Rollback uses the old occupant's mode. The staged inode inherits the
+// source's mode, even when the two identities have identical bytes.
+priv fn staged_mode(tx: DirectoryWrite,path: str,mode: u32) -> u32 needs { std.sys.Fs } fails { CliError } {
+    let source = tx.incoming.get(path) ?? { return mode }
+    if source.is_empty() { return 384u32 }
+    let root = tx.journal.root
+    if !journal_parent_exists(root,source)? { fail journal_conflict(source) }
+    let st = journal_stat("$root/$source")? ?? { fail journal_conflict(source) }
+    if st.kind != .File || st.nlink != 1 { fail journal_conflict(source) }
+    st.mode.to_u32() & 511
 }
 priv fn stage_documents(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
@@ -98,7 +111,7 @@ priv fn stage_documents(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,chan
         let value = changes.get(name)
         if value.kind is .Text {
             next = journal_data(value.text)
-            journal_file("$staging/$i.new",value.text,mode)?
+            journal_file("$staging/$i.new",value.text,staged_mode(tx,name,mode)?)?
         }
         tx.journal.entries.push(JournalEntry {index:i,name:name.clone(),original:move original,next:move next})
     }

@@ -4,13 +4,13 @@ import type {CaptureOptions,Head,Receipt,Witness,ReplicaOptions,Request,SyncOpti
 export interface HeldEdit extends Receipt {request:Request}
 export interface FolderHold {
   id:string;record:string;revision:string;path:string;since:number;saves:number;
-  reason:'conflict'|'deleted_elsewhere';mine:string;theirs?:string;base?:string;
+  reason:'conflict'|'deleted_elsewhere'|'not_logged';mine:string;theirs?:string;base?:string;
   removed?:boolean;theirs_path?:string;
 }
 export interface HeldAttachmentVersion {revision:string;size:number}
 export interface FolderFileHold {
   id:string;file:string;revision:string;path:string;since:number;saves:number;
-  reason:'conflict'|'deleted_elsewhere';base_revision?:string;theirs_path?:string;
+  reason:'conflict'|'deleted_elsewhere'|'not_logged';base_revision?:string;theirs_path?:string;
   mine?:HeldAttachmentVersion;theirs?:HeldAttachmentVersion;
   moved?:boolean;removed?:boolean;
 }

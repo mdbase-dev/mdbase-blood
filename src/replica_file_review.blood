@@ -48,7 +48,10 @@ priv fn review_local_file(mut out: CheckoutReview,data: Value,visible: Value,key
     if op.field("op") == "file_move" { row.put("moved",boolean(true)) }
     if removed { row.put("removed",boolean(true)) }
     else { row.put("mine",move mine) }
-    if target.is_empty() { row.put("reason",string("deleted_elsewhere")) }
+    if target.is_empty() {
+        let fresh = op.field("op") == "file_put" && !op.has("if_revision") && !visible.get("file_tombstones").has(id)
+        row.put("reason",string(if fresh { "not_logged" } else { "deleted_elsewhere" }))
+    }
     else {
         if holder.field("kind") != "ordinary" || holder.get("content").field("kind") != "blob" {
             out.complete = false

@@ -82,13 +82,27 @@ priv fn confirm_missing(root: str,disk: Value,after: Value) needs { std.sys.Fs }
 // These are maps of strings. Neither object member order nor traversal
 // order identifies a file, even immediately after publication.
 priv fn checkout_delta(before: Value,after: Value) -> Value {
+    let plain: Map<str,str> = Map.new()
+    checkout_updates(before,after,plain)
+}
+
+priv fn checkout_arrivals(mut incoming: Map<str,str>,previous: Value,next: Value) {
+    let prior: Map<str,str> = Map.new()
+    for i in 0..previous.keys.len() { prior.insert(previous.keys[i].clone(),previous.items[i].text.clone()) }
+    for i in 0..next.keys.len() {
+        let at = next.items[i].text
+        let from = prior.get(next.keys[i]) ?? ""
+        if from != at { incoming.insert(at.clone(),from.clone()) }
+    }
+}
+priv fn checkout_updates(before: Value,after: Value,incoming: Map<str,str>) -> Value {
     let slots: Map<str,u64> = Map.new()
     for i in 0..after.keys.len() { slots.insert(after.keys[i].clone(),i) }
     let changes = obj()
     for i in 0..before.keys.len() {
         let key = before.keys[i]
         if slots.remove(key) is .Some(index) {
-            if before.items[i].strict(after.items[index]) { continue }
+            if !incoming.get_view(key).is_some() && before.items[i].strict(after.items[index]) { continue }
             changes.items.push(after.items[index].clone())
         } else { changes.items.push(nil()) }
         changes.keys.push(key.clone())
