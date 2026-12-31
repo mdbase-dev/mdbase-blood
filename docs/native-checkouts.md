@@ -34,6 +34,39 @@ Both copies should have `Ridge.md` with both new lines. The two heads reach sequ
 
 `init` adopts the current visible files. `join` needs an empty target and a fresh device name. Keep the log outside each checkout. Paths to the log are relative to your working directory. To move data between disconnected machines use [portable archives](native-peers.md#use-a-browser-or-a-second-program). Do not share active SQLite files through file sync software.
 
+## Bring photos and other files
+
+Opt in when creating **each** folder. This includes ordinary visible files such as PDFs and photos, even if no note links to them. Check the contents of a dedicated copy first. The default still tracks only selected text. Existing checkouts retain their original mode. Use a new folder for a different mode.
+
+The following example starts a new collection. Keep both databases outside both folders, and in the same working directory for these commands.
+
+```sh
+mkdir -p survey/camp
+printf '![Bridge](bridge.png)\n' >survey/camp/Walk.md
+printf '\211PNG\r\n\032\n\000\377' >survey/camp/bridge.png
+survey_checkout() { build/mdbase-local checkout "$@"; }
+survey_checkout init survey/camp '{"collection":"walk","device":"camp","attachments":true}' --apply
+survey_checkout sync survey/camp '{"log":"survey/log.db","shared_files":"survey/bytes.db","create":true}' --apply
+survey_checkout join survey/desk '{"device":"desk","log":"survey/log.db","shared_files":"survey/bytes.db","attachments":true}' --apply
+
+printf 'One more note\n' >>survey/desk/Walk.md
+printf '\000\001' >>survey/desk/bridge.png
+survey_checkout capture survey/desk --apply
+survey_checkout sync survey/desk '{"log":"survey/log.db","shared_files":"survey/bytes.db"}' --apply
+survey_checkout sync survey/camp '{"log":"survey/log.db","shared_files":"survey/bytes.db"}' --apply
+cmp survey/camp/Walk.md survey/desk/Walk.md
+cmp survey/camp/bridge.png survey/desk/bridge.png
+build/mdbase-local peer backup survey/log.db '{"files":"survey/bytes.db"}' >survey/full.blood
+```
+
+Here `bridge.png` contains a few test bytes. The first device copies its initial bytes to `shared_files` **before** creating the log. Every join and sync uses that shared byte store. The private copy lives in `.mdbase/blood-replica/files.sqlite`. A `file_missing` error can leave the history ahead of the visible folder. Supply the missing bytes and repeat `sync`, even at an unchanged head. The old snapshot stays on disk until every file needed for the new one is available. If read-only inspection returns `recovery_required`, a writable `recover` can report outstanding `missing` paths.
+
+A capture can include a note and a photo in the same request. When moving and editing a photo, capture the move first, then edit and capture again. Blood refuses `attachment_move_with_edit` when it identifies both changes to one file in a scan. Without identity evidence a move and replacement can look like a deletion and a new file. Outside moves leave note links alone. For embedded images prefer `![Bridge](bridge.png)` or `![[./bridge.png]]`. A bare `![[bridge.png]]` is treated as a record name for link resolution, even when a viewer displays the image. Use `submit` with `file_move` and `update_refs:true` for a planned move with reference updates. A direct `file_put` may only reuse a version already stored locally. For new contents, save a file and run `capture`.
+
+`view` returns `file_holds` alongside `record_holds` on a reviewable rejection. Each file row identifies the local and remote versions by digest and length when present. Send the current `id` and `revision` for every row together to `resolve`. The file options are `keep_mine`, `take_theirs`, `delete` and `keep_both`. The last requires a local copy. Only notes accept `use` with replacement text. Review both the file and the note after keeping two copies, since a note can still refer to the original name.
+
+The [full backup](backup.md) includes logged versions of attachments and can be opened in the [offline Editor](offline-editor.md). A checkout JSON export does **not** include the bytes. A log backup does not include drafts that are only in a device queue or local rejected copies. Keep those folders and their private stores until the work is confirmed.
+
 ## Submit, inspect and review
 
 ```sh
@@ -78,13 +111,13 @@ An unchanged result needs no new log entry. Otherwise a single pending request c
 
 ## Embed it
 
-Use `make library-package` and the [host provider](library.md). Open `mdbase.ReplicaFolder.open(directory,options)` with `collection` and `device` to initialize, an empty object to resume or `{"read_only":true}` to inspect. Release the linear handle with `defer mdbase.close_replica_folder(move folder)`. Call `folder.command(request)` and `folder.sync(mut log,options)` with a separately opened `ReplicaStore`. The same checkout can be opened by [the Node and WebAssembly hosts](replica.md#two-markdown-folders) once closed.
+Use `make library-package` and the [host provider](library.md). Open `mdbase.ReplicaFolder.open(directory,options)` with `collection` and `device` to initialize, an empty object to resume or `{"read_only":true}` to inspect. Release the linear handle with `defer mdbase.close_replica_folder(move folder)`. Call `folder.command(request)` and `folder.sync(mut log,options)` with a separately opened `ReplicaStore`. To create a new log from a folder, call `folder.sync_log(options)` with the CLI sync fields including `create:true`. This copies any initial attachments before publishing the log. The same checkout can be opened by [the Node and WebAssembly hosts](replica.md#two-markdown-folders) once closed.
 
 `checkout serve DIRECTORY` accepts a stream of newline-delimited requests. It prints status first. Use `{"action":"view"}`, `{"action":"plan","operations":[{"op":"query"}]}`, `receipt`, `holder`, `checkpoint` or `verify`. With `--apply` the same connection can also run `capture`, `submit`, `accept`, `resolve` and `recover`. A command in the stream cannot open another database.
 
 ## Limits and checks
 
 - Keep the original directory and its private `.mdbase/blood-replica` metadata together. Each folder has a single host lease. The metadata includes past and rejected content. The log and exported JSON are plaintext.
-- One checkout supports up to 50,000 discovered files, 16 MiB of text and 1,000 operations per capture. Hidden files and unrelated extensions stay local. Keep type and contract definitions stable during exchange. Attachments, nested collections and file paths that obstruct other files are refused. A page that cannot be materialized cannot advance the saved cursor. Earlier valid pages may already be durable.
+- One checkout supports up to 50,000 discovered files, 16 MiB of text and 1,000 operations per capture. Hidden files and unrelated extensions stay local. Keep type and contract definitions stable during exchange. Attachment mode also allows up to 16,384 attachments and 64 MiB of current attachment content within the 50,000 files. The ordinary-file walk visits at most 200,000 entries. Nested collections, linked attachments, role changes and file paths that obstruct other files are refused. A page that cannot be materialized cannot advance the saved cursor. Earlier valid pages may already be durable.
 - These tests cover process interruption and cooperating local writers. No network replication, remote account permissions, encryption, power-loss guarantee or all-files atomic visibility to external readers is provided.
 - `make native-checkout-tests` runs the native checkout and cross-client interruption tests. The crash probe is a separate test binary. It sends real `SIGKILL` during initialization, capture, submission, journal publication, installation, rollback, commit and cleanup. Each trial checks read-only inspection before writable recovery, then reopens through another host.

@@ -33,6 +33,8 @@ pub fn checkout_after_capture(data: Value,receipt: Value) -> Value {
 // the caller to account for every path before retiring any rejection.
 priv struct CheckoutReview {
     rows: Value = list()
+    files: Value = list()
+    file_by_id: Map<str,u64> = Map.new()
     keys: Value = list()
     by_path: Map<str,u64> = Map.new()
     complete: bool = true
@@ -64,6 +66,10 @@ priv fn review_copies(data: Value,visible: Value,held: Value) -> CheckoutReview 
         out.keys.items.push(string(key))
         if ops.items.is_empty() { out.complete = false }
         for op in ops.items {
+            if op.field("op") == "file_put" || op.field("op") == "file_delete" || op.field("op") == "file_move" {
+                review_local_file(mut out,data,visible,key,change,op)
+                continue
+            }
             let id = op.field("id")
             let path = rejected_path(op,prior,id)
             if path.is_empty() || id.is_empty() || op.field("op") == "conflict_dismiss" {
@@ -118,6 +124,10 @@ priv fn review_copies(data: Value,visible: Value,held: Value) -> CheckoutReview 
         let token = digest(out.rows.items[i])
         out.rows.items[i].put("revision",string(token))
     }
+    for i in 0..out.files.items.len() {
+        let token = digest(out.files.items[i])
+        out.files.items[i].put("revision",string(token))
+    }
     move out
 }
 
@@ -161,13 +171,15 @@ priv fn prepare_review(data: Value,visible: Value,held: Value,input: Value) -> V
     let out = valid_result(true)
     out.put("complete",boolean(review.complete))
     if !input.has("choices") {
+        if !review.files.items.is_empty() { out.put("file_holds",move review.files) }
         out.put("record_holds",move review.rows)
         return move out
     }
     if review.keys.items.is_empty() { fail rejection("not_found") }
-    if !review.complete || review.rows.items.is_empty() { fail rejection("unsupported_folder_op") }
+    let count = review.rows.items.len()+review.files.items.len()
+    if !review.complete || count == 0 { fail rejection("unsupported_folder_op") }
     let choices = input.get("choices")
-    if choices.kind != .List || choices.items.len() != review.rows.items.len() { fail rejection("incomplete_review") }
+    if choices.kind != .List || choices.items.len() != count { fail rejection("incomplete_review") }
     let now = input.get("clock_ms")
     if !host_number(now,253402300799999) { fail rejection("invalid_request") }
     let ids = id_stream(input)
@@ -185,6 +197,13 @@ priv fn prepare_review(data: Value,visible: Value,held: Value,input: Value) -> V
         let choice = choices.items[n]
         if row.field("revision") != choice.field("revision") { fail rejection("hold_changed") }
         let op = resolve_copy(row,choice,mut ids,now.i())?
+        if op.kind != .Missing { ops.items.push(move op) }
+    }
+    for row in review.files.items {
+        let n = indices.get(row.field("id")) ?? { fail rejection("hold_changed") }
+        let choice = choices.items[n]
+        if row.field("revision") != choice.field("revision") { fail rejection("hold_changed") }
+        let op = resolve_local_file(row,choice,mut ids,now.i())?
         if op.kind != .Missing { ops.items.push(move op) }
     }
     out.put("ops",move ops)

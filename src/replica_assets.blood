@@ -54,7 +54,7 @@ priv fn checked_assets(files: Value,assets: Value) fails { WriteError } {
     }
 }
 priv fn project_checkout_assets(state: Value) -> Value fails { WriteError } {
-    if state.has("inclusion") { fail rejection("unsupported_folder_seed") }
+    if state.has("inclusion") || state.get("pinned_roles").yes() { fail rejection("unsupported_folder_seed") }
     let objects = state.get("objects")
     checked_arg(objects.kind is .Object | .Missing)?
     let paths = obj()

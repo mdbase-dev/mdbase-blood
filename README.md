@@ -49,7 +49,7 @@ The [backup commands](docs/backup.md) verify an offline Editor backup, export th
 
 Run `make native-library` for [offline editing with a persistent log](docs/native-peers.md). `build/mdbase-local peer --help` covers queuing, querying, retrying, and exchanging edits with the same SQLite stores as the Node clients.
 
-Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host.
+Use [two ordinary Markdown checkouts](docs/native-checkouts.md) with `build/mdbase-local checkout`. A device can queue outside edits, join a log, review rejected work and recover a save started by another host. [Opt in to attachments](docs/native-checkouts.md#bring-photos-and-other-files) to exchange photos alongside their notes, review competing file versions and take a complete backup.
 
 Run `make workspace` with local TaskNotes and Connect checkouts to build [TaskNotes and Editor in one offline file](docs/workspace.md). Open `build/workspace.html`, add a task in **Fieldwork**, and select **TaskNotes → Open in Editor**. Edit the Markdown, then return through the collection menu. Both apps use the same Blood database.
 

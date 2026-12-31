@@ -1,5 +1,7 @@
 # Portable backups
 
+To edit an exported collection in a plain directory, restore its log and byte store, then [join it as an attachment checkout](native-checkouts.md#bring-photos-and-other-files). A subsequent log backup can bring those edits back to the original Editor library after review.
+
 A `.blood` file contains a verified local log and all the unique plaintext attachment bytes its history needs. It includes old files, deleted notes, prior versions and conflict material. Keep it private. Its checks detect corruption and inconsistent replay. They cannot establish who made a change. Use trusted archives and keep the original collection while testing.
 
 The [local Editor](offline-editor.md) has three downloads. Pick **Download full backup** to move to a different browser or the Blood command line. Pick **Download Markdown folder** to open the current files in another editor. Pick **Download Blood log** for just the JSON history. A JSON log can point to attachment bytes stored elsewhere.

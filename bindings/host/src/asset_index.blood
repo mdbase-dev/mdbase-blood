@@ -110,14 +110,16 @@ priv fn asset_index(folder: LocalFolder) -> AssetIndex needs { LibraryHost } fai
 }
 
 priv fn asset_bytes(root: str,file: DiskAsset) -> std.bytes.Bytes needs { std.sys.Fs } fails { CliError } {
-    let path = file.path
-    if file.stamp.bytes > 67108864 { fail asset_limit() }
+    checked_asset_bytes(root,file.path,file.stamp)?
+}
+priv fn checked_asset_bytes(root: str,path: str,stamp: FileStamp) -> std.bytes.Bytes needs { std.sys.Fs } fails { CliError } {
+    if stamp.bytes > 67108864 { fail asset_limit() }
     if !journal_parent_exists(root,path)? { fail asset_conflict() }
     let key = "$root/$path"
     let info = journal_stat(key)? ?? { fail asset_conflict() }
-    if info.nlink != 1 || info.kind != .File || file_stamp(key)? != file.stamp { fail asset_conflict() }
-    let data = std.sys.Fs.read_regular_bounded_nofollow(key,file.stamp.bytes) ?? { fail asset_conflict() }
-    if data.len() != file.stamp.bytes || file_stamp(key)? != file.stamp { fail asset_conflict() }
+    if info.nlink != 1 || info.kind != .File || file_stamp(key)? != stamp { fail asset_conflict() }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(key,stamp.bytes) ?? { fail asset_conflict() }
+    if data.len() != stamp.bytes || file_stamp(key)? != stamp { fail asset_conflict() }
     move data
 }
 priv fn asset_revision(data: std.bytes.Bytes) -> str {

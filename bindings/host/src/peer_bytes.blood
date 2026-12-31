@@ -108,7 +108,7 @@ priv fn separate_database(a: str,b: str) fails { CliError } {
 priv fn attachment_route(peer: ReplicaStore,log: ReplicaStore,local: str,shared: str) -> ByteRoute
     needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     if peer.reader || log.reader { fail peer_fault("read_only") }
-    if peer.checkout || log.checkout { fail peer_fault("managed_checkout") }
+    if (peer.checkout && !peer.attachments) || log.checkout { fail peer_fault("managed_checkout") }
     let a = host_absolute(local)?
     let b = host_absolute(shared)?
     separate_database(a,b)?

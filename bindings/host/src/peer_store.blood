@@ -8,6 +8,7 @@ pub linear struct ReplicaStore {
     priv file: StoreFile
     priv reader: bool
     priv checkout: bool
+    priv attachments: bool = false
     priv row: Value = missing()
     priv observed: i64 = -1
     priv resident: Session = Session {}
@@ -150,7 +151,7 @@ pub fn ReplicaStore.command(mut store: ReplicaStore,request: Value) -> Value
         if store.resident.version == before { return move answer }
         // No tentative state may survive a failed write or a lost race.
         errdefer { store.resident = Session {} }
-        if store.checkout { validate_projection(mut store.resident)? }
+        if store.checkout { validate_projection(mut store.resident,store.attachments)? }
         let .Some(peer) = store.resident.replica else { fail peer_fault("corrupt_store") }
         let update = peer_changes(peer,store.row.get("seq").u())?
         let saved = publish_replica(store.db,store.file,store.row,store.observed,update)?

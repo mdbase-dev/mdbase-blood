@@ -1,7 +1,7 @@
 namespace mdbase
 
-// An ordinary folder represents only the document profile. Reject states
-// we cannot faithfully scan again before advancing a durable cursor.
+// The document-only profile must reject unrepresentable states before
+// advancing a durable cursor. The mixed profile checks binaries separately.
 priv fn checkout_limits(state: Value) fails { CliError } {
     let .Some(files) = state.peek("files") else { fail peer_fault("unsupported_folder_seed") }
     if files.kind != .Object || state.has("objects") || state.has("file_tombstones") ||
@@ -28,8 +28,9 @@ priv fn checkout_scan(plan: Value) -> Value fails { CliError } {
     if !answer.get("valid").yes() { fail peer_fault(answer.get("error").field("code")) }
     move answer
 }
-priv fn checkout_valid(state: Value) fails { CliError } {
-    checkout_limits(state)?
+priv fn checkout_valid(state: Value,attachments: bool) fails { CliError } {
+    let disk = project_checkout(state,attachments)?
+    checkout_limits(disk)?
     let .Some(files) = state.peek("files") else { fail peer_fault("unsupported_folder_seed") }
     let ids = Value {kind:.Object,keys:files.keys.clone()}
     for _ in files.keys { ids.items.push(string("")) }
@@ -39,16 +40,16 @@ priv fn checkout_valid(state: Value) fails { CliError } {
     check.put("seed",string("0000000000000000000000000000000000000000000000000000000000000000"))
     let _ = checkout_scan(check)?
 }
-priv fn validate_projection(mut session: Session) fails { CliError } {
+priv fn validate_projection(mut session: Session,attachments: bool) fails { CliError } {
     let view = session.command(single("action",string("view")))
-    checkout_valid(view.get("confirmed"))?
-    if view.get("pending").i() != 0 { checkout_valid(view.get("visible"))? }
+    checkout_valid(view.get("confirmed"),attachments)?
+    if view.get("pending").i() != 0 { checkout_valid(view.get("visible"),attachments)? }
 }
 priv fn capture_input(live: Value) -> Value needs { std.sys.Clock,std.sys.Random } fails { CliError } {
     single("after",live.clone()).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
 }
-priv fn checkout_observe(root: str) -> Value needs { std.sys.Fs,std.os.Libc } fails { CliError } {
-    let cut = scan_snapshot(root,false,true,Map.new<str,FileStamp>(),[],.Admit)?
+priv fn checkout_observe(root: str,locked: bool) -> Value needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let cut = scan_snapshot(root,locked,true,Map.new<str,FileStamp>(),[],.Admit)?
     let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail unsafe_host_path(root) }
     defer dir.close_quiet()
     let observed = Value {kind:.Object,keys:cut.files.keys.clone()}

@@ -1,0 +1,132 @@
+namespace mdbase
+
+// A byte conflict belongs to the last locally materialized file, never
+// to an arbitrary request digest. Keep it separate from Markdown rows so
+// a text editor cannot mistake an attachment for an empty document.
+priv fn review_local_file(mut out: CheckoutReview,data: Value,visible: Value,key: str,change: Value,op: Value) {
+    let source = data.get("disk")
+    let id = op.field("id")
+    if id.is_empty() || !source.has("assets") || op.get("update_refs").yes() {
+        out.complete = false
+        return
+    }
+    let objects = visible.get("objects")
+    let prior = source.get("object_ids").field(id)
+    let holder = objects.get(id)
+    let target = holder.field("path")
+    let removed = prior.is_empty()
+    let path = prior.clone()
+    if removed {
+        if op.field("op") != "file_delete" { out.complete = false;return }
+        path = if !target.is_empty() { target.clone() } else { visible.get("file_tombstones").get(id).field("path") }
+    }
+    if path.is_empty() || visible.get("ids").has(id) { out.complete = false;return }
+    let mine = source.get("assets").get(path)
+    if removed != (mine.kind is .Missing) { out.complete = false;return }
+    if !removed && (!history_hash(mine.get("revision")) || !file_count(mine.get("size"))) { out.complete = false;return }
+    if target != path {
+        // Do not turn an old review into authority over a new occupant.
+        for other in objects.items {
+            if path_key(other.field("path")) == path_key(path) && other.field("path") != target {
+                out.complete = false
+                return
+            }
+        }
+    }
+    if (try out.file_by_id.get(id)) is .Ok(n) {
+        let count = out.files.items[n].get("saves").i()
+        out.files.items[n].put("saves",integer(count+1))
+        if op.field("op") == "file_move" { out.files.items[n].put("moved",boolean(true)) }
+        return
+    }
+    let fields = texts(["file",data.field("collection"),data.field("device"),key.clone(),path.clone(),id.clone(),target.clone()])
+    let row = single("id",string(tail(digest(fields),7)))
+    row.put("path",string(path))
+    row.put("file",string(id))
+    row.put("since",integer(change.get("clock_ms").i()))
+    row.put("saves",integer(1))
+    if op.field("op") == "file_move" { row.put("moved",boolean(true)) }
+    if removed { row.put("removed",boolean(true)) }
+    else { row.put("mine",move mine) }
+    if target.is_empty() { row.put("reason",string("deleted_elsewhere")) }
+    else {
+        if holder.field("kind") != "ordinary" || holder.get("content").field("kind") != "blob" {
+            out.complete = false
+            return
+        }
+        row.put("reason",string("conflict"))
+        row.put("theirs",holder.get("content").only(["revision","size"]))
+        if path != target { row.put("theirs_path",string(target)) }
+    }
+    if op.has("if_revision") { row.put("base_revision",op.get("if_revision")) }
+    out.file_by_id.insert(id.clone(),out.files.items.len())
+    out.files.items.push(move row)
+}
+
+priv fn resolve_local_file(row: Value,answer: Value,mut ids: IdStream,now: i64) -> Value fails { WriteError } {
+    let how = answer.field("how")
+    if answer.has("text") { fail rejection("invalid_request") }
+    if how == "take_theirs" { return missing() }
+    let old = row.get("theirs")
+    let present = old.kind == .Object
+    let removed = row.get("removed").yes()
+    let path = row.field("path")
+    let target = if row.has("theirs_path") { row.field("theirs_path") } else { path.clone() }
+    let file = row.get("file")
+    if how == "delete" || (how == "keep_mine" && removed) {
+        if !present { return missing() }
+        return single("op",string("file_delete")).with("id",move file).with("if_revision",old.get("revision"))
+    }
+    if (how != "keep_mine" && how != "keep_both") || removed { fail rejection("invalid_request") }
+    let mine = row.get("mine")
+    if present && how == "keep_mine" {
+        if row.get("moved").yes() && path != target {
+            if !old.strict(mine) { fail rejection("attachment_move_with_edit") }
+            return single("op",string("file_move")).with("id",move file).with("from",string(target))
+                .with("to",string(path)).with("update_refs",boolean(false)).with("if_revision",old.get("revision"))
+        }
+        if old.strict(mine) { return missing() }
+        return single("op",string("file_put")).with("id",move file).with("path",string(target))
+            .with("content",disk_blob(mine)).with("if_revision",old.get("revision"))
+    }
+    let fresh = ids.uuid_v7(now)
+    if fresh.is_empty() { fail rejection("invalid_request") }
+    let destination = if present && path_key(target) == path_key(path) {
+        let date = date_value(floor_div(now,86400000))
+        local_conflict_path(path,part(row.field("id"),0,8),date.text)
+    } else { path.clone() }
+    single("op",string("file_put")).with("id",string(fresh)).with("path",string(destination)).with("content",disk_blob(mine))
+}
+
+test "a file choice is bound to both the local copy and the exact remote version" {
+    let local = single("revision",string(revision("mine"))).with("size",integer(4))
+    let remote = single("revision",string(revision("theirs"))).with("size",integer(6))
+    let disk = flow("{ids:{},files:{},object_ids:{photo:a.jpg}}")?.with("assets",single("a.jpg",local.clone()))
+    let data = flow("{collection:trip,device:camp}")?.with("disk",move disk)
+    let holder = flow("{path:a.jpg,kind:ordinary}")?.with("content",disk_blob(remote))
+    let view = single("objects",single("photo",holder.clone()))
+    let held = flow("[{mutation:one,request:{mutation:{ops:[{op:file_put,id:photo,path:a.jpg}]}}}]")?
+    let result = checkout_review(data,view,held,obj())
+    let row = result.get("file_holds").items[0].clone()
+    assert result.get("complete").yes() && result.get("record_holds").items.is_empty()
+    assert row.get("mine").strict(local) && row.get("theirs").strict(remote)
+    let input = single("seed",string(tail(revision("test"),7))).with("clock_ms",integer(1700000000000))
+    for how in ["keep_mine","keep_both","delete","take_theirs","use"] {
+        let list = list()
+        list.items.push(row.only(["id","revision"]).with("how",string(how)))
+        let answer = input.with("choices",move list)
+        let choice = checkout_review(data,view,held,answer)
+        if how == "use" { assert !choice.get("valid").yes();continue }
+        assert choice.get("valid").yes() && choice.get("release").strict(flow("[one]")?)
+        let ops = choice.get("ops")
+        if how == "take_theirs" { assert ops.items.is_empty() }
+        else if how == "keep_both" {
+            assert ops.items[0].field("path") != "a.jpg" && ops.items[0].get("content").field("revision") == revision("mine")
+        } else {
+            assert ops.items[0].field("if_revision") == revision("theirs")
+            assert ops.items[0].field("id") == "photo"
+        }
+        let newer = single("objects",single("photo",holder.with("content",disk_blob(local))))
+        assert checkout_review(data,newer,held,answer).get("error").field("code") == "hold_changed"
+    }
+}

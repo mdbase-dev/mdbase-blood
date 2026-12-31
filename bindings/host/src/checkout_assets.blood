@@ -1,0 +1,271 @@
+namespace mdbase
+
+// Version 2 of the checkout marker opts in to ordinary attachments. Older
+// clients must refuse it rather than silently drop tracked paths.
+priv fn project_checkout(state: Value,attachments: bool) -> Value fails { CliError } {
+    if !attachments {
+        checkout_limits(state)?
+        return state.only(["files","ids"])
+    }
+    let result = match try project_checkout_assets(state) {
+        .Ok(out) => move out
+        .Err(e) => fail peer_stored_error(e)
+    }
+    let disk = state.only(["files","ids"])
+    disk.put("assets",result.get("assets"))
+    disk.put("object_ids",result.get("object_ids"))
+    checkout_limits(disk)?
+    move disk
+}
+priv fn same_sources(a: Value,b: Value) -> bool {
+    if !checkout_equal(a.get("files"),b.get("files")) || a.has("assets") != b.has("assets") { return false }
+    !a.has("assets") || checkout_equal(a.get("assets"),b.get("assets"))
+}
+priv fn adopt_checkout_ids(mut disk: Value,next: Value) {
+    disk.put("ids",next.get("ids"))
+    if disk.has("assets") { disk.put("object_ids",next.get("object_ids")) }
+}
+priv fn asset_file(site: CheckoutData) -> str { "${site.dir}/files.sqlite" }
+
+priv fn checkout_ordinary_paths(root: str,layout: ReplicaLayout) -> Vec<str> needs { std.sys.Fs } fails { CliError } {
+    let pending: Vec<str> = [""]
+    let names: Vec<str> = []
+    let seen = 0u64
+    while !pending.is_empty() {
+        let relative = pending.try_pop() ?? { break }
+        let prefix = if relative.is_empty() { "" } else { "$relative/" }
+        let sub = if relative.is_empty() { "$root" } else { "$root/$relative" }
+        if !relative.is_empty() && !journal_parent_exists(root,relative)? { fail journal_conflict(sub) }
+        let before = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if before.kind != .Dir { fail journal_conflict(sub) }
+        let listing = std.sys.Fs.list_lossless(sub) ?? { fail cli_error("Cannot list attachment directory") }
+        for entry in listing.entries {
+            let name = entry.name
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            seen += 1
+            if seen > 200000 { fail peer_fault("folder_too_large") }
+            if !relative.is_empty() && name == "mdbase.yaml" { fail peer_fault("nested_collection") }
+            let path = "$prefix$name"
+            if entry.kind == .Dir {
+                if path.len() < 4096 && host_filename(path) { pending.push(move path) }
+            } else if entry.kind == .File && checkout_asset(layout,path) {
+                if names.len() >= 16384 { fail peer_fault("folder_too_large") }
+                names.push(move path)
+            }
+        }
+        let after = journal_stat(sub)? ?? { fail journal_conflict(sub) }
+        if !same_directory(before,after) || before.changed.ns != after.changed.ns { fail journal_conflict(sub) }
+    }
+    names.sort()
+    move names
+}
+priv fn observe_checkout_assets(site: CheckoutData,mut live: Value) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let root = site.root
+    let paths = checkout_ordinary_paths(root,checkout_layout(live.get("files")))?
+    let dir = std.os.DirFd.open_dir_nofollow(root) ?? { fail unsafe_host_path(root) }
+    defer dir.close_quiet()
+    let observed = live.get("file_ids")
+    if paths.len()+observed.keys.len() > 50000 { fail peer_fault("folder_too_large") }
+    let assets = obj()
+    let left = 67108864u64
+    for path in paths {
+        let source = "$root/$path"
+        if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
+        let info = require_regular(source)? ?? { fail journal_conflict(path) }
+        if info.len > left { fail peer_fault("folder_too_large") }
+        let stamp = file_stamp(source)?
+        let id = hosted_file_identity(dir,path,stamp)?
+        let data = checked_asset_bytes(root,path,stamp)?
+        if data.len() > left { fail peer_fault("folder_too_large") }
+        left -= data.len()
+        assets.keys.push(path.clone())
+        assets.items.push(single("revision",string(asset_revision(data))).with("size",integer(data.len().to_i64())))
+        observed.keys.push(path.clone())
+        observed.items.push(string(id))
+    }
+    if (try checked_assets(live.get("files"),assets)) is .Err(e) { fail peer_stored_error(e) }
+    live.put("assets",move assets)
+    live.put("file_ids",move observed)
+}
+
+// Never queue a reference to a byte sequence we have not secured locally.
+// Reopen the observed file under the same lease, verify its digest again
+// and put it in the immutable store before publishing a capture marker.
+priv fn cache_checkout_bytes(site: CheckoutData,disk: Value,prior: Value) needs { LibraryHost } fails { CliError } {
+    let assets = disk.get("assets")
+    if assets.keys.is_empty() { return }
+    let files = AttachmentStore.open(asset_file(site),true)?
+    defer close_attachments(move files)
+    let previous = prior.get("assets")
+    let index: Map<str,u64> = Map.new()
+    for i in 0..previous.keys.len() { index.insert(previous.keys[i].clone(),i) }
+    for i in 0..assets.keys.len() {
+        let path = assets.keys[i]
+        let row = assets.items[i]
+        if (try index.get(path)) is .Ok(slot) && row.strict(previous.items[slot]) && stored_checkout_blob(files,row)? { continue }
+        let key = row.field("revision")
+        let root = site.root
+        if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
+        let stamp = file_stamp("$root/$path")?
+        if stamp.bytes != row.get("size").u() { fail journal_conflict(path) }
+        let data = checked_asset_bytes(root,path,stamp)?
+        if asset_revision(data) != key { fail journal_conflict(path) }
+        let _ = files.put(key,data)?
+    }
+    checkout_check(site)?
+}
+
+priv fn stage_checkout_assets(mut tx: DirectoryWrite,site: CheckoutData,next: Value,patch: Value)
+    needs { LibraryHost } fails { CliError } {
+    if patch.keys.is_empty() { return }
+    let prior = site.data.get("disk")
+    let old = prior.get("assets")
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..old.keys.len() { slots.insert(old.keys[i].clone(),i) }
+    let from: Map<str,str> = Map.new()
+    let previous = prior.get("object_ids")
+    let ids = next.get("object_ids")
+    let by_id: Map<str,str> = Map.new()
+    for i in 0..previous.keys.len() { by_id.insert(previous.keys[i].clone(),previous.items[i].text.clone()) }
+    for i in 0..ids.keys.len() {
+        if (try by_id.get(ids.keys[i])) is .Ok(path) { from.insert(ids.items[i].text.clone(),path.clone()) }
+    }
+    let files = AttachmentStore.open(asset_file(site),false)?
+    defer close_attachments(move files)
+    for i in 0..patch.keys.len() {
+        let path = patch.keys[i]
+        let after = patch.items[i]
+        let entry = obj()
+        let mode = 384u32
+        if (try slots.get(path)) is .Ok(slot) {
+            entry.put("from",string(path))
+            entry.put("before",string(tail(old.items[slot].field("revision"),7)))
+        } else if (try from.get(path)) is .Ok(source) && journal_parent_exists(site.root,source)? {
+            // A materialized move keeps the permissions of the old name.
+            let root = site.root
+            let st = require_regular("$root/$source")? ?? { fail journal_conflict(source) }
+            mode = st.mode.to_u32() & 511
+        }
+        if after.kind is .Object {
+            let key = after.field("revision")
+            let .Some(data) = files.get(key)? else { fail peer_fault("file_missing") }
+            if data.len() != after.get("size").u() { fail peer_fault("file_mismatch") }
+            entry.put("to",string(path))
+            entry.put("after",string(tail(key,7)))
+            asset_entry(mut tx,entry,path,data,mut mode)?
+        } else { asset_entry(mut tx,entry,path,std.bytes.Bytes.new(),mut mode)? }
+    }
+}
+
+priv fn checkout_log_path(directory: str,log: str) -> str needs { std.sys.Fs } fails { CliError } {
+    if log.is_empty() || log.contains("\u{0}") || log.ends_with("/") { fail peer_fault("invalid_input") }
+    let cwd = std.sys.Fs.resolve(".") ?? { fail cli_error("Cannot resolve working directory") }
+    let root = if directory.starts_with("/") { std.path.normalize(directory) } else { std.path.normalize("$cwd/$directory") }
+    let full = if log.starts_with("/") { std.path.normalize(log) } else { std.path.normalize("$cwd/$log") }
+    if full == root || full.starts_with("$root/") { fail peer_fault("log_inside_checkout") }
+    full
+}
+priv fn checkout_shared(root: str,path: str,input: Value,mixed: bool) -> str needs { std.sys.Fs } fails { CliError } {
+    if !mixed {
+        if input.has("shared_files") || input.get("attachments").yes() { fail peer_fault("attachments_disabled") }
+        return ""
+    }
+    if input.field("shared_files").is_empty() { fail peer_fault("file_store_required") }
+    let shared = checkout_log_path(root,input.field("shared_files"))?
+    separate_database(path,shared)?
+    let _ = backup_destination(shared)?
+    move shared
+}
+
+// The initial inventory is part of genesis. Upload it before creating
+// the log, even if the first queued edit deletes one of the original files.
+priv fn publish_checkout_seed(site: CheckoutData,blank: Replica,shared: str)
+    needs { LibraryHost } fails { CliError } {
+    let entries = log_inventory(blank)?.get("attachments")
+    if entries.items.is_empty() { return }
+    let local = AttachmentStore.open(asset_file(site),false)?
+    defer close_attachments(move local)
+    let remote = AttachmentStore.open(shared,true)?
+    defer close_attachments(move remote)
+    let count = CopyCount {}
+    copy_objects(local,remote,entries,mut count)?
+}
+
+// A just-installed file still has the journal's second link until commit.
+// Accept exactly that link at exactly that entry, never a general bypass
+// of the one-link rule for checkouts.
+priv fn verify_installed_assets(tx: DirectoryWrite,next: Value) needs { std.sys.Fs } fails { CliError } {
+    let root = tx.journal.root
+    let dir = tx.journal.dir
+    let paths = checkout_ordinary_paths(root,checkout_layout(next.get("files")))?
+    let assets = next.get("assets")
+    if paths.len() != assets.keys.len() { fail peer_fault("unexpected_files") }
+    let staged: Map<str,u64> = Map.new()
+    for entry in tx.journal.entries {
+        if entry.next.kind != .Null { staged.insert(entry.name.clone(),entry.index) }
+    }
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..assets.keys.len() { slots.insert(assets.keys[i].clone(),i) }
+    for path in paths {
+        let slot = slots.get(path) ?? { fail peer_fault("unexpected_files") }
+        let row = assets.items[slot]
+        let meta = single("hash",string(tail(row.field("revision"),7))).with("bytes",row.get("size"))
+        if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
+        let installed = journal_verify("$root/$path",meta)?
+        if (try staged.get(path)) is .Ok(i) {
+            let linked = journal_stat("$dir/$i.new")? ?? { fail journal_conflict(path) }
+            if installed.nlink != 2 || !journal_same(installed,linked) { fail journal_conflict(path) }
+        } else if installed.nlink != 1 { fail journal_conflict(path) }
+    }
+}
+
+priv fn stored_checkout_blob(files: AttachmentStore,item: Value) -> bool needs { LocalSql } fails { CliError } {
+    let row = files.db.one("SELECT length(content) AS n FROM mdb_file_bytes WHERE revision=?",[item.get("revision")])?
+    if row.kind is .Missing { return false }
+    if row.get("n").u() != item.get("size").u() { fail peer_fault("file_mismatch") }
+    true
+}
+priv fn absent_assets(site: CheckoutData,projected: Value) -> Value needs { LibraryHost } fails { CliError } {
+    let absent = list()
+    if !site.attachments { return move absent }
+    let assets = projected.get("assets")
+    if assets.keys.is_empty() { return move absent }
+    let names: Vec<str> = []
+    if require_regular(asset_file(site))? is .None { names = assets.keys.clone() }
+    else {
+        let files = AttachmentStore.open(asset_file(site),false)?
+        defer close_attachments(move files)
+        for i in 0..assets.keys.len() {
+            let item = assets.items[i]
+            if !stored_checkout_blob(files,item)? { names.push(assets.keys[i].clone()) }
+        }
+        check_store(files.file)?
+    }
+    names.sort()
+    texts(names)
+}
+
+// File moves operate on known identities. A submit may also restore a
+// locally held version by digest, never introduce unverified blob metadata.
+priv fn verified_checkout_puts(site: CheckoutData,ops: Value) needs { LibraryHost } fails { CliError } {
+    let pending = list()
+    for op in ops.items {
+        if op.field("op") == "file_put" { pending.items.push(op.get("content")) }
+    }
+    if pending.items.is_empty() { return }
+    if require_regular(asset_file(site))? is .None { fail peer_fault("file_missing") }
+    let files = AttachmentStore.open(asset_file(site),false)?
+    defer close_attachments(move files)
+    for row in pending.items {
+        if (try file_descriptor(row,"blob")) is .Err(e) { fail peer_stored_error(e) }
+        let .Some(data) = files.get(row.field("revision"))? else { fail peer_fault("file_missing") }
+        if data.len() != row.get("size").u() { fail peer_fault("file_mismatch") }
+    }
+}
+priv fn project_if_available(mut site: CheckoutData,mut store: ReplicaStore) -> Value needs { LibraryHost } fails { CliError } {
+    if site.attachments {
+        let visible = checkout_view(mut store)?.get("visible")
+        if !absent_assets(site,project_checkout(visible,true)?)?.items.is_empty() { return list() }
+    }
+    apply_projection(mut site,mut store)?
+}

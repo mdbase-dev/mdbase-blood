@@ -14,8 +14,13 @@ priv fn checkout_blocked(data: Value,view: Value) -> bool {
     !view.get("deferred").items.is_empty() || !checkout_held(data,view).items.is_empty()
 }
 priv fn checkout_live(site: CheckoutData) -> Value needs { LibraryHost } fails { CliError } {
+    checkout_read(site,false)?
+}
+priv fn checkout_read(site: CheckoutData,locked: bool) -> Value needs { LibraryHost } fails { CliError } {
     checkout_lease(site)?
-    checkout_observe(site.root)?
+    let live = checkout_observe(site.root,locked)?
+    if site.attachments { observe_checkout_assets(site,mut live)? }
+    move live
 }
 
 // Persist the actual base and one mutation ID before submission. Death
@@ -39,21 +44,23 @@ priv fn capture_checkout(mut site: CheckoutData,mut store: ReplicaStore) -> Valu
     let live = checkout_live(site)?
     let prior = site.data.get("disk")
     let files = prior.get("files")
-    if checkout_equal(files,live.get("files")) {
+    if same_sources(prior,live) {
         if !checkout_equal(prior.get("file_ids"),live.get("file_ids")) {
-            live.put("ids",prior.get("ids"))
+            adopt_checkout_ids(mut live,prior)
             let payload = site.data.with("disk",move live)
             remember_checkout(mut site,store,move payload)?
         }
         return missing()
     }
     confirm_missing(site.root,files,live.get("files"))?
-    let changes = checkout_scan(capture_input(live)?.with("before",move prior))?
+    if site.attachments { confirm_missing(site.root,prior.get("assets"),live.get("assets"))? }
+    let changes = checkout_scan(capture_input(live)?.with("before",prior.clone()))?
     let ops = changes.get("ops")
     if ops.items.is_empty() { fail peer_fault("untracked_change") }
     let settings = single("source",string("external")).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
     let capture = single("key",string(journal_id()?)).with("ops",move ops).with("options",move settings)
-    live.put("ids",changes.get("ids"))
+    if site.attachments { cache_checkout_bytes(site,live,prior)? }
+    adopt_checkout_ids(mut live,changes)
     capture.put("disk",move live)
     let payload = site.data.with("capturing",move capture)
     remember_checkout(mut site,store,move payload)?
@@ -72,11 +79,10 @@ priv fn recover_checkout(mut site: CheckoutData,mut store: ReplicaStore) needs {
         let disk = checkout_live(site)?
         let next = plan.get("next")
         let prior = site.data.get("disk")
-        let files = disk.get("files")
-        if checkout_equal(files,next.get("files")) && result.field("status") != "interrupted" {
-            disk.put("ids",next.get("ids"))
-        } else if checkout_equal(files,prior.get("files")) && result.field("status") != "committed" {
-            disk.put("ids",prior.get("ids"))
+        if same_sources(disk,next) && result.field("status") != "interrupted" {
+            adopt_checkout_ids(mut disk,next)
+        } else if same_sources(disk,prior) && result.field("status") != "committed" {
+            adopt_checkout_ids(mut disk,prior)
         } else { fail peer_fault("ambiguous_checkout") }
         let ready = site.data.without("writing").with("disk",move disk)
         remember_checkout(mut site,store,move ready)?

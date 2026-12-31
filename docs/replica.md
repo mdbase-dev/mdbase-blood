@@ -63,9 +63,31 @@ Use `folder.serialize()` for a portable archive. It includes only observed edits
 - On restart the host resumes an interrupted capture by key. It recovers only a file journal with its own saved transaction ID and compares the files against both known snapshots. An unrecognized third version stops with `ambiguous_checkout`. Copy all versions to a safe place before investigating the [journal](recovery.md). A replaced database with an earlier generation or inconsistent log prefix cannot roll back the checkout.
 - Outside moves are matched by name, then a unique filesystem identity, then unique identical bytes. Several identical candidates do not form a match. A symlink replacing a note stops capture instead of transmitting a deletion.
 
+### Photos in a Node checkout
+
+For a shell walkthrough see [the Node peer commands](peer-cli-files.md). For the API, start with an ordinary Markdown folder and an empty destination. In the example above import `SQLiteFileStore` alongside `StoredReplicaLog`, enable `attachments:true` on both `ReplicaFolder.create` calls, and wrap the exchange in a file-store handle.
+
+```js
+const sharedFiles=new SQLiteFileStore('survey.files.sqlite');
+try {
+  const {initial}=camp;
+  await camp.publishInitial(sharedFiles);
+  log=new StoredReplicaLog(native,'survey.sqlite',{collection,initial});
+  office=ReplicaFolder.create(wasm,'office',{collection,device:'office',initial,attachments:true});
+  await office.sync(log,{sharedFiles});
+  // Make edits on disk. Subsequent syncs can reopen all three databases.
+  await camp.sync(log,{sharedFiles});
+  await office.sync(log,{sharedFiles});
+} finally {
+  sharedFiles.close();
+}
+```
+
+Run `publishInitial` on the origin **before** creating the log. Later, pass `sharedFiles` to every sync. The initial snapshot and log contain descriptors. The bytes live in a dedicated plaintext store. After a failed fetch, `view().missing` lists the paths waiting for data. Retry sync with the complete store to install the new snapshot. `attachment(revision)` retrieves a local copy, including a rejected draft. Resolve `file_holds` and `record_holds` together with `resolveHolds`. A [standalone checkout](native-checkouts.md#bring-photos-and-other-files) can continue an interrupted operation in this folder and vice versa.
+
 ### Folder scope
 
-Use trusted local directories on Linux, dedicated to this experiment. The initial scan reads the directory host's selected UTF-8 sources, including Markdown, configuration, type and contract sources, JSON, Bases and configured record extensions. It skips hidden files, symlinks and dependency directories. Check the seed before sharing it. The folder host exchanges document edits against this initial catalog. It stops for an outside catalog or other tracked asset change. Keep those files fixed. Do not join arbitrary peers that change schema resources or send file descriptors. Binary attachments, nested collections and non-record file sync are outside this adapter. Folder snapshots are capped at 16 MiB of selected sources and 50,000 files, with up to 1,000 document edits in a single scan. Serialized operations and accumulated history can reach the engine input limit earlier. Use small, disposable copies.
+Use trusted local directories on Linux, dedicated to this experiment. The initial scan reads the directory host's selected UTF-8 sources, including Markdown, configuration, type and contract sources, JSON, Bases and configured record extensions. It skips hidden files, symlinks and dependency directories. Check the seed before sharing it. The folder host exchanges document edits against this initial catalog. It stops for an outside catalog or other tracked asset change. Keep those files fixed. Do not join arbitrary peers that change schema resources. Attachments require an explicit opt-in when creating each checkout. The mixed format adds up to 16,384 ordinary files with at most 64 MiB of content within the file count below. Avoid nested collections and hard links. Folder snapshots are capped at 16 MiB of selected sources and 50,000 files, with up to 1,000 document edits in a single scan. Serialized operations and accumulated history can reach the engine input limit earlier. Use small, disposable copies.
 
 ## Small example
 

@@ -63,6 +63,7 @@ priv struct CheckoutData {
     dir: str
     inode: std.sys.Stat
     marker: str
+    attachments: bool = false
     checksum: str = ""
     data: Value = missing()
 }
@@ -83,7 +84,8 @@ priv fn read_marker(path: str) -> Value needs { std.sys.Fs } fails { CliError } 
     let bytes = journal_read(path,201326592)?
     let doc = history_json(bytes) ?? { fail peer_fault("invalid_checkout") }
     let .Some(payload) = doc.peek("payload") else { fail peer_fault("invalid_checkout") }
-    if payload.field("format") != "mdbase-blood/checkout/1" ||
+    let format = payload.field("format")
+    if (format != "mdbase-blood/checkout/1" && format != "mdbase-blood/checkout/2") ||
        doc.field("checksum") != journal_hash(peer_text(payload)) { fail peer_fault("invalid_checkout") }
     move doc
 }

@@ -1,7 +1,8 @@
 // The same production SDK, IndexedDB driver and UI library as the Editor.
 // Transfer only the portable envelope. No shared log, files or engine.
 import 'fake-indexeddb/auto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync} from 'node:fs';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as sdk from '@mdbase-dev/sdk/thin-client';
@@ -59,4 +60,50 @@ test('Editor to standalone Blood and back with reviewed history, links and three
   assert.deepEqual(check.review.to,session.log.head);
   assert.deepEqual(check.changes,[]);
   assert.equal(check.added,0);
+});
+
+test('plain folder edits return to Editor with the same identities and new attachment bytes',async t=>{
+  const library=await openLibrary(bytes,{database:sdk.uuidv7()});
+  const {root,call,write}=peerFolder(t);
+  const folder=join(root,'On disk'),log='shared.db',files='shared.files',path='river.jpg';
+  const checkout=(cmd,opts)=>call(cmd,folder,opts,{kind:'checkout',apply:true});
+  const options={log,shared_files:files};
+  await library.fromFolder('River',inspectFolder([file('Walk.md','See ![River](river.jpg).\n'),file(path,one)]));
+  const session=await library.open('River');
+  t.after(async()=>{await session.close();library.close();});
+  const {client}=session;
+  const image=(await client.files.listPage({})).files[0];
+  const walk=await client.get({path:'Walk.md'});
+  const seed=await session.backup();
+  const {review}=call('restore',log,{files},{input:seed});
+  write('restore',log,{files,review},seed);
+  checkout('join',{...options,device:'desk',attachments:true});
+  assert.deepEqual(new Uint8Array(readFileSync(join(folder,path))),one);
+  renameSync(join(folder,path),join(folder,'stream.jpg'));
+  writeFileSync(join(folder,'Walk.md'),'See ![River](stream.jpg).\n');
+  checkout('capture',{});
+  writeFileSync(join(folder,'stream.jpg'),two);
+  writeFileSync(join(folder,'Bridge.md'),'[[Walk]]\n');
+  checkout('sync',options);
+  const plan=await session.review(call('backup',log,{files}));
+  assert.equal(plan.added,2);
+  assert.deepEqual(await client.files.download(image.id),one);
+  assert.equal((await plan.apply()).added,2);
+  assert.deepEqual(await client.files.download(image.id),two);
+  assert.equal((await client.files.listPage({})).files[0].path,'stream.jpg');
+  const updated=await client.get(walk.id,{include:{links:true}});
+  assert.equal(updated.links[0].resolution.kind,'file');
+  assert.equal(updated.links[0].resolution.path,'stream.jpg');
+  const zip=unzipSync(await session.folderZip());
+  assert.deepEqual(zip['stream.jpg'],two);
+  assert.equal(zip[path],undefined);
+  assert.equal(new TextDecoder().decode(zip['Bridge.md']),'[[Walk]]\n');
+  await (await client.files.upload('stream.jpg',three,{fileId:image.id,ifRevision:sdk.revisionOf(two)})).confirmed;
+  const back=await session.backup();
+  const further=call('restore',log,{files},{input:back});
+  assert.equal(further.added,1);
+  write('restore',log,{files,review:further.review},back);
+  assert.deepEqual(checkout('sync',options).written,['stream.jpg']);
+  assert.deepEqual(new Uint8Array(readFileSync(join(folder,'stream.jpg'))),three);
+  assert.deepEqual(checkout('sync',options).written,[]);
 });

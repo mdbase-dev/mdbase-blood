@@ -17,15 +17,21 @@ priv fn begin_checkout(mut site: CheckoutData,options: Value) needs { LibraryHos
     if require_regular(site.marker)?.is_some() || require_regular("${site.dir}/peer.sqlite")?.is_some() {
         fail peer_fault("checkout_exists")
     }
+    site.attachments = options.get("attachments").yes()
     let disk = checkout_live(site)?
-    if options.has("initial") && !disk.get("files").keys.is_empty() { fail peer_fault("nonempty_checkout") }
+    if options.has("initial") && (!disk.get("files").keys.is_empty() || !disk.get("assets").keys.is_empty()) {
+        fail peer_fault("nonempty_checkout")
+    }
     let scan = checkout_scan(capture_input(disk)?)?
-    disk.put("ids",scan.get("ids"))
+    adopt_checkout_ids(mut disk,scan)
     let starting = if options.has("initial") { options.get("initial") } else { disk.only(["files","ids"]) }
-    checkout_valid(starting)?
+    if site.attachments && !options.has("initial") { starting.put("objects",scan.get("objects")) }
+    checkout_valid(starting,site.attachments)?
     let open = options.only(["collection","device"]).with("initial",starting.clone())
     if (try create_replica(open)) is .Err(e) { fail peer_stored_error(e) }
-    let data = single("format",string("mdbase-blood/checkout/1")).with("root",string(site.root))
+    if site.attachments { cache_checkout_bytes(site,disk,obj())? }
+    let format = if site.attachments { "mdbase-blood/checkout/2" } else { "mdbase-blood/checkout/1" }
+    let data = single("format",string(format)).with("root",string(site.root))
     data.put("collection",options.get("collection"))
     data.put("device",options.get("device"))
     data.put("starting",move starting)
@@ -46,6 +52,10 @@ priv fn open_checkout_data(mut site: CheckoutData,reader: bool) needs { LibraryH
         fail peer_fault("recovery_required")
     }
     let disk = payload.get("disk")
+    site.attachments = payload.field("format") == "mdbase-blood/checkout/2"
+    if site.attachments {
+        if (try asset_evidence(disk,true)) is .Err { fail peer_fault("invalid_checkout") }
+    } else if disk.has("assets") || disk.has("object_ids") { fail peer_fault("invalid_checkout") }
     checkout_limits(disk)?
     if disk.get("ids").kind != .Object || disk.get("file_ids").kind != .Object { fail peer_fault("invalid_checkout") }
     if !payload.has("starting") && require_regular("${site.dir}/peer.sqlite")? is .None {
@@ -62,6 +72,7 @@ priv fn open_checkout_store(mut site: CheckoutData,reader: bool) -> ReplicaStore
                    else { single("read_only",boolean(reader)) }
     let store = open_peer_store("${site.dir}/peer.sqlite",settings,true)?
     errdefer close_replica_store(move store)
+    store.attachments = site.attachments
     let .Some(peer) = store.resident.replica else { fail peer_fault("missing_replica") }
     if peer.collection != site.data.field("collection") || peer.device != site.data.field("device") {
         fail peer_fault("wrong_endpoint")
@@ -75,15 +86,17 @@ priv fn open_checkout_store(mut site: CheckoutData,reader: bool) -> ReplicaStore
         if journal_stat("${site.root}/.mdbase-blood-txn")? is .Some { fail peer_fault("foreign_journal") }
         let view = checkout_view(mut store)?
         if !checkout_blocked(site.data,view) &&
-            !checkout_equal(view.get("visible").get("files"),site.data.get("disk").get("files")) {
+            !same_sources(project_checkout(view.get("visible"),site.attachments)?,site.data.get("disk")) {
             fail peer_fault("recovery_required")
         }
     } else {
         recover_checkout(mut site,mut store)?
         let view = checkout_view(mut store)?
         if !checkout_blocked(site.data,view) &&
-            checkout_equal(checkout_live(site)?.get("files"),site.data.get("disk").get("files")) {
-            let _ = apply_projection(mut site,mut store)?
+            same_sources(checkout_live(site)?,site.data.get("disk")) {
+            // A new join or interrupted receive can be ahead of the local
+            // byte cache. A later sync must be able to reopen and refill it.
+            let _ = project_if_available(mut site,mut store)?
         }
     }
     move store
@@ -106,6 +119,9 @@ pub fn ReplicaFolder.open(directory: str,options: Value) -> ReplicaFolder needs 
     }
     let reader = options.get("read_only").yes()
     let create = options.has("device") || options.has("collection") || options.has("initial")
+    if options.has("attachments") && (!create || options.get("attachments").kind != .Bool) {
+        fail peer_fault("invalid_request")
+    }
     if create && (reader || !replica_name(options.field("device")) || !replica_name(options.field("collection"))) {
         fail peer_fault("invalid_request")
     }

@@ -10,9 +10,9 @@ export function peerFolder(t){
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const cli=resolve(process.env.MDBASE_PEER_BINARY||'build/mdbase-local');
   const probe=resolve(process.env.MDBASE_PEER_PROBE||'build/host-probe');
-  function call(command,file,options,{apply=false,input,error,cut}={}){
+  function call(command,file,options,{apply=false,input,error,cut,kind='peer'}={}){
     const raw=command==='backup'||command==='get-file';
-    const args=['peer',command,file];
+    const args=[kind,command,file];
     if(options!==undefined)args.push(JSON.stringify(options));
     if(apply)args.push('--apply');
     const result=spawnSync(cut?probe:cli,args,{cwd:root,input,timeout:30000,maxBuffer:136*1024*1024,
