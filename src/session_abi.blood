@@ -28,6 +28,18 @@ pub fn session_command(id: u64,input: [u8]) -> u64 {
     n
 }
 
+@export("mdbase_session_folder")
+pub fn session_folder(id: u64,input: [u8]) -> u64 {
+    let .Some(held) = std.hot.try_box_take<SessionWire>(id) else { return 0 }
+    let n = 0u64
+    if held.output.is_empty() {
+        held.output = open_folder_frame(mut held.state,input)
+        n = held.output.len()
+    }
+    if std.hot.try_box_put(id,move held) is .Some { return 0 }
+    n
+}
+
 @export("mdbase_session_output")
 pub fn session_output(id: u64,mut dest: [u8]) -> u64 {
     let .Some(held) = std.hot.try_box_take<SessionWire>(id) else { return 0 }

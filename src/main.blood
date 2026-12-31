@@ -41,6 +41,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             }
             return
         }
+        if args.len() == 1 && args[0] == "--session-folder" {
+            serve_folder_frame()?
+            return
+        }
         if args.len() == 1 && args[0] == "--session" {
             serve(Session {})?
             return

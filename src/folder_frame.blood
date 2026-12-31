@@ -1,0 +1,90 @@
+namespace mdbase
+
+// The Node folder reader has already collected UTF-8 bodies in one buffer.
+// A private open frame carries those bytes unchanged to history admission.
+// Little endian MDF1 | total bytes | rows | offset of bodies, then rows of
+// path length, body length (all ones for a nested collection marker),
+// signed mtime in milliseconds, UTF-8 path. Bodies follow in the same order.
+priv fn decode_folder_frame(input: [u8]) -> RecordHistory fails { WriteError } {
+    checked_arg(input.len() >= 16 && input.len() <= 134217728)?
+    checked_arg(std.bytes.eq(input[0..4],"MDF1") && std.bytes.load_u32_le(input,4).to_u64() == input.len())?
+    let count = std.bytes.load_u32_le(input,8).to_u64()
+    let header = std.bytes.load_u32_le(input,12).to_u64()
+    checked_arg(count <= 100000 && header >= 16+17*count && header <= 67108864 &&
+                header <= input.len() && input.len()-header <= 67108864)?
+    let files = obj()
+    let times: Map<str,i64> = Map.new()
+    let names: Set<str> = Set.new()
+    files.keys.reserve(count)
+    files.items.reserve(count)
+    times.reserve(count)
+    let at = 16u64
+    let body = header
+    for _ in 0..count {
+        checked_arg(header-at >= 16)?
+        let size = std.bytes.load_u32_le(input,at).to_u64()
+        let n = std.bytes.load_u32_le(input,at+4).to_u64()
+        let mtime = std.bytes.load_i64_le(input,at+8)
+        at += 16
+        checked_arg(size > 0 && size <= header-at)?
+        let path = std.text.from_utf8_slice(input[at..at+size]) ?? { fail rejection("invalid_request") }
+        at += size
+        checked_arg(names.insert(path.clone()))?
+        if n == 0xffffffff {
+            checked_arg(mtime == 0 && path.ends_with("/mdbase.yaml"))?
+            files.items.push(string(""))
+        } else {
+            checked_arg(n <= 1048576 && n <= input.len()-body)?
+            let text = std.text.from_utf8_slice(input[body..body+n]) ?? { fail rejection("invalid_request") }
+            body += n
+            times.insert(path.clone(),mtime)
+            files.items.push(Value {kind:.Text,text:move text})
+        }
+        files.keys.push(move path)
+    }
+    checked_arg(at == header && body == input.len())?
+    folder_history(files,times)?
+}
+
+priv fn open_folder_frame(mut s: Session,input: [u8]) -> str {
+    let result = if s.history is .Some || s.replica is .Some || s.version != 0 {
+        reject("invalid_request")
+    } else {
+        match try decode_folder_frame(input) {
+            .Ok(history) => {
+                accept_history(mut s,move history,"local")
+                valid_result(true)
+            }
+            .Err(e) => e.result()
+        }
+    }
+    result.with("version",integer(s.version)).reply_json()
+}
+
+// Only the opening exchange is binary. The client waits for its reply
+// before sending the usual line protocol. Leave the opener's temporary
+// buffers out of the long-lived session loop.
+priv fn read_folder_frame(mut session: Session) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let expected = 0u64
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 || n > 134217728-bytes.len() { break }
+        bytes.push_bytes(chunk.view_range(0,n))
+        if bytes.len() >= 8 && expected == 0 {
+            expected = std.bytes.load_u32_le(bytes.view_of(),4).to_u64()
+            if expected < 16 || expected > 134217728 { break }
+        }
+        if expected > 0 && bytes.len() >= expected { break }
+    }
+    open_folder_frame(mut session,bytes.view_of())
+}
+priv fn serve_folder_frame() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let session = Session {}
+    let answer = read_folder_frame(mut session)?
+    std.sys.Stdio.write_out(answer)?
+    std.sys.Stdio.write_out("\n")?
+    if session.history is .Some { serve(move session)? }
+}
