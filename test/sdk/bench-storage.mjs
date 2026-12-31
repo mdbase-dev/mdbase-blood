@@ -1,9 +1,9 @@
 // Compare complete calls from the pinned SDK. Stock and hybrid use
 // the same Connect files, replica database, SDK and transport driver.
-// The two standalone widths also share one persistent Blood folder.
+// The two standalone configurations share one persistent Blood folder.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,statfsSync} from 'node:fs';
 import {loadavg} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import * as sdk from '@mdbase-dev/sdk/thin-client';
@@ -14,8 +14,8 @@ import {fixture} from '../../scripts/folder-fixture.mjs';
 
 const root=resolve(import.meta.dirname,'../..');
 process.chdir(root);
-const profile=process.argv[5]==='--profile';
-if(process.argv.length>(profile?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile]');
+const profile=process.argv[5]==='--profile',events=process.argv[5]==='--events';
+if(process.argv.length>(profile||events?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile|--events]');
 const vault=(process.argv[2]??'vault')==='vault';
 const size=vault?10000:Number(process.argv[2]);
 const rounds=Number(process.argv[3]??8),writes=Number(process.argv[4]??5);
@@ -81,9 +81,9 @@ function comparableRevision(text,before){
   return sdk.revisionOf(text.replace(m[0],'dateModified: "<clock>"'));
 }
 
-async function visit({name,folder,binary,threads},round,edits){
+async function visit({name,folder,binary,threads,writeCheck},round,edits){
   const load=loadavg()[0],start=performance.now();
-  const session=await folder.f.open({apply:true,binary,threads});
+  const session=await folder.f.open({apply:true,binary,threads,writeCheck});
   const open=ms(start);
   try{
     const c=session.client;
@@ -184,13 +184,17 @@ async function benchmark(){
   const candidates=[
     {name:'blood',folder:local,binary,threads:1},
     {name:'rust',folder:connect,binary:join(root,'build/reference-stdio'),threads:1},
-    {name:'workers',folder:local,binary,threads:4},
+    events?{name:'events',folder:local,binary,threads:1,writeCheck:'events'}:
+      {name:'workers',folder:local,binary,threads:4},
     {name:'hybrid',folder:connect,binary:join(root,'build/hybrid-stdio'),threads:1}
   ];
   const fingerprints=()=>Object.fromEntries([...candidates,{name:'engine',binary:join(root,'build/libmdbase.'+
     (process.platform==='darwin'?'dylib':'so'))}].map(({name,binary})=>[name,hash(readFileSync(binary))]));
   const digest=fingerprints();
-  emit({type:'settings',profile,vault,size,tasks,rounds,writes,version:process.version,sha256:digest});
+  const fsType=statfsSync(connect.f.folder).type;
+  if(local)assert.equal(fsType,statfsSync(local.f.folder).type);
+  emit({type:'settings',profile,events,vault,size,tasks,rounds,writes,version:process.version,
+    fsType:'0x'+fsType.toString(16),start:new Date().toISOString(),sha256:digest});
   if(profile){
     await profilePlanner(candidates[1],candidates[3]);
     assert.deepEqual(fingerprints(),digest);
