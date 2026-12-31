@@ -43,6 +43,33 @@ The first query already includes `Walk.md` locally. The first two files are one 
 
 Repeated submissions with the same key on its originating device return the existing decision. Use a fresh key for corrections and a unique name for each device. For guarded writes add `"if_version":N` beside `"id"` using the local version from a read. This counts durable state changes, including decisions in the offline queue. It is separate from the shared log sequence.
 
+## Share attachment bytes
+
+Continue with the two device databases above. Each device needs a dedicated SQLite file for its own bytes and access to one shared store alongside the shared log. They use exactly the same format as [SQLiteFileStore in the SDK](sdk.md#exchange-bytes-between-independent-devices). All data is plaintext. Use private, local storage.
+
+```sh
+set -eC
+printf 'Trail closed at noon.\n' > field/notice.txt
+field_peer put-file field/camp.db \
+  '{"files":"field/camp.files","id":"notice-1","file_id":"notice","path":"Signs/notice.txt"}' \
+  --apply < field/notice.txt
+field_peer sync field/camp.db \
+  '{"log":"field/log.db","files":"field/camp.files","shared_files":"field/log.files"}' --apply
+field_peer sync field/desk.db \
+  '{"log":"field/log.db","files":"field/desk.files","shared_files":"field/log.files"}' --apply
+field_peer get-file field/desk.db \
+  '{"files":"field/desk.files","file_id":"notice"}' > field/received.txt
+cmp field/notice.txt field/received.txt
+```
+
+- `put-file` reads up to 64 MiB of raw bytes from stdin. Pass the JSON as a command argument. `id` names one mutation, `file_id` is the stable identity, `path` is the exact collection path. Check the receipt, as with `submit`. Specify `size` and/or `revision` (`sha256:` plus 64 lowercase hex digits) to check the input, particularly with a pipeline. Empty files are valid.
+- For a replacement use a new mutation ID, the same file ID and path, and `if_revision` with the previous digest. Retry an interrupted request with the original ID, path, guard and bytes. A known upload yields its stored decision even after a later replacement. If the prior request cannot be matched, the host refuses with `mutation_collision`. A rejection at first submission may have no retained request. Use a new ID to correct it.
+- `get-file` accepts `file_id` or the exact `path`, optionally `if_revision`. It checks both size and SHA-256 before writing binary stdout. Errors use stderr and a nonzero exit. Redirect to a new file, since shell redirection can truncate an existing one before the command starts.
+- Passing both paths to `sync` copies new bytes before publishing their descriptors. The receiver copies live revisions after committing the metadata. Repeating the same sync fills missing content even at an unchanged head. Counts appear under `files.published` and `files.fetched`. With neither path, sync is metadata-only. Do not rely on that mode to seed a shared byte store.
+- Keep both members of each pair. A device retains its own superseded and rejected versions. An exchange can leave unreferenced objects, for example after losing an append race. Each file store is append-only. A download never causes a peer to upload previously private objects. The host cannot recover files that have been discarded from every store.
+
+Run `make native-peer-tests sdk-file-interrupt`. The interruption test uses the real SDK and a separate SQLite probe build of the CLI. It interrupts the sender's byte insert and intent, shared byte insert, log append, both receipt commits and destination insert, before and after each step. The other implementation reopens the stores and retries the original request. All six directions among native Node, Wasm and standalone Blood are covered.
+
 ## Use a browser or a second program
 
 ```sh
@@ -61,6 +88,7 @@ The [separate application](../examples/blood-library/main.blood) opens three `md
 
 - Pass `{collection,initial?}` as an object to `ReplicaStore.open(path,options)` for a log. Add `device` for a peer. Without `initial`, reopening does not constrain the seed. An empty options object discovers an existing store. Set `read_only` to open it with a read-only SQLite connection.
 - `store.command(request)` uses the same protocol as `serve`. `peer.sync(mut log,options)` performs the full exchange. `log.fork(options)` creates a verified portable peer archive for a new device.
+- `peer.sync_files(mut log,options,local,shared)` takes the two attachment database paths explicitly. To use in-memory byte buffers, open `AttachmentStore.open(path,create)`, defer `close_attachments(move files)` and use `peer.put_file(files,request,bytes)` and `peer.get_file(files,request)`. Omit the CLI's `files` field when passing an open store.
 - Check `valid` and any receipt in the response. I/O failures use `CliError`. Always `defer mdbase.close_replica_store(move store)` after opening. Keep each handle on its owning thread.
 
 ## Concurrency and limits

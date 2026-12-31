@@ -119,7 +119,7 @@ library-interrupt: all native-library build/host-probe
 	MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
 .PHONY: native-peer-tests native-peer-race native-checkout-tests
 native-peer-tests: all native-library build/host-probe
-	node --no-warnings --test --test-concurrency=1 test/native-peer.mjs
+	node --no-warnings --test --test-concurrency=1 test/native-peer.mjs test/native-peer-files.mjs
 native-peer-race: all native-library
 	node --no-warnings scripts/replica-race.mjs --standalone
 native-checkout-tests: all native-library build/host-probe
@@ -347,8 +347,8 @@ workspace: editor tasknotes-app
 	node scripts/combine-apps.mjs
 
 .PHONY: sdk-file-interrupt
-sdk-file-interrupt: all
-	scripts/sdk-tests file-interrupt
+sdk-file-interrupt: all native-library build/host-probe
+	MDBASE_PEER_BINARY="$(CURDIR)/build/mdbase-local" MDBASE_PEER_PROBE="$(CURDIR)/build/host-probe" scripts/sdk-tests file-interrupt
 .PHONY: sdk-tests sdk-stdio sdk-stdio-bench sdk-editor sdk-demo sdk-client sdk-bench sdk-views-bench
 sdk-views-bench: all
 	scripts/sdk-tests views $(BENCH_ARGS)

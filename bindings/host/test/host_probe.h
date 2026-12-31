@@ -39,11 +39,14 @@ static int observed_step(sqlite3_stmt *statement) {
     int entry = starts_with(sql,"INSERT INTO mdb_replica_entry ");
     int state = starts_with(sql,"INSERT INTO mdb_replica_state ") ||
                 starts_with(sql,"UPDATE mdb_replica_state ");
+    int object = starts_with(sql,"INSERT INTO mdb_file_bytes ");
+    if (object) interrupt_after("peer-before-object");
     if (seed) interrupt_after("peer-before-seed");
     if (entry) interrupt_after("peer-before-entry");
     if (state) interrupt_after("peer-before-state");
     int rc = sqlite3_step(statement);
     if (rc == SQLITE_DONE) {
+        if (object) interrupt_after("peer-object");
         if (seed) interrupt_after("peer-seed");
         if (entry) {
             ++entries;

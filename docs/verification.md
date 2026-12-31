@@ -74,7 +74,7 @@ The [runtime harness](connect-planner.md#upstream-runtime-tests) passed 610 upst
 
 ## Offline peers
 
-[Attachment exchange](sdk.md#exchange-bytes-between-independent-devices) passed 22 SDK file checks across native and Wasm, plus 28 process kills with recovery on the opposite backend. An eight-page Chrome run used separate IndexedDB stores. Download recovery at an unchanged head, offline reads, a return edit with a move, backlinks and both historical byte versions passed. No external requests or page errors occurred. This covers trusted plaintext stores, not remote authentication or power loss.
+[Attachment exchange](sdk.md#exchange-bytes-between-independent-devices) passed 22 SDK file checks across native and Wasm, plus 84 process kills with recovery on the other client across all six directions among native Node, Wasm and [standalone Blood](native-peers.md#share-attachment-bytes). An eight-page Chrome run used separate IndexedDB stores. Download recovery at an unchanged head, offline reads, a return edit with a move, backlinks and both historical byte versions passed. No external requests or page errors occurred. This covers trusted plaintext stores, not remote authentication or power loss.
 
 Use `make replica-demo` for [two live Markdown folders](replica.md#two-markdown-folders), `make replica-interrupt` for process interruption, and `make replica-race` for four competing processes. `make replica-oracle` builds the pinned Rust reference used by `make replica-parity`. See [scope and measurement details](replica.md#evidence).
 

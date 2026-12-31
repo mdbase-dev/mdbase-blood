@@ -148,6 +148,10 @@ priv fn peer_usage() -> str {
     text.push("  join      {\"log\":\"field.db\",\"device\":\"camp\"}      Start from a log\n")
     text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}     Queue an offline edit\n")
     text.push("  sync      {\"log\":\"field.db\",\"limit\":64}           Read, propose and confirm\n")
+    text.push("            Add \"files\" and \"shared_files\" database paths for byte transfers\n")
+    text.push("  put-file  {\"files\":\"local.db\",\"id\":\"a\",\"file_id\":\"map\",\"path\":\"map.png\"} < image\n")
+    text.push("            Set if_revision to replace an existing file. Optional size and revision check stdin.\n")
+    text.push("  get-file  {\"files\":\"local.db\",\"file_id\":\"map\"} > image  (or supply path)\n")
     text.push("  status | view | verify | receipt | witness | holder | plan | query\n")
     text.push("  export | import | extend   Exchange a portable archive on stdout or stdin\n")
     text.push("  offer | receive | read | append   Exchange one page\n")
@@ -198,7 +202,8 @@ pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fai
     if path == "-" || (name == "serve" && args.len() != 2) { fail peer_fault("invalid_input") }
     if words[0] == "checkout" { return checkout_cli(args,apply)? }
     let create = name == "init" || name == "import" || name == "join"
-    let writes = create || replica_store_edit(name) || name == "sync"
+    if name == "put-file" && (args.len() != 3 || args[2] == "-") { fail peer_fault("invalid_input") }
+    let writes = create || replica_store_edit(name) || name == "sync" || name == "put-file"
     if writes && !apply { fail host_failure("read_only","Pass --apply to change the database") }
     let input = if args.len() == 3 { host_json(args[2])? } else { obj() }
     let options = single("read_only",boolean(!apply))
@@ -216,11 +221,18 @@ pub fn peer_cli(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fai
     let store = ReplicaStore.open(path,options)?
     defer close_replica_store(move store)
     if name == "serve" { peer_server(mut store)?;return true }
+    if name == "get-file" { read_peer_bytes(mut store,input)?;return true }
     let answer = if create { sync_status(mut store)? }
+                 else if name == "put-file" { write_peer_bytes(mut store,input)? }
                  else if name == "sync" {
                      let log = ReplicaStore.open(input.field("log"),obj())?
                      defer close_replica_store(move log)
-                     store.sync(mut log,input)?
+                     if input.has("files") || input.has("shared_files") {
+                         if input.field("files").is_empty() || input.field("shared_files").is_empty() {
+                             fail peer_fault("invalid_request")
+                         }
+                         store.sync_files(mut log,input,input.field("files"),input.field("shared_files"))?
+                     } else { store.sync(mut log,input)? }
                  } else if name == "extend" {
                      store.command(single("action",string("extend")).with("state",input.clone()))?
                  } else { store.command(peer_cli_request(name,input))? }
@@ -248,9 +260,17 @@ priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fa
 }
 pub fn main() {
     provide { std.sys.Host,std.os.Libc,LocalSql,std.tasks.PoolTasks } {
-        let success = match try run_host(std.os.args()) {
+        let words = std.os.args()
+        let raw = words.len() > 1 && words[0] == "peer" &&
+            (words[1] == "get-file" || words[1] == "--apply" && words.len() > 2 && words[2] == "get-file")
+        let success = match try run_host(words) {
             .Ok(ok) => ok
-            .Err(problem) => { let _ = try write_host_reply(library_failure(problem));false }
+            .Err(problem) => {
+                let answer = library_failure(problem)
+                if raw { std.sys.Stdio.eprintln(answer.reply_json()) }
+                else { let _ = try write_host_reply(answer) }
+                false
+            }
         }
         if !success { std.sys.Process.exit(1u8) }
     }

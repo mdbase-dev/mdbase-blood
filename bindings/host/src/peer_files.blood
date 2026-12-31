@@ -1,0 +1,113 @@
+namespace mdbase
+
+priv fn file_input(input: Value,keys: Vec<str>) fails { CliError } {
+    if (try history_fields(input,keys)) is .Err { fail peer_fault("invalid_request") }
+    if input.has("if_revision") && !history_hash(input.get("if_revision")) { fail peer_fault("invalid_revision") }
+}
+priv fn device_files(peer: ReplicaStore,input: Value,create: bool) -> AttachmentStore
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    let path = input.field("files")
+    if path.is_empty() { fail peer_fault("invalid_request") }
+    separate_database(peer.file.path,host_absolute(path)?)?
+    AttachmentStore.open(path,create)?
+}
+
+// Only follow the visible holder. A caller cannot request an arbitrary
+// object by digest or use the new path of a moved file as the old path.
+pub fn ReplicaStore.get_file(mut peer: ReplicaStore,files: AttachmentStore,input: Value) -> std.bytes.Bytes
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    file_input(input,["files","file_id","path","if_revision"])?
+    if input.has("file_id") == input.has("path") { fail peer_fault("invalid_request") }
+    let request = single("action",string("holder"))
+    if input.has("file_id") { request.put("id",input.get("file_id")) }
+    else { request.put("path",input.get("path")) }
+    let holder = peer.command(request)?.get("current")
+    if !holder.has("content") || input.has("path") && input.field("path") != holder.field("path") {
+        fail peer_fault("file_not_found")
+    }
+    let content = holder.get("content")
+    let digest = content.field("revision")
+    if content.field("kind") != "blob" { fail peer_fault("unsupported_attachment") }
+    if input.has("if_revision") && input.field("if_revision") != digest { fail peer_fault("revision") }
+    let .Some(bytes) = files.get(digest)? else { fail peer_fault("file_missing") }
+    if bytes.len() != content.get("size").u() { fail peer_fault("file_mismatch") }
+    move bytes
+}
+
+priv fn original_upload(p: Replica,id: str) -> Value {
+    if (try p.positions.get(id)) is .Ok(index) { return p.entries.items[index-1].get("request") }
+    for request in p.pending.items {
+        if request.field("id") == id { return request.clone() }
+    }
+    p.rejected.get(id).get("request")
+}
+// Replay of the original request may arrive after a move, a replacement
+// or deletion. Bind the mutation ID to both its original guard and bytes.
+priv fn check_upload(p: Replica,id: str,op: Value,current: Value) fails { CliError } {
+    if p.device.is_empty() { fail peer_fault("wrong_endpoint") }
+    if p.decisions.get_view(id).is_some() {
+        let original = original_upload(p,id)
+        let ops = original.get("mutation").get("ops")
+        if original.field("origin") != p.device || ops.items.len() != 1 || !ops.items[0].strict(op) {
+            fail peer_fault("mutation_collision")
+        }
+        return
+    }
+    let holder = current.get("current")
+    if op.has("if_revision") {
+        if !holder.has("content") { fail peer_fault("file_not_found") }
+        if holder.field("path") != op.field("path") || op.field("if_revision") != holder.get("content").field("revision") {
+            fail peer_fault("revision")
+        }
+    } else if holder.kind is .Object || current.has("deleted") {
+        fail peer_fault("file_exists")
+    }
+}
+
+pub fn ReplicaStore.put_file(mut peer: ReplicaStore,files: AttachmentStore,input: Value,data: std.bytes.Bytes) -> Value
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if peer.reader || files.reader { fail peer_fault("read_only") }
+    file_input(input,["files","id","path","file_id","if_revision","revision","size"])?
+    let id = input.field("id")
+    let key = input.field("file_id")
+    let path = input.field("path")
+    if !replica_name(id) || !replica_name(key) || path.is_empty() { fail peer_fault("invalid_request") }
+    if data.len() > 67108864 { fail peer_fault("transfer_too_large") }
+    let digest = asset_revision(data)
+    if input.has("revision") && input.field("revision") != digest { fail peer_fault("file_mismatch") }
+    if input.has("size") && (!file_count(input.get("size")) || input.get("size").u() != data.len()) {
+        fail peer_fault("file_mismatch")
+    }
+    let content = single("kind",string("blob")).with("revision",string(digest))
+        .with("size",integer(data.len().to_i64())).with("blob_id",string(tail(digest,7)))
+        .with("id_epoch",integer(0)).with("part_size",integer(1048576))
+    let op = single("op",string("file_put")).with("id",string(key)).with("path",string(path)).with("content",move content)
+    if input.has("if_revision") { op.put("if_revision",input.get("if_revision")) }
+    let holder = peer.command(single("action",string("holder")).with("id",string(key)))?
+    let .Some(replica) = peer.resident.replica else { fail peer_fault("corrupt_store") }
+    check_upload(replica,id,op,holder)?
+    let version = peer.resident.version
+    let _ = files.put(digest,data)?
+    let ops = list()
+    ops.items.push(move op)
+    let request = single("action",string("submit")).with("id",string(id)).with("if_version",integer(version))
+        .with("mutation",single("ops",move ops))
+    let reply = peer.command(request)?
+    if !reply.get("valid").yes() { return move reply }
+    reply.put("revision",string(digest))
+    reply.put("file_id",string(key))
+    move reply
+}
+
+priv fn read_peer_bytes(mut peer: ReplicaStore,input: Value) needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let files = device_files(peer,input,false)?
+    defer close_attachments(move files)
+    let bytes = peer.get_file(files,input)?
+    std.sys.Stdio.write_out_no_sigpipe(bytes.view_of()) ?? { fail cli_error("Cannot write attachment") }
+}
+priv fn write_peer_bytes(mut peer: ReplicaStore,input: Value) -> Value needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+    let bytes = std.sys.Stdio.read_all_bytes(67108864) ?? { fail peer_fault("invalid_input") }
+    let files = device_files(peer,input,true)?
+    defer close_attachments(move files)
+    peer.put_file(files,input,bytes)?
+}

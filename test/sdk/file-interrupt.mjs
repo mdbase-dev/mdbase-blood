@@ -66,6 +66,45 @@ function instrument(point){
   };
 }
 
+const probe=process.env.MDBASE_PEER_PROBE;
+const cli=process.env.MDBASE_PEER_BINARY;
+const cases=[['native','wasm'],['wasm','native']];
+if(probe&&cli){
+  for(const backend of ['native','wasm'])cases.push(['standalone',backend],[backend,'standalone']);
+}
+
+// Use the real CLI with a test-only SQLite probe when cutting the process.
+// The program that resumes it is always a shipping build.
+function nativeExchange(directory,keys,point,fileId=keys.fileId){
+  const {alice,bob,mutationId}=keys;
+  const db=name=>join(directory,name+'.sqlite');
+  const files=device=>db('objects-'+device);
+  const stores=device=>({log:db('log'),files:files(device),shared_files:db('shared')});
+  const armed=Number.isInteger(point);
+  const actions=[
+    ['put-file',alice,{files:files(alice),file_id:fileId,path,id:mutationId},
+      ['before-object','object','before-commit','commit']],
+    ['sync',alice,stores(alice),['before-object','object','before-commit','commit','before-second','second']],
+    ['sync',bob,stores(bob),['before-commit','commit','before-object','object']],
+  ];
+  for(const [command,device,args,cuts] of actions){
+    const cut=armed&&point<cuts.length?cuts[point]:undefined;
+    const result=spawnSync(cut?probe:cli,['peer',command,db(device),JSON.stringify(args),'--apply'],{
+      env:{...process.env,MDBASE_TEST_KILL_AFTER:cut?'peer-'+cut:undefined},timeout:30000,encoding:'utf8',
+      input:command==='put-file'?data:undefined,
+    });
+    if(cut)return result;
+    assert.equal(result.status,0,[command,result.error,result.signal,result.stdout,result.stderr].join(' '));
+    assert.equal(JSON.parse(result.stdout).valid,true);
+    point-=cuts.length;
+  }
+  assert(!armed,'no native interruption selected');
+  const args={file_id:fileId,files:files(bob),if_revision:digest};
+  const got=spawnSync(cli,['peer','get-file',db(bob),JSON.stringify(args)],{timeout:30000});
+  assert.equal(got.status,0,String(got.stderr));
+  assert.deepEqual(new Uint8Array(got.stdout),data);
+}
+
 if(process.argv[2]==='cut'){
   const [, , ,backend,directory,ids,point]=process.argv;
   const input=JSON.parse(ids);
@@ -75,19 +114,20 @@ if(process.argv[2]==='cut'){
   await a.host.sync();
   await b.host.sync();
   throw Error('missed interruption '+point);
-}else for(const [backend,other] of [['native','wasm'],['wasm','native']]){
+}else for(const [backend,other] of cases){
   test(backend+' attachment exchange recovers on '+other+' at all seven storage boundaries',{timeout:180000},async t=>{
     const root=mkdtempSync(join(process.env.MDBASE_TEST_DIR??'../../build','attachments-'));
-    const engine=await loadEngine(other);
+    const engine=await loadEngine(other==='standalone'?backend:other);
     t.after(()=>rmSync(root,{recursive:true,force:true}));
     for(let cut=0;cut<boundaries.length*2;cut++){
-      const input={collection:sdk.uuidv7(),alice:sdk.uuidv7(),bob:sdk.uuidv7(),mutationId:sdk.uuidv7()};
+      const input={collection:sdk.uuidv7(),alice:sdk.uuidv7(),bob:sdk.uuidv7(),mutationId:sdk.uuidv7(),fileId:sdk.uuidv7()};
       const directory=mkdtempSync(join(root,'exchange-'));
       const label=(cut%2?'after ':'before ')+boundaries[Math.floor(cut/2)];
-      const result=spawnSync(process.execPath,['--no-warnings',fileURLToPath(import.meta.url),
+      if(backend==='standalone')await (await start(engine,directory,input)).close();
+      const result=backend==='standalone'?nativeExchange(directory,input,cut):spawnSync(process.execPath,['--no-warnings',fileURLToPath(import.meta.url),
         'cut',backend,directory,JSON.stringify(input),String(cut)],{timeout:60000,encoding:'utf8'});
       assert.equal(result.signal,'SIGKILL',label+' '+(result.stderr||result.error||result.status));
-      const pair=await start(engine,directory,input);
+      let pair=await start(engine,directory,input);
       try{
         const {a,b,log,sharedFiles}=pair;
         assert.equal(a.files.has(digest),cut>=1,label);
@@ -99,17 +139,23 @@ if(process.argv[2]==='cut'){
         assert.equal(b.files.has(digest),cut>=13,label);
         if(log.head.seq)assert.deepEqual(sharedFiles.get(digest),data,label);
         if(cut===11||cut===12)assert.equal((await b.client.files.get({path})).state,'remote');
+        if(other==='standalone'){
+          const id=Object.keys(a.peer.view().visible.objects??{})[0]??input.fileId;
+          await pair.close();
+          nativeExchange(directory,input,undefined,id);
+          pair=await start(engine,directory,input);
+        }
         // Replay the *same* SDK request even if the mutation was committed.
-        const upload=await a.client.files.upload(path,data,{mutationId:input.mutationId});
-        await a.host.sync();
-        await b.host.sync();
+        const upload=await pair.a.client.files.upload(path,data,{mutationId:input.mutationId});
+        await pair.a.host.sync();
+        await pair.b.host.sync();
         assert.equal((await upload.confirmed).seq,1,label);
-        assert.equal(log.head.seq,1,label);
-        assert.deepEqual(a.peer.head,log.head,label);
-        assert.deepEqual(b.peer.head,log.head,label);
-        assert.deepEqual(await b.client.files.download(upload.fileId),data,label);
-        assert.equal((await b.client.files.get(upload.fileId)).state,'materialized',label);
-        assert.equal(a.peer.pending,0,label);
+        assert.equal(pair.log.head.seq,1,label);
+        assert.deepEqual(pair.a.peer.head,pair.log.head,label);
+        assert.deepEqual(pair.b.peer.head,pair.log.head,label);
+        assert.deepEqual(await pair.b.client.files.download(upload.fileId),data,label);
+        assert.equal((await pair.b.client.files.get(upload.fileId)).state,'materialized',label);
+        assert.equal(pair.a.peer.pending,0,label);
       }finally{await pair.close();}
     }
     t.diagnostic('14 SIGKILL interruptions across sender, shared log and receiver');

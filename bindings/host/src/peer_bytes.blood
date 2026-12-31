@@ -1,0 +1,181 @@
+namespace mdbase
+
+// The schema is shared with lib/stored-files.mjs. Keep arbitrary binary
+// payloads out of Value, which represents even SQLite blobs as UTF-8 text.
+priv fn byte_schema() -> str {
+    "CREATE TABLE mdb_file_bytes(revision TEXT PRIMARY KEY, content BLOB NOT NULL) STRICT, WITHOUT ROWID"
+}
+priv fn validate_bytes(db: IdentityDb,initialize: bool) needs { LocalSql } fails { CliError } {
+    let rows = db.rows("SELECT sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",[])?
+    if initialize && rows.items.is_empty() {
+        db.execute(byte_schema())?
+    } else if rows.items.len() != 1 || rows.items[0].field("sql") != byte_schema() {
+        fail peer_fault("wrong_store")
+    }
+}
+
+pub linear struct AttachmentStore {
+    priv db: IdentityDb
+    priv file: StoreFile
+    priv reader: bool
+}
+pub fn close_attachments(move store: AttachmentStore) needs { LocalSql } {
+    let AttachmentStore {db,..} = move store
+    close_identities(move db)
+}
+pub fn AttachmentStore.open(path: str,create: bool) -> AttachmentStore
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    if path.ends_with("-wal") || path.ends_with("-shm") || path.ends_with("-journal") { fail peer_fault("invalid_path") }
+    let file = peer_file(path,create,true)?
+    let db = sql_connection(file.path,!create)?
+    let store = AttachmentStore {db:move db,file:move file,reader:!create}
+    errdefer close_attachments(move store)
+    check_store(store.file)?
+    store.db.execute("PRAGMA busy_timeout=15000;PRAGMA synchronous=FULL;PRAGMA trusted_schema=OFF")?
+    if create { store.db.execute("BEGIN IMMEDIATE")? }
+    validate_bytes(store.db,create)?
+    check_store(store.file)?
+    if create { store.db.execute("COMMIT")? }
+    move store
+}
+
+priv fn read_binary(db: IdentityDb,revision: str) -> Option<std.bytes.Bytes> needs { LocalSql } fails { CliError } {
+    db.prepare("SELECT content FROM mdb_file_bytes WHERE revision=?")?
+    sql_check(LocalSql.reset(db.key,1))?
+    sql_check(LocalSql.bind(db.key,1,3,0,revision))?
+    let step = LocalSql.step(db.key)
+    if step == 101 { return .None }
+    if step != 100 { fail store_failure("Cannot read attachment") }
+    let kind = 0i32
+    let empty: [u8;0] = []
+    let length = LocalSql.read(db.key,0,0,mut empty,mut kind)
+    if kind != 4 || length < 0 || length > 67108864 { fail peer_fault("file_mismatch") }
+    let buf = Vec.zeroed_u8(length.to_u64())
+    if LocalSql.read(db.key,0,0,mut buf,mut kind) != length || kind != 4 || LocalSql.step(db.key) != 101 {
+        fail store_failure("Cannot complete attachment read")
+    }
+    .Some(std.bytes.Bytes.from_vec(move buf))
+}
+pub fn AttachmentStore.get(store: AttachmentStore,revision: str) -> Option<std.bytes.Bytes>
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if !hash_string(revision) { fail peer_fault("invalid_revision") }
+    check_store(store.file)?
+    let result = read_binary(store.db,revision)?
+    check_store(store.file)?
+    if result is .Some(data) && asset_revision(data) != revision { fail peer_fault("file_mismatch") }
+    move result
+}
+priv fn insert_binary(db: IdentityDb,revision: str,data: std.bytes.Bytes) -> bool needs { LocalSql } fails { CliError } {
+    db.prepare("INSERT INTO mdb_file_bytes VALUES(?,?) ON CONFLICT(revision) DO NOTHING")?
+    sql_check(LocalSql.reset(db.key,2))?
+    sql_check(LocalSql.bind(db.key,1,3,0,revision))?
+    sql_check(LocalSql.bind(db.key,2,4,0,data.view_of()))?
+    if LocalSql.step(db.key) != 101 { fail store_failure("Cannot store attachment") }
+    LocalSql.changes(db.key) == 1
+}
+pub fn AttachmentStore.put(store: AttachmentStore,revision: str,data: std.bytes.Bytes) -> bool
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if store.reader { fail peer_fault("read_only") }
+    if data.len() > 67108864 { fail peer_fault("transfer_too_large") }
+    if asset_revision(data) != revision { fail peer_fault("file_mismatch") }
+    check_store(store.file)?
+    let added = insert_binary(store.db,revision,data)?
+    // Verify both the inserted row and a competing writer's winning row.
+    let .Some(readback) = store.get(revision)? else { fail peer_fault("file_missing") }
+    if readback.len() != data.len() { fail peer_fault("file_mismatch") }
+    added
+}
+
+priv linear enum ByteRoute {
+    Off
+    Pair(AttachmentStore,AttachmentStore)
+}
+priv fn close_route(move route: ByteRoute) needs { LocalSql } {
+    match move route {
+        .Off => {}
+        .Pair(local,shared) => {
+            close_attachments(move local)
+            close_attachments(move shared)
+        }
+    }
+}
+
+priv fn separate_database(a: str,b: str) fails { CliError } {
+    for suffix in ["","-shm","-wal","-journal"] {
+        if a == "$b$suffix" || b == "$a$suffix" { fail peer_fault("overlapping_stores") }
+    }
+}
+priv fn attachment_route(peer: ReplicaStore,log: ReplicaStore,local: str,shared: str) -> ByteRoute
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    if peer.reader || log.reader { fail peer_fault("read_only") }
+    if peer.checkout || log.checkout { fail peer_fault("managed_checkout") }
+    let a = host_absolute(local)?
+    let b = host_absolute(shared)?
+    separate_database(a,b)?
+    for path in [peer.file.path.clone(),log.file.path.clone()] {
+        separate_database(path,a)?
+        separate_database(path,b)?
+    }
+    let device = AttachmentStore.open(local,true)?
+    errdefer close_attachments(move device)
+    let remote = AttachmentStore.open(shared,true)?
+    .Pair(move device,move remote)
+}
+
+@derive(Copy)
+priv struct CopyCount {
+    count: i64 = 0
+    bytes: i64 = 0
+}
+priv fn copy_report(c: CopyCount) -> Value {
+    single("count",integer(c.count)).with("bytes",integer(c.bytes))
+}
+priv fn transfer_index(input: Value) -> Value fails { CliError } {
+    match try transfer_manifest(input) {
+        .Ok(manifest) => manifest.get("attachments")
+        .Err(e) => fail peer_stored_error(e)
+    }
+}
+priv fn copy_objects(source: AttachmentStore,destination: AttachmentStore,items: Value,mut total: CopyCount)
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    for item in items.items {
+        let key = item.field("revision")
+        let size = item.get("size").u()
+        if destination.get(key)? is .Some(known) {
+            if known.len() != size { fail peer_fault("file_mismatch") }
+            continue
+        }
+        let .Some(bytes) = source.get(key)? else { fail peer_fault("file_missing") }
+        if bytes.len() != size { fail peer_fault("file_mismatch") }
+        if destination.put(key,bytes)? {
+            total.count += 1
+            total.bytes += bytes.len().to_i64()
+        }
+    }
+}
+priv fn publish_attachments(route: ByteRoute,packet: Value,mut count: CopyCount)
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if route is .Pair(device,shared) {
+        let manifest = transfer_index(single("direction",string("publish")).with("entries",packet.get("entries")))?
+        copy_objects(device,shared,manifest,mut count)?
+    }
+}
+priv fn receive_attachments(route: ByteRoute,peer: ReplicaStore,mut answer: Value,published: CopyCount)
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if route is .Pair(device,shared) {
+        // Use the state that produced the receipt. A subsequent writer may
+        // advance this peer while we copy, but cannot change immutable bytes.
+        let .Some(replica) = peer.resident.replica else { fail peer_fault("corrupt_store") }
+        let objects = obj()
+        for row in replica.history.records {
+            if row.file() {
+                objects.keys.push(row.id.clone())
+                objects.items.push(single("content",row.content.clone()))
+            }
+        }
+        let manifest = transfer_index(single("direction",string("fetch")).with("objects",move objects))?
+        let count = CopyCount {}
+        copy_objects(shared,device,manifest,mut count)?
+        answer.put("files",single("published",copy_report(published)).with("fetched",copy_report(count)))
+    }
+}

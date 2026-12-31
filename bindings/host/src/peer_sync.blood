@@ -15,11 +15,27 @@ priv fn sync_request(action: str,options: Value) -> Value {
     options.only(["limit"]).with("action",string(action))
 }
 
+// A caller must supply the two byte-store paths explicitly. Never learn
+// filesystem locations from a request in the log or a deserialized seed.
+pub fn ReplicaStore.sync_files(mut peer: ReplicaStore,mut log: ReplicaStore,options: Value,local: str,shared: str) -> Value
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    let route = attachment_route(peer,log,local,shared)?
+    defer close_route(move route)
+    sync_peers(mut peer,mut log,options,route)?
+}
+pub fn ReplicaStore.sync(mut peer: ReplicaStore,mut log: ReplicaStore,options: Value) -> Value
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    let route: ByteRoute = .Off
+    defer close_route(move route)
+    sync_peers(mut peer,mut log,options,route)?
+}
+
 // No lock ever spans two databases. Append is not an acknowledgement.
 // After every proposal the peer reads the winning prefix back, including
 // after process death or loss of the reply to a successful append.
-pub fn ReplicaStore.sync(mut peer: ReplicaStore,mut log: ReplicaStore,options: Value) -> Value
+priv fn sync_peers(mut peer: ReplicaStore,mut log: ReplicaStore,options: Value,route: ByteRoute) -> Value
     needs { std.sys.Fs,LocalSql } fails { CliError } {
+    let published = CopyCount {}
     if peer.reader || log.reader { fail peer_fault("read_only") }
     let rounds = if options.has("rounds") { options.get("rounds") } else { integer(128) }
     if !file_count(rounds) || rounds.i() <= 0 || rounds.i() > 100000 || (try replica_limit(options)) is .Err {
@@ -54,6 +70,7 @@ pub fn ReplicaStore.sync(mut peer: ReplicaStore,mut log: ReplicaStore,options: V
             for item in move rejected.items { receipts.items.push(move item) }
             let packet = next.get("packet")
             if !packet.get("entries").items.is_empty() {
+                publish_attachments(route,packet,mut published)?
                 let appended = log.command(single("action",string("append")).with("packet",move packet))?
                 if !appended.get("valid").yes() { return move appended }
                 if appended.field("status") == "head_moved" { raced += 1 }
@@ -62,6 +79,7 @@ pub fn ReplicaStore.sync(mut peer: ReplicaStore,mut log: ReplicaStore,options: V
             if next.get("pending").i() != 0 { return reject("unresolved_queue") }
             answer = next.only(["valid","head","pending","version"])
         }
+        receive_attachments(route,peer,mut answer,published)?
         answer.put("receipts",move receipts)
         answer.put("raced",integer(raced))
         answer.put("rounds",integer(round.to_i64()+1))
