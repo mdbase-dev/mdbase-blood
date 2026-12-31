@@ -35,9 +35,7 @@ pub fn QueryPlan.accepts(plan: QueryPlan, names: Vec<str>) -> bool {
 }
 pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: EvalClock, this: Value, mut diagnostics: Value,idx: RecordIndex) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
-    let ctx = c.activation(r,clock)
-    r.with_time(mut ctx.file)
-    ctx.file.put("body",string(r.doc.body))
+    let ctx = query_activation(plan.inputs,c,r,clock)
     ctx.bindings.put("this",this.clone())
     let projections = obj()
     for p in plan.projections {
@@ -52,7 +50,6 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
     let row = QueryRow {path:r.path.clone()}
     if plan.body { row.body = string(r.doc.body) }
     let aliases = obj()
-    let fields = Activation {record:r.effective().to_owned(),raw:r.persisted().to_owned(),file:ctx.file.clone(),bindings:ctx.bindings.clone()}
     for col in plan.select {
         let name = col.name
         if col.expr is .Some(e) {
@@ -60,12 +57,12 @@ pub fn Collection.query_row(c: Collection, plan: QueryPlan, r: Record, clock: Ev
             row.values.put(name,persisted_or_null(x))
             aliases.put(name,move x)
         } else {
-            row.values.put(name,persisted_or_null(query_field(col.field,fields,r.names,obj())))
+            row.values.put(name,persisted_or_null(selected_field(col.field,r,ctx,obj())))
         }
     }
-    for col in plan.order { row.order.push(c.sort_key(col,fields,r.names,aliases)) }
-    for col in plan.groups { row.groups.push(c.sort_key(col,fields,r.names,aliases)) }
-    for col in plan.summaries { row.inputs.push(c.sort_key(col,fields,r.names,aliases)) }
+    for col in plan.order { row.order.push(selected_key(c,col,r,ctx,aliases)) }
+    for col in plan.groups { row.groups.push(selected_key(c,col,r,ctx,aliases)) }
+    for col in plan.summaries { row.inputs.push(selected_key(c,col,r,ctx,aliases)) }
     .Some(move row)
 }
 
@@ -118,6 +115,7 @@ pub fn Collection.query_records(c: Collection,args: Value,mut idx: RecordIndex,m
     // A same-snapshot control for profiling and checking accelerators.
     // Keep all query semantics and bounds, bypass only pruning and reuse.
     let scan = args.get("x-blood-full-scan").yes()
+    if !scan && !idx.records.is_empty() { plan.inputs = required_inputs(plan) }
     if !scan && !idx.records.is_empty() && plan.plain_page() {
         return index.page(c,args,plan,idx,clock)
     }

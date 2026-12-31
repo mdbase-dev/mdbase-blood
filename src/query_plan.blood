@@ -20,6 +20,7 @@ pub struct QueryPlan {
     projections: Vec<Projection> = []
     predicate: Option<Expr> = .None
     text_test: Option<TextPredicate> = .None
+    inputs: QueryInputs = QueryInputs {}
     select: Vec<Column> = []
     order: Vec<Column> = []
     groups: Vec<Column> = []

@@ -1,0 +1,65 @@
+namespace mdbase
+
+// CEL sees typed values. Direct columns return the original spelling.
+// Work out which maps CEL may read once per plan. Follow every argument,
+// including both branches and macro bodies. A shadowed name can only
+// cause unnecessary preparation, never a missing input.
+@derive(Copy)
+pub struct QueryInputs {
+    record: bool = true
+    raw: bool = true
+    file: bool = true
+}
+priv fn read_names(mut needs: QueryInputs,e: Expr) {
+    if e.kind is .Ident {
+        match e.name {
+            "raw" => needs.raw = true
+            "file" => needs.file = true
+            "this" | "projection" => {}
+            _ => needs.record = true
+        }
+    }
+    for child in e.args { read_names(mut needs,child) }
+}
+priv fn read_columns(mut needs: QueryInputs,columns: Vec<Column>) {
+    for col in columns {
+        if col.expr is .Some(e) { read_names(mut needs,e) }
+        else if col.field.starts_with("file.") && col.field != "file.path" { needs.file = true }
+    }
+}
+priv fn required_inputs(plan: QueryPlan) -> QueryInputs {
+    let needs = QueryInputs {record:false,raw:false,file:false}
+    if plan.predicate is .Some(e) { read_names(mut needs,e) }
+    for p in plan.projections { read_names(mut needs,p.expr) }
+    read_columns(mut needs,plan.select)
+    read_columns(mut needs,plan.order)
+    read_columns(mut needs,plan.groups)
+    read_columns(mut needs,plan.summaries)
+    needs
+}
+
+priv fn query_file(needs: QueryInputs,r: Record) -> Value {
+    // Relative links and error messages always use the path, including
+    // when no expression refers to the file object.
+    if !needs.file { return single("path",string(r.path)) }
+    let file = r.file()
+    r.with_time(mut file)
+    file.put("body",string(r.doc.body))
+    move file
+}
+
+priv fn query_activation(needs: QueryInputs,c: Collection,r: Record,clock: EvalClock) -> Activation {
+    let ctx = Activation {file:query_file(needs,r),clock:clock.clone(),links:true}
+    if needs.record { ctx.record = c.cel_record(r.names,r.path,r.effective()) }
+    if needs.raw { ctx.raw = c.cel_record(r.names,r.path,r.persisted()) }
+    move ctx
+}
+
+// Reference the live maps when reading direct columns. The evaluator
+// may have converted timestamps and must not participate in this copy.
+priv fn selected_field(field: str,r: Record,ctx: Activation,aliases: Value) -> Value {
+    lookup_result_field(field,r.effective(),r.persisted(),ctx.file,ctx.bindings,r.names,aliases)
+}
+priv fn selected_key(c: Collection,col: Column,r: Record,ctx: Activation,aliases: Value) -> SortKey {
+    c.sort_value(col,selected_field(col.field,r,ctx,aliases),r.names,aliases.has(col.field))
+}

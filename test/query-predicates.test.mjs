@@ -335,3 +335,41 @@ test('large uniform collections with repeated keys keep exact counts, pages and 
   await verify(dropped);
   await check(sessions,[below,above]);
 });
+
+test('projections, raw values, file metadata and diagnostics use only the required inputs',async t=>{
+  const files={...settings,
+    'events/source.md':doc(['n: 1','at: "2027-02-01T09:03:17+02:00"','local: "2027-02-01T12:00:00"'],'Body #urgent [[target]]'),
+    'events/target.md':doc(['n: 0','title: Creek','tags: [field]'],'Second'),
+    'elsewhere.md':doc(['n: 3','title: École','tags: []'],'Outside #walk')};
+  const db=await start(t,files);
+  const queries=[
+    {select:['title','raw.n','file.path','types']},
+    {select:['file.tags','file.mtime','file.ext','file.basename','file.body']},
+    {where:'raw.n == 1',select:['at','raw.local',{name:'zoned',expr:'raw.at == timestamp("2027-02-01T07:03:17Z")'}]},
+    {projections:{p:'n * 2',q:'projection.p - 1'},select:['title','projection.q',{name:'high',expr:'n >= 2'}],
+      where:'projection.q < 4',order_by:[{field:'projection.p',direction:'desc'}]},
+    {projections:{p:'file.body.contains("Body")'},select:['projection.p','file.path']},
+    {projections:{p:'raw.n + 1'},select:['projection.p','file.name']},
+    {projections:{p:'record.n * 2'},select:['projection.p','raw.n']},
+    {where:'[1, 2].exists(x, x == raw.n)',select:['file.path']},
+    {where:'1 / n == 1',select:['file.path']},
+    {where:'n == 1 ? file.hasTag("urgent") : raw.n > 1',select:['title']},
+    {where:'"events/target.md" in file.links || file.name == "target.md"',select:['title']},
+    {context:{this:{path:'events/source.md'}},where:'this.n == 1',select:['raw.title','file.path']},
+    {group_by:[{field:'file.folder'}],summaries:[{function:'sum',field:'raw.n'}]},
+    {group_by:[{field:'raw.n'}],summaries:[{function:'count',field:'file.tags'}]},
+    {order_by:[{field:'file.name'}],select:[{name:'expr',expr:'n'}]},
+    {select:[{name:'computed',expr:'file.path'},{name:'tag',expr:'file.tags.exists(t,t == "walk")'}]},
+    {select:[{name:'fold',expr:'file.body.lower()'},{name:'r',expr:'raw'},{name:'rec',expr:'record'}]},
+    {projections:{bad:'1 / 0'},where:'n == 1',select:['title']},
+  ];
+  const results=await check(db,queries,'query inputs');
+  reopened(files,queries,results);
+  for(const [i,result] of results.entries())assert.ok(result.valid,str([queries[i],result.error]));
+  assert.equal(results[2].results[0].values.zoned,true);
+  assert.equal(results[2].results[0].values.at,'2027-02-01T09:03:17+02:00');
+  assert.deepEqual(results[8].diagnostics.map(w=>w.path),['events/target.md']);
+  assert.equal(results.at(-1).diagnostics.length,3);
+  await sync(db,files,{'elsewhere.md':null,'events/target.md':files['events/target.md']+' #walk'});
+  reopened(files,queries,await check(db,queries,'inputs after edits'));
+});

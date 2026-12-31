@@ -136,12 +136,10 @@ pub fn Collection.order_row(c: Collection,plan: QueryPlan,r: Record,position: u6
 }
 
 pub fn page_values(plan: QueryPlan,r: Record) -> Value {
-    let fields = Activation {record:r.effective().to_owned(),raw:r.persisted().to_owned(),file:r.file()}
-    r.with_time(mut fields.file)
-    fields.file.put("body",string(r.doc.body))
+    let ctx = Activation {file:query_file(plan.inputs,r)}
     let values = obj()
     for col in plan.select {
-        values.put(col.name,persisted_or_null(query_field(col.field,fields,r.names,obj())))
+        values.put(col.name,persisted_or_null(selected_field(col.field,r,ctx,obj())))
     }
     values
 }

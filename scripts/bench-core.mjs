@@ -12,7 +12,7 @@ import {snapshot,path} from './bench-data.mjs';
 
 const {values}=parseArgs({options:{
   sizes:{type:'string',default:'1000,10000'},runs:{type:'string',default:'9'},
-  workloads:{type:'string'},dev:{type:'boolean'},binary:{type:'string'},candidate:{type:'string'}
+  workloads:{type:'string'},dev:{type:'boolean'},binary:{type:'string'},candidate:{type:'string'},samples:{type:'boolean'}
 }});
 const sizes=values.sizes.split(',').map(Number);
 const runs=Number(values.runs);
@@ -48,7 +48,10 @@ const jobs={
 const workloads=values.workloads?.split(',')??Object.keys(jobs);
 assert.ok(workloads.every(k=>Object.hasOwn(jobs,k)));
 const rounded=x=>+x.toFixed(3);
-const median=values=>rounded(values.slice().sort((a,b)=>a-b)[Math.floor(values.length/2)]);
+const median=values=>{
+  const data=values.slice().sort((a,b)=>a-b),mid=Math.floor(data.length/2);
+  return rounded((data[mid]+data[data.length-1-mid])/2);
+};
 const rotate=(list,k)=>[...list.slice(k%list.length),...list.slice(0,k%list.length)];
 for(const n of sizes){
   const files=snapshot(n,false),db={},open_ms={};
@@ -77,9 +80,11 @@ for(const n of sizes){
       : [...names,'nativeScan','wasmScan'];
     for(const [index,work] of tests.entries()){
       const times=Object.fromEntries(modes.map(name=>[name,[]]));
+      const first={},load=[];
       let rows=0,matched=0;
       for(const [i,{op,name,k,count}] of work.entries()){
         let expected=(!i&&reference)?reference[index].results[0]:undefined;
+        if(values.samples)load.push(rounded(loadavg()[0]));
         const order=values.candidate
           ? ((index+i)%2?modes.toReversed():modes)
           : rotate(modes,index+i);
@@ -91,6 +96,7 @@ for(const n of sizes){
           const result=await session.query(command);
           const elapsed=performance.now()-before;
           if(i)times[backend].push(elapsed);
+          else if(values.samples)first[backend]=rounded(elapsed);
           if(!i&&scan){
             assert.deepEqual(result.meta['x-blood-candidates'],{mode:'scan',evaluated:n,indexed:false});
             delete result.meta['x-blood-candidates'];
@@ -107,7 +113,9 @@ for(const n of sizes){
       }
       console.log(JSON.stringify({n,name:work[0].name,runs,matched,rows,
         ...(values.candidate?{load:loadavg().map(x=>rounded(x))}:{}),
-        ms:Object.fromEntries(modes.map(name=>[name,median(times[name])]))}));
+        ms:Object.fromEntries(modes.map(name=>[name,median(times[name])])),
+        ...(values.samples?{load1:load,first_ms:first,
+          samples_ms:Object.fromEntries(modes.map(key=>[key,times[key].map(rounded)]))}:{})}));
     }
   }finally{for(const session of Object.values(db))await session.close();}
 }

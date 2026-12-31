@@ -29,9 +29,12 @@ pub fn compare_keys(a: Vec<SortKey>, b: Vec<SortKey>) -> std.Ordering {
     .Equal
 }
 pub fn query_field(field: str, ctx: Activation, names: Vec<str>, aliases: Value) -> Value {
+    lookup_result_field(field,ctx.record,ctx.raw,ctx.file,ctx.bindings,names,aliases)
+}
+priv fn lookup_result_field(field: str,record: Value,raw: Value,file: Value,bindings: Value,names: Vec<str>,aliases: Value) -> Value {
     if aliases.has(field) { return aliases.get(field) }
     if field == "types" { return texts(names) }
-    query_source(field,ctx.record,ctx.raw,ctx.file,ctx.bindings)
+    query_source(field,record,raw,file,bindings)
 }
 pub fn query_source(field: str,record: Value,source: Value,file: Value,bindings: Value) -> Value {
     let path = field.split(".")
