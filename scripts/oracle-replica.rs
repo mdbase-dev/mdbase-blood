@@ -9,7 +9,7 @@ use mdbn_replica::{
     api::{ClientApi, SessionAuth, SessionId, Target},
     crypto::TestEntropy,
     fake::{FakeLog, FakeLogService},
-    log::{EndpointId, LogClient},
+    log::{EndpointId, LogClient, LogError, LogRequest},
     mem::MemStore,
     seal::PlainSealer,
     testkit::{TEST_ROOT, TestControlPlane},
@@ -156,7 +156,13 @@ fn devices() -> Vec<B16> {
     (101..=109u8).map(|d| B16([d; 16])).collect()
 }
 impl Node {
-    fn open(svc: &FakeLogService, n: u8, store: MemStore, time: Rc<Cell<u64>>) -> Node {
+    fn open(
+        svc: &FakeLogService,
+        n: u8,
+        store: MemStore,
+        time: Rc<Cell<u64>>,
+        _planner_slot: u8,
+    ) -> Node {
         let device = B16([100 + n; 16]);
         let cfg = ReplicaConfig {
             collection: COL,
@@ -186,7 +192,7 @@ impl Node {
             #[cfg(not(feature = "blood-planner"))]
             Box::new(CorePlanner),
             #[cfg(feature = "blood-planner")]
-            bridge::planner(n),
+            bridge::planner(n, _planner_slot),
             Box::new(PlainSealer::for_device(device)),
             host,
             DeviceSecrets {
@@ -214,7 +220,8 @@ impl Node {
             time,
         }
     }
-    fn pump(&mut self, turns: usize) {
+    fn pump(&mut self, turns: usize, loss: Option<&str>) {
+        let mut lost = false;
         let session = self
             .r
             .bind_authenticated_log(self.r.log_endpoint(), COL)
@@ -231,12 +238,29 @@ impl Node {
                     break;
                 }
                 for (call, scope) in calls {
+                    // Lose the append reply specifically. A still-connected
+                    // client can learn the result via a push in this pump.
+                    let lose =
+                        loss.is_some() && !lost && matches!(&call.request, LogRequest::Append(_));
+                    let before = self.log.service().head(&COL).0;
+                    if lose {
+                        self.log.faults.lose_replies = 1;
+                    }
                     let reply = self.log.call(call.request);
+                    if lose {
+                        assert!(matches!(&reply, Err(LogError::NoResponse)));
+                        assert_eq!(self.log.service().head(&COL).0, before + 1);
+                        lost = true;
+                    }
                     let _ = self.r.on_authenticated_log_reply(scope, move |_, _| reply);
+                    if lose && loss == Some("disconnect") {
+                        return;
+                    }
                 }
             }
             self.r.tick();
         }
+        assert_eq!(loss.is_some(), lost);
     }
     fn submit(&mut self, x: &J) -> J {
         let request = SubmitParams {
@@ -303,8 +327,14 @@ fn run(input: J) -> J {
     TestControlPlane::new(COL).bootstrap(&svc, CState::E2e, &devices());
     let mut nodes = BTreeMap::new();
     for n in 1..=input["devices"].as_u64().unwrap_or(2) as u8 {
-        let mut node = Node::open(&svc, n, MemStore::new(), Rc::new(Cell::new(1700000000000)));
-        node.pump(20);
+        let mut node = Node::open(
+            &svc,
+            n,
+            MemStore::new(),
+            Rc::new(Cell::new(1700000000000)),
+            n,
+        );
+        node.pump(20, None);
         nodes.insert(n, node);
     }
     let mut out = Vec::new();
@@ -313,14 +343,18 @@ fn run(input: J) -> J {
         let node = nodes.get_mut(&d).unwrap();
         if x["restart"] == true {
             let old = nodes.remove(&d).unwrap();
-            nodes.insert(d, Node::open(&svc, d, old.r.into_store(), old.time));
+            // Reuse this device's identity, memstore, queue and clock.
+            // A test may change only which planner reopens the store.
+            let slot = x["planner_slot"]
+                .as_u64()
+                .map(|n| u8::try_from(n).unwrap())
+                .unwrap_or(d);
+            assert!((1..=9).contains(&slot));
+            nodes.insert(d, Node::open(&svc, d, old.r.into_store(), old.time, slot));
         } else if let Some(turns) = x["sync"].as_u64() {
-            if let Some(n) = x["lose_replies"].as_u64() {
-                node.log.faults.lose_replies = n as _;
-            }
             node.time
                 .set(node.time.get() + x["advance"].as_u64().unwrap_or(0));
-            node.pump(turns as usize);
+            node.pump(turns as usize, x["lose_append"].as_str());
         } else if x["ops"].is_array() {
             out.push(node.submit(x));
         } else if x["read"].is_array() {

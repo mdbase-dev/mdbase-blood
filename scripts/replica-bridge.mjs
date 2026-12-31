@@ -29,7 +29,10 @@ for (const args of matrix) {
   for(const [i,trace] of traces.entries())assert.deepEqual(trace,baseline[i],layout+' '+cases[i].name);
   checkConvergence(traces);
   const counts=JSON.parse(r.stderr.trim());
-  const names=new Set(layout.split(','));
+  const order=layout.split(','),names=new Set(order);
+  const slot=n=>order[(n-1)%order.length];
+  const reopens=cases.flatMap(c=>c.steps).filter(s=>s.planner_slot&&slot(s.device)!==slot(s.planner_slot));
+  assert.equal(counts.reassigned,reopens.length,layout+' planner switches');
   let calls=0,rejected=0;
   for(const engine of names){
     if(engine==='rust'){assert.ok(counts.rust>0);continue;}

@@ -41,7 +41,7 @@ async function view(peer,{keys,read}) {
   return {confirmed:records(v.confirmed),visible,through:v.head.seq,pending:v.pending,holds:v.deferred.length,
     unresolved:v.conflicts.length,receipts:Object.fromEntries(keys.map(id=>[id,receipt(v.receipts[id])]))};
 }
-async function trace({name,devices,steps},factory) {
+async function trace({name,devices,steps},factory,reopen=factory) {
   const collection='trail';
   const log=await factory.openReplicaLog({collection});
   const peers=[],time=[];
@@ -57,7 +57,7 @@ async function trace({name,devices,steps},factory) {
         if(x.restart) {
           const archive=await peer.serialize();
           await peer.close?.();
-          peers[d]=await factory.openReplica({archive});
+          peers[d]=await (x.planner_slot?reopen:factory).openReplica({archive});
         }
         else if(x.ops) {
           out.push(receipt(await peer.submit(String(x.key),x.ops.map(op),{clock_ms:time[d],timezone:'UTC',
@@ -65,12 +65,17 @@ async function trace({name,devices,steps},factory) {
         } else if(x.read) out.push(await view(peer,x));
         else if(x.sync) {
           time[d]+=x.advance??0;
-          if(x.lose_replies){
+          if(x.lose_append){
             const {packet}=await peer.offer();
             const {status}=await log.append(packet);
             assert.equal(status,'applied');
             assert(peer.pending>0);
-            // Simulate disconnect with no delivery of the append reply.
+            // Ignore the reply. A connected device can still learn the
+            // result by reading back the log, just as it can after a push.
+            if(x.lose_append==='connected'){
+              const page=await log.read(peer.head);
+              await peer.receive(page.packet);
+            }
           } else await peer.sync(log,{rounds:x.sync});
         } else assert.fail('unknown trace step');
       } catch(e) {
@@ -125,4 +130,21 @@ for(const [kind,factory] of Object.entries(engines)){
     writeFileSync('build/replica-diffs-'+kind+'.json',JSON.stringify(diffs,null,2));
     console.error('Differences',[...wrong].slice(0,12));process.exitCode=1;
   } else checkConvergence(result);
+}
+
+// Reopen a pending peer from its archive on a different target, including
+// the two directions between resident and one-shot clients.
+const moves=cases.map((c,i)=>[c,i]).filter(([c])=>c.steps.some(s=>s.planner_slot));
+for(const [from,factory] of Object.entries(engines)){
+  for(const [to,reopen] of Object.entries(engines)){
+    if(from===to)continue;
+    let count=0,observed=0;
+    for(const [c,i] of moves){
+      const rows=await trace(c,factory,reopen);
+      assert.deepEqual(rows,reference[i],from+' to '+to+' '+c.name);
+      count+=c.steps.filter(s=>s.planner_slot).length;
+      observed+=rows.length;
+    }
+    console.log(from+' to '+to+':',count,'reopens,',observed,'matching observations');
+  }
 }

@@ -58,6 +58,7 @@ fn command(exe: &str, arg: &str) -> Command {
 thread_local! {
     static HOST:Drivers=Drivers::new();
     static CASE:RefCell<String>=RefCell::new(String::new());
+    static REASSIGNED:Cell<u64>=const{Cell::new(0)};
     static RUST:Cell<u64>=const{Cell::new(0)};
     static VERIFIED:Cell<u64>=const{Cell::new(0)};
     static DENIED:Cell<u64>=const{Cell::new(0)};
@@ -128,9 +129,12 @@ impl Planner for Device {
     }
 }
 
-pub fn planner(number: u8) -> Box<dyn Planner> {
+pub fn planner(number: u8, slot: u8) -> Box<dyn Planner> {
     HOST.with(|h| {
-        let name = &h.layout[(number as usize - 1) % h.layout.len()];
+        let name = &h.layout[(slot as usize - 1) % h.layout.len()];
+        if name != &h.layout[(number as usize - 1) % h.layout.len()] {
+            REASSIGNED.set(REASSIGNED.get() + 1);
+        }
         Box::new(Device {
             number,
             blood: h.workers.get(name).cloned(),
@@ -140,7 +144,7 @@ pub fn planner(number: u8) -> Box<dyn Planner> {
 }
 pub fn report() {
     HOST.with(|h| {
-        let mut counts = json!({"rust":RUST.get(),"audited":VERIFIED.get(),"refused":DENIED.get()});
+        let mut counts = json!({"rust":RUST.get(),"reassigned":REASSIGNED.get(),"audited":VERIFIED.get(),"refused":DENIED.get()});
         for (name, worker) in &h.workers {
             let s = worker.stats();
             counts[name] = json!({"submit":s.submits,"head":s.heads,"recovery":s.recoveries,
