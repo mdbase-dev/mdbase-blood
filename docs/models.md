@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds five small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds six small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -15,8 +15,15 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Competing offline creates | 13 | 169 | 13 | 169 |
 | Atomic loans with lost acknowledgements | 120 | 840 | 249 | 1,743 |
 | Review of two rejected drafts | 19 | 152 | 19 | 152 |
+| Folder notifications and retries | 16 | 208 | 56 | 728 |
 
-Together these seven configurations reach 1,073 implementation states and 6,720 transitions.
+Together these eight configurations reach 1,129 implementation states and 7,448 transitions.
+
+## Folder notifications and retries
+
+[Notification rules](../models/src/notification_tests.blood) track which of two notes with the same basename differ from their accepted contents, even if an event was lost or already consumed. Edits can also restore the original bytes. The implementation feeds Linux event records to the [production decoder](../src/write_events.blood), then simulates comparing the returned paths or performing a full check. The verifier compares each decision and retry with what the independent record of edits requires.
+
+Twelve negative controls produce counterexamples. For example, reusing the queue after a conflict can miss an edit on the next save. Dropping a single write without an overflow indication also breaks the guarantee in two steps. This last case explains why [notification checks](recovery.md) require explicit opt-in. The model assumes observable changes on watched directories. It checks neither actual kernel delivery nor concurrent disk I/O. The process interruption and outside-edit tests exercise those paths separately.
 
 ## Workers
 

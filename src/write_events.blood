@@ -109,12 +109,18 @@ priv fn FolderEvents.affected(w: FolderEvents,bytes: [u8],id: str) -> Option<Vec
 
 // Consuming notifications invalidates the shortcut until the caller has
 // compared every affected input. A failed save must not forget an event.
+priv fn consume_notifications(mut w: FolderEvents,bytes: [u8],id: str,more: bool) -> Option<Vec<str>> {
+    if !w.ready { return .None }
+    w.ready = false
+    if more || bytes.len() > 65536 { return .None }
+    w.affected(bytes,id)
+}
 priv fn observed_writes(mut w: FolderEvents,id: str) -> Option<Vec<str>> needs { std.sys.Fs } {
     if !w.ready || w.ifd < 0 { return .None }
-    w.ready = false
     let buf = std.bytes.Bytes.new()
     buf.resize(65536,0u8)
     let n = std.sys.pal_watch_linux_read(w.ifd,mut buf.slice_mut(0,65536))
-    if n <= 0 || (std.sys.pal_watch_linux_wait(w.ep,0) ?? true) { return .None }
-    w.affected(buf.view_range(0,n.to_u64()),id)
+    if n <= 0 { w.ready = false; return .None }
+    let more = std.sys.pal_watch_linux_wait(w.ep,0) ?? true
+    consume_notifications(mut w,buf.view_range(0,n.to_u64()),id,more)
 }

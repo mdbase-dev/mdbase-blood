@@ -1,0 +1,186 @@
+namespace mdbase
+
+// The reference machine knows which note differs from the accepted view,
+// irrespective of what the implementation still has in its queue. Two
+// directories contain the same basename. A save may be retried after a
+// conflict without rescanning or writing the disputed file.
+@derive(Copy,Eq,Hash)
+priv struct NoticeWorld {
+    root: bool = false
+    child: bool = false
+    lost: bool = false
+    refused: bool = false
+}
+@derive(Copy,Eq,Hash)
+priv enum NoticeStep { Root, Child, Overflow, Save, Late, More, Stale, Split, NoMarker, Moved, Unknown, Short, Rescan }
+@derive(Copy)
+priv struct NoticeRules {}
+priv fn notice_transition(before: NoticeWorld,op: NoticeStep) -> (NoticeWorld,str) {
+    let s = before
+    match op {
+        .Root => { s.root = !s.root; return (s,"root") }
+        .Child => { s.child = !s.child; return (s,"child") }
+        .Overflow => { s.lost = true; return (s,"lost") }
+        .Rescan => { return (NoticeWorld {},"rescan") }
+        .Late => { s.child = true }
+        _ => {}
+    }
+    let full = s.lost || s.refused || op != .Save
+    s.lost = false
+    s.refused = s.root || s.child
+    (s,if s.refused { "conflict" } else if full { "full" } else { "checked" })
+}
+impl verify.Model<NoticeWorld,NoticeStep> for NoticeRules {
+    fn init(_m: Self,mut out: Vec<NoticeWorld>) { out.push(NoticeWorld {}) }
+    fn actions(_m: Self,_s: NoticeWorld,mut out: Vec<NoticeStep>) {
+        for action in [NoticeStep.Root,.Child,.Overflow,.Save,.Late,.More,.Stale,.Split,.NoMarker,.Moved,.Unknown,.Short,.Rescan] {
+            out.push(action)
+        }
+    }
+    fn step(_m: Self,s: NoticeWorld,op: NoticeStep) -> Option<NoticeWorld> {
+        let (next,_) = notice_transition(s,op)
+        .Some(next)
+    }
+    fn check(_m: Self,_s: NoticeWorld,mut _failures: Vec<verify.FailureId>) {}
+}
+impl verify.Named<NoticeStep> for NoticeRules {
+    fn action_name(_m: Self,op: NoticeStep) -> str {
+        match op {
+            .Root => "edit-root", .Child => "edit-child", .Overflow => "overflow", .Save => "save",
+            .Late => "edit-after-marker", .More => "pending-read", .Stale => "wrong-journal",
+            .Split => "wrong-cookie", .NoMarker => "absent-marker", .Moved => "move-directory",
+            .Unknown => "unknown-watch", .Short => "truncated", .Rescan => "rescan"
+        }
+    }
+}
+
+@derive(Copy,Eq)
+priv enum NoticeFault { None, Retry, Silent, Alias, Overflow, Late, More, Stale, Split, Empty, Moved, Unknown, Short }
+@derive(Copy,Eq)
+priv struct NoticeSnap {
+    disk: NoticeWorld = NoticeWorld {}
+    root_event: bool = false
+    child_event: bool = false
+    armed: bool = true
+}
+priv struct NoticeHost { state: NoticeSnap = NoticeSnap {}, fault: NoticeFault, reply: str = "" }
+priv fn write_notice(mut data: std.bytes.Bytes,wd: u32,mask: u32,cookie: u32,name: str) {
+    let size = if name.is_empty() { 0u64 } else { (name.len()+4)/4*4 }
+    data.push_u32_le(wd)
+    data.push_u32_le(mask)
+    data.push_u32_le(cookie)
+    data.push_u32_le(size.to_u32())
+    data.push_bytes(name)
+    for _i in name.len()..size { data.push_byte(0) }
+}
+priv fn check_notice(mut h: NoticeHost,op: NoticeStep) -> str {
+    match op {
+        .Root => {
+            h.state.disk.root = !h.state.disk.root
+            // A mapped write can modify the page without informing inotify.
+            h.state.root_event = h.fault != .Silent
+            return "root"
+        }
+        .Child => {
+            h.state.disk.child = !h.state.disk.child
+            h.state.child_event = true
+            return "child"
+        }
+        .Overflow => {
+            h.state.root_event = false
+            h.state.child_event = false
+            h.state.disk.lost = true
+            return "lost"
+        }
+        .Rescan => { h.state = NoticeSnap {}; return "rescan" }
+        _ => {}
+    }
+    let data = std.bytes.Bytes.new()
+    let w = FolderEvents {ready:h.state.armed}
+    let bug = h.fault
+    w.prefixes.insert(1,"")
+    w.prefixes.insert(7,if bug is .Alias { "" } else { "sub/" })
+    if h.state.root_event { write_notice(mut data,1,2,0,"n.md") }
+    if h.state.child_event { write_notice(mut data,7,8,0,"n.md") }
+    if h.state.disk.lost && bug != .Overflow { write_notice(mut data,0xffffffff,0x4000,0,"") }
+    if op is .Moved && bug != .Moved { write_notice(mut data,1,0x40000080,23,"dir") }
+    if op is .Unknown && bug != .Unknown { write_notice(mut data,3,4,0,"n.md") }
+    if op != .NoMarker || bug is .Empty {
+        let stage = if op is .Stale && bug != .Stale { "old" } else { "txn" }
+        let pair = if op is .Split && bug != .Split { 13u32 } else { 12u32 }
+        write_notice(mut data,1,0x40000040,12,".mdbase-blood-preparing-$stage")
+        write_notice(mut data,1,0x40000080,pair,".mdbase-blood-txn")
+    }
+    if op is .Short && bug != .Short { data.push_byte(7) }
+    if op is .Late {
+        h.state.disk.child = true
+        if bug != .Late { write_notice(mut data,7,0x80,35,"n.md") }
+    }
+    let paths = consume_notifications(mut w,data.view_of(),"txn",op is .More && bug != .More)
+    h.state.disk.lost = false
+    h.state.root_event = false
+    h.state.child_event = false
+    let conflict = false
+    if paths is .Some(names) {
+        for name in names {
+            if (name == "n.md" && h.state.disk.root) || (name == "sub/n.md" && h.state.disk.child) { conflict = true }
+        }
+    } else {
+        conflict = h.state.disk.root || h.state.disk.child
+    }
+    h.state.disk.refused = conflict
+    h.state.armed = w.ready || !conflict || bug is .Retry
+    if conflict { "conflict" } else if paths.is_none() { "full" } else { "checked" }
+}
+impl verify.Sut<NoticeWorld,NoticeStep> for NoticeHost {
+    fn reset(mut h: Self) { h.state = NoticeSnap {}; h.reply = "" }
+    fn observe(h: Self) -> NoticeWorld { h.state.disk }
+    fn apply(mut h: Self,op: NoticeStep) fails { verify.Refused } {
+        let out = check_notice(mut h,op)
+        h.reply = move out
+    }
+}
+impl verify.Snapshot<NoticeSnap> for NoticeHost {
+    fn save(h: Self) -> NoticeSnap { h.state }
+    fn restore(mut h: Self,move snap: NoticeSnap) { h.state = snap; h.reply = "" }
+}
+
+test "model: notification verification rejects stale, lost and consumed edits" {
+    let rules = NoticeRules {}
+    let spec = verify.spec<NoticeRules,NoticeWorld,NoticeStep>(rules)
+    let graph = spec.explore(.{name:"notifications",max_states:.Some(1024u64)})
+    for fault in [NoticeFault.None,.Retry,.Silent,.Alias,.Overflow,.Late,.More,.Stale,.Split,.Empty,.Moved,.Unknown,.Short] {
+        let h = NoticeHost {fault}
+        let verdict = spec.try_refine_out(graph,mut h,.{name:"write notifications"},
+            |s:NoticeWorld| -> NoticeWorld { s },
+            |s:NoticeWorld,op:NoticeStep,host:NoticeHost| -> bool {
+                let (_,expected) = notice_transition(s,op)
+                expected == host.reply
+            })
+        if fault is .None {
+            verdict.assert_proved()
+            if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+                let abstract = graph.states_len()
+                let transitions = graph.generated_edges()
+                assert abstract == 16 && transitions == 208 && states == 56 && edges == 728 && depth == 5
+                provide { std.sys.SystemStdio } {
+                    std.sys.Stdio.write_out("notifications model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+                }
+            } else { assert false }
+            continue
+        }
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            let actions: Vec<str> = []
+            for action in steps { actions.push(verify.Named.action_name(rules,action)) }
+            let path = join_text(actions," -> ")
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("notification counterexample: $path\n")? }
+            match fault {
+                .Retry | .Silent => assert steps.len() >= 2 && id.op == "save"
+                .Alias => assert steps.len() >= 2 || id.op == "edit-after-marker"
+                .Overflow => assert steps.len() >= 2
+                .None => assert false
+                _ => assert steps.len() == 1
+            }
+        } else { assert false }
+    }
+}
