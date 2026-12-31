@@ -82,6 +82,7 @@ pub fn dispatch(args: Value) -> Value {
             .Err(e) => e.result()
         }
         "replica" => replica_request(args)
+        "replica_assets" => replica_assets(args)
         "replica_scan" => replica_scan(args)
         "replica_review" => checkout_review(args,args.get("visible"),args.get("held"),args)
         "plan_mutation" => plan_mutation(args)

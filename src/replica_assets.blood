@@ -1,0 +1,231 @@
+namespace mdbase
+
+// Only a checkout explicitly created with attachments enrolls ordinary
+// files. Current and prospective paths must agree on this classification
+// or a newly installed file could disappear on the very next scan.
+priv struct ReplicaLayout {
+    catalog: Collection
+    definitions: Vec<str>
+}
+priv fn checkout_layout(files: Value) -> ReplicaLayout {
+    let input = single("files",files.only(["mdbase.yaml"]))
+    let catalog = open_collection(input).discovery()
+    let definitions: Vec<str> = ["${catalog.types_folder}/","${catalog.contracts_folder}/"]
+    ReplicaLayout {catalog:move catalog,definitions:move definitions}
+}
+priv fn checkout_asset(layout: ReplicaLayout,path: str) -> bool {
+    path.len() <= 4096 && host_filename(path) && path != "mdbase.yaml" && !path.ends_with("/mdbase.yaml") &&
+        !directory_candidate(path,layout.definitions,layout.catalog.extensions) &&
+        !layout.catalog.excluded_path(path) && !layout.catalog.record_path(path)
+}
+priv fn select_checkout_assets(args: Value) -> Value fails { WriteError } {
+    let files = args.get("files")
+    let paths = args.get("paths")
+    checked_arg(files.kind is .Object && paths.kind is .List && paths.items.len() <= 200000)?
+    let layout = checkout_layout(files)
+    let selected = list()
+    for item in paths.items {
+        checked_arg(item.kind is .Text)?
+        if checkout_asset(layout,item.text) { selected.items.push(item.clone()) }
+    }
+    valid_result(true).with("paths",move selected)
+}
+
+// A disk snapshot stores digests, lengths, stable ids and OS identities.
+// Keep the bytes in a separate immutable local store. The log may carry
+// storage hints that cannot be derived from plaintext during a scan.
+priv fn checked_assets(files: Value,assets: Value) fails { WriteError } {
+    checked_arg(files.kind == .Object && assets.kind == .Object)?
+    if files.keys.len()+assets.keys.len() > 50000 || assets.keys.len() > 16384 { fail rejection("folder_too_large") }
+    let layout = checkout_layout(files)
+    let claims = BackupZip {}
+    for path in files.keys { backup_claim(mut claims,path)? }
+    let left = 67108864u64
+    for i in 0..assets.keys.len() {
+        let path = assets.keys[i]
+        backup_claim(mut claims,path)?
+        if !checkout_asset(layout,path) { fail rejection_reason("unsupported_attachment",path) }
+        let row = assets.items[i]
+        history_fields(row,["revision","size"])?
+        let size = row.get("size")
+        checked_arg(history_hash(row.get("revision")) && file_count(size))?
+        if size.u() > left { fail rejection("folder_too_large") }
+        left -= size.u()
+    }
+}
+priv fn project_checkout_assets(state: Value) -> Value fails { WriteError } {
+    if state.has("inclusion") { fail rejection("unsupported_folder_seed") }
+    let objects = state.get("objects")
+    checked_arg(objects.kind is .Object | .Missing)?
+    let paths = obj()
+    let assets = obj()
+    for i in 0..objects.keys.len() {
+        let holder = objects.items[i]
+        let path = holder.field("path")
+        let content = holder.get("content")
+        if holder.field("kind") != "ordinary" || content.field("kind") != "blob" {
+            fail rejection_reason("unsupported_attachment",path)
+        }
+        file_descriptor(content,"blob")?
+        paths.keys.push(objects.keys[i].clone())
+        paths.items.push(string(path))
+        assets.keys.push(path.clone())
+        assets.items.push(content.only(["revision","size"]))
+    }
+    checked_assets(state.get("files"),assets)?
+    valid_result(true).with("object_ids",move paths).with("assets",move assets)
+}
+pub fn replica_assets(args: Value) -> Value {
+    let result = if args.field("action") == "paths" { try select_checkout_assets(args) }
+        else if args.field("action") == "project" { try project_checkout_assets(args.get("state")) }
+        else { return reject("invalid_request") }
+    match move result {
+        .Ok(out) => move out
+        .Err(e) => e.result()
+    }
+}
+priv fn disk_blob(row: Value) -> Value {
+    single("kind",string("blob")).with("size",row.get("size")).with("revision",row.get("revision"))
+        .with("blob_id",string(tail(row.field("revision"),7))).with("id_epoch",integer(0)).with("part_size",integer(1048576))
+}
+
+priv fn asset_evidence(disk: Value,prior: bool) -> Vec<LocalIdentity> fails { WriteError } {
+    let assets = disk.get("assets")
+    checked_assets(disk.get("files"),assets)?
+    let observed = disk.get("file_ids")
+    let index: Map<str,u64> = Map.new()
+    for i in 0..observed.keys.len() { index.insert(observed.keys[i].clone(),i) }
+    let rows: Vec<LocalIdentity> = []
+    let ids = disk.get("object_ids")
+    let old: Map<str,str> = Map.new()
+    if prior {
+        checked_arg(ids.kind == .Object && ids.keys.len() == assets.keys.len())?
+        for i in 0..ids.keys.len() {
+            checked_arg(ids.items[i].kind == .Text && !ids.keys[i].is_empty())?
+            old.insert(ids.items[i].text.clone(),ids.keys[i].clone())
+        }
+    }
+    for i in 0..assets.keys.len() {
+        let path = assets.keys[i]
+        let pos = index.get(path) ?? { fail rejection("invalid_identity") }
+        let id = if prior { old.get(path) ?? { fail rejection("invalid_identity") } } else { "" }
+        checked_arg(observed.items[pos].kind == .Text)?
+        rows.push(LocalIdentity {path:path.clone(),key:path_key(path),file:observed.items[pos].text.clone(),
+            digest:assets.items[i].field("revision"),id:move id})
+    }
+    move rows
+}
+
+// Match an unchanged path first (including an editor's atomic save),
+// then a unique OS identity, then a unique byte-for-byte match. A move
+// and a replacement of the same id cannot share a Core mutation.
+priv fn scan_checkout_assets(input: Value,ids: Value,mut ops: Value) -> Value fails { WriteError } {
+    let init = !input.has("before")
+    let prior = input.get("before")
+    let live = input.get("after")
+    let assets = live.get("assets")
+    let old: Vec<LocalIdentity> = if init { [] } else { asset_evidence(prior,true)? }
+    let fresh = asset_evidence(live,false)?
+    for round in 0..3u64 { pair_bindings(mut old,mut fresh,round) }
+    let taken: Set<str> = Set.new()
+    for id in ids.keys { let _ = taken.insert(id.clone()) }
+    for id in prior.get("ids").keys { let _ = taken.insert(id.clone()) }
+    let slots: Map<str,u64> = Map.new()
+    for i in 0..old.len() {
+        if !taken.insert(old[i].id.clone()) { fail rejection("invalid_identity") }
+        slots.insert(old[i].id.clone(),i)
+    }
+    let seed = input.field("seed")
+    let rng = id_stream(single("seed",string(tail(revision("mdbase-blood/checkout/file/1:$seed"),7))))
+    let clock = input.get("clock_ms").i()
+    let next = obj()
+    let objects = obj()
+    for i in 0..fresh.len() {
+        let current = fresh[i]
+        let path = current.path
+        let id = current.id.clone()
+        if id.is_empty() {
+            // A caller can repeat a seed and clock. A newly generated id
+            // must never count as evidence that an old file moved.
+            id = rng.uuid_v7(clock)
+            while taken.contains(id) { id = rng.uuid_v7(clock) }
+        }
+        let content = disk_blob(assets.items[i])
+        next.keys.push(id.clone())
+        next.items.push(string(path))
+        if (try slots.get(id)) is .Ok(slot) {
+            let was = old[slot]
+            if was.path != path {
+                if was.digest != current.digest { fail rejection_reason("attachment_move_with_edit",path) }
+                let op = single("op",string("file_move")).with("id",string(id)).with("from",string(was.path))
+                    .with("to",string(path)).with("if_revision",string(was.digest)).with("update_refs",boolean(false))
+                ops.items.push(move op)
+            } else if was.digest != current.digest {
+                let op = single("op",string("file_put")).with("id",string(id)).with("path",string(path))
+                    .with("if_revision",string(was.digest)).with("content",move content)
+                ops.items.push(move op)
+            }
+        } else {
+            if !taken.insert(id.clone()) { fail rejection("invalid_identity") }
+            if init {
+                objects.keys.push(id.clone())
+                objects.items.push(single("path",string(path)).with("kind",string("ordinary")).with("content",move content))
+            } else {
+                ops.items.push(single("op",string("file_put")).with("id",string(id)).with("path",string(path))
+                    .with("content",move content))
+            }
+        }
+    }
+    for item in old {
+        if !item.taken {
+            ops.items.push(single("op",string("file_delete")).with("id",string(item.id)).with("if_revision",string(item.digest)))
+        }
+    }
+    single("objects",move objects).with("object_ids",move next)
+}
+
+test "a mixed scan issues one mutation with stable document and attachment identities" {
+    let first = single("revision",string(revision("photo"))).with("size",integer(5))
+    let second = single("revision",string(revision("next"))).with("size",integer(4))
+    let input = single("clock_ms",integer(1700000000000))
+    let live = flow("{files:{a.md:hi},file_ids:{a.md:aa,img.jpg:bb,old.gif:cc}}")?
+    live.put("assets",single("img.jpg",first.clone()).with("old.gif",second.clone()))
+    input.put("seed",string("0808080808080808080808080808080808080808080808080808080808080808"))
+    input.put("after",live.clone())
+    let initial = capture_folder(input)?
+    let ready = live.with("ids",initial.get("ids")).with("objects",initial.get("objects"))
+    let state = open_history(ready.only(["ids","objects","files"]))?.state()
+    let disk = project_checkout_assets(state)?
+    assert disk.get("assets").strict(live.get("assets"))
+    assert disk.get("object_ids").strict(initial.get("object_ids"))
+    let before = ready.with("object_ids",disk.get("object_ids"))
+    input.put("before",before.clone())
+    assert capture_folder(input)?.get("ops").items.is_empty()
+    let next = flow("{files:{a.md:edited},file_ids:{a.md:aa,copy.jpg:bb,extra.png:dd}}")?
+    next.put("assets",single("copy.jpg",first.clone()).with("extra.png",first.clone()))
+    let out = capture_folder(input.with("after",next.clone()))?
+    let ops = out.get("ops")
+    assert ops.items.len() == 4 && ops.items[0].field("op") == "document"
+    assert ops.items[1].field("op") == "file_move" && ops.items[1].field("from") == "img.jpg"
+    assert ops.items[1].field("to") == "copy.jpg" && !ops.items[1].get("update_refs").yes()
+    assert ops.items[2].field("op") == "file_put" && ops.items[3].field("op") == "file_delete"
+    assert ops.items[3].field("if_revision") == revision("next")
+    assert out.get("object_ids").field(ops.items[1].field("id")) == "copy.jpg"
+    next.put("assets",single("copy.jpg",second.clone()))
+    assert replica_scan(input.with("after",next.clone())).get("error").field("code") == "attachment_move_with_edit"
+    live.put("assets",single("img.jpg",second.clone()).with("old.gif",second.clone()))
+    let put = capture_folder(input.with("after",live.clone()))?.get("ops")
+    assert put.items.len() == 1 && put.items[0].field("if_revision") == revision("photo")
+    assert put.items[0].get("content").field("revision") == revision("next")
+}
+
+test "an incoming attachment must survive rediscovery in its original role" {
+    let input = flow("{files:{},paths:[x.md,mdbase.yaml,.hidden,img.png,node_modules/lib.js,foo.json]}")?
+    assert select_checkout_assets(input)?.get("paths").strict(flow("[img.png]")?)
+    let item = single("revision",string(revision(""))).with("size",integer(0))
+    let holder = single("kind",string("ordinary")).with("content",disk_blob(item))
+    for path in ["x.md","mdbase.yaml",".secret","node_modules/x.bin","folder/.hidden","test.json","a.md/photo"] {
+        let group = single("file",holder.with("path",string(path)))
+        assert (try project_checkout_assets(flow("{files:{a.md:a}}")?.with("objects",move group))) is .Err
+    }
+}

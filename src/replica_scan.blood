@@ -76,8 +76,14 @@ priv fn capture_folder(input: Value) -> Value fails { WriteError } {
     if init {
         for record in next.records { let _ = check_record_source(record.path,record.document,true)? }
     }
+    let answer = valid_result(true)
+    if live.has("assets") {
+        let tracked = scan_checkout_assets(input,ids,mut ops)?
+        answer.put("object_ids",tracked.get("object_ids"))
+        if init { answer.put("objects",tracked.get("objects")) }
+    } else if previous.has("assets") { fail rejection("invalid_request") }
     if ops.items.len() > 1000 { fail rejection("too_large") }
-    valid_result(true).with("ids",move ids).with("ops",move ops)
+    answer.with("ids",move ids).with("ops",move ops)
 }
 pub fn replica_scan(input: Value) -> Value {
     match try capture_folder(input) {
