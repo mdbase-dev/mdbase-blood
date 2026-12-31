@@ -81,9 +81,6 @@ pub fn RecordHistory.replica_plan(mut h: RecordHistory,m: Value,submit: bool) ->
     h.undo = HistoryUndo {}
     plan
 }
-pub fn replica_entry(previous: Value,request: Value,plan: Value) -> Value {
-    replica_proposal(previous,request,digest(plan))
-}
 pub fn replica_proposal(previous: Value,request: Value,result: str) -> Value {
     let row = single("previous",previous.clone()).with("request",request.clone())
     row.put("result",string(result))

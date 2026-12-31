@@ -312,7 +312,7 @@ test "a wrong result digest fails even if the caller recomputed the entry hash" 
     let log = replica_request(flow("{action:open,collection:notes}")?)
     let request = flow("{id:m,origin:a,mutation:{source:api,ops:[{op:create,id:n,path:n.md,document:start}]}}")?
     request.put("base",origin.get("head"))
-    let bad = replica_entry(origin.get("head"),request,flow("{status:applied,effects:[]}")?)
+    let bad = replica_proposal(origin.get("head"),request,digest(flow("{status:applied,effects:[]}")?))
     let packet = flow("{format:mdbase-blood/exchange/1,collection:notes}")?
     let rows = list()
     rows.items.push(move bad)

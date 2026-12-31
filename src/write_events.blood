@@ -17,11 +17,12 @@ priv fn FolderEvents.register(mut w: FolderEvents,root: str) -> bool needs { std
     // ONLYDIR, DONT_FOLLOW, MODIFY, ATTRIB, CLOSE_WRITE, MOVED_FROM/TO,
     // CREATE, DELETE, DELETE_SELF, MOVE_SELF.
     let mask = 0x03000fceu32
+    let path = root.clone()
     let todo: Vec<str> = [""]
     let dirs: Vec<std.bytes.Bytes> = []
     while !todo.is_empty() {
         let prefix = todo.try_pop() ?? { return false }
-        let path = if prefix.is_empty() { root.clone() } else { "$root/${prefix[0..prefix.len()-1]}" }
+        if !prefix.is_empty() { path = "$root/${prefix[0..prefix.len()-1]}" }
         let wd = std.sys.pal_watch_linux_add_watch(w.ifd,path,mask)
         if wd < 0 || w.prefixes.contains(wd.to_u64()) { return false }
         w.prefixes.insert(wd.to_u64(),prefix.clone())

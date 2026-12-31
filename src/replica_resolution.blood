@@ -61,7 +61,7 @@ pub fn check_resolution(resolved: Value,receipt: Value,id: str,choices: Value) -
     valid_result(true).with("answer",move answer)
 }
 
-pub fn remember_resolution(mut data: Value,answer: Value,submitted: bool) {
+priv fn remember_resolution(mut data: Value,answer: Value,submitted: bool) {
     if answer.kind == .Missing { return }
     let rows = if data.has("resolved") { data.get("resolved") } else { list() }
     rows.items.push(answer.with("submitted",boolean(submitted)))
