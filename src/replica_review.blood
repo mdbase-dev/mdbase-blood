@@ -30,6 +30,7 @@ pub fn checkout_after_capture(data: Value,receipt: Value,retained: bool = false)
         let accepted = prior.get("accepted")
         for item in keys.items { accepted.items.push(item.clone()) }
         prior.put("accepted",move accepted)
+        remember_resolution(mut prior,capture.get("answer"),true)
     }
     prior.put("disk",capture.get("disk"))
     move prior

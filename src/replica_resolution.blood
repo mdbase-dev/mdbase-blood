@@ -1,0 +1,99 @@
+namespace mdbase
+
+// Answers bind the reviewed revisions, resolutions and exact replacement
+// text. Object order and choice order are immaterial. Repeated choices
+// still count, so a malformed retry cannot collapse into a successful one.
+pub fn choice_digest(choices: Value) -> str {
+    let parts: Vec<str> = []
+    for choice in choices.items { parts.push(digest(choice)) }
+    parts.sort()
+    digest(texts(parts))
+}
+
+// A previous checkout can have no ledger or an old pending release
+// without an answer. Once present, each binding must be unambiguous.
+pub fn valid_resolutions(rows: Value,pending: Value,key: str,releasing: bool) -> bool {
+    if rows.kind != .Missing && rows.kind != .List { return false }
+    let keys: Set<str> = Set.new()
+    let wire: Set<str> = Set.new()
+    for row in rows.items {
+        let id = row.field("key")
+        if !replica_name(id) || keys.contains(id) || row.get("submitted").kind != .Bool ||
+           !history_hash(row.get("digest")) { return false }
+        keys.insert(id.clone())
+        if row.has("sdk") {
+            let token = row.field("sdk")
+            if !hex_key(token) || wire.contains(token) { return false }
+            wire.insert(token.clone())
+        }
+    }
+    if !key.is_empty() && keys.contains(key) { return false }
+    if pending.kind == .Missing { return true }
+    releasing && replica_name(key) && pending.field("key") == key && !pending.has("submitted") &&
+        history_hash(pending.get("digest")) && (!pending.has("sdk") ||
+        (hex_key(pending.field("sdk")) && !wire.contains(pending.field("sdk"))))
+}
+
+// Keep these local. A take_theirs decision has no associated mutation on
+// the log and must never borrow another writer's receipt under the same ID.
+pub fn checkout_decision(resolved: Value,id: str) -> Value {
+    for row in resolved.items {
+        if row.field("key") == id { return row.clone() }
+    }
+    missing()
+}
+pub fn check_resolution(resolved: Value,receipt: Value,id: str,choices: Value) -> Value {
+    if !replica_name(id) || choices.kind != .List { return reject("invalid_request") }
+    if resolved.kind != .Missing && resolved.kind != .List { return reject("invalid_checkout") }
+    let token = choice_digest(choices)
+    let saved = checkout_decision(resolved,id)
+    if saved.kind == .Object {
+        if saved.field("digest") != token { return reject("mutation_reused") }
+        let out = valid_result(true).with("replayed",boolean(true)).with("written",list())
+        if saved.get("submitted").yes() {
+            if receipt.field("mutation") != id { return reject("invalid_receipt") }
+            out.put("receipt",receipt.clone())
+        }
+        return move out
+    }
+    if receipt.kind != .Missing { return reject("mutation_reused") }
+    let answer = single("key",string(id)).with("digest",string(token))
+    valid_result(true).with("answer",move answer)
+}
+
+pub fn remember_resolution(mut data: Value,answer: Value,submitted: bool) {
+    if answer.kind == .Missing { return }
+    let rows = if data.has("resolved") { data.get("resolved") } else { list() }
+    rows.items.push(answer.with("submitted",boolean(submitted)))
+    data.put("resolved",move rows)
+}
+
+test "a reviewed choice is stable across permutations but not a duplicate or changed text" {
+    let a = flow("{id:a,how:use,revision:t,text:mine}")?
+    let choices = flow("[{id:a,how:use,revision:t,text:mine},{id:b,how:take_theirs,revision:q}]")?
+    let data = obj()
+    let answer = check_resolution(missing(),missing(),"id",choices).get("answer")
+    remember_resolution(mut data,answer,false)
+    let rows = data.get("resolved")
+    assert valid_resolutions(rows,missing(),"",false)
+    assert !valid_resolutions(rows,answer,"id",true)
+    assert !valid_resolutions(missing(),answer,"different",true)
+    assert !valid_resolutions(missing(),answer,"id",false)
+    assert valid_resolutions(missing(),answer,"id",true)
+    assert valid_resolutions(missing(),missing(),"old",true)
+    let ambiguous = rows.clone()
+    ambiguous.items.push(rows.items[0].clone())
+    assert !valid_resolutions(ambiguous,missing(),"",false)
+    let reversed = flow("[{how:take_theirs,revision:q,id:b},{revision:t,text:mine,how:use,id:a}]")?
+    let remote = replica_receipt("id","confirmed")
+    let replayed = check_resolution(rows,remote,"id",reversed)
+    assert replayed.get("replayed").yes() && !replayed.has("receipt")
+    let duplicate = list()
+    duplicate.items.push(a.clone())
+    duplicate.items.push(move a)
+    assert check_resolution(rows,missing(),"id",duplicate).get("error").field("code") == "mutation_reused"
+    choices.items[0].put("text",string("other"))
+    assert check_resolution(rows,missing(),"id",choices).get("error").field("code") == "mutation_reused"
+    assert check_resolution(rows,missing(),"",list()).get("error").field("code") == "invalid_request"
+    assert check_resolution(rows,replica_receipt("prior","pending"),"prior",choices).get("error").field("code") == "mutation_reused"
+}

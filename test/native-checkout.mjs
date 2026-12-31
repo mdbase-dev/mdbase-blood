@@ -363,7 +363,10 @@ for(const backend of ['standalone','wasm']){
       assert.equal(read(b,row.path),'chosen\n',cut);
       assert.equal(recovered.receipts.answer.state,'pending',cut);
       assert.equal(recovered.receipts.lose.state,'rejected',cut);
-      assert.throws(()=>write(b,'resolve',request),{code:'not_found'});
+      const retry=write(b,'resolve',request);
+      assert.deepEqual(retry.receipt,recovered.receipts.answer,cut);
+      assert.deepEqual(retry.written,[],cut);
+      assert.equal(retry.replayed,true,cut);
       sync(b,log);
       sync(a,log);
       assert.equal(read(a,row.path),'chosen\n',cut);

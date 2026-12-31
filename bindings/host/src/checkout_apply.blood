@@ -75,7 +75,7 @@ priv fn apply_projection(mut site: CheckoutData,mut store: ReplicaStore) -> Valu
     }
     texts(names)
 }
-priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value) -> Value needs { LibraryHost } fails { CliError } {
+priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value,answer: Value = missing()) -> Value needs { LibraryHost } fails { CliError } {
     let held = checkout_held(site.data,checkout_view(mut store)?)
     let ids = keys.strings()
     if keys.kind != .List || ids.is_empty() || ids.len() != keys.items.len() || ids.len() != held.items.len() {
@@ -88,6 +88,7 @@ priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value
     let accepted = site.data.get("accepted")
     for key in ids { accepted.items.push(string(key)) }
     let reviewed = site.data.with("accepted",move accepted)
+    remember_resolution(mut reviewed,answer,false)
     remember_checkout(mut site,store,move reviewed)?
     apply_projection(mut site,mut store)?
 }
@@ -97,8 +98,10 @@ priv fn accept_logged(mut site: CheckoutData,mut store: ReplicaStore,keys: Value
 priv fn resolve_checkout(mut site: CheckoutData,mut store: ReplicaStore,request: Value)
     -> Value needs { LibraryHost } fails { CliError } {
     let view = checkout_view(mut store)?
+    let id = request.field("id")
+    let ticket = checkout_reply(check_resolution(site.data.get("resolved"),view.get("receipts").get(id),id,request.get("choices")))?
+    if ticket.get("replayed").yes() { return move ticket }
     if !view.get("deferred").items.is_empty() { fail peer_fault("checkout_held") }
-    if request.get("choices").kind != .List { fail peer_fault("invalid_request") }
     let held = checkout_held(site.data,view)
     let settings = single("source",string("api")).with("clock_ms",integer(hosted_now())).with("seed",string(cli_seed()?))
     let input = settings.with("choices",request.get("choices"))
@@ -106,12 +109,9 @@ priv fn resolve_checkout(mut site: CheckoutData,mut store: ReplicaStore,request:
     if !same_sources(checkout_live(site)?,site.data.get("disk")) { fail peer_fault("dirty_checkout") }
     let ops = plan.get("ops")
     if ops.items.is_empty() {
-        let written = accept_logged(mut site,mut store,plan.get("release"))?
+        let written = accept_logged(mut site,mut store,plan.get("release"),ticket.get("answer"))?
         return valid_result(true).with("written",move written)
     }
-    let id = request.field("id")
-    if !replica_name(id) { fail peer_fault("invalid_request") }
-    if view.get("receipts").has(id) { fail peer_fault("mutation_reused") }
 
     // A failed preflight must not leave an unreplayable marker.
     let trial = Session {replica:store.resident.replica.clone()}
@@ -123,6 +123,7 @@ priv fn resolve_checkout(mut site: CheckoutData,mut store: ReplicaStore,request:
     if site.attachments { cache_checkout_bytes(site,site.data.get("disk"),obj())? }
     let capture = single("key",string(id)).with("ops",move ops).with("options",move settings)
     capture.put("release",plan.get("release"))
+    capture.put("answer",ticket.get("answer"))
     capture.put("disk",site.data.get("disk"))
     let payload = site.data.with("capturing",move capture)
     remember_checkout(mut site,store,move payload)?

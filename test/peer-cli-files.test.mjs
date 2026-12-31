@@ -215,7 +215,9 @@ test('a review settles note text and attachment bytes in one step',t=>{
   const done=desk(resolve,{input:choices});
   assert.equal(done.receipt.state,'pending');
   assert.deepEqual(done.held,[]);
-  assert.match(desk(resolve,{input:choices,code:2}),/not_found/);
+  const retry=desk(resolve,{input:choices.toReversed()});
+  assert.deepEqual(retry.receipt,done.receipt);
+  assert.deepEqual(retry.written,[]);
   desk(['sync',db,...share]);field(['sync',db,...share]);
   for(const dir of [a,b]){
     assert.equal(read(dir,'Trip.md').toString(),'both texts\n');

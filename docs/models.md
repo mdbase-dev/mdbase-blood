@@ -14,11 +14,11 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Disjoint offline creates | 21 | 273 | 21 | 273 |
 | Competing offline creates | 13 | 169 | 13 | 169 |
 | Atomic loans with lost acknowledgements | 120 | 840 | 249 | 1,743 |
-| Review of two rejected drafts | 19 | 152 | 19 | 152 |
+| Review of two rejected drafts | 19 | 190 | 19 | 190 |
 | Folder notifications and retries | 16 | 208 | 56 | 728 |
 | Attachment transfer across seven cases | 1,025 | 8,348 | 1,451 | 11,890 |
 
-Together these fifteen configurations reach 2,580 implementation states and 19,338 transitions.
+Together these fifteen configurations reach 2,580 implementation states and 19,376 transitions.
 
 ## Attachment transfer
 
@@ -84,7 +84,7 @@ On Linux, `make models-sqlite` also runs [the SQLite walk](../scripts/model-loan
 
 [The review model](../models/src/choice_tests.blood) starts two peers offline. An author claims two paths before the field device can publish either of its own files. The reviewer chooses a revised copy of each. An edit to the first line of the second file can reach the log at any point before confirmation. The proposed answer touches the last line. An ordinary three-way merge could combine both edits, so this tests whether a conditional answer really requires the version shown on screen.
 
-The model distinguishes a saved intent, a durable receipt, release of the old requests, and the eventual decision at the log. It checks request IDs, pending and confirmed bytes, the old rejections and the authority to release them. It also checks the response to each action. Changing the reviewed bytes before submission must leave both drafts alone. A change reaching the log after submission must leave the replacement up for review. All six injected errors produce short traces.
+The model distinguishes a saved intent, a durable receipt, release of the old requests, and the eventual decision at the log. It checks request IDs, pending and confirmed bytes, the old rejections and the authority to release them. It also checks the response to each action. Changing the reviewed bytes before submission must leave both drafts alone. A change reaching the log after submission must leave the replacement up for review. A retry in the other order must receive the current result, even after another rejection. Reusing the key with changed text must fail. All nine injected errors produce short traces.
 
 | Fault | One failing sequence |
 | --- | --- |
@@ -94,8 +94,11 @@ The model distinguishes a saved intent, a durable receipt, release of the old re
 | Write only half the replacement | Read, choose, save |
 | Retry with a new request ID | Read, choose, save twice |
 | Drop the revision guard | Read, choose, restart, remote edit, exchange |
+| Forget the original answer | Read, choose, restart, retry |
+| Allow a different answer under the same ID | Read, choose, restart, change the chosen text |
+| Keep returning a pending receipt | Read, choose, restart, exchange, retry |
 
-`make models-review` exports every transition and [replays the graph](../scripts/model-review.mjs) with real SQLite files. The driver computes a shortest path to each source state, then starts from a fresh directory for every edge. For each of standalone Blood and Wasm, 62 edges issue a command and 90 check the state when the controller cannot act. The two runs killed 258 processes including path setup. Both inspect the manifest, note bytes, local database and log. Retrying after an existing SQLite receipt can skip the native commit callback, so the driver uses the Wasm host’s return hook for that cut in both runs. The test covers process interruption. It does not simulate power loss.
+`make models-review` exports every transition and [replays the graph](../scripts/model-review.mjs) with real SQLite files. The driver computes a shortest path to each source state, then starts from a fresh directory for every edge. For each of standalone Blood and Wasm, 74 edges issue a command and 116 check the state when the controller cannot act. The two runs killed 318 processes including path setup. Both inspect the manifest, note bytes, local database and log. Retrying after an existing SQLite receipt can skip the native commit callback, so the driver uses the Wasm host’s return hook for that cut in both runs. The test covers process interruption. It does not simulate power loss.
 
 ## Interpretation
 

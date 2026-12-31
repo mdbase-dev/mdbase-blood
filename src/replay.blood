@@ -84,6 +84,12 @@ pub fn dispatch(args: Value) -> Value {
         "replica" => replica_request(args)
         "replica_assets" => replica_assets(args)
         "replica_scan" => replica_scan(args)
+        "replica_answers_valid" => valid_result(valid_resolutions(args.get("resolved"),args.get("answer"),args.field("key"),args.get("releasing").yes()))
+        "replica_choice_key" => {
+            let token = tail(choice_digest(args.get("choices")),7)
+            valid_result(true).with("id",string("review-$token"))
+        }
+        "replica_resolution" => check_resolution(args.get("resolved"),args.get("receipt"),args.field("id"),args.get("choices"))
         "replica_review" => checkout_review(args,args.get("visible"),args.get("held"),args)
         "plan_mutation" => plan_mutation(args)
         "record_history" => record_history(args)

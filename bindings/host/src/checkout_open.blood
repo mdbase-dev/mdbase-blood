@@ -48,6 +48,10 @@ priv fn open_checkout_data(mut site: CheckoutData,reader: bool) needs { LibraryH
        payload.get("accepted").kind != .List || (payload.has("capturing") && payload.has("writing")) {
         fail peer_fault("invalid_checkout")
     }
+    let capture = payload.get("capturing")
+    if !valid_resolutions(payload.get("resolved"),capture.get("answer"),capture.field("key"),capture.has("release")) {
+        fail peer_fault("invalid_checkout")
+    }
     if reader && (payload.has("starting") || payload.has("capturing") || payload.has("writing")) {
         fail peer_fault("recovery_required")
     }

@@ -100,7 +100,7 @@ field_checkout export fieldwork/desk >fieldwork/desk.json
 
 Run `field_checkout view fieldwork/desk`. If `reviewable` is true, compare each entry in `record_holds`. The entry gives the captured `path`, `mine` and, if available, `theirs`, `theirs_path` and `base`. A removal has `removed: true`. A remote deletion has no `theirs`. The original rejected requests are in `held`.
 
-To keep both copies after reviewing a single collision, substitute the displayed ID and revision into this command. Use a new request ID for the replacement edit.
+To keep both copies after reviewing a single collision, substitute the displayed ID and revision into this command. Use a new request ID for the decision, even if it needs no replacement edit.
 
 ```sh
 field_checkout resolve fieldwork/desk - --apply <<'JSON'
@@ -110,6 +110,10 @@ field_checkout sync fieldwork/desk '{"log":"fieldwork/log.db"}' --apply
 ```
 
 Supply **one choice per row** in any order. `take_theirs` installs the logged bytes. `keep_mine` uses the saved local bytes at the logged location or retains the reviewed deletion. `use` takes `text` containing the whole new document. `delete` removes the logged record. `keep_both` keeps the logged version and saves the local draft under a conflict name. If there is no logged copy it creates the draft at its own path. Keeping a separate copy of a deletion is invalid.
+
+If you lose the response, repeat the **same request ID and choices**. Changing the order of the rows is safe. On a retry, `replayed: true` and `written: []` mean this decision was already saved. An edit returns its current receipt, which can now be confirmed or rejected. An answer like `take_theirs` can finish without an edit or a receipt. A different answer or a new submit using that ID fails with `mutation_reused`. A failed review leaves the ID free. The separate `accept` command has no request ID and still requires a live set of holds.
+
+The checkout keeps the ID and a digest of the answer in its checksummed marker. It saves them in the same step as releasing the drafts. These bindings stay with this folder. They survive changing hosts and do not travel in the shared log. A checkout from an older build remains readable. It has no bindings for reviews it already finished. Finish any interrupted decisions with the new build on either host to retain retry support for decisions started with this version.
 
 An unchanged result needs no new log entry. Otherwise a single pending request covers the complete change. The original decisions remain rejected in the history. Check that the new request is confirmed after exchange. A concurrent replacement of the reviewed bytes can put the draft back up for review. If `reviewable` is false, inspect the requests and files directly. For example, a rename that updated backlinks can also have edited notes absent from the request. Preserve any needed files separately before using `accept`.
 

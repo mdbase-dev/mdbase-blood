@@ -143,6 +143,8 @@ await answer.confirmed;
 
 The other choices are `keep_mine`, `take_theirs`, `delete` and `use` with a third argument containing the merged Markdown. Passing only the hold ID omits the SDK’s version check. A stale answer gets `hold_changed` or `not_found`. If another save reaches the log after local submission, check `confirmed` and read the holds again. The rejected replacement can itself need review.
 
+When a call loses its reply, resend the **whole original hold**, the same choice and the same merged text if any. A folder peer matches the exact SDK request and returns the latest receipt, even after reopening with another engine. A previously accepted `take_theirs` can return confirmation without a new mutation. A bare ID carries no reviewed version and cannot replay an earlier answer. The SDK has a fixed list of hold reasons. A new draft left unlogged by a refused batch appears as `conflict` with no `theirs` in the SDK. The checkout exposes the more precise `not_logged`.
+
 The SDK answers one question at a time. For several notes, a move or a removal, review the [complete set in the checkout](replica.md#review-and-recovery) and call `await host.refresh()` afterwards. An incomplete decision leaves the saved files in place. This connector works on the caller's local replica and log.
 
 ## Files and offline bytes

@@ -18,7 +18,7 @@ async function fixture(t,engine,batch=false,first='First'){
   const options={collection:sdk.uuidv7(),initial:{files:{}}};
   const log=new ReplicaLog(engine,options);
   const winner=new Replica(engine,{...options,device:'author'});
-  const folder=ReplicaFolder.create(engine,dir,{...options,device:'reader'});
+  let folder=ReplicaFolder.create(engine,dir,{...options,device:'reader'});
   let host,client;
   t.after(async()=>{
     try{
@@ -39,7 +39,16 @@ async function fixture(t,engine,batch=false,first='First'){
   assert.equal(row.mine,'Local');
   assert.equal(row.theirs,first);
   assert.equal(row.since,12345);
-  return {client,winner,dir,log,host,folder,row,file};
+  async function reopen(otherEngine){
+    await client.close();
+    await host.close();
+    folder.close();
+    folder=ReplicaFolder.open(otherEngine,dir);
+    host=await openSdkHost(sdk,otherEngine,folder,{log,online:false});
+    client=await host.client();
+    return {client,host,folder};
+  }
+  return {client,winner,dir,log,host,folder,row,file,reopen};
 }
 
 for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')){
@@ -53,10 +62,18 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
       const write=await choice(row);
       assert.equal(write.receipt.state,how==='take_theirs'?'confirmed':'pending');
       assert.deepEqual(await c.listHolds(),[]);
-      await assert.rejects(choice(row),{code:'not_found'});
+      const pending=await choice(row);
+      assert.deepEqual(pending.receipt,write.receipt);
+      await assert.rejects(choice(row.id),{code:'not_found'});
+      await assert.rejects(choice({...row,theirs:'Unseen'}),{code:'not_found'});
+      await assert.rejects(c.resolveHold(row,'use','different text'),{code:'not_found'});
       const final=write.confirmed;
       await host.sync();
       assert.equal((await final).state,'confirmed');
+      const again=await choice(row);
+      assert.equal(again.receipt.state,'confirmed');
+      assert.equal(again.receipt.mutation,write.receipt.mutation);
+      assert.equal((await pending.confirmed).state,'confirmed');
       assert.equal(folder.receipt('second').state,'rejected');
       assert.equal(log.head.seq,how==='take_theirs'?1:2);
       await winner.sync(log);
@@ -71,6 +88,29 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     });
   }
 
+  for(const choice of ['take_theirs','use']){
+    test(backend+' retries a guarded '+choice+' after reopening the checkout on the other engine',{timeout:60000},async t=>{
+      const {client,row,file,reopen,log}=await fixture(t,engine);
+      const answer=c=>c.resolveHold(row,choice,choice==='use'?'Reconciled':undefined);
+      const first=await answer(client);
+      first.confirmed.catch(()=>{});
+      const key=first.receipt.mutation;
+      const other=await loadEngine(backend==='wasm'?'native':'wasm');
+      const second=await reopen(other);
+      const retry=await answer(second.client);
+      assert.equal(retry.receipt.mutation,key);
+      assert.equal(second.folder.pending,choice==='use'?1:0);
+      await second.host.sync();
+      assert.equal((await retry.confirmed).state,'confirmed');
+      const {client:last}=await reopen(engine);
+      writeFileSync(file,'Saved after the review');
+      const after=await answer(last);
+      assert.equal(after.receipt.mutation,key);
+      assert.equal(after.receipt.state,'confirmed');
+      assert.equal(readFileSync(file,'utf8'),'Saved after the review');
+      assert.equal(log.head.seq,choice==='use'?2:1);
+    });
+  }
   test(backend+' refuses a changed remote or dirty local draft without discarding either copy',{timeout:60000},async t=>{
     const {client:c,host,winner,row,log,file,folder}=await fixture(t,engine);
     writeFileSync(file,'New outside bytes');
@@ -108,6 +148,10 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     await winner.sync(log);
     await host.sync();
     await rejected;
+    const retryAfterReject=await c.resolveHold(row,'use',mine);
+    assert.equal(retryAfterReject.receipt.state,'rejected');
+    assert.equal(retryAfterReject.receipt.mutation,retry.receipt.mutation);
+    await assert.rejects(retryAfterReject.confirmed,{code:'conflict',reason:'revision'});
     const [next]=await c.listHolds();
     assert.notEqual(next.id,row.id);
     assert.equal(next.base,first);
@@ -128,7 +172,12 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
 
   test(backend+' refuses to release another file from a single SDK choice',{timeout:60000},async t=>{
     const {client:c,row,folder,file}=await fixture(t,engine,true);
-    assert.equal((await c.listHolds()).length,2);
+    const holds=await c.listHolds();
+    assert.equal(holds.length,2);
+    const extra=holds.find(h=>h.path==='Other.md');
+    assert.equal(extra.reason,'conflict');
+    assert.equal(extra.theirs,undefined);
+    assert.equal(folder.view().record_holds.find(h=>h.path===extra.path).reason,'not_logged');
     await assert.rejects(c.resolveHold(row,'take_theirs'),{code:'conflict',reason:'incomplete_review'});
     assert.equal(readFileSync(file,'utf8'),'Local');
     assert.equal(folder.view().held.length,1);

@@ -81,8 +81,8 @@ export class ReplicaFolder {
   /** Copy the attachments of the initial state into a new shared store, before another device joins. */
   publishInitial(sharedFiles:SharedFileStore,options?:{signal?:AbortSignal}):Promise<{count:number;bytes:number}>;
   sync(log:Transport,options?:FolderSyncOptions):Promise<FolderResult>;
-  /** Resolve exactly the reviewed set in one step. No new receipt is needed to accept existing logged bytes. */
-  resolveHolds(id:string,choices:FolderChoice[]):{receipt?:Receipt;written:string[]};
+  /** Resolve the complete reviewed set. Repeating the same ID and choices returns the current receipt without another write. */
+  resolveHolds(id:string,choices:FolderChoice[]):{receipt?:Receipt;written:string[];replayed?:boolean};
   acceptRemote(rejectedIds:string[]):string[];
   close():void;
   [Symbol.dispose]():void;

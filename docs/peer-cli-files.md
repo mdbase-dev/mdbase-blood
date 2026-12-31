@@ -80,6 +80,8 @@ JSON
 
 `resolve` changes nothing if a hold is unanswered, if the other version has changed since the review (`hold_changed`), or if the folder has newer edits (`dirty_checkout`). It also works for note holds in a checkout without attachments. `reviewable: false` means that some edits can't be answered this way. `peer accept ID...` still takes the logged version of everything. Sync afterwards to share the result.
 
+You can repeat the same `resolve` command after a lost reply. The CLI derives its request ID from the reviewed choices, so their order does not matter. A saved answer returns `replayed: true`, `written: []` and the current receipt if there was an edit. It leaves later drafts alone. Check `held` and the receipt again before treating the replacement as confirmed.
+
 ## Limits
 
 - `peer export` and `peer log` write metadata and note text, without attachment bytes. `peer import` doesn't accept archives with attachments.

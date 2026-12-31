@@ -24,7 +24,7 @@ for(const [state,trace] of paths)for(const arc of graph.get(state)){
 }
 assert.equal(graph.size,19);
 assert.equal(paths.size,graph.size);
-for(const arcs of graph.values())assert.equal(new Set(arcs.map(e=>e.step)).size,8);
+for(const arcs of graph.values())assert.equal(new Set(arcs.map(e=>e.step)).size,10);
 
 const names=['A','B'];
 const path=id=>id+'.md';
@@ -104,9 +104,18 @@ async function apply(t,{from,step,reply,to}){
   }else if(step==='save')die(t,'submitted');
   else{
     const choices=t.shown.map(({record,id,revision})=>({id,revision,how:'use',text:chosen(record)})).reverse();
+    if(step==='retry'||step==='alter')choices.reverse();
+    if(step==='alter')choices[0].text='new answer';
     if(step==='omit')choices.pop();
     if(step==='repeat')choices[1]=choices[0];
-    if(reply==='prepared')die(t,'capturing',choices);
+    if(step==='retry'){
+      const result=native?write(root,'resolve',{id:'choice',choices}):
+        await opened(root,folder=>folder.resolveHolds('choice',choices));
+      assert.equal(result.replayed,true);
+      assert.deepEqual(result.written,[]);
+      assert.equal(result.receipt.mutation,'choice');
+      assert.equal(result.receipt.state,reply);
+    }else if(reply==='prepared')die(t,'capturing',choices);
     else if(native)assert.throws(()=>write(root,'resolve',{id:'choice',choices}),{code:reply});
     else await assert.rejects(opened(root,folder=>folder.resolveHolds('choice',choices)),{code:reply});
   }
@@ -122,6 +131,13 @@ function verify(t){
   const pending=['saved','queued'].includes(phase);
   const confirmed=phase==='confirmed';
   assert.equal(Boolean(marker.capturing),busy);
+  assert.equal(marker.resolved?.length??0,Number(released));
+  if(busy||released){
+    const answer=busy?marker.capturing.answer:marker.resolved[0];
+    assert.equal(answer.key,'choice');
+    assert.equal(!!answer.submitted,released);
+    assert.match(answer.digest,/^sha256:[0-9a-f]{64}$/);
+  }
   assert.deepEqual(marker.accepted.slice().sort(),released?['claimA','claimB']:[]);
   if(busy){
     assert.equal(marker.capturing.key,'choice');
@@ -176,6 +192,6 @@ for(const native of [true,false]){
       throw error;
     }finally{rmSync(dir,{recursive:true,force:true})}
   }
-  assert.equal(edges,152);
+  assert.equal(edges,190);
   console.log(native?'Blood':'Wasm',{states:paths.size,edges,idle,commands:edges-idle,cuts});
 }

@@ -6,7 +6,7 @@ namespace mdbase
 @derive(Copy,Eq,Hash)
 priv enum ReviewPhase { Held, Prepared, Saved, Queued, Confirmed, Again }
 @derive(Copy,Eq,Hash)
-priv enum ReviewStep { See, Partial, Duplicate, Answer, Save, Recover, Change, Sync }
+priv enum ReviewStep { See, Partial, Duplicate, Answer, Save, Recover, Change, Sync, Retry, Alter }
 @derive(Copy,Eq,Hash)
 priv struct ReviewWorld {
     remote: bool = false
@@ -35,6 +35,14 @@ priv fn review_transition(before: ReviewWorld,op: ReviewStep) -> (ReviewWorld,st
             }
             (s,"sync")
         }
+        .Retry | .Alter => {
+            if s.phase is .Prepared | .Saved { return (s,"busy") }
+            if s.phase is .Held { return (s,"idle") }
+            if op is .Alter { return (s,"mutation_reused") }
+            if s.phase is .Queued { return (s,"pending") }
+            if s.phase is .Confirmed { return (s,"confirmed") }
+            (s,"rejected")
+        }
         .Save => {
             if s.phase != .Prepared && s.phase != .Saved { return (s,"idle") }
             s.phase = .Saved
@@ -56,7 +64,7 @@ priv fn review_transition(before: ReviewWorld,op: ReviewStep) -> (ReviewWorld,st
     }
 }
 priv fn review_steps() -> Vec<ReviewStep> {
-    [ReviewStep.See,.Partial,.Duplicate,.Answer,.Save,.Recover,.Change,.Sync]
+    [ReviewStep.See,.Partial,.Duplicate,.Answer,.Save,.Recover,.Change,.Sync,.Retry,.Alter]
 }
 impl verify.Model<ReviewWorld,ReviewStep> for ReviewRules {
     fn init(_m: Self,mut out: Vec<ReviewWorld>) { out.push(ReviewWorld {}) }
@@ -77,7 +85,8 @@ impl verify.Named<ReviewStep> for ReviewRules {
     fn action_name(_m: Self,op: ReviewStep) -> str {
         match op {
             .See => "review", .Partial => "omit", .Duplicate => "repeat", .Answer => "choose",
-            .Save => "save", .Recover => "restart", .Change => "remote-edit", .Sync => "exchange"
+            .Save => "save", .Recover => "restart", .Change => "remote-edit", .Sync => "exchange",
+            .Retry => "retry", .Alter => "alter"
         }
     }
 }
@@ -85,7 +94,7 @@ impl verify.Named<ReviewStep> for ReviewRules {
 @derive(Eq)
 priv struct ReviewSnap { site: str, log: str, client: str, shown: str }
 @derive(Copy,Eq)
-priv enum ReviewFault { None, Refresh, Skip, NoGuard, Early, Split, Rekey }
+priv enum ReviewFault { None, Refresh, Skip, NoGuard, Early, Split, Rekey, Forget, AnyText, Frozen }
 priv struct ReviewHost {
     site: Value = obj()
     log: Value = obj()
@@ -137,10 +146,11 @@ priv fn review_answers(shown: Value,op: ReviewStep) -> Value {
     // Deliberately present answers in the opposite order to the requests.
     for i in 0..shown.items.len() {
         if i == 1 && op is .Partial { continue }
-        let index = if op is .Duplicate { 0u64 } else { shown.items.len()-1-i }
+        let index = if op is .Duplicate { 0u64 } else if op is .Retry | .Alter { i } else { shown.items.len()-1-i }
         let row = shown.items[index]
         let name = row.field("record")
         let choice = row.only(["id","revision"]).with("how",string("use")).with("text",string("top\nmiddle\nchosen$name\n"))
+        if op is .Alter && i == 0 { choice.put("text",string("new answer")) }
         choices.items.push(move choice)
     }
     move choices
@@ -182,7 +192,20 @@ priv fn review_run(mut h: ReviewHost,op: ReviewStep) -> str fails { WriteError }
         h.site = checkout_after_capture(h.site,receipt)
         return "restore"
     }
-    if capture.kind is .Object || !h.site.get("accepted").items.is_empty() { return "busy" }
+    if capture.kind is .Object { return "busy" }
+    let released = !h.site.get("accepted").items.is_empty()
+    if op is .Retry | .Alter {
+        if !released { return "idle" }
+        let request = if h.fault is .AnyText { ReviewStep.Retry } else { op }
+        let choices = review_answers(h.shown,request)
+        let record = if h.fault is .Forget { missing() } else { h.site.get("resolved") }
+        let reply = check_resolution(record,client.receipt("choice"),"choice",choices)
+        if !reply.get("valid").yes() { return reply.get("error").field("code") }
+        if !reply.get("replayed").yes() || !reply.get("written").items.is_empty() { return "not-replayed" }
+        if h.fault is .Frozen { return "pending" }
+        return reply.get("receipt").field("state")
+    }
+    if released { return "busy" }
     let held = review_waiting(client,h.site)
     let visible = client.view().get("visible")
     let rows = checkout_review(h.site,visible,held,obj()).get("record_holds")
@@ -192,6 +215,8 @@ priv fn review_run(mut h: ReviewHost,op: ReviewStep) -> str fails { WriteError }
     let shown = if h.fault is .Refresh { rows.clone() } else { h.shown.clone() }
     let choices = review_answers(shown,op)
     if h.fault is .Skip && op is .Partial { choices = review_answers(shown,.Answer) }
+    let check = check_resolution(h.site.get("resolved"),client.receipt("choice"),"choice",choices)
+    if !check.get("valid").yes() { return check.get("error").field("code") }
     let plan = checkout_review(h.site,visible,held,input.with("choices",move choices))
     if !plan.get("valid").yes() { return plan.get("error").field("code") }
     let ops = plan.get("ops")
@@ -202,6 +227,7 @@ priv fn review_run(mut h: ReviewHost,op: ReviewStep) -> str fails { WriteError }
     let pending = single("key",string("choice")).with("options",move input).with("ops",move ops)
     pending.put("disk",h.site.get("disk"))
     pending.put("release",plan.get("release"))
+    pending.put("answer",check.get("answer"))
     if h.fault is .Early { h.site.put("accepted",plan.get("release")) }
     h.site.put("capturing",move pending)
     "prepared"
@@ -233,6 +259,13 @@ priv fn review_observe(h: ReviewHost) -> ReviewWorld fails { WriteError } {
     let published = s.phase is .Confirmed
     let n = if s.remote { 2u64 } else { 1u64 }
     let good = queued == (if pending { 1u64 } else { 0u64 }) && accepted == (if released { 2u64 } else { 0u64 })
+    let saved = h.site.get("resolved")
+    if saved.items.len() != (if released { 1u64 } else { 0u64 }) { good = false }
+    if released || captures {
+        let marker = if released { checkout_decision(saved,"choice") } else { h.site.get("capturing").get("answer") }
+        if marker.field("key") != "choice" || marker.field("digest") != choice_digest(review_answers(h.shown,.Answer)) ||
+           marker.get("submitted").yes() != released { good = false }
+    }
     if copies.keys.len() != 2 || logged.keys.len() != 2 || log.entries.items.len() != (if published { n+1 } else { n }) {
         good = false
     }
@@ -282,7 +315,7 @@ test "model: two held edits are reviewed, retried and published as a unit" {
     let rules = ReviewRules {}
     let spec = verify.spec<ReviewRules,ReviewWorld,ReviewStep>(rules)
     let graph = spec.explore(.{name:"review",max_states:.Some(1024u64)})
-    for fault in [ReviewFault.None,.Refresh,.Skip,.Early,.Split,.Rekey,.NoGuard] {
+    for fault in [ReviewFault.None,.Refresh,.Skip,.Early,.Split,.Rekey,.NoGuard,.Forget,.AnyText,.Frozen] {
         let h = ReviewHost {fault}
         let verdict = spec.try_refine_out(graph,mut h,.{name:"reviewed edits"},
             |s:ReviewWorld| -> ReviewWorld { s },
@@ -295,7 +328,7 @@ test "model: two held edits are reviewed, retried and published as a unit" {
             if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
                 let abstract = graph.states_len()
                 let transitions = graph.generated_edges()
-                assert abstract == 19 && states == 19 && transitions == 152 && edges == 152 && depth == 6
+                assert abstract == 19 && states == 19 && transitions == 190 && edges == 190 && depth == 6
                 provide { std.sys.SystemStdio } {
                     std.sys.Stdio.write_out("review model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
                 }
@@ -313,6 +346,8 @@ test "model: two held edits are reviewed, retried and published as a unit" {
                 .Split => assert id.op == "save" || id.op == "restart"
                 .Rekey => assert steps.len() >= 4
                 .NoGuard => assert id.op == "exchange"
+                .Forget | .Frozen => assert id.op == "retry"
+                .AnyText => assert id.op == "alter"
                 .None => assert false
             }
         } else { assert false }
@@ -334,7 +369,7 @@ priv fn review_label(s: ReviewWorld) -> str {
 test "edges: offline reviews in the checkout hosts" {
     let rules = ReviewRules {}
     let graph = verify.spec<ReviewRules,ReviewWorld,ReviewStep>(rules).explore(.{name:"review"})
-    assert graph.is_exhausted() && graph.states_len() == 19 && graph.generated_edges() == 152
+    assert graph.is_exhausted() && graph.states_len() == 19 && graph.generated_edges() == 190
     for i in 0..graph.states_len() {
         let .Some(s) = graph.get_cloned(i) else { assert false; return }
         let from = review_label(s)
