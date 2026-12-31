@@ -22,6 +22,14 @@ In a session, [records](../src/record.blood) own their original bytes and a pars
 
 The [JavaScript session adapter](../lib/session.mjs) can reserve memory before a large open to reduce garbage collections in V8. This addresses the [frequent heap growth in Blood 0.0.26](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/llvm/runtime/wasm.blood#L32-L49). Both compiler releases used the same 6 KiB per file in the [upgrade comparison](compiler-upgrade.md). From 2,048 files across live opening snapshots the adapter requests 4 MiB plus 6 KiB per file, rounded up to a page, capped at 320 MiB. The [folder host](folder-performance.md#wasm-memory-on-first-sort) now requests 10 KiB per file under the same cap. Small snapshots use normal growth. If the hint is refused, allocation falls back to the runtime. The estimate is made once per open. Edits, unusual documents and concurrent requests may require more memory. Closing a session releases its allocations for reuse. Create a new module instance to reset the high-water mark. Raw ABI callers choose their own reservation.
 
+### Opening a Node folder
+
+On a fresh observation the folder host can send its UTF-8 buffer directly to [Blood](../src/folder_frame.blood). Only this first request uses a binary frame. The native `--session-folder` child replies before accepting line commands. In Wasm, `mdbase_session_folder` follows the same handle, input and output lifetime as `mdbase_session_command`. One worker may reuse a compiled module across refreshes. Each new session gets a separate instance and memory.
+
+The private `MDF1` format starts with those four literal bytes and three little-endian u32 values giving total size, row count and offset of the first body. A row contains u32 path and body lengths in bytes, an i64 modification time in milliseconds, then the path bytes. Bodies are concatenated in row order. A body length of `0xffffffff` with time zero denotes a nested collection marker and occupies no body bytes. The decoder checks the framing, UTF-8, distinct paths, size limits and exact consumption of both sections before passing the result through ordinary history admission. The frame cannot supply record IDs or skip catalog checks. A held version that changes the observed view goes through the regular history adapter.
+
+See the [malformed frame and history comparisons](../test/folder-frame.test.mjs) and [reopen measurements](folder-performance.md#opening-a-node-folder).
+
 ## Read and write paths
 
 1. [collection.blood](../src/collection.blood) builds a catalog from `mdbase.yaml`, types and data contracts. A real configuration file requires `spec_version: "0.3.0"`. In memory, the engine also accepts a partial settings object for hosts constructing their own snapshots.

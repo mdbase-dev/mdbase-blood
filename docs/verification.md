@@ -342,6 +342,8 @@ Simple cases varied with load. Compiling the combined rule once reduced median o
 
 ## Real folder API
 
+The [updated Node open path](folder-performance.md#opening-a-node-folder) was compared against the previous native and Wasm hosts over 32 visits, then repeated on Wasm over 24 more. The format tests check ordinary and malformed openings in both transports. The comparison used full folder checks for every save.
+
 The [six-host comparison](folder-performance.md#how-soon-can-i-use-the-folder) measures save, first open, reopen and time to first results on the same 10,000 notes, including 4,200 tasks. It includes the standalone host, its optional concurrent file checks, both Node folder backends, and Connect storage with either planner. The report includes traces and reproduction commands. The [Blood 0.0.28 upgrade](compiler-upgrade.md) holds those optimizations constant and compares artifact size, build settings, queries and compatibility. The earlier measurements below give historical context.
 
 `node scripts/bench-local.mjs --vault --reference --runs 5` makes three separate copies of the test vault after an in-memory migration. Each copy has 10,000 content notes including 4,200 tasks, 17 type files and the collection configuration. The same public folder methods run on each copy, including journal, lock and local database costs. The comparison checks revision hashes, returned paths and titles, edited bytes, an external change, preserved IDs after reopening and the last query page. The write clock is checked against the time interval separately before comparing the documents.

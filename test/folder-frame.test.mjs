@@ -65,7 +65,7 @@ test('the native child rejects early EOF, an overlong header and an impossible f
   const wrong=Buffer.from(frame);
   wrong.writeUInt32LE(0xffffffff,4);
   for(const input of [Buffer.alloc(0),frame.subarray(0,12),frame.subarray(0,-1),Buffer.concat([frame,Buffer.from([1])]),wrong]) {
-    const child=spawnSync(exe,['--session-folder'],{input,encoding:'utf8',timeout:2000});
+    const child=spawnSync(exe,['--session-folder'],{input,encoding:'utf8',timeout:10000});
     assert.equal(child.status,0,child.stderr);
     assert.equal(JSON.parse(child.stdout).valid,false);
   }

@@ -63,6 +63,8 @@ Resolutions pass through normal validation. Multiple affected records, unrelated
 
 ## Ingestion and local state
 
+For native and Wasm Node sessions, a clean folder observation can travel as a [single header and the original document bytes](architecture.md#opening-a-node-folder). Reopening still reads the folder and verifies the identity map. [Measured times](folder-performance.md#opening-a-node-folder) include process startup and admission.
+
 - The regular snapshot budget is 100,000 entries and 64 MiB of source. `constrained:true` lowers it to 10,000 entries and 16 MiB. The encoded engine request also has a 128 MiB limit. Linux can collect a complete initial view in Blood. Unsupported paths, missing birth metadata, oversized inputs and invalid UTF-8 use a per-file scan with diagnostics.
 - On Linux, a rescan can compare a native list of names, device and inode numbers, sizes and nanosecond change and modification times with a previous view. It rereads changed files. Layout changes, blocked sources, unsupported observations and races go through the full reader. Like the per-file reader, this relies on ordinary local filesystem timestamps for refresh. A rescan can miss a write whose complete metadata stamp did not change. The default pre-commit check always compares bytes.
 - `scanReport()` identifies skipped inputs and refused catalog changes. An unaccepted outside record over 1 MiB, a nonportable name or invalid UTF-8 cannot be silently overwritten by a normal API edit. A larger API-authored record can reopen if the accepted digest and exact bytes agree. The last accepted record may remain visible while its disk path is blocked.

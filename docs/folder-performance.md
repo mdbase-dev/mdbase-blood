@@ -29,6 +29,32 @@ MDBASE_TEST_DIR=/dev/shm node --no-warnings scripts/bench-pair.mjs \
   wasm:wasm storage:hybrid rust:rust
 ```
 
+## Opening a Node folder
+
+Fresh native and Wasm sessions now receive the original file bytes and a [compact table of paths and modification times](architecture.md#opening-a-node-folder). The reader opens a file once, reads through that descriptor and rechecks the directory entry. The worker builds the identity map while the folder is being read. A Wasm worker can also reuse compiled code across isolated instances. Refreshes with held versions still use the ordinary history adapter. Full checks on saves remain the default.
+
+[Eight alternating rounds](measurements/startup-rounds.csv) on 31 December 2026 compared the [preserved hosts](measurements/startup-digests.csv) from `83f8802` and `29cb4bc`. All times are milliseconds. Each visit opened a new copy of the same 10,000-note fixture, ran 13 protected edits and reopened it three times. The first page includes a record read, ID filter and 25 open tasks ordered by title and path. Load ranged from 12.56 to 21.11 on 16 logical CPUs with Node 22.22.0, Blood 0.0.28 and tmpfs.
+
+| Node host | First open | Reopen | Through first page | Warm page | Save |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Native before | 539 | 444 | 557 | 0.67 | 53.61 |
+| Native after | 442 | 345 | 449 | 0.75 | 53.87 |
+| Wasm before | 628 | 442 | 592 | 0.76 | 46.27 |
+| Wasm after | 524 | 383 | 539 | 0.76 | 49.88 |
+
+Reopen improved in seven native pairs and six Wasm pairs. Time through the first sorted page improved in seven and five. All 32 visits matched on results. To investigate the higher Wasm save median, [12 more alternating pairs](measurements/startup-repeat-rounds.csv) used [the same binaries](measurements/startup-repeat-digests.csv) with 19 writes per visit and load 8.53–12.47. Reopen moved from 471 to 331 ms and time through the first page from 623 to 466 ms, both faster in 11 pairs. The direction reversed for save medians, from 49.37 to 46.95 ms, with each build faster six times. These runs support a startup improvement. There is no consistent change in protected save times.
+
+To reproduce with a previously built tree at `$OLD` and the current build in the working directory, run the following from the latter. The reporter validates the recorded executable and host digests against both trees, so run it before rebuilding.
+
+```sh
+node scripts/bench-pair.mjs --rounds 8 --runs 13 --reopens 3 --query-runs 51 --warmups 9 \
+  native-old:native:"$OLD" native:native wasm:wasm wasm-old:wasm:"$OLD" > build/startup.log
+node scripts/bench-report.mjs build/startup.log build/startup
+node scripts/bench-pair.mjs --rounds 12 --runs 19 --reopens 3 --query-runs 51 --warmups 9 \
+  wasm-old:wasm:"$OLD" wasm:wasm > build/startup-repeat.log
+node scripts/bench-report.mjs build/startup-repeat.log build/startup-repeat
+```
+
 ## Linux notification checks
 
 For an editor on a local Linux filesystem with known writers, `writeCheck: 'events'` is almost as fast as checking the targets alone. It caught ordinary edits elsewhere in the folder during the [interruption and outside-edit tests](recovery.md#hosted-folder-save-checks). **Keep the default if missing a change is unacceptable.** Linux can omit events for mapped writes, remote updates, mount changes or edits made through an outside hard link. A missing journal rename, overflow indication, directory change or uncertain coverage causes a full check. These shortcuts apply only to ordinary updates and replacements. The file journal, SQLite recovery, checks of targets and checks of known schema files stay in place.
