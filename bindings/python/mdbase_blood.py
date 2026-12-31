@@ -102,9 +102,12 @@ class Library:
     def open_folder(self, root: str | Path, *, init: Mapping[str, Any] | None = None,
                     state_dir: str | Path | None = None, take_over: bool = False,
                     timezone: str | None = None, constrained: bool = False,
-                    write_check: str = "folder", state_journal: str | None = None) -> LocalFolder:
+                    write_check: str = "folder", state_journal: str | None = None,
+                    commit_mode: str | None = None) -> LocalFolder:
         options: Json = {"take_over": take_over, "constrained": constrained,
                          "preserve_order": True, "write_check": write_check}
+        if commit_mode is not None:
+            options["commit_mode"] = commit_mode
         if state_journal is not None:
             options["state_journal"] = state_journal
         if state_dir is not None:

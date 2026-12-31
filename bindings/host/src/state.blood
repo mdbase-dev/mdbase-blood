@@ -167,11 +167,19 @@ priv fn forget_pending(db: IdentityDb,id: str) needs { LocalSql } fails { CliErr
 // Every path in changed is reconciled against the accepted bytes. A
 // missing document deletes the corresponding cache entry. Vacate old
 // identity paths before inserting any new ones, including for swaps.
-priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,changed: Vec<str>)
+priv fn finish_bindings(db: IdentityDb,id: str,delta: Value,viewed: FolderView,changed: Vec<str>,
+                         previous: str = "",next: str = "")
     needs { LocalSql } fails { CliError } {
     db.execute("BEGIN IMMEDIATE")?
     errdefer { let _ = try db.execute("ROLLBACK") }
     if id.is_empty() { require_settled(db)? } else { forget_pending(db,id)? }
+    if !previous.is_empty() {
+        require_identity_schema(db)?
+        if !id.is_empty() || db.write("UPDATE local_publication SET token=?,seed=0 WHERE singleton=1 AND token=?",
+                                      [string(next),string(previous)])? != 1 {
+            fail store_failure("File transaction decision changed")
+        }
+    }
     if !changed.is_empty() {
         db.prepare("DELETE FROM accepted WHERE path=?")?
         for path in changed { if (try viewed.index.get(path)) is .Err { let _ = db.update([string(path)])? } }

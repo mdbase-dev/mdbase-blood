@@ -18,6 +18,7 @@ pub struct NativeJournal {
     claims: Vec<Value> = []
     steps: Vec<str> = []
     digest: str = ""
+    decision: JournalDecision = JournalDecision {}
     committed: bool = false
 }
 priv fn journal_owner_matches(owner: Value,host: str) -> bool {
@@ -46,6 +47,10 @@ pub fn NativeJournal.encode(j: NativeJournal) -> str {
     let manifest = single("version",integer(if changed { 3 } else { 2 })).with("id",string(j.id)).with("owner",j.owner.clone())
     manifest.put("entries",move rows)
     if changed { manifest.put("directories",encode_folders(j.layout)) }
+    if !j.decision.token.is_empty() {
+        manifest.put("version",integer(4))
+        manifest.put("previous",string(j.decision.previous(j.id,j.owner,j.entries[0])))
+    }
     manifest.json()
 }
 pub fn NativeJournal.plan(j: NativeJournal) -> Value {
@@ -126,7 +131,7 @@ priv fn NativeJournal.read_claims(mut j: NativeJournal,allowed: Set<str>,host: s
         j.claims.push(move record)
     }
 }
-priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs } fails { CliError } {
+priv fn journal_inspect(root: str,host: str,decision: JournalDecision = JournalDecision {}) -> NativeJournal needs { std.sys.Fs } fails { CliError } {
     let dir = "$root/.mdbase-blood-txn"
     let info = journal_stat(dir)? ?? { fail journal_invalid("missing journal") }
     if !(info.kind is .Dir) { fail journal_invalid("expected a journal directory") }
@@ -136,7 +141,12 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
     let id = manifest.field("id")
     let owner = manifest.get("owner")
     let changed = manifest.get("version").strict(integer(3))
-    if (!changed && !manifest.get("version").strict(integer(2))) || !uuid_text(id) { fail journal_invalid("unknown manifest version") }
+    let hosted = manifest.get("version").strict(integer(4))
+    if hosted && decision.token.is_empty() { fail journal_invalid("reopen the local folder with its original state database") }
+    if (!hosted && (!decision.token.is_empty() || manifest.has("previous"))) ||
+       (!hosted && !changed && !manifest.get("version").strict(integer(2))) || !uuid_text(id) {
+        fail journal_invalid("unknown manifest version")
+    }
     if !journal_owner_matches(owner,host) { fail journal_invalid("unknown writer or different host") }
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:move owner,digest:journal_hash(data)}
     if journal_stat("$dir/committed")? is .Some(marker) {
@@ -164,6 +174,10 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
         if next.kind != .Null { allowed.insert("$i.new") }
         let entry = JournalEntry {index:i,name:move name,original:move original,next:move next}
         j.entries.push(move entry)
+    }
+    if hosted {
+        j.decision = decision.clone()
+        check_decision(mut j,manifest)?
     }
     if changed {
         j.layout = parse_folders(j.entries,manifest.get("directories"),mut allowed)?

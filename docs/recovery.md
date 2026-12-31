@@ -1,6 +1,8 @@
 # Recover a local edit
 
-The native executable and Node CLI share two journal versions. Ordinary file transactions use version 2. A replica checkout uses version 3 when a file and a directory exchange names or one replaces the other. Either can inspect and recover a transaction begun by the other on the same machine. If a writer stops during a commit, each directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
+**For edits made through a hosted library or SDK connection, reopen that folder with its original state database.** See [hosted saves](#hosted-folder-save-checks) and [version 4](#sqlite-decisions-for-single-edits). The commands below handle file journals without a SQLite decision.
+
+The native executable and Node CLI share two standalone journal versions. Ordinary file transactions use version 2. A replica checkout uses version 3 when a file and a directory exchange names or one replaces the other. Either can inspect and recover a transaction begun by the other on the same machine. If a writer stops during a commit, each directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
 
 ```sh
 build/mdbase -C /path/to/collection recover
@@ -65,7 +67,7 @@ This is bounded evidence for process interruption. It assumes completed filesyst
 
 ## Choosing the SQLite journal
 
-The state database and the Markdown transaction have separate journals. `stateJournal` selects SQLite's persistent mode for `blood-v1.sqlite` only. The file checks, backup links and recovery decisions are the same in both modes. The host uses `synchronous=FULL`. Omitting the option keeps the stored mode. A new state file uses SQLite's default rollback journal on the tested builds.
+The state database and the Markdown transaction have separate journals. `stateJournal` selects SQLite's persistent mode for `blood-v1.sqlite` only. The file checks, backup links and recovery decisions are the same in both modes. The host uses `synchronous=FULL` by default. Omitting the option keeps the stored mode. A new state file uses SQLite's default rollback journal on the tested builds.
 
 For a durable store used on one computer with a local filesystem, you can try `stateJournal: 'wal'`. [SQLite WAL](https://sqlite.org/wal.html) can reduce [time waiting on the drive](folder-performance.md#waiting-for-durable-writes). It needs same-machine access to the database and can leave live `-wal` and `-shm` files. Keep the entire state directory private. Use the backup API or close all handles cleanly before copying the directory. Never discard a WAL file to force a reopen. Use a maintained SQLite version, particularly if other tools can open a live store. Use `'delete'` to return to rollback journaling. Changing modes can require exclusive database access.
 
@@ -75,9 +77,29 @@ For a durable store used on one computer with a local filesystem, you can try `s
 
 The host verifies the identity database and recovers unfinished work before switching modes. The [mode tests](../test/local-journal-mode.test.mjs) verify record identity, protection from outside edits and exclusive writer access. The [interruption tests](../test/local-interrupt.mjs) repeat event-policy saves with both journal modes. The [SDK tests](../test/sdk/stdio.mjs) kill a multi-file rename and deletion at 15 boundaries for each combination of two journal modes and two recovery hosts. These are process exits. They do not simulate storage hardware losing acknowledged writes.
 
+## SQLite decisions for single edits
+
+Use `commitMode: 'sqlite'` for an experimental way to commit a single edit. The default is `'journal'` on every open. A new handle can switch back without migrating data. All modes keep the selected [outside-edit checks](#hosted-folder-save-checks). This option alone does not enable event monitoring or narrow which files the host checks.
+
+- In `mdbase-blood/local` pass `{commitMode: 'sqlite'}` to `Collection.open`. In `mdbase-blood/stdio` use `{apply: true, commitMode: 'sqlite'}`. Either CLI server accepts `--apply --commit-mode sqlite`.
+- For Blood and C set `"commit_mode": "sqlite"`. Python accepts `open_folder(root, commit_mode="sqlite")`. The Rust builder accepts `.commit_mode(mdbase::CommitMode::Sqlite)`.
+- Only one `update` or `replace` of a known note at its current path can use this path. It must actually change the contents, and the folder must have no holds, missing records or rejected input. Batches, file uploads, moves, creation, deletion and conflict resolution keep the ordinary protocol.
+
+For an eligible save the host prepares the replacement file, writes a version 4 manifest and publishes the directory journal. A checksum binds the prior SQLite decision, database device and inode, writer, host lock, path and file fingerprints. The host rechecks the folder, backs up the old file and installs the new one. It verifies the links and bytes before changing SQLite.
+
+One SQL transaction changes the record, accepted bytes, file identity, SDK receipt and decision token together. The new token covers the exact manifest bytes and database identity. There is no `pending` row or separate `committed` link. SQLite uses [`synchronous=EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous) while this option is active. In DELETE mode this adds a directory sync after SQLite removes its own journal. The WAL guarantees are the same as FULL.
+
+**After a lost reply or interrupted save, close the handle and reopen the same folder with its original state directory.** Either current host can do this without the flag. Older hosts and the unhosted `recover` command cannot decide a version 4 journal. Keep the entire folder and private state together. Replacing the database with a copy, restoring it in place or removing a WAL file can prevent recovery or make it choose the wrong contents. A prior database restored over the same inode is outside the protocol.
+
+Recovery reacquires the host lock. If the lock identity changed it also requires the former owner to be dead. It verifies the manifest, backup and replacement. A committed token keeps the installed note. A matching prior token authorises rollback. Recovery durably records the outcome before touching either file, including when a previous attempt stopped in SQLite. For rollback the new token also prevents a delayed original writer from committing. Unknown evidence or conflicting bytes stop automatic cleanup. Copy all versions elsewhere before manual repair, including the numbered files inside the journal.
+
+For an uncertain SDK outcome retry the exact same request with its original mutation ID. The caller can also inspect the durable receipt. A local call without an ID must check the recovered record before trying again.
+
+[The protocol model](publication-model.md) exercises interrupted calls, including simulated power loss. [The process tests](../test/local-publication.mjs) use both host directions, and [the Linux traces](../test/publication-order.mjs) check the order of real syncs. These checks cannot establish how a particular drive handles power failure.
+
 ## Hosted folder save checks
 
-The [standalone Blood host](library.md) and [Node library](local.md) share a journal and a pending row in their own SQLite database. Reopen with either host to reconcile both stores together. The unhosted CLI cannot finish the SQLite part. The standalone host compares the live input bytes directly during a full check. The following helper behavior applies to the Node host.
+By default the [standalone Blood host](library.md) and [Node library](local.md) share a journal and a pending row in their own SQLite database. Reopen with either host to reconcile both stores together. The unhosted CLI cannot finish the SQLite part. The standalone host compares the live input bytes directly during a full check. The following helper behavior applies to the Node host.
 
 `Collection.open(root)` in `mdbase-blood/local` defaults to `writeCheck: 'folder'`. It checks the complete observed set just after publishing the journal. On Linux an eligible folder (128–50,000 observed files and at most 64 MiB of text) can keep a read-only [Blood helper](folder-performance.md#what-a-save-protects) that compares names and exact bytes on each check. The host only advances its expected contents after committed changes. Without the resident helper a fresh scan can compare a SHA-256 digest of sorted paths and exact bytes, each with a length prefix. A mismatch or helper error triggers the per-file diagnostic check. Changes to unrelated dependencies can block a save. Any optimistic comparison still has a race with another editor after the check. Use cooperative local tools and backups.
 

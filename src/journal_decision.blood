@@ -1,0 +1,45 @@
+namespace mdbase
+
+// Only a hosted folder can authorize a v4 recovery. The side of the
+// journal is decided by one row in the SQLite database which also stores
+// the receipt, record identities and accepted bytes. The database device
+// and inode distinguish a copy or an alternate --state-dir from the writer.
+pub struct JournalDecision {
+    database: str = ""
+    token: str = ""
+}
+
+pub fn JournalDecision.previous(d: JournalDecision,id: str,owner: Value,entry: JournalEntry) -> str {
+    // Keep the two host encoders independent of JSON escaping and key
+    // order. All fields in this checksum are hex, decimal, ':' or UUIDs.
+    let old = entry.original
+    let next = entry.next
+    let words: Vec<str> = ["mdbase-before-4",d.database.clone(),d.token.clone(),id.clone(),
+                 journal_hash(owner.field("host")),std.text.show(owner.get("pid").u()),journal_hash(owner.field("lease")),
+                 journal_hash(entry.name),old.field("hash"),std.text.show(old.get("bytes").u()),
+                 std.text.show(old.get("mode").u()),next.field("hash"),std.text.show(next.get("bytes").u())]
+    journal_hash(join_text(words,"/"))
+}
+
+pub fn JournalDecision.next(d: JournalDecision,digest: str) -> str {
+    journal_hash("mdbase-after-4/${d.database}/$digest")
+}
+
+pub fn JournalDecision.aborted(d: JournalDecision,digest: str) -> str {
+    journal_hash("mdbase-abort-4/${d.database}/$digest")
+}
+
+priv fn check_decision(mut j: NativeJournal,manifest: Value) fails { CliError } {
+    let previous = manifest.field("previous")
+    if j.entries.len() != 1 || j.owner.field("lease").is_empty() || !hash_string("sha256:$previous") || j.committed || manifest.has("directories") {
+        fail journal_invalid("bad hosted journal")
+    }
+    let entry = j.entries[0]
+    if entry.original.kind == .Null || entry.next.kind == .Null || entry.original.field("hash") == entry.next.field("hash") {
+        fail journal_invalid("bad hosted replacement")
+    }
+    if j.decision.next(j.digest) == j.decision.token { j.committed = true }
+    else if j.decision.aborted(j.digest) != j.decision.token && j.decision.previous(j.id,j.owner,entry) != previous {
+        fail journal_invalid("database and file transaction do not agree")
+    }
+}

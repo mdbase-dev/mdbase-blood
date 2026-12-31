@@ -33,6 +33,8 @@ With `apply: true`, ordinary edits use full folder checks by default. To opt int
 
 To change the persistent SQLite state journal use [`stateJournal`](recovery.md#choosing-the-sqlite-journal) with `apply: true`. The [SDK timing comparison](folder-performance.md#notification-checks-in-an-sdk-client) includes guarded writes on tmpfs and on a shared drive.
 
+For a single same-path update or replacement, `commitMode: 'sqlite'` or `--commit-mode sqlite` lets [one SQLite commit decide the save](recovery.md#sqlite-decisions-for-single-edits). It requires write access. A retry with the same mutation and ID returns the saved receipt if SQLite committed. The default is `journal`. All modes keep the selected outside-edit checks.
+
 ## Supported operations
 
 - API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.

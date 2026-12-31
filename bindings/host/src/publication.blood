@@ -1,0 +1,127 @@
+namespace mdbase
+
+// Optional single-record path. A v2 journal needs a durable pending row
+// before installation because its commit marker lives outside SQLite.
+// Here one SQLite commit makes the record, receipt and decision durable
+// together. A crash before or during that transaction leaves the file
+// journal in place for a fresh connection to consult the surviving row.
+priv fn has_publication(db: IdentityDb) -> bool needs { LocalSql } fails { CliError } {
+    db.one("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='local_publication'",[])?.kind != .Missing
+}
+
+priv fn publication_state(file: StoreFile,db: IdentityDb) -> JournalDecision
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    check_store(file)?
+    let token = db.one("SELECT token FROM local_publication WHERE singleton=1",[])?.field("token")
+    if !hash_string("sha256:$token") { fail store_failure("Invalid file transaction token") }
+    JournalDecision {database:folder_key(file.inode),token:move token}
+}
+
+// In DELETE mode a commit also needs the journal unlink flushed.
+// WAL treats EXTRA as FULL. This is a connection setting only.
+priv fn durable_publications(db: IdentityDb) needs { LocalSql } fails { CliError } {
+    db.execute("PRAGMA synchronous=EXTRA")?
+    if db.one("PRAGMA synchronous",[])?.get("synchronous").i() != 3 {
+        fail store_failure("Could not enable SQLite EXTRA synchronization")
+    }
+}
+
+priv fn enable_publication(file: StoreFile,db: IdentityDb) needs { std.sys.Fs,LocalSql } fails { CliError } {
+    durable_publications(db)?
+    if !has_publication(db)? {
+        db.execute("BEGIN IMMEDIATE")?
+        errdefer { let _ = try db.execute("ROLLBACK") }
+        db.execute("CREATE TABLE local_publication(singleton INTEGER PRIMARY KEY CHECK(singleton=1),token TEXT NOT NULL,barrier INTEGER NOT NULL CHECK(barrier IN (0,1)),seed INTEGER NOT NULL CHECK(seed IN (0,1))) STRICT")?
+        db.execute("INSERT INTO local_publication VALUES(1,lower(hex(randomblob(32))),0,1)")?
+        db.execute("COMMIT")?
+    } else {
+        // An interrupted first open may have made its random seed visible
+        // before syncing. After a decision the active file journal covers
+        // this interval, so steady-state opens need no extra write.
+        db.execute("UPDATE local_publication SET barrier=1-barrier WHERE singleton=1 AND seed=1")?
+    }
+    let _ = publication_state(file,db)?
+}
+
+priv fn publication_lock(lease: HostLease) -> str fails { CliError } {
+    folder_key(lease.held ?? { fail host_error() })
+}
+
+// A prior process can be killed after SQLite makes its decision visible
+// but before it completes the sync. Force a real durable DB write even
+// when the decision is already correct. Bind rollback to this manifest
+// so an old writer can no longer commit with its previous token.
+priv fn recover_publication(lease: HostLease,file: StoreFile,db: IdentityDb)
+    needs { LibraryHost } fails { CliError } {
+    let decision = publication_state(file,db)?
+    let owner = journal_owner()?
+    let inspected = journal_inspect(lease.root,owner.field("host"),decision)?
+    // The same process can close a failed connection and reopen with a
+    // fresh one. Reacquiring its exact flock excludes the old owner even
+    // when its PID is still live. A replaced lock needs the PID check.
+    verify_lease(lease)?
+    let key = publication_lock(lease)?
+    if inspected.owner.field("lease") != key { journal_dead(inspected.owner)? }
+    for claim in inspected.claims {
+        if claim.field("lease") != key { journal_dead(claim)? }
+    }
+    owner.put("lease",string(key))
+    inspected.claim(owner)?
+    let _ = inspected.claimed(owner,decision)?
+    let next = if inspected.committed { decision.token.clone() } else { decision.aborted(inspected.digest) }
+    durable_publications(db)?
+    verify_lease(lease)?
+    check_store(file)?
+    if db.write("UPDATE local_publication SET barrier=1-barrier,seed=0,token=? WHERE singleton=1 AND token=?",
+                [string(next),string(decision.token)])? != 1 {
+        fail store_failure("File transaction decision changed during recovery")
+    }
+    db.execute("PRAGMA synchronous=FULL")?
+    let durable = publication_state(file,db)?
+    if durable.database != decision.database || durable.token != next { fail store_failure("Lost file transaction decision") }
+    let snapshot = inspected.claimed(owner,durable)?
+    verify_lease(lease)?
+    check_store(file)?
+    snapshot.repair()?
+    snapshot.retire()?
+}
+
+priv fn single_replacement(folder: LocalFolder,delta: Value,changes: Value,input: Value) -> bool {
+    if !folder.sqlite_commit || delta.has("hold") || delta.has("release") || delta.has("asset") ||
+       !folder.state.holds.items.is_empty() || !folder.state.missing.is_empty() ||
+       !folder.state.live.skipped.is_empty() || folder.state.issues.kind is .List { return false }
+    let ops = input.get("ops")
+    if ops.items.len() != 1 { return false }
+    let op = ops.items[0].field("op")
+    if op != "update" && op != "replace" { return false }
+    let put = delta.get("put")
+    if put.items.len() != 1 || !delta.get("remove").items.is_empty() || changes.keys.len() != 1 { return false }
+    let path = changes.keys[0]
+    let record = put.items[0]
+    let .Some(prior) = folder.state.records.get_view(record.field("id")) else { return false }
+    let .Some(old) = view_file(folder.state.live.disk,path) else { return false }
+    record.field("path") == path && prior.field("path") == path &&
+        changes.items[0].kind is .Text && old.text != changes.items[0].text
+}
+
+priv fn finish_publication(mut tx: DirectoryWrite,folder: LocalFolder,changes: Value,delta: Value)
+    needs { LibraryHost } fails { CliError } {
+    let j = tx.journal
+    let installed = journal_inspect(j.root,j.owner.field("host"),j.decision)?
+    if installed.digest != journal_hash(j.encode()) || installed.committed || installed.steps[0] != "replace" {
+        fail journal_invalid("journal changed during installation")
+    }
+    let path = changes.keys[0]
+    let text = changes.items[0].text
+    let dir = std.os.DirFd.open_dir_nofollow(j.root) ?? { fail cli_error("Cannot reopen the collection") }
+    defer dir.close_quiet()
+    let (stamp,identity) = read_installed(dir,j.root,path,text)?
+    let patch = FolderView {}
+    view_put(mut patch,path,text.clone(),identity,integer(floor_div(stamp.modified,1000000)))?
+    let bound = delta.clone()
+    assign_file_ids(mut bound,patch)
+    assert_ownership(folder)?
+    let next = j.decision.next(installed.digest)
+    finish_bindings(folder.db,"",bound,patch,changes.keys,j.decision.token,next)?
+    tx.journal.committed = true
+}

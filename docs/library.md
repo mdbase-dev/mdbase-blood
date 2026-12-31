@@ -78,7 +78,7 @@ priv fn lookup(root: str) -> mdbase.Value needs { mdbase.LibraryHost } fails { m
 }
 ```
 
-The options object accepts `init`, `state_dir`, `take_over`, `constrained`, `write_check`, `preserve_order` and `timezone`. A failed open raises `CliError`. Call `mdbase.library_failure(error)` to obtain the wire error. Methods return an `ok` or `error` envelope, so a missing record (`ok: null`) remains distinct from a failed lookup. The [convenience methods](../bindings/host/src/methods.blood) take a path, ID object or previously read record as the target. Pass `mdbase.obj()` for empty options. Keep handles on the opening thread. The adapter has 32 connection slots per thread. Close the handle before moving a folder or switching hosts.
+The options object accepts `init`, `state_dir`, `take_over`, `constrained`, `write_check`, `state_journal`, `commit_mode`, `preserve_order` and `timezone`. See [SQLite decisions for single edits](recovery.md#sqlite-decisions-for-single-edits) for the optional commit protocol and recovery instructions. A failed open raises `CliError`. Call `mdbase.library_failure(error)` to obtain the wire error. Methods return an `ok` or `error` envelope, so a missing record (`ok: null`) remains distinct from a failed lookup. The [convenience methods](../bindings/host/src/methods.blood) take a path, ID object or previously read record as the target. Pass `mdbase.obj()` for empty options. Keep handles on the opening thread. The adapter has 32 connection slots per thread. Close the handle before moving a folder or switching hosts.
 
 ## C and Python in the same process
 

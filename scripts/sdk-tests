@@ -42,6 +42,7 @@ case "$mode" in
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
     export MDBASE_SDK_BACKENDS=stdio
+    if [[ -n "${MDBASE_DATA_PROBE:-}" ]]; then node --no-warnings --test --test-concurrency=1 publication.mjs; fi
     node --no-warnings --test --test-concurrency=1 stdio.mjs nested.mjs choices.mjs receipts.mjs partial.mjs external.mjs folder-files.mjs bases.mjs
     exec node_modules/.bin/vitest run folder-editor.test.mjs --no-file-parallelism --maxWorkers=1 ;;
   receipts)
@@ -56,7 +57,7 @@ case "$mode" in
   storage-bench)
     shift
     unset MDBASE_PLANNER_LOG MDBASE_PLANNER_TARGET
-    if [[ ${4:-} == --syncs ]]; then
+    if [[ ${4:-} == --syncs || ${4:-} == --commits* ]]; then
       [[ $(uname -s) == Linux ]] || { echo 'The sync probe requires Linux' >&2;exit 1; }
       "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC "$root/test/sync-profile.c" -o "$root/build/sync-profile.so" -ldl
     fi

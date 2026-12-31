@@ -7,6 +7,9 @@ priv fn issue(args: Vec<str>) needs { mdbase.LibraryHost,mdbase.ExclusiveRename,
     if args.len() != 3 { std.sys.Process.exit(96) }
     let input = mdbase.strict_json(args[2]) ?? { std.sys.Process.exit(95);return }
     let options = mdbase.obj()
+    if (std.sys.Env.var("MDBASE_TEST_COMMIT_MODE") ?? "") == "sqlite" {
+        options.put("commit_mode",mdbase.string("sqlite"))
+    }
     if (std.sys.Env.var("MDBASE_TEST_WRITE_CHECK") ?? "") == "events" {
         options.put("write_check",mdbase.string("events"))
     }

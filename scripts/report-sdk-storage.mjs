@@ -27,17 +27,22 @@ const comparable=end.comparableRevisions;
 assert.deepEqual(Object.keys(comparable).sort(),['Guard A','Guard B']);
 for(const hash of Object.values(comparable))assert.match(hash,rev);
 assert.notEqual(comparable['Guard A'],comparable['Guard B']);
-const alternative=h.events?'events':'workers';
-const fourth=h.syncs?'wal':'hybrid';
+if(h.commits){
+  assert(h.syncs&&['folder','events','wal'].includes(h.commits));
+  assert.equal(h.events,h.commits!=='folder');
+}
+const alternative=h.commits?'previous':h.events?'events':'workers';
+const fourth=h.commits?'sqlite':h.syncs?'wal':'hybrid';
 const hosts=['blood','rust',alternative,fourth];
-const binaries={blood:'mdbase-data',rust:'reference-stdio',[alternative]:'mdbase-data',
+const binaries={blood:'mdbase-data',rust:'reference-stdio',[alternative]:h.commits?'journal-control':'mdbase-data',
   [fourth]:h.syncs?'mdbase-data':'hybrid-stdio',engine:'libmdbase.'+(process.platform==='darwin'?'dylib':'so')};
 for(const [name,file] of Object.entries(binaries)){
   assert.match(h.sha256[name],sha);
   if(values.build)assert.equal(h.sha256[name],createHash('sha256').update(
     readFileSync(join(values.build,file))).digest('hex'),name+' artifact changed');
 }
-assert.equal(h.sha256.blood,h.sha256[alternative]);
+if(h.commits)assert.notEqual(h.sha256.blood,h.sha256.previous);
+else assert.equal(h.sha256.blood,h.sha256[alternative]);
 const median=xs=>{
   const sorted=xs.toSorted((a,b)=>a-b);
   return (sorted[(xs.length-1)>>1]+sorted[xs.length>>1])/2;
@@ -77,7 +82,7 @@ const entries=name=>timed.filter(s=>s.name===name);
 console.log('Host',...metric);
 for(const name of hosts)console.log(name,...metric.map(k=>median(entries(name).map(s=>s[k])).toFixed(2)));
 if(h.syncs){
-  assert.equal(h.sha256.wal,h.sha256.blood);
+  assert.equal(h.sha256[fourth],h.sha256.blood);
   console.log('Host edits minCalls medianCalls maxCalls medianEdit medianSync totalSyncOverWallPct');
   for(const name of hosts){
     const edits=entries(name).flatMap(s=>s.saves);
@@ -89,7 +94,7 @@ if(h.syncs){
       median(edits).toFixed(2),median(time).toFixed(2),(100*sum(time)/sum(edits)).toFixed(2));
   }
 }
-for(const [left,right] of [[alternative,'blood'],[alternative,'rust'],[fourth,'rust'],[fourth,alternative]]){
+for(const [left,right] of [[fourth,'blood'],[alternative,'blood'],[alternative,'rust'],[fourth,'rust'],[fourth,alternative]]){
   const a=entries(left),b=entries(right);
   console.log(left,'faster than',right,...metric.map(k=>a.filter((s,i)=>s[k]<b[i][k]).length));
 }

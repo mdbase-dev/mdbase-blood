@@ -14,10 +14,14 @@ import {fixture} from '../../scripts/folder-fixture.mjs';
 
 const root=resolve(import.meta.dirname,'../..');
 process.chdir(root);
-const syncs=process.argv[5]==='--syncs';
+// Commit runs share one database between the original binary, the current
+// default and the SQLite experiment. Only the Connect reference is separate.
+const mode=process.argv[5];
+const commits=({'--commits':'folder','--commits-events':'events','--commits-wal':'wal'})[mode];
+const syncs=!!commits||mode==='--syncs';
 const probe=syncs?await import('./trace-sync.mjs'):undefined;
-const profile=process.argv[5]==='--profile',events=syncs||process.argv[5]==='--events';
-if(process.argv.length>(profile||events?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile|--events|--syncs]');
+const profile=mode==='--profile',events=commits?commits!=='folder':syncs||mode==='--events';
+if(process.argv.length>(profile||syncs||events?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile|--events|--syncs|--commits|--commits-events|--commits-wal]');
 const vault=(process.argv[2]??'vault')==='vault';
 const size=vault?10000:Number(process.argv[2]);
 const rounds=Number(process.argv[3]??8),writes=Number(process.argv[4]??5);
@@ -83,9 +87,10 @@ function comparableRevision(text,before){
   return sdk.revisionOf(text.replace(m[0],'dateModified: "<clock>"'));
 }
 
-async function visit({name,folder,binary,threads,writeCheck},round,edits){
+async function visit({name,folder,binary,threads,writeCheck,commitMode},round,edits){
+  const prior=commits&&name!=='rust'?probe.token(folder.f):undefined;
   const load=loadavg()[0],start=performance.now();
-  const options={apply:true,binary,threads,writeCheck};
+  const options={apply:true,binary,threads,writeCheck,commitMode};
   const tracing=syncs&&round>0&&edits>0;
   const windows=[];
   const {session,file}=tracing?await probe.openTraced(folder.f,options,root):
@@ -154,6 +159,10 @@ async function visit({name,folder,binary,threads,writeCheck},round,edits){
       ...(tracing?{syncs:probe.readTrace(file,windows)}:{})};
   }finally{
     await session.close();
+    if(commits&&name!=='rust'){
+      const current=probe.token(folder.f);
+      assert.equal(current!==prior,commitMode==='sqlite'&&edits>0,'Unexpected v4 decision by '+name);
+    }
   }
 }
 
@@ -190,9 +199,16 @@ async function profilePlanner(rust,hybrid){
 
 async function benchmark(){
   const connect=store(),local=profile?undefined:store();
-  const candidates=[
+  const config={folder:local,binary,threads:1,writeCheck:events?'events':'folder'};
+  const stock={name:'rust',folder:connect,binary:join(root,'build/reference-stdio'),threads:1};
+  const candidates=commits?[
+    {name:'blood',...config},
+    stock,
+    {name:'previous',...config,binary:join(root,'build/journal-control')},
+    {name:'sqlite',...config,commitMode:'sqlite'},
+  ]:[
     {name:'blood',folder:local,binary,threads:1},
-    {name:'rust',folder:connect,binary:join(root,'build/reference-stdio'),threads:1},
+    stock,
     events?{name:'events',folder:local,binary,threads:1,writeCheck:'events'}:
       {name:'workers',folder:local,binary,threads:4},
     syncs?{name:'wal',folder:store(),binary,writeCheck:'events',threads:1}:
@@ -203,7 +219,7 @@ async function benchmark(){
   const digest=fingerprints();
   const fsType=statfsSync(connect.f.folder).type;
   if(local)assert.equal(fsType,statfsSync(local.f.folder).type);
-  emit({type:'settings',profile,events,syncs,vault,size,tasks,rounds,writes,version:process.version,
+  emit({type:'settings',profile,events,syncs,commits,vault,size,tasks,rounds,writes,version:process.version,
     fsType:'0x'+fsType.toString(16),start:new Date().toISOString(),sha256:digest});
   if(profile){
     await profilePlanner(candidates[1],candidates[3]);
@@ -215,7 +231,9 @@ async function benchmark(){
   // One complete warm-up cycle. Counterbalance position and previous
   // driver within successive rounds on the same machine.
   for(const candidate of candidates)emit(await visit(candidate,0,writes));
-  if(syncs){
+  if(commits){
+    await probe.setMode(local.f,commits==='wal'?'wal':'delete');
+  }else if(syncs){
     await probe.setMode(local.f,'delete');
     await probe.setMode(candidates[3].folder.f,'wal');
   }

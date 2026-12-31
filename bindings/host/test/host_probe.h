@@ -48,7 +48,7 @@ static void interrupt_after(const char *point) {
 static int observed_step(sqlite3_stmt *statement) {
     const char *sql = sqlite3_sql(statement);
     int prepare = sql && !strncmp(sql,"INSERT INTO pending ",20);
-    int finish = sql && !strncmp(sql,"DELETE FROM pending ",20);
+    int finish = starts_with(sql,"DELETE FROM pending ") || starts_with(sql,"UPDATE local_publication SET token=");
     if (prepare) {
         interrupt_after("before-prepare");
         if (groups==1) interrupt_after("batch-before-second");

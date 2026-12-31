@@ -39,7 +39,7 @@ try {
 - Catch `MdbaseError` and check `code`, `help` and `details`. A conflict can leave a newer outside version visible on the next read. A failed operation that could not recover its state requires closing and reopening. See [the complete types](../lib/local.d.mts).
 - Always await `close()`, including after a failure. `Symbol.asyncDispose` is also available. Calls queue in order for the life of the handle.
 
-The optional [`stateJournal` setting](recovery.md#choosing-the-sqlite-journal) persists SQLite WAL or rollback journaling for the state database. It is independent of `writeCheck`. Omit it to keep the stored mode.
+The optional [`stateJournal` setting](recovery.md#choosing-the-sqlite-journal) persists SQLite WAL or rollback journaling for the state database. It is independent of `writeCheck`. Omit it to keep the stored mode. A separate [`commitMode: 'sqlite'` option](recovery.md#sqlite-decisions-for-single-edits) uses one SQLite transaction for a single same-path edit. It applies only to the current handle.
 
 ## Editors and moves
 

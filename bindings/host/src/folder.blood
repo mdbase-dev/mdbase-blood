@@ -126,6 +126,7 @@ pub linear struct LocalFolder {
     priv timezone: str = ""
     priv preserve_order: bool = false
     priv state: FolderState
+    priv sqlite_commit: bool = false
     priv targets: bool
     priv events: FolderEvents
 }
@@ -133,6 +134,10 @@ pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { Li
     let journal = options.get("state_journal")
     if journal.kind != .Missing && journal.text != "wal" && journal.text != "delete" {
         fail host_failure("invalid_input","Expected state_journal wal or delete")
+    }
+    let mode = options.get("commit_mode")
+    if mode.kind != .Missing && mode.text != "journal" && mode.text != "sqlite" {
+        fail host_failure("invalid_input","Expected commit_mode journal or sqlite")
     }
     let policy = options.get("write_check")
     if policy.kind != .Missing && policy.text != "folder" && policy.text != "targets" && policy.text != "events" {
@@ -161,11 +166,12 @@ pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { Li
     verify_lease(lease)?
     recover_host(lease,file,db)?
     if journal.kind != .Missing { select_state_journal(file,db,journal.text)? }
+    if mode.text == "sqlite" { enable_publication(file,db)? }
     let state = FolderState {feed:FolderFeed {epoch:feed_epoch()?}}
     let events = listen_for_writes(root,policy.text == "events")
     errdefer stop_listening(move events)
     refresh_host(mut state,lease,file,db,false)?
-    LocalFolder {state:move state,targets:policy.text == "targets",events:move events,fd:move fd,db:move db,lease:move lease,file:move file,
+    LocalFolder {state:move state,sqlite_commit:mode.text == "sqlite",targets:policy.text == "targets",events:move events,fd:move fd,db:move db,lease:move lease,file:move file,
                 timezone:options.field("timezone"),preserve_order:options.get("preserve_order").yes()}
 }
 pub fn close_folder(move folder: LocalFolder) needs { std.sys.Fs,LocalSql } {

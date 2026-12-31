@@ -1,7 +1,8 @@
 // Observe synchronization inside the SDK child only. The wrapper receives
 // the probe and destination once, before the first SDK packet.
 import assert from 'node:assert/strict';
-import {readFileSync,unlinkSync} from 'node:fs';
+import {readFileSync,unlinkSync,existsSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {join,dirname} from 'node:path';
 
 export async function openTraced(f,options,root){
@@ -17,10 +18,23 @@ export async function openTraced(f,options,root){
   }
 }
 
+// Outside timed windows, after the host has closed all its descriptors.
+// A v2 fallback would not rotate the token, even for an accepted edit.
+export function token(f){
+  const path=join(f.folder,'.mdbase/blood/blood-v1.sqlite');
+  if(!existsSync(path))return;
+  const db=new DatabaseSync(path,{readOnly:true});
+  try{
+    if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='local_publication'").get())return;
+    const {token}=db.prepare('SELECT token FROM local_publication WHERE singleton=1').get();
+    assert.match(token,/^[0-9a-f]{64}$/);
+    return token;
+  }finally{ db.close(); }
+}
+
 // Switch only the benchmark's freshly seeded, closed duplicate.
 export async function setMode(f,mode){
   assert(['wal','delete'].includes(mode));
-  const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(f.folder,'.mdbase/blood/blood-v1.sqlite'));
   try{
     assert.equal(db.prepare('PRAGMA journal_mode='+mode).get().journal_mode,mode);

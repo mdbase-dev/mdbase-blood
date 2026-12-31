@@ -213,7 +213,7 @@ priv fn rollback_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random,st
         return
     }
     if tx.touched {
-        let journal = journal_inspect(tx.journal.root,tx.journal.owner.field("host"))?
+        let journal = journal_inspect(tx.journal.root,tx.journal.owner.field("host"),tx.journal.decision)?
         if journal.committed || journal.id != tx.journal.id { fail journal_invalid("journal changed") }
         journal.repair()?
         // Only try to remove empty directories we made ourselves.

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Measure a full SDK save against the last host before directory syncs were
+# grouped. Rebuild the unchanged host and core at the pinned revision. No
+# worktree, changes to the caller's index or alternate Rust build needed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+base=1a7a43b5c45b9ea1430754c5be8a23bc9112862a
+compiler=$(command -v "${BLOOD:-blood}")
+[[ $compiler = /* ]] || compiler="$root/$compiler"
+mkdir -p build
+dir=$(mktemp -d "$root/build/prior-journal.XXXXXXXX")
+trap 'rm -rf -- "$dir"' EXIT
+git archive "$base" .blood-version bindings/host bindings/wasm/helpers.c \
+    bindings/wire src scripts/blood-host templates/mdbase/README.md | tar -xf - -C "$dir"
+cmp .blood-version "$dir/.blood-version"
+BLOOD="$compiler" "$dir/scripts/blood-host" commands
+mv "$dir/build/mdbase-data" build/journal-control

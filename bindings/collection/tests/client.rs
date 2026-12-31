@@ -180,6 +180,7 @@ fn event_policy_catches_a_change_to_an_unrelated_record() -> mdbase::Result<()> 
     db.try_close()?;
     let db = Collection::builder(&folder.0)
         .state_journal(mdbase::StateJournal::Wal)
+        .commit_mode(mdbase::CommitMode::Sqlite)
         .check_with_events()
         .open()?;
     let saved = db.replace(Replace::at(&first, "saved\n"))?;

@@ -32,6 +32,15 @@ pub struct InitOptions {
     pub timezone: Option<String>,
 }
 
+/// How to decide a single replacement of an existing note at the same path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitMode {
+    /// The default file journal with its own commit marker.
+    Journal,
+    /// Decide an eligible replacement in the same transaction as its record.
+    Sqlite,
+}
+
 /// Persistent journal mode for the folder's SQLite state, independent of
 /// file verification and the recoverable Markdown journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +96,16 @@ fn detected_zone() -> Option<String> {
 impl OpenOptions {
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_dir = Some(path.into());
+        self
+    }
+    /// Select the decision protocol for this handle. Outside edit checks
+    /// are unchanged. Creates, moves and batches retain the file marker.
+    pub fn commit_mode(mut self, mode: CommitMode) -> Self {
+        self.options["commit_mode"] = match mode {
+            CommitMode::Journal => "journal",
+            CommitMode::Sqlite => "sqlite",
+        }
+        .into();
         self
     }
     /// Persist this mode when opening. Omitting it keeps the stored mode.

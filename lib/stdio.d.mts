@@ -10,6 +10,8 @@ export interface StdioOptions {
   writeCheck?:'folder'|'events';
   /** Requires apply. Persist WAL (same-machine storage only) or rollback journaling. */
   stateJournal?:'wal'|'delete';
+  /** Opt into a SQLite commit decision for single same-path edits. */
+  commitMode?:'journal'|'sqlite';
   /** Location of the local profile used for the daemon ownership check. */
   stateDir?:string;
   signal?:AbortSignal;

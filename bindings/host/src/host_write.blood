@@ -117,8 +117,10 @@ priv fn install_hosted(mut tx: DirectoryWrite,mut folder: LocalFolder,names: Vec
     }
     seal_staged(tx)?
     assert_ownership(folder)?
-    pending_identities(folder.db,tx.journal,delta)?
-    prepared = true
+    if tx.journal.decision.token.is_empty() {
+        pending_identities(folder.db,tx.journal,delta)?
+        prepared = true
+    }
     publish_staged(mut tx)?
     check_observed(mut folder,tx.journal.id,changes,targets)?
     assert_ownership(folder)?
@@ -128,9 +130,10 @@ priv fn install_hosted(mut tx: DirectoryWrite,mut folder: LocalFolder,names: Vec
     }
     install_staged(mut tx)?
     assert_ownership(folder)?
-    mark_commit(mut tx)?
+    if tx.journal.decision.token.is_empty() { mark_commit(mut tx)? }
 }
-priv fn write_hosted(mut folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool,data: std.bytes.Bytes,moves: AssetMoves) -> str
+priv fn write_hosted(mut folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool,data: std.bytes.Bytes,
+                     moves: AssetMoves,single: bool) -> (str,bool)
     needs { LibraryHost } fails { CliError } {
     let names = changed_paths(folder.state.live.disk.files,changes,100000)?
     if names.is_empty() && !delta.has("asset") {
@@ -140,9 +143,12 @@ priv fn write_hosted(mut folder: LocalFolder,changes: Value,delta: Value,resolvi
             let checked = observe_host(folder.lease,folder.db,missing(),false)?
             compare_live(folder.state.live,checked,"")?
         }
-        return ""
+        return ("",false)
     }
+    let decision = if single { publication_state(folder.file,folder.db)? } else { JournalDecision {} }
     let tx = begin_staging(folder.lease.root,missing(),folder.lease.held)?
+    if single { tx.journal.owner.put("lease",string(publication_lock(folder.lease)?)) }
+    tx.journal.decision = move decision
     let prepared = false
     if (try install_hosted(mut tx,mut folder,names,changes,delta,targets,mut prepared,data,moves)) is .Err(e) {
         if tx.journal.committed { fail store_failure("Commit recorded. Reopen the folder to finish recovery") }
@@ -152,10 +158,17 @@ priv fn write_hosted(mut folder: LocalFolder,changes: Value,delta: Value,resolvi
         if prepared { forget_pending(folder.db,tx.journal.id)? }
         fail e
     }
+    if single {
+        // Never guess which side of COMMIT survived an error. On failure
+        // both pins stay available for a new connection to reconcile.
+        if (try finish_publication(mut tx,folder,changes,delta)) is .Err(e) {
+            fail store_failure("Reopen the folder to recover the file transaction. ${e.message}")
+        }
+    }
     if (try tx.journal.retire()) is .Err(e) {
         fail store_failure("Commit recorded. Reopen the folder and inspect journal cleanup. ${e.message}")
     }
-    tx.journal.id.clone()
+    (tx.journal.id.clone(),single)
 }
 
 priv fn view_remove(mut viewed: FolderView,path: str) {
@@ -259,12 +272,13 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     if resolving { delta.put("release",resolution.get("id")) }
     assert_ownership(folder)?
     let targets = !delta.has("asset") && check_only_targets(folder,input,changes,resolving)
-    let id = write_hosted(mut folder,changes,delta,resolving,targets,data,moves)?
+    let single = single_replacement(folder,delta,changes,input)
+    let (id,decided) = write_hosted(mut folder,changes,delta,resolving,targets,data,moves,single)?
     bind_installed_asset(folder.lease.root,mut delta)?
     let times = update_installed(mut folder.state,folder.lease.root,changes)?
     assign_file_ids(mut delta,folder.state.live.disk)
     assert_ownership(folder)?
-    finish_bindings(folder.db,id,delta,folder.state.live.disk,changes.keys)?
+    if !decided { finish_bindings(folder.db,id,delta,folder.state.live.disk,changes.keys)? }
     publish_identities(mut folder.state,delta,times,reply.get("ok"))?
     if reply.has("resource_paths") { folder.state.resources = reply.get("resource_paths").strings() }
 }

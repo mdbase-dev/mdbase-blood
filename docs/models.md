@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds eight small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds nine small specifications in Blood. Eight check the actual native engine. A ninth models the order of storage operations. All use [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -20,6 +20,10 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Repair from two incomplete devices | 709 | 3,878 | 1,165 | 6,277 |
 
 Together these sixteen configurations reach 3,745 implementation states and 25,653 transitions.
+
+## SQLite decisions for a single edit
+
+The [publication model](publication-model.md) separately explores 2,878 states and 11,241 transitions in three configurations. It checks the protocol under process kills, power cuts, an outside writer and a lost lease. Its file and SQLite operations are stand-ins. These counts are separate from the engine comparisons above.
 
 ## Repair from offline devices
 

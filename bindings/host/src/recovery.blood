@@ -99,7 +99,12 @@ priv fn assign_file_ids(mut delta: Value,viewed: FolderView) {
 
 priv fn recover_host(lease: HostLease,file: StoreFile,db: IdentityDb) needs { LibraryHost } fails { CliError } {
     let saved = db.one("SELECT id,payload,checksum FROM pending WHERE singleton=1",[])?
-    if saved.kind is .Missing { return }
+    if saved.kind is .Missing {
+        if journal_stat("${lease.root}/.mdbase-blood-txn")?.is_some() && has_publication(db)? {
+            recover_publication(lease,file,db)?
+        }
+        return
+    }
     let id = saved.field("id")
     let payload = pending_data(id,saved.field("payload"),saved.field("checksum"))?
     let files = payload.get("files")

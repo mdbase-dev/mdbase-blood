@@ -116,7 +116,10 @@ library-check:
 	BLOOD="$(BLOOD)" scripts/blood-host check
 	BLOOD="$(BLOOD)" scripts/blood-host test
 library-interrupt: all native-library build/host-probe
-	MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
+	MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs test/local-publication.mjs
+ifeq ($(shell uname -s),Linux)
+	node --no-warnings --test --test-concurrency=1 test/publication-order.mjs
+endif
 .PHONY: native-peer-tests native-peer-race native-checkout-tests
 native-peer-tests: all native-library build/host-probe
 	node --no-warnings --test --test-concurrency=1 test/native-peer.mjs test/native-peer-files.mjs test/native-peer-backup.mjs
@@ -395,6 +398,11 @@ build/hybrid-stdio: $(SHLIB) scripts/connect-version scripts/build-reference-std
         $(wildcard bindings/connect-planner/src/*.rs bindings/rust/src/*.rs) \
         bindings/rust/Cargo.toml bindings/rust/build.rs | build
 	scripts/build-reference-stdio hybrid
+build/journal-control: scripts/build-journal-control | build
+	BLOOD="$(BLOOD)" scripts/build-journal-control
+.PHONY: sdk-commit-bench
+sdk-commit-bench: native shared data-cli build/journal-control reference-stdio
+	scripts/sdk-tests storage-bench $(or $(BENCH_ARGS),vault 8 5 --commits)
 sdk-storage-bench: native data-cli hybrid-stdio reference-stdio
 	scripts/sdk-tests storage-bench $(BENCH_ARGS)
 sdk-hybrid: data-cli hybrid-stdio
@@ -416,7 +424,7 @@ sdk-demo: all
 sdk-client: all
 	scripts/sdk-tests client
 
-.PHONY: testbed standalone models models-sqlite models-review models-transfers interop workflow workflow-demo cel-host
+.PHONY: testbed standalone models models-sqlite models-review models-transfers models-publication interop workflow workflow-demo cel-host
 cel-host: all
 	node scripts/cel-tests.mjs
 	node scripts/cel-compare.mjs
@@ -435,6 +443,9 @@ models: all
 	node scripts/model-sessions.mjs
 	node scripts/model-replicas.mjs
 	node scripts/model-loans.mjs
+models-publication: all native-library build/host-probe
+	python3 scripts/models.py --filter 'edges: publication' >build/publication-edges.log
+	node --no-warnings scripts/model-publication.mjs build/publication-edges.log
 models-transfers: all native-library node-binding
 	python3 scripts/models.py --filter 'edges: attachment' >build/transfer-edges.log
 	node --no-warnings scripts/model-transfers.mjs build/transfer-edges.log wasm embedded standalone

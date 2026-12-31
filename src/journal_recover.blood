@@ -17,7 +17,14 @@ priv fn undo_files(j: NativeJournal,deletions: bool) needs { std.sys.Fs } fails 
         let todo = j.action(entry)?
         let name = entry.name
         if todo != j.steps[remaining] { fail journal_conflict(name) }
-        if todo == "unchanged" { continue }
+        if todo == "unchanged" {
+            // An earlier recovery can die after relinking the old file,
+            // before its parent is durable. Never release its last pin first.
+            if entry.original.kind != .Null && journal_stat("${j.dir}/$remaining.old")?.is_some() {
+                journal_sync(directory("${j.root}/$name"))?
+            }
+            continue
+        }
         let root = j.root
         let dir = j.dir
         let dest = "$root/$name"
@@ -42,6 +49,13 @@ pub fn NativeJournal.retire(j: NativeJournal) needs { std.sys.Fs,std.sys.Random,
     for entry in j.entries {
         let index = entry.index
         let name = entry.name
+        // A descriptor opened before the replace can still write to the
+        // displaced inode. Keep the journal if that copy has since changed.
+        if j.committed && entry.original.kind != .Null {
+            let _ = journal_verify("$dir/$index.old",entry.original)?
+        } else if !j.committed && entry.next.kind != .Null {
+            let _ = journal_verify("$dir/$index.new",entry.next)?
+        }
         let expected = if j.committed { entry.next } else { entry.original }
         if expected.kind is .Null { continue }
         let pin = if j.committed { "$dir/$index.new" } else { "$dir/$index.old" }
@@ -69,7 +83,7 @@ priv fn NativeJournal.publish_claim(j: NativeJournal,pending: str) needs { std.s
     journal_link(pending,"$dir/recover-$count")?
     journal_sync(dir)?
 }
-priv fn NativeJournal.claim(j: NativeJournal,owner: Value) needs { std.sys.Fs,std.sys.Random,std.os.Libc } fails { CliError } {
+pub fn NativeJournal.claim(j: NativeJournal,owner: Value) needs { std.sys.Fs,std.sys.Random,std.os.Libc } fails { CliError } {
     let dir = j.dir
     let id = journal_id()?
     let pending = "$dir/pending-$id"
@@ -105,14 +119,19 @@ priv fn recover_owned(root: str,apply: bool,held: Option<std.sys.Stat>,expected_
     if !apply { return result }
     check_host(root,held)?
     inspected.claim(owner)?
-    let snapshot = journal_inspect(root,host)?
+    let snapshot = inspected.claimed(owner,JournalDecision {})?
+    check_host(root,held)?
+    snapshot.repair()?
+    snapshot.retire()?
+    result.with("applied",boolean(true))
+}
+pub fn NativeJournal.claimed(inspected: NativeJournal,owner: Value,decision: JournalDecision)
+    -> NativeJournal needs { std.sys.Fs } fails { CliError } {
+    let snapshot = journal_inspect(inspected.root,owner.field("host"),decision)?
     let i = inspected.claims.len()
     if snapshot.digest != inspected.digest || snapshot.committed != inspected.committed ||
        snapshot.claims.len() != i+1 || !snapshot.claims[i].get("pid").strict(owner.get("pid")) {
         fail journal_invalid("journal changed")
     }
-    check_host(root,held)?
-    snapshot.repair()?
-    snapshot.retire()?
-    result.with("applied",boolean(true))
+    move snapshot
 }

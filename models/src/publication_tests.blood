@@ -1,0 +1,619 @@
+namespace mdbase
+
+// One Markdown update decided by one SQLite transaction. The protocol
+// model is independent of the recovery implementation. Each step is one
+// file or database call. A kill keeps every completed call. A power cut
+// may independently drop each directory change that no sync has covered.
+//
+// Files are inodes: Old is the accepted note, New the staged replacement and
+// Out something another program put in place. A mask holds every value that
+// the disk may still show after a power cut.
+@derive(Copy,Eq,Hash)
+priv enum PubToken { Prior, Next, Aborted, Other }
+@derive(Copy,Eq,Hash)
+priv enum PubClient { Ready, Waiting, Lost, Applied, Failed }
+@derive(Copy,Eq,Hash)
+priv enum PubOutside { Nobody, Wrote, Removed }
+@derive(Copy,Eq,Hash)
+priv enum PubLate { Absent, Armed, Spent }
+@derive(Copy,Eq,Hash)
+priv enum PubPhase {
+    Down, Idle, Blocked, Published, Rooted, Checked, Moved, Held, Linked, Placed, Ready, Unsure,
+    Settle, Keep, UndoNew, UndoGap, UndoLinked, UndoSafe, Released, Retire, Retired, Discard,
+}
+@derive(Copy,Eq,Hash)
+priv enum PubOp {
+    Begin, SyncRoot, Check, Move, SyncOld, Link, SyncNote, Recheck, Commit, CommitLost, CommitFailed,
+    Abort, Close, Open, Settle, Keep, Unlink, Relink, SyncBack, Release, SyncJournal, Rename, SyncRetired,
+    Discard, Reply, Kill, Power, Replace, Edit, OldHandle, Remove, CopyDb, RestoreDb, Unhosted, LoseLease, LateCommit,
+}
+// The last five fields choose what survives a power cut.
+@derive(Copy,Eq,Hash)
+priv struct PubStep { op: PubOp, live: u8 = 0, old: u8 = 0, pin: u8 = 0, active: bool = false, decided: bool = false }
+@derive(Copy,Eq,Hash)
+priv struct PubWorld {
+    phase: PubPhase = .Idle
+    active: bool = false
+    active_mask: u8 = 1
+    live: u8 = 2
+    live_mask: u8 = 2
+    old: u8 = 1
+    old_mask: u8 = 1
+    pin: u8 = 1
+    pin_mask: u8 = 1
+    // The rename out of the note's directory has reached neither directory.
+    moving: bool = false
+    sealed: bool = true
+    torn: bool = false
+    token: PubToken = .Prior
+    accepted: bool = false
+    receipt: bool = false
+    // Visible to a new process, but a power cut could still undo it.
+    loose: bool = false
+    foreign: bool = false
+    client: PubClient = .Ready
+    outside: PubOutside = .Nobody
+    old_dirty: bool = false
+    new_dirty: bool = false
+    old_gone: bool = false
+    late: PubLate = .Absent
+}
+@derive(Copy,Eq)
+priv enum PubFault {
+    None, SkipSeal, SkipRootSync, SkipOldSync, SkipNoteSync, SkipUndoSync, TrustUnchanged, SkipRetireSync,
+    LooseSeed, EarlyDecision, TokenApart, UndoUnsure, FailUnsure, NoBarrier, LooseCommit, LiveOnly, BlindUndo,
+    AnyDatabase, UnhostedUndo, SkipRecheck, NoReceipt, SkipPinCheck,
+}
+@derive(Copy)
+priv struct PubRules {
+    fault: PubFault = .None
+    outsiders: bool = true
+    copies: bool = true
+    restore: bool = false
+    lease_loss: bool = false
+    fence: bool = false
+}
+priv const PUB_NONE: u8 = 1
+priv const PUB_OLD: u8 = 2
+priv const PUB_NEW: u8 = 4
+priv const PUB_OUT: u8 = 8
+
+// Inspect the evidence and choose. Every later step repeats its own check.
+priv fn pub_inspect(m: PubRules,before: PubWorld,ignore_token: bool) -> PubWorld {
+    let s = before
+    s.phase = .Blocked
+    if s.torn || (s.foreign && m.fault != .AnyDatabase) { return s }
+    let clean = s.old == PUB_OLD && (!s.old_dirty || m.fault is .LiveOnly)
+    let installed = s.live == PUB_NEW && !s.new_dirty
+    if s.token is .Next && !ignore_token {
+        if clean && installed { s.phase = if m.fault is .NoBarrier { .Keep } else { .Settle } }
+        return s
+    }
+    if s.token is .Other && !ignore_token { return s }
+    // A cut can drop the new name but keep edits made through it.
+    if s.new_dirty && !(m.fault is .SkipPinCheck) { return s }
+    if s.old == PUB_NONE {
+        if s.live == PUB_OLD && !s.old_dirty { s.phase = .UndoLinked }
+    } else if s.old == PUB_OLD && !s.old_dirty {
+        if s.live == PUB_NONE { s.phase = .UndoGap }
+        else if s.live == PUB_OLD { s.phase = if m.fault is .TrustUnchanged { .UndoSafe } else { .UndoLinked } }
+        else if installed { s.phase = .UndoNew }
+    }
+    // A late transaction from the previous owner must now lose its race.
+    if m.fence && !(s.phase is .Blocked) {
+        s.token = .Aborted
+        if s.late is .Armed { s.late = .Spent }
+    }
+    s
+}
+priv fn pub_decide(m: PubRules,before: PubWorld) -> PubWorld {
+    let s = before
+    if !(m.fault is .TokenApart) { s.token = .Next }
+    s.accepted = true
+    s.receipt = !(m.fault is .NoReceipt)
+    s
+}
+priv fn pub_down(before: PubWorld) -> PubWorld {
+    let s = before
+    s.phase = .Down
+    if s.client is .Waiting { s.client = .Lost }
+    s
+}
+priv fn pub_one(mask: u8) -> bool { mask == 1 || mask == 2 || mask == 4 || mask == 8 }
+priv fn pub_cut(m: PubRules,before: PubWorld,step: PubStep) -> Option<PubWorld> {
+    let s = before
+    if !pub_one(step.live) || !pub_one(step.old) || !pub_one(step.pin) { return .None }
+    if (s.live_mask & step.live) == 0 || (s.old_mask & step.old) == 0 || (s.pin_mask & step.pin) == 0 ||
+       (s.active_mask & (if step.active { 2u8 } else { 1u8 })) == 0 || (!s.loose && !step.decided) { return .None }
+    // Rename itself is atomic. The file cannot vanish from both names.
+    if s.moving && step.old == PUB_NONE && step.live != s.old { return .None }
+    s = pub_down(s)
+    if !step.decided { s.token = .Prior; s.accepted = false; s.receipt = false }
+    if m.fault is .LooseSeed && s.token is .Prior { s.token = .Other }
+    s.loose = false
+    s.moving = false
+    s.live = step.live
+    s.active = step.active
+    // Without the published name recovery cannot find these files.
+    s.old = if step.active { step.old } else { PUB_NONE }
+    s.pin = if step.active { step.pin } else { PUB_NONE }
+    s.torn = s.active && (s.torn || !s.sealed)
+    s.live_mask = s.live
+    s.old_mask = s.old
+    s.pin_mask = s.pin
+    s.active_mask = if s.active { 2 } else { 1 }
+    if s.late is .Armed { s.late = .Spent }
+    .Some(s)
+}
+priv fn pub_outside(before: PubWorld,op: PubOp) -> Option<PubWorld> {
+    let s = before
+    if !s.active || !(s.outside is .Nobody) { return .None }
+    match op {
+        .Replace | .Remove => {
+            if op is .Remove && s.live == PUB_NONE { return .None }
+            if s.live == PUB_OLD && s.old != PUB_OLD { s.old_gone = true }
+            s.live = if op is .Replace { PUB_OUT } else { PUB_NONE }
+            s.live_mask = s.live
+            s.outside = if op is .Replace { .Wrote } else { .Removed }
+        }
+        .Edit => {
+            if s.live == PUB_OLD { s.old_dirty = true }
+            else if s.live == PUB_NEW { s.new_dirty = true }
+            else { return .None }
+            s.outside = .Wrote
+        }
+        .OldHandle => {
+            // The program opened the note before the save. Cleanup has made
+            // its last check once these phases start.
+            if s.old != PUB_OLD || s.live == PUB_OLD || s.phase is .Released | .Retire { return .None }
+            s.old_dirty = true
+            s.outside = .Wrote
+        }
+        _ => return .None
+    }
+    .Some(s)
+}
+priv fn pub_next(m: PubRules,before: PubWorld,step: PubStep) -> Option<PubWorld> {
+    let s = before
+    let bug = m.fault
+    match step.op {
+        .Begin => {
+            if !(s.phase is .Idle) || s.active || s.accepted || s.live != PUB_OLD || s.old_dirty ||
+               !(s.outside is .Nobody) || s.client is .Waiting | .Applied { return .None }
+            s.phase = .Published
+            s.active = true
+            s.active_mask = s.active_mask | 2
+            s.pin = PUB_NEW
+            s.pin_mask = PUB_NEW
+            s.sealed = !(bug is .SkipSeal)
+            s.torn = false
+            s.token = .Prior
+            s.foreign = false
+            s.client = .Waiting
+        }
+        .SyncRoot => {
+            if !(s.phase is .Published) { return .None }
+            if !(bug is .SkipRootSync) { s.active_mask = 2 }
+            s.phase = .Rooted
+        }
+        .Check => {
+            if !(s.phase is .Rooted) { return .None }
+            // Nothing has moved, so a conflict here can simply be reported.
+            s.phase = if s.live == PUB_OLD && !s.old_dirty { .Checked } else { .Released }
+        }
+        .Move => {
+            if !(s.phase is .Checked) { return .None }
+            if s.live == PUB_NONE { s.phase = .Blocked; return .Some(s) }
+            s.old = s.live
+            s.old_mask = s.old_mask | s.old
+            s.live = PUB_NONE
+            s.live_mask = s.live_mask | PUB_NONE
+            s.moving = true
+            s.phase = .Moved
+        }
+        .SyncOld => {
+            if !(s.phase is .Moved) { return .None }
+            if !(bug is .SkipOldSync) { s.old_mask = s.old; s.moving = false }
+            s.phase = if s.old == PUB_OLD && !s.old_dirty { .Held } else { .Blocked }
+        }
+        .Link => {
+            if !(s.phase is .Held) { return .None }
+            if s.live != PUB_NONE { s.phase = .Blocked; return .Some(s) }
+            s.live = PUB_NEW
+            s.live_mask = s.live_mask | PUB_NEW
+            s.phase = .Linked
+        }
+        .SyncNote => {
+            if !(s.phase is .Linked) { return .None }
+            if !(bug is .SkipNoteSync) { s.live_mask = s.live; s.moving = false }
+            s.phase = .Placed
+        }
+        .Recheck => {
+            if !(s.phase is .Placed) { return .None }
+            let intact = s.live == PUB_NEW && !s.new_dirty && s.old == PUB_OLD && !s.old_dirty
+            s.phase = if intact || bug is .SkipRecheck { .Ready } else { .Blocked }
+        }
+        .Commit | .CommitLost | .CommitFailed => {
+            if !(s.phase is .Ready) && !(bug is .EarlyDecision && s.phase is .Held) { return .None }
+            if !(s.token is .Prior) { return .None }
+            if !(step.op is .CommitFailed) { s = pub_decide(m,s) }
+            s.loose = step.op is .CommitLost || (step.op is .Commit && bug is .LooseCommit)
+            if step.op is .Commit { s.phase = .Keep }
+            else {
+                s.phase = .Unsure
+                if bug is .UndoUnsure { s = pub_inspect(m,s,true) }
+                if bug is .FailUnsure { s.client = .Failed }
+            }
+        }
+        .Abort => {
+            // A call failed before SQL. The same process undoes its work.
+            if !(s.phase is .Published | .Rooted | .Checked | .Moved | .Held | .Linked | .Placed | .Ready) { return .None }
+            s = pub_inspect(m,s,false)
+        }
+        .Close => { if !(s.phase is .Unsure) { return .None }; s = pub_down(s) }
+        .Open => {
+            if !(s.phase is .Down) { return .None }
+            if s.active { s = pub_inspect(m,s,false) } else { s.phase = .Idle }
+        }
+        .Unhosted => {
+            if !(s.phase is .Down) || !s.active { return .None }
+            if bug is .UnhostedUndo { s = pub_inspect(m,s,true) }
+        }
+        .Settle => { if !(s.phase is .Settle) { return .None }; s.loose = false; s.phase = .Keep }
+        .Keep => {
+            if !(s.phase is .Keep) { return .None }
+            let intact = s.live == PUB_NEW && !s.new_dirty && s.old == PUB_OLD && (!s.old_dirty || bug is .LiveOnly)
+            if !intact { s.phase = .Blocked; return .Some(s) }
+            s.pin = PUB_NONE
+            s.pin_mask = s.pin_mask | PUB_NONE
+            s.phase = .Released
+        }
+        .Unlink => {
+            if !(s.phase is .UndoNew) { return .None }
+            if (s.live != PUB_NEW || s.new_dirty) && !(bug is .BlindUndo) { s.phase = .Blocked; return .Some(s) }
+            s.live = PUB_NONE
+            s.live_mask = s.live_mask | PUB_NONE
+            s.phase = .UndoGap
+        }
+        .Relink => {
+            if !(s.phase is .UndoGap) { return .None }
+            if s.live != PUB_NONE { s.phase = .Blocked; return .Some(s) }
+            s.live = PUB_OLD
+            s.live_mask = s.live_mask | PUB_OLD
+            s.phase = .UndoLinked
+        }
+        .SyncBack => {
+            if !(s.phase is .UndoLinked) { return .None }
+            if !(bug is .SkipUndoSync) { s.live_mask = s.live }
+            s.phase = .UndoSafe
+        }
+        .Release => {
+            if !(s.phase is .UndoSafe) { return .None }
+            if s.live != PUB_OLD || s.old_dirty { s.phase = .Blocked; return .Some(s) }
+            s.old = PUB_NONE
+            s.old_mask = s.old_mask | PUB_NONE
+            s.moving = false
+            s.phase = .Released
+        }
+        .SyncJournal => {
+            if !(s.phase is .Released) { return .None }
+            s.old_mask = s.old
+            s.pin_mask = s.pin
+            s.phase = .Retire
+        }
+        .Rename => {
+            if !(s.phase is .Retire) { return .None }
+            s.active = false
+            s.active_mask = s.active_mask | 1
+            s.phase = .Retired
+        }
+        .SyncRetired => {
+            if !(s.phase is .Retired) { return .None }
+            if !(bug is .SkipRetireSync) { s.active_mask = 1 }
+            s.phase = .Discard
+        }
+        .Discard => {
+            if !(s.phase is .Discard) { return .None }
+            s.old = PUB_NONE
+            s.old_mask = PUB_NONE
+            s.pin = PUB_NONE
+            s.pin_mask = PUB_NONE
+            // If the old name can return, it returns without its manifest.
+            s.torn = s.active_mask != 1
+            s.phase = .Idle
+        }
+        .Reply => {
+            let decided = s.phase is .Keep | .Released | .Retire | .Retired | .Discard
+            if s.client is .Waiting && s.accepted && (decided || (s.phase is .Idle && s.receipt)) { s.client = .Applied }
+            else if s.client is .Lost && s.phase is .Idle && s.receipt { s.client = .Applied }
+            else if s.client is .Waiting && s.phase is .Idle && !s.accepted { s.client = .Failed }
+            else { return .None }
+        }
+        .Kill => { if s.phase is .Down { return .None }; s = pub_down(s) }
+        .Power => return pub_cut(m,s,step)
+        .Replace | .Edit | .OldHandle | .Remove => {
+            if !m.outsiders { return .None }
+            return pub_outside(s,step.op)
+        }
+        .CopyDb | .RestoreDb => {
+            // An earlier copy arrives under another inode, or over this one.
+            if !(s.phase is .Down) || !s.active || s.foreign ||
+               !(if step.op is .CopyDb { m.copies } else { m.restore }) { return .None }
+            s.foreign = step.op is .CopyDb
+            s.token = .Prior
+            s.accepted = false
+            s.receipt = false
+            s.loose = false
+        }
+        .LoseLease => {
+            // The writer stalls before COMMIT and another host may now start.
+            if !m.lease_loss || !(s.phase is .Ready) || !(s.late is .Absent) { return .None }
+            s = pub_down(s)
+            s.late = .Armed
+        }
+        .LateCommit => {
+            if !(s.late is .Armed) { return .None }
+            s.late = .Spent
+            if s.token is .Prior && !s.foreign { s = pub_decide(m,s) }
+        }
+    }
+    .Some(s)
+}
+priv fn pub_plain() -> Vec<PubOp> {
+    [PubOp.Begin,.SyncRoot,.Check,.Move,.SyncOld,.Link,.SyncNote,.Recheck,.Commit,.CommitLost,.CommitFailed,
+     .Abort,.Close,.Open,.Settle,.Keep,.Unlink,.Relink,.SyncBack,.Release,.SyncJournal,.Rename,.SyncRetired,
+     .Discard,.Reply,.Kill,.Replace,.Edit,.OldHandle,.Remove,.CopyDb,.RestoreDb,.Unhosted,.LoseLease,.LateCommit]
+}
+impl verify.Model<PubWorld,PubStep> for PubRules {
+    fn init(_m: Self,mut out: Vec<PubWorld>) { out.push(PubWorld {}) }
+    fn actions(_m: Self,s: PubWorld,mut out: Vec<PubStep>) {
+        for op in pub_plain() { out.push(PubStep {op}) }
+        for live in [1u8,2,4,8] {
+            if (s.live_mask & live) == 0 { continue }
+            for old in [1u8,2,4,8] {
+                if (s.old_mask & old) == 0 { continue }
+                for pin in [1u8,2,4,8] {
+                    if (s.pin_mask & pin) == 0 { continue }
+                    for active in [true,false] { for decided in [true,false] {
+                        out.push(PubStep {op:.Power,live,old,pin,active,decided})
+                    } }
+                }
+            }
+        }
+    }
+    fn step(m: Self,s: PubWorld,step: PubStep) -> Option<PubWorld> { pub_next(m,s,step) }
+    fn check(_m: Self,s: PubWorld,mut broken: Vec<verify.FailureId>) {
+        let quiet = s.outside is .Nobody && !s.foreign
+        let kept = if s.active { s.old } else { PUB_NONE }
+        let pinned = if s.active { s.pin } else { PUB_NONE }
+        // With no journal left, files and database must already agree.
+        if quiet && !s.active && s.phase is .Down | .Idle && s.live != (if s.accepted { PUB_NEW } else { PUB_OLD }) {
+            broken.push(verify.FailureId.invariant("settled",.Custom("file-and-database-differ")))
+        }
+        // Until the decision the accepted bytes have a findable copy.
+        // After it the live name shows the new ones.
+        if quiet && s.accepted && s.live != PUB_NEW {
+            broken.push(verify.FailureId.invariant("decision",.Custom("accepted-file-absent")))
+        }
+        if !s.foreign && !s.accepted && !s.old_gone && s.live != PUB_OLD && kept != PUB_OLD {
+            broken.push(verify.FailureId.invariant("original",.Custom("accepted-bytes-lost")))
+        }
+        if (s.client is .Applied && ((!s.foreign && !s.accepted) || (s.outside is .Nobody && s.live != PUB_NEW))) ||
+           (s.client is .Failed && s.accepted) {
+            broken.push(verify.FailureId.invariant("reply",.Custom("untrue-reply")))
+        }
+        // Bytes another program wrote remain at the note or in the journal.
+        if s.outside is .Wrote && s.live != PUB_OUT && kept != PUB_OUT &&
+           !(s.old_dirty && (s.live == PUB_OLD || kept == PUB_OLD)) &&
+           !(s.new_dirty && (s.live == PUB_NEW || pinned == PUB_NEW)) {
+            broken.push(verify.FailureId.invariant("outsider",.Custom("outside-bytes-lost")))
+        }
+        // Crashes alone must never need a person.
+        if s.phase is .Blocked && quiet {
+            broken.push(verify.FailureId.invariant("recovery",.Custom("blocked-without-interference")))
+        }
+    }
+}
+priv fn pub_file(bit: u8) -> str { match bit { 1 => "none", 2 => "old", 4 => "new", _ => "outside" } }
+priv fn pub_name(step: PubStep) -> str {
+    match step.op {
+        .Begin => "begin", .SyncRoot => "sync-root", .Check => "check", .Move => "move-old", .SyncOld => "sync-old",
+        .Link => "link-new", .SyncNote => "sync-note", .Recheck => "recheck", .Commit => "commit",
+        .CommitLost => "commit-reply-lost", .CommitFailed => "commit-fails", .Abort => "abort", .Close => "close",
+        .Open => "open", .Settle => "settle-db", .Keep => "release-new", .Unlink => "unlink-new", .Relink => "relink-old",
+        .SyncBack => "sync-back", .Release => "release-old", .SyncJournal => "sync-journal", .Rename => "retire",
+        .SyncRetired => "sync-retired", .Discard => "discard", .Reply => "reply", .Kill => "kill",
+        .Replace => "outside-replace", .Edit => "outside-edit", .OldHandle => "outside-old-handle",
+        .Remove => "outside-remove", .CopyDb => "copy-db", .RestoreDb => "restore-db", .Unhosted => "unhosted",
+        .LoseLease => "lose-lease", .LateCommit => "late-commit",
+        .Power => {
+            let live = pub_file(step.live)
+            let old = pub_file(step.old)
+            let journal = if step.active { "kept" } else { "absent" }
+            let db = if step.decided { "kept" } else { "undone" }
+            "power(note=$live,backup=$old,journal=$journal,db=$db)"
+        }
+    }
+}
+impl verify.Named<PubStep> for PubRules {
+    fn action_name(_m: Self,step: PubStep) -> str { pub_name(step) }
+}
+priv fn pub_path(steps: Vec<PubStep>) -> str {
+    let out = ""
+    for step in steps { if !out.is_empty() { out.push(" -> ") }; out.push(pub_name(step)) }
+    out
+}
+priv fn pub_say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+priv fn pub_proved(label: str,rules: PubRules) -> (u64,u64,u32) needs { std.sys.Stdio } {
+    let verdict = verify.spec<PubRules,PubWorld,PubStep>(rules).try_explore(.{name:"publication",max_states:.Some(65536u64)}).verdict
+    if verdict is .Violated {id,witness,..} && witness is .Trace {steps,..} {
+        let path = pub_path(steps)
+        let op = id.op
+        pub_say("publication $label VIOLATED ($op): $path")
+    }
+    // Anything short of an exhaustive proof returns zeros, which no test expects.
+    if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+        pub_say("publication $label states=$states edges=$edges depth=$depth")
+        return (states,edges,depth)
+    }
+    (0,0,0)
+}
+priv fn pub_broken(rules: PubRules) -> (str,str) {
+    let verdict = verify.spec<PubRules,PubWorld,PubStep>(rules).try_explore(.{name:"unsafe publication",max_states:.Some(65536u64)}).verdict
+    if verdict is .Violated {id,witness,..} && witness is .Trace {steps,..} { return (id.op.clone(),pub_path(steps)) }
+    ("none","")
+}
+
+@derive(Copy,Eq)
+priv enum PubGoal { Acknowledged }
+impl verify.Temporal<PubWorld,PubStep,PubGoal,PubOp> for PubRules {
+    fn holds(_m: Self,goal: PubGoal,s: PubWorld) -> bool {
+        match goal { .Acknowledged => s.client is .Applied && !s.active }
+    }
+    fn law(_m: Self,step: PubStep) -> Option<PubOp> { if pub_law(step.op) == 63 { .None } else { .Some(step.op) } }
+    fn law_bit(_m: Self,op: PubOp) -> u8 { pub_law(op) }
+}
+// Failures, crashes and other programs get no promise of happening.
+priv const PUB_FAIR: Vec<PubOp> = [PubOp.Begin,.SyncRoot,.Check,.Move,.SyncOld,.Link,.SyncNote,.Recheck,.Commit,.Close,.Open,.Settle,
+    .Keep,.Unlink,.Relink,.SyncBack,.Release,.SyncJournal,.Rename,.SyncRetired,.Discard,.Reply]
+priv fn pub_law(op: PubOp) -> u8 {
+    for i in 0..PUB_FAIR.len() { if PUB_FAIR[i] == op { return i.to_u8() } }
+    63
+}
+priv fn pub_fair(without: Option<PubOp>) -> Vec<verify.Fairness<PubOp>> {
+    let out: Vec<verify.Fairness<PubOp>> = []
+    for op in PUB_FAIR {
+        if without is .Some(skip) && skip == op { continue }
+        out.push(.Strong {law:op})
+    }
+    out
+}
+
+test "model: publication survives recursive crashes and outside writes" {
+    provide { std.sys.SystemStdio } {
+        assert pub_proved("crashes",PubRules {outsiders:false,copies:false}) == (133,486,17)
+        assert pub_proved("interference",PubRules {}) == (845,3340,20)
+        // The recheck narrows a race that it cannot close. Another program
+        // can write just after it, so omitting it reaches no new state.
+        assert pub_proved("without recheck",PubRules {fault:.SkipRecheck}) == (845,3340,20)
+    }
+}
+
+test "model: publication mistakes have short counterexamples" {
+    for (fault,wanted,trace) in [
+        (PubFault.SkipSeal,"recovery",
+            "begin -> power(note=old,backup=none,journal=kept,db=kept) -> open"),
+        (PubFault.SkipRootSync,"settled",
+            "begin -> sync-root -> check -> move-old -> power(note=none,backup=old,journal=absent,db=kept)"),
+        (PubFault.SkipOldSync,"original",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> power(note=new,backup=none,journal=kept,db=kept)"),
+        (PubFault.SkipNoteSync,"decision",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> power(note=none,backup=old,journal=kept,db=kept)"),
+        (PubFault.SkipUndoSync,"original",
+            "begin -> sync-root -> check -> move-old -> abort -> relink-old -> sync-back -> release-old -> power(note=none,backup=none,journal=kept,db=kept)"),
+        (PubFault.TrustUnchanged,"original",
+            "begin -> sync-root -> check -> move-old -> abort -> relink-old -> kill -> open -> release-old -> power(note=none,backup=none,journal=kept,db=kept)"),
+        (PubFault.SkipRetireSync,"recovery",
+            "begin -> abort -> sync-back -> release-old -> sync-journal -> retire -> sync-retired -> discard -> power(note=old,backup=none,journal=kept,db=kept) -> open"),
+        (PubFault.LooseSeed,"recovery",
+            "begin -> power(note=old,backup=none,journal=kept,db=kept) -> open"),
+        (PubFault.EarlyDecision,"decision",
+            "begin -> sync-root -> check -> move-old -> sync-old -> commit"),
+        (PubFault.TokenApart,"decision",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> kill -> open -> unlink-new"),
+        (PubFault.UndoUnsure,"decision",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit-reply-lost -> unlink-new"),
+        (PubFault.FailUnsure,"reply",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit-reply-lost"),
+        (PubFault.NoBarrier,"settled",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit-reply-lost -> close -> open -> release-new -> sync-journal -> retire -> power(note=new,backup=old,journal=absent,db=undone)"),
+        (PubFault.LooseCommit,"reply",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> reply -> power(note=new,backup=old,journal=kept,db=undone)"),
+        (PubFault.LiveOnly,"outsider",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> outside-old-handle -> release-new -> sync-journal -> retire"),
+        (PubFault.SkipPinCheck,"outsider",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> outside-edit -> power(note=old,backup=old,journal=kept,db=kept) -> open -> sync-back -> release-old -> sync-journal -> retire"),
+        (PubFault.BlindUndo,"outsider",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> abort -> outside-replace -> unlink-new"),
+        (PubFault.AnyDatabase,"reply",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> reply -> kill -> copy-db -> open -> unlink-new"),
+        (PubFault.UnhostedUndo,"decision",
+            "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> kill -> unhosted -> unlink-new"),
+    ] {
+        let (op,path) = pub_broken(PubRules {fault})
+        provide { std.sys.SystemStdio } { pub_say("publication counterexample ($op): $path") }
+        assert op == wanted && path == trace
+    }
+}
+
+test "model: publication needs its lease or a fence, and cannot detect a rewound database" {
+    provide { std.sys.SystemStdio } {
+        let (op,path) = pub_broken(PubRules {lease_loss:true})
+        pub_say("publication without lease ($op): $path")
+        assert op == "decision" && path == "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> lose-lease -> open -> unlink-new -> late-commit"
+        assert pub_proved("fenced",PubRules {lease_loss:true,fence:true}) == (1900,7415,36)
+        let (reply,rewound) = pub_broken(PubRules {restore:true})
+        pub_say("publication with rewound database ($reply): $rewound")
+        assert reply == "reply" && rewound == "begin -> sync-root -> check -> move-old -> sync-old -> link-new -> sync-note -> recheck -> commit -> reply -> kill -> restore-db"
+    }
+}
+
+test "model: publication completes and answers despite unlimited crashes" {
+    let goal: Vec<verify.Property<PubGoal>> = [.EventuallyAlways {pred:.Acknowledged}]
+    let spec = verify.spec<PubRules,PubWorld,PubStep>(PubRules {outsiders:false,copies:false})
+    let g = spec.explore(.{name:"publication",max_states:.Some(4096u64)})
+    spec.liveness_of(g,goal,pub_fair(.None),.{name:"publication completes"})
+    let spare = ""
+    for op in PUB_FAIR {
+        let verdict = spec.try_liveness_of(g,goal,pub_fair(.Some(op)),.{})
+        if verdict is .Violated {witness,..} { assert witness is .Lasso {..}; continue }
+        assert verdict is .Proved
+        spare.push(pub_name(PubStep {op}))
+        spare.push(" ")
+    }
+    // Killing the unsure process also closes it. Discarding is only cleanup.
+    assert spare == "close discard "
+    // Without a receipt, a client whose reply was lost never gets an answer.
+    let silent = verify.spec<PubRules,PubWorld,PubStep>(PubRules {fault:.NoReceipt,outsiders:false,copies:false})
+    let h = silent.explore(.{name:"no receipt",max_states:.Some(4096u64)})
+    let verdict = silent.try_liveness_of(h,goal,pub_fair(.None),.{})
+    if verdict is .Violated {witness,..} && witness is .Lasso {cycle,..} { assert pub_path(cycle) == "open -> kill" }
+    else { assert false }
+}
+
+// Export every distinct recovery input. Claims from earlier owners are
+// stale by construction. File labels denote inodes, so two equal labels
+// mean two links to the very same file, including outside writes.
+priv fn pub_stored(s: PubWorld,bit: u8) -> str {
+    if bit == PUB_OLD && s.old_dirty { return "edited-old" }
+    if bit == PUB_NEW && s.new_dirty { return "edited-new" }
+    pub_file(bit)
+}
+test "edges: publication recovery through both real folder hosts" {
+    let m = PubRules {lease_loss:true,fence:true}
+    let graph = verify.spec<PubRules,PubWorld,PubStep>(m).explore(.{name:"publication",max_states:.Some(65536u64)})
+    assert graph.is_exhausted() && graph.states_len() == 1900
+    let cases: Map<str,str> = Map.new()
+    for i in 0..graph.states_len() {
+        let .Some(s) = graph.get_cloned(i) else { assert false; return }
+        if !s.active || !(s.phase is .Down) { continue }
+        assert !s.torn
+        let token = if s.foreign { "copy" } else {
+            match s.token { .Prior => "prior", .Aborted => "aborted", .Next => "committed", .Other => "unknown" }
+        }
+        let label = "$token " + pub_stored(s,s.live) + " " + pub_stored(s,s.old) + " " + pub_stored(s,s.pin)
+        let result = pub_inspect(m,s,false)
+        let expected = match result.phase {
+            .Settle | .Keep => "keep"
+            .UndoLinked | .UndoNew | .UndoGap => "undo"
+            .Blocked => "refuse"
+            _ => "unexpected"
+        }
+        assert expected != "unexpected"
+        if cases.get_view(label) is .Some(prior) { assert prior == expected;continue }
+        cases.insert(label.clone(),expected.clone())
+        provide { std.sys.SystemStdio } { pub_say("publication-state $label $expected") }
+    }
+    let count = cases.len()
+    provide { std.sys.SystemStdio } { pub_say("publication-count $count") }
+}

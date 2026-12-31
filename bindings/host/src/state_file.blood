@@ -98,6 +98,12 @@ priv fn select_state_journal(file: StoreFile,db: IdentityDb,mode: str)
     check_store(file)?
 }
 
+priv fn require_identity_schema(db: IdentityDb) needs { LocalSql } fails { CliError } {
+    if db.one("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') LIMIT 1",[])?.kind != .Missing {
+        fail store_failure("Unexpected object in the local identity store")
+    }
+}
+
 priv fn open_identities(file: StoreFile) -> IdentityDb needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     check_store(file)?
     let path = file.path
@@ -124,9 +130,7 @@ priv fn open_identities(file: StoreFile) -> IdentityDb needs { std.sys.Fs,std.os
     } else if version < 1 || version > 5 || application != 1296319049 {
         fail store_failure("Unknown identity database format")
     }
-    if db.one("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') LIMIT 1",[])?.kind != .Missing {
-        fail store_failure("Unexpected object in the local identity store")
-    }
+    require_identity_schema(db)?
     if version < 2 {
         db.execute("CREATE TABLE accepted(path TEXT PRIMARY KEY,digest TEXT NOT NULL,modified INTEGER,content BLOB NOT NULL) STRICT;PRAGMA user_version=2")?
     }

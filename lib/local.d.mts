@@ -98,6 +98,8 @@ export interface OpenOptions {
   writeCheck?:'folder'|'events'|'targets';
   /** Persist the SQLite mode. Use WAL only on a local filesystem on a single machine. */
   stateJournal?:'wal'|'delete';
+  /** Opt into a SQLite commit decision for single same-path edits. */
+  commitMode?:'journal'|'sqlite';
   /** Override a leftover host descriptor. Cannot override an OS lock. */
   takeOver?:boolean;
   client?:[name:string,version:string];

@@ -37,6 +37,25 @@ class FolderTests(unittest.TestCase):
                 self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         self.assert_error("invalid_input", LIB.open_folder, self.root, state_journal="off")
 
+    def test_sqlite_publication_is_opt_in_for_one_handle(self):
+        path = self.root / ".mdbase" / "blood" / "blood-v1.sqlite"
+
+        def token():
+            with closing(sqlite3.connect(path)) as conn:
+                return conn.execute("SELECT token FROM local_publication").fetchone()[0]
+
+        with LIB.open_folder(self.root, init={"timezone": "UTC"}, commit_mode="sqlite") as db:
+            record = db.create("Log.md", body="first\n")
+        prior = token()
+        for mode in ("journal", "sqlite", None):
+            with LIB.open_folder(self.root, commit_mode=mode) as db:
+                self.assertEqual(db.get(record)["body"], record["body"])
+                record = db.replace(record, f"after {mode}\n", if_revision=record["revision"])
+            current = token()
+            self.assertEqual(current != prior, mode == "sqlite")
+            prior = current
+        self.assert_error("invalid_input", LIB.open_folder, self.root, commit_mode="off")
+
     def test_held_save_survives_handle_and_resolution(self):
         path = self.root / "Log.md"
         with LIB.open_folder(self.root, init={"timezone": "UTC"}) as db:
