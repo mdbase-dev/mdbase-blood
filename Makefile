@@ -119,7 +119,7 @@ library-interrupt: all native-library build/host-probe
 	MDBASE_TEST_STANDALONE=1 node --no-warnings --test --test-concurrency=1 test/local-interrupt.mjs
 .PHONY: native-peer-tests native-peer-race native-checkout-tests
 native-peer-tests: all native-library build/host-probe
-	node --no-warnings --test --test-concurrency=1 test/native-peer.mjs test/native-peer-files.mjs
+	node --no-warnings --test --test-concurrency=1 test/native-peer.mjs test/native-peer-files.mjs test/native-peer-backup.mjs
 native-peer-race: all native-library
 	node --no-warnings scripts/replica-race.mjs --standalone
 native-checkout-tests: all native-library build/host-probe
@@ -320,13 +320,15 @@ runtime-sdk:
 runtime-worker:
 	scripts/runtime-sdk worker
 
-.PHONY: editor editor-tests editor-storage editor-planner editor-reference editor-integration
+.PHONY: editor editor-tests editor-storage editor-backup editor-planner editor-reference editor-integration
 editor: wasm
 	scripts/editor build
 editor-tests: all node-binding
 	scripts/editor test $(EDITOR_GROUPS)
 editor-storage: wasm
 	scripts/editor storage
+editor-backup: wasm native-library
+	MDBASE_PEER_BINARY="$(CURDIR)/build/mdbase-local" scripts/editor peer-backup
 editor-planner: all
 	node scripts/sdk-crossing.mjs
 editor-reference:

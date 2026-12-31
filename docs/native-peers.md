@@ -72,6 +72,10 @@ Run `make native-peer-tests sdk-file-interrupt`. The interruption test uses the 
 
 ## Use a browser or a second program
 
+For a single file that carries the log and every version of its attachments, [use `peer backup` and `peer restore`](backup.md#restore-a-full-backup-into-a-native-log). Restore previews the affected paths by default.
+
+Use JSON to carry only history or a device queue. These files omit the actual attachment bytes.
+
 ```sh
 field_peer export field/log.db > field/log.json
 field_peer export field/camp.db > field/camp.json

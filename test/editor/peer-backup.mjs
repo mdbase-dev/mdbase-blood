@@ -1,0 +1,62 @@
+// The same production SDK, IndexedDB driver and UI library as the Editor.
+// Transfer only the portable envelope. No shared log, files or engine.
+import 'fake-indexeddb/auto';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as sdk from '@mdbase-dev/sdk/thin-client';
+import {openLibrary,inspectFolder} from './library.mjs';
+import {peerFolder} from './peer-cli.mjs';
+import {unzipSync} from 'fflate';
+
+const bytes=readFileSync('../../build/mdbase.wasm');
+const file=(name,content)=>new File([content],name,{lastModified:12345});
+const one=Uint8Array.of(0,1,255,239),two=one.slice(1),three=Uint8Array.of(145,0,0,14,124,255);
+
+test('Editor to standalone Blood and back with reviewed history, links and three attachment versions',async t=>{
+  const library=await openLibrary(bytes,{database:sdk.uuidv7()});
+  const {call,write}=peerFolder(t);
+  const log='central',files='shared',local='my-files',device='desk',path='river.jpg';
+  await library.fromFolder('Creek',inspectFolder([file('Walk.md','See ![River](river.jpg).\n'),file(path,one)]));
+  const session=await library.open('Creek');
+  t.after(async()=>{await session.close();library.close();});
+  const {client}=session;
+  const image=(await client.files.listPage({})).files[0];
+  await (await client.files.upload(path,two,{fileId:image.id,ifRevision:image.digest})).confirmed;
+  const record=await client.get({path:'Walk.md'});
+  await client.update(record.id,{patch:{site:'Creek'}},{wait:'confirmed'});
+  const source=await session.backup();
+  const preview=call('restore',log,{files},{input:source});
+  assert.equal(preview.attachments,2);
+  assert.deepEqual(preview.changes,[{path:'Walk.md',kind:'Added'},{path,kind:'Added'}]);
+  const restored=write('restore',log,{files,review:preview.review},source);
+  assert.deepEqual(restored.head,session.log.head);
+  assert.deepEqual(restored.stored,{count:2,bytes:one.length+two.length});
+  write('join',device,{device,log});
+  const sync=()=>write('sync',device,{log,files:local,shared_files:files});
+  sync();
+  const target={files:local,file_id:image.id};
+  assert.deepEqual(call('get-file',device,target),two);
+  write('put-file',device,{...target,path,id:'edit-1',if_revision:sdk.revisionOf(two)},three);
+  write('submit',device,{id:'edit-2',mutation:{ops:[{op:'create',path:'Trail.md',id:'trail',body:'[[Walk]]\n'}]}});
+  sync();
+  const next=call('backup',log,{files});
+  const plan=await session.review(next);
+  assert.equal(plan.added,2);
+  assert.deepEqual(plan.changes,[{path:'Trail.md',kind:'Added'},{path,kind:'Changed'}]);
+  assert.deepEqual(await client.files.download(image.id),two);
+  assert.equal((await plan.apply()).added,2);
+  assert.deepEqual(await client.files.download(image.id),three);
+  const walk=await client.get(record.id,{include:{links:true}});
+  assert.equal(walk.links[0].resolution.kind,'file');
+  assert.equal(walk.frontmatter.site,'Creek');
+  const trail=await client.get({path:'Trail.md'},{include:{links:true}});
+  assert.equal(trail.links[0].resolution.path,'Walk.md');
+  assert.deepEqual(unzipSync(await session.folderZip())[path],three);
+  const check=call('restore',log,{files},{input:await session.backup()});
+  assert.equal(check.attachments,3);
+  assert.equal(check.bytes,one.length+two.length+three.length);
+  assert.deepEqual(check.review.to,session.log.head);
+  assert.deepEqual(check.changes,[]);
+  assert.equal(check.added,0);
+});

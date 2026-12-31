@@ -1,0 +1,162 @@
+namespace mdbase
+
+// Export a single verified log snapshot. The peer queue never enters a
+// backup. Historical versions and conflict versions are included even if
+// the live collection no longer refers to their bytes.
+priv fn log_inventory(log: Replica) -> Value fails { CliError } {
+    match try log.backup_manifest() {
+        .Ok(manifest) => move manifest
+        .Err(e) => fail peer_stored_error(e)
+    }
+}
+pub fn ReplicaStore.backup(mut store: ReplicaStore,options: Value) -> std.bytes.Bytes
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    file_input(options,["files"])?
+    refresh_replica(mut store)?
+    let .Some(log) = store.resident.replica else { fail peer_fault("corrupt_store") }
+    let manifest = log_inventory(log)?
+    let archive = log.archive().reply_json()
+    if archive.len() > 67108864 { fail peer_fault("backup_too_large") }
+    let body = backup_header(archive,manifest)
+    let entries = manifest.get("attachments")
+    if !entries.items.is_empty() {
+        let files = device_files(store,options,false)?
+        defer close_attachments(move files)
+        for item in entries.items {
+            let key = item.field("revision")
+            let .Some(bytes) = files.get(key)? else { fail peer_fault("file_missing") }
+            if bytes.len() != item.get("size").u() { fail peer_fault("file_mismatch") }
+            body.push_bytes(bytes.view_of())
+        }
+    }
+    backup_finish(mut body)
+    move body
+}
+
+// Check even a prospective destination without creating the parent. This
+// also keeps a restore from targeting another database's SQLite sidecar.
+priv fn backup_destination(input: str) -> str needs { std.sys.Fs } fails { CliError } {
+    let path = host_absolute(input)?
+    let name = std.path.file_name(input) ?? { fail unsafe_host_path(input) }
+    if name.is_empty() || name == "." || name == ".." || input.ends_with("/") ||
+       path.ends_with("-wal") || path.ends_with("-shm") || path.ends_with("-journal") { fail unsafe_host_path(input) }
+    if path.ends_with("/.mdbase/blood-replica/peer.sqlite") { fail peer_fault("managed_checkout") }
+    let parts = path.split("/")
+    let dir = ""
+    for i in 0..parts.len()-1 {
+        if parts[i].is_empty() { continue }
+        dir.push("/")
+        dir.push(parts[i])
+        let .Some(info) = journal_stat(dir)? else { return move path }
+        if info.kind != .Dir { fail unsafe_host_path(dir) }
+    }
+    let _ = require_regular(path)?
+    check_sidecars(path)?
+    move path
+}
+priv fn existing_log(path: str,apply: bool) -> bool needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    if journal_stat(path)? is .None { return false }
+    let file = peer_file(path,false,true)?
+    let db = sql_connection(file.path,!apply)?
+    defer close_identities(move db)
+    db.execute("PRAGMA busy_timeout=15000;PRAGMA trusted_schema=OFF")?
+    let ready = peer_installed(db)?
+    check_store(file)?
+    ready
+}
+priv fn portable_plan(b: PortableBackup,before: Value,head: Value,options: Value) -> Value fails { CliError } {
+    let target = b.log.head()
+    let proof = single("from",head.clone()).with("to",target.clone())
+    if options.peek("review") is .Some(expected) && !expected.strict(proof) {
+        // A crash after COMMIT can lose the reply. Replaying that review
+        // may repair missing bytes but cannot introduce a further edit.
+        let from = expected.get("from")
+        if !expected.has("from") || !head.strict(target) || !expected.get("to").strict(target) ||
+            (!(from.kind is .Null) && !b.log.includes(from)) || expected.keys.len() != 2 {
+            fail peer_fault("review_changed")
+        }
+    }
+    if head.kind is .Object && !b.log.includes(head) { fail peer_fault("diverged") }
+    let plan = match try backup_changes(before,b.log.history.state()) {
+        .Ok(out) => move out
+        .Err(e) => fail peer_stored_error(e)
+    }
+    let prior = if head.kind is .Object { head.get("seq").i() } else { 0i64 }
+    plan.put("added",integer(target.get("seq").i()-prior))
+    plan.put("collection",string(b.log.collection))
+    plan.put("review",move proof)
+    plan.put("bytes",b.manifest.get("bytes"))
+    plan.put("attachments",integer(b.manifest.get("attachments").items.len().to_i64()))
+    plan.put("applied",boolean(false))
+    move plan
+}
+
+// Validate the envelope, history, every digest and the reviewed prefix
+// before writing anything. Publish immutable bytes first. The log is the
+// sole commit point. A retry can reuse any subset of the bytes.
+priv fn restore_bytes(b: PortableBackup,options: Value) -> Value needs { std.sys.Fs,std.os.Libc,LocalSql }
+    fails { CliError } {
+    let count = CopyCount {}
+    let entries = b.manifest.get("attachments")
+    if entries.items.is_empty() { return copy_report(count) }
+    let files = AttachmentStore.open(options.field("files"),true)?
+    defer close_attachments(move files)
+    for item in entries.items {
+        let key = item.field("revision")
+        let bytes = match try b.object(key) {
+            .Ok(data) => move data
+            .Err(e) => fail peer_stored_error(e)
+        }
+        if files.put(key,bytes)? {
+            count.count += 1
+            count.bytes += bytes.len().to_i64()
+        }
+    }
+    copy_report(count)
+}
+priv fn extend_from_backup(mut store: ReplicaStore,b: PortableBackup,options: Value,apply: bool) -> Value
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    let .Some(current) = store.resident.replica else { fail peer_fault("corrupt_store") }
+    if !current.device.is_empty() { fail peer_fault("wrong_endpoint") }
+    if current.collection != b.log.collection { fail peer_fault("wrong_collection") }
+    let plan = portable_plan(b,current.history.state(),current.head(),options)?
+    if !apply { return move plan }
+    let version = store.resident.version
+    plan.put("stored",restore_bytes(b,options)?)
+    let command = single("action",string("extend")).with("if_version",integer(version)).with("state",b.log.archive())
+    let reply = store.command(command)?
+    if !reply.get("valid").yes() { return move reply }
+    plan.put("applied",boolean(true))
+    plan.put("head",reply.get("head"))
+    move plan
+}
+pub fn restore_log(path: str,options: Value,move bytes: std.bytes.Bytes,apply: bool) -> Value
+    needs { LibraryHost } fails { CliError } {
+    file_input(options,["files","review"])?
+    let b = match try PortableBackup.open(move bytes) {
+        .Ok(backup) => move backup
+        .Err(e) => fail peer_stored_error(e)
+    }
+    let destination = backup_destination(path)?
+    if options.has("files") {
+        if options.field("files").is_empty() { fail peer_fault("invalid_request") }
+        let auxiliary = host_absolute(options.field("files"))?
+        separate_database(destination,auxiliary)?
+        let _ = backup_destination(options.field("files"))?
+    } else if apply && !b.manifest.get("attachments").items.is_empty() {
+        fail peer_fault("file_store_required")
+    }
+    if existing_log(destination,apply)? {
+        let store = ReplicaStore.open(destination,single("read_only",boolean(!apply)))?
+        defer close_replica_store(move store)
+        return extend_from_backup(mut store,b,options,apply)?
+    }
+    let plan = portable_plan(b,single("files",obj()),nil(),options)?
+    if !apply { return move plan }
+    plan.put("stored",restore_bytes(b,options)?)
+    let created = ReplicaStore.open(destination,single("state",b.log.archive()))?
+    defer close_replica_store(move created)
+    plan.put("applied",boolean(true))
+    plan.put("head",b.log.head())
+    move plan
+}

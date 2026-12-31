@@ -50,9 +50,10 @@ case "$mode" in
   setup) exit 0 ;;
   build) exec node bundle.mjs ;;
   test|storage) node storage.mjs ;;
+  peer-backup) exec node peer-backup.mjs ;;
   reference) exec node gate.mjs reference "$@" ;;
   strict|files|gate|integration) ;;
-  *) echo 'Usage: scripts/editor [test|gate|strict|reference|setup|files|storage|integration|build] [groups or vitest arguments]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/editor [test|gate|strict|reference|setup|files|storage|peer-backup|integration|build] [groups or vitest arguments]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == storage ]]; then exit 0; fi
 tests=(src/App.native-gateway.test.tsx src/AttachmentUpload.test.tsx src/attachment-access.test.tsx)

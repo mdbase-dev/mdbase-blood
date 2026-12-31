@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 static _Thread_local int transaction;
 static _Thread_local int replica;
@@ -20,7 +21,11 @@ static void interrupt_after(const char *point) {
     if (pause && !strcmp(pause,point)) {
         fputs("paused\n",stdout);
         fflush(stdout);
-        if (fgetc(stdin)==EOF) abort();
+        // Binary imports consume stdin through EOF before their first write.
+        if (getenv("MDBASE_TEST_GATE_FD3")) {
+            char go;
+            if (read(3,&go,1)!=1) abort();
+        } else if (fgetc(stdin)==EOF) abort();
     }
     const char *cut = getenv("MDBASE_TEST_KILL_AFTER");
     if (cut && !strcmp(cut,point)) raise(SIGKILL);

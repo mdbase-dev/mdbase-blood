@@ -33,6 +33,62 @@ printf '%s\n' '{"op":"update","id":"Tasks/Print maps.md","patch":{"title":"Print
 
 New records created through Editor generally have UUIDs. For imported files, the initial IDs can be paths. Copy the ID and revision from `inspect`. Set `if_revision` on the operation to reject a stale edit. `edit` takes one operation, an array of operations or a mutation containing `ops`, just like [exchange edit](exchange.md). The mutation ID must be new. A failed operation, unconfirmed edit or missing file object produces no backup on stdout. Use **Apply updates** on the original collection to review the resulting extension or **Open log or backup** for a separate copy.
 
+## Restore a full backup into a native log
+
+Run `make native-library`. The standalone program can install a full Editor
+download in two fresh SQLite files. Later downloads can extend the same log.
+Start in a private directory. Keep the original download.
+
+```sh
+field_peer() { build/mdbase-local peer "$@"; }
+field_peer restore field/log.db '{"files":"field/files.db"}' < creek.blood > preview.json
+cat preview.json
+```
+
+Review `changes` and the two heads in `review`. `from` is null for a new log.
+`added` counts new history entries, so a new log with only initial files can
+have zero added entries. `attachments` and `bytes` count unique objects across
+the **whole history**. Preview creates neither database. To apply that exact
+review with jq installed, run
+
+```sh
+options=$(jq -ce 'select(.valid) | {files:"field/files.db",review}' preview.json) &&
+  field_peer restore field/log.db "$options" --apply < creek.blood
+```
+
+The target must be new or a verified prefix of the download. A different
+collection, a fork, a shorter history or a device database is refused.
+Supplying `review` also rejects a different download or a changed prefix.
+An exact retry at the target head can repair missing objects without
+appending entries. Omitting `review` with `--apply` still checks the prefix
+but permits any current prefix of the download. A separate `files` database
+is required for applying a backup containing attachments.
+
+Use [join and sync](native-peers.md#share-attachment-bytes) to edit from
+another device. After syncing, export the log to a **new** file. The shell
+truncates redirected output before starting the command.
+
+```sh
+field_peer backup field/log.db '{"files":"field/files.db"}' > later.blood
+```
+
+Open `later.blood` as a copy or review the update in the original Editor.
+An export includes confirmed log history. Pending edits on other devices
+must reach the log first. Missing historical bytes fail the export before
+any backup data reaches stdout. Diagnostics go to stderr.
+
+Restore verifies the complete input before writing, stores immutable bytes,
+then publishes the log under SQLite's write lock. If a process dies or a
+concurrent writer wins, some verified bytes can remain unreferenced.
+Retry the same review after a lost reply. After `review_changed`,
+`concurrent_modification` or `store_exists`, preview again and check the
+new contents. For a fork, restore to another location.
+
+In a Blood application, use `log.backup(options)` and
+`mdbase.restore_log(path,options,move data,apply)`. Run `make native-peer-tests`
+for interrupted restores and writer races, and `make editor-backup` for an
+Editor to native to Editor round trip using the SDK and IndexedDB test driver.
+
 ## Carry attachment bytes through an exchange
 
 For live peers, [sharedFiles](sdk.md#exchange-bytes-between-independent-devices) can copy current attachment bytes into each device on sync. Seed its shared store with `backup.restoreFiles(sharedFiles)` when starting from an existing backup. A receiver that has only current revisions may be missing files required for a full historical backup. Keep the shared store with the log.

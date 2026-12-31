@@ -194,17 +194,10 @@ export async function openLibrary(bytesOrModule,{database='mdbase-blood-local-ed
         check(added>0,'This collection already has every change in that file.');
         const after=incoming.view().confirmed;
         await materialized(after,backup??objects);
-        const sources=state=>{
-          const map=new Map(Object.entries(state.files));
-          for(const {path,content} of Object.values(state.objects??{}))map.set(path,content.revision);
-          return map;
-        };
-        const a=sources(before),b=sources(after);
-        const changes=[];
-        for(const path of new Set([...a.keys(),...b.keys()])){
-          if(a.get(path)===b.get(path))continue;
-          changes.push({path,kind:!a.has(path)?'Added':!b.has(path)?'Removed':'Changed'});
-        }
+        const view=({files,ids,objects})=>({files,ids,objects});
+        const review=engine({op:'backup_changes',before:view(before),after:view(after)});
+        check(review.valid,'Could not compare the two collections.');
+        const {changes}=review;
         return {added,changes,async apply(){
           // Let Editor drain gestures made while the review was open.
           // A changed local prefix invalidates the review, including on

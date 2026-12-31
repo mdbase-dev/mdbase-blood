@@ -1,0 +1,82 @@
+namespace mdbase
+
+// A portable update may carry edits, moves, attachments and resources.
+// Compare visible paths from two replayed states. Metadata-only changes to
+// the history still advance the log even when no path changes.
+priv struct BackupPaths {
+    names: Vec<str> = []
+    contents: Map<str,str> = Map.new()
+}
+priv fn path_version(mut paths: BackupPaths,path: str,move token: str) fails { WriteError } {
+    if path.is_empty() || paths.contents.get_view(path).is_some() { fail rejection("invalid_archive") }
+    paths.names.push(path.clone())
+    paths.contents.insert(path.clone(),move token)
+}
+priv fn backup_paths(state: Value) -> BackupPaths fails { WriteError } {
+    let paths = BackupPaths {}
+    let ids: Map<str,str> = Map.new()
+    if state.peek("ids") is .Some(index) {
+        checked_arg(index.kind is .Object)?
+        for i in 0..index.keys.len() {
+            let path = index.items[i]
+            checked_arg(path.kind is .Text && !ids.get_view(path.text).is_some())?
+            ids.insert(path.text.clone(),index.keys[i].clone())
+        }
+    }
+    let .Some(files) = state.peek("files") else { fail rejection("invalid_request") }
+    checked_arg(files.kind is .Object)?
+    for i in 0..files.keys.len() {
+        let path = files.keys[i].clone()
+        let file = files.items[i]
+        checked_arg(file.kind is .Text)?
+        let id = ids.get(path) ?? ""
+        let key = revision(file.text)
+        path_version(mut paths,path,"text:$key:$id")?
+    }
+    if state.peek("objects") is .Some(group) {
+        checked_arg(group.kind is .Object)?
+        for i in 0..group.keys.len() {
+            let id = group.keys[i]
+            let row = group.items[i]
+            let kind = row.field("kind")
+            let content = row.get("content")
+            checked_arg(history_hash(content.get("revision")))?
+            let key = content.field("revision")
+            path_version(mut paths,row.field("path"),"$kind:$key:$id")?
+        }
+    }
+    move paths
+}
+pub fn backup_changes(before: Value,after: Value) -> Value fails { WriteError } {
+    let a = backup_paths(before)?
+    let b = backup_paths(after)?
+    let names = a.names.clone()
+    for path in b.names {
+        if !a.contents.get_view(path).is_some() { names.push(path.clone()) }
+    }
+    names.sort()
+    let changes = list()
+    for path in names {
+        let old = a.contents.get(path) ?? ""
+        let next = b.contents.get(path) ?? ""
+        if old == next { continue }
+        let kind = if old.is_empty() { "Added" } else if next.is_empty() { "Removed" } else { "Changed" }
+        changes.items.push(single("path",string(path)).with("kind",string(kind)))
+    }
+    valid_result(true).with("changes",move changes)
+}
+
+test "a backup review reports path, identity and byte changes in stable order" {
+    let a = flow("{files:{x.md:a,old.md:b,kept.md:c},ids:{one:x.md}}")?
+    let b = flow("{files:{x.md:a,new.md:b,kept.md:c},ids:{two:x.md}}")?
+    let changes = backup_changes(a,b)?.get("changes")
+    assert changes.strict(flow("[{path:new.md,kind:Added},{path:old.md,kind:Removed},{path:x.md,kind:Changed}]")?)
+    let record = single("path",string("a.jpg")).with("kind",string("ordinary"))
+    let old = record.with("content",single("revision",string(revision("old"))))
+    let next = record.with("content",single("revision",string(revision("new"))))
+    let x = a.with("objects",single("img",move old))
+    let y = a.with("objects",single("img",move next))
+    assert backup_changes(x,y)?.get("changes").strict(flow("[{path:a.jpg,kind:Changed}]")?)
+    assert backup_changes(y,y)?.get("changes").items.is_empty()
+    assert (try backup_changes(a,obj())) is .Err
+}
