@@ -189,6 +189,51 @@ test('full archive extension exceeds a page, replays before publish and never ov
   assert.deepEqual(synced.view().visible,get('view',file).visible);
 });
 
+test('an invalid two-entry page leaves no revision reservation in the long-lived SQLite service',async t=>{
+  const [log,peer]=files(t);
+  const text=fs.readFileSync(new URL('fixtures/sizes-3e5f5d2-log.json',import.meta.url),'utf8').trim();
+  const old=ReplicaLog.restore(wasm,text),{collection,initial,entries}=parse(text);
+  const seed={collection,initial};
+  const fresh=new Replica(native,{...seed,device:'another'});
+  const op=entries[1].request.mutation.ops[0];
+  assert.equal(fresh.submit('other-size',op).state,'pending');
+  const replacement=fresh.offer().packet;
+  const {packet}=old.read(fresh.head);
+  assert.equal(packet.entries.length,2);
+  for(const [file,action] of [[log,'append'],[peer,'receive']]){
+    call('init',file,action==='append'?seed:{...seed,device:'desk'});
+    const {send,greeting}=await serve(t,file);
+    assert.equal(greeting.version,0);
+    const refusal=await send({action,packet});
+    assert.equal(refusal.error?.code,'inconsistent_size');
+    assert.deepEqual((await send({action:'status'})).head,greeting.head);
+    const second=await send({action,packet:replacement,if_version:0});
+    assert.equal(second.status,'applied',formatReply(second));
+    assert.equal(second.version,1);
+    assert.deepEqual((await send({action:'view'})).confirmed.objects.q.content,op.content);
+    assert.equal(get('status',file).version,1);
+    assert.deepEqual(get('view',file).confirmed.objects.q.content,op.content);
+  }
+});
+
+test('full archive extension rejects a contradictory size before either host writes SQLite',async t=>{
+  const text=fs.readFileSync(new URL('fixtures/sizes-3e5f5d2-log.json',import.meta.url),'utf8').trim();
+  const {collection,initial}=parse(text);
+  const prior=ReplicaLog.restore(wasm,text);
+  const [log]=files(t);
+  call('init',log,{collection,initial});
+  const db=open(t,StoredReplicaLog.open(native,log));
+  for(const seq of [0,1]){
+    const before=db.serialize();
+    assert.equal(db.head.seq,seq);
+    assert.throws(()=>db.extend(text),{code:'inconsistent_size'});
+    call('extend',log,parse(text),true,'inconsistent_size');
+    assert.equal(get('status',log).version,seq);
+    assert.equal(db.serialize(),before);
+    if(!seq)assert.equal(db.append(prior.read(db.head,{limit:1}).packet).status,'applied');
+  }
+});
+
 test('read-only handles cannot edit, a copied seed retains integer identity and malformed streams recover',async t=>{
   const [log,a,b]=files(t);
   const wide=9007199254740993n;

@@ -30,6 +30,7 @@ priv fn RecordHistory.bind_request(h: RecordHistory,change: Value) -> Value {
     change.with("ops",move ops)
 }
 priv fn Replica.test_capture(mut s: Replica,change: Value,editor: bool) fails { WriteError } {
+    check_submission_sizes(s,change)?
     let .Some(draft) = s.draft.take() else { s.history.test_submission(change,editor)?; return }
     let result = try draft.current.test_submission(change,editor)
     s.draft = .Some(move draft)
@@ -160,10 +161,11 @@ priv fn Replica.has_queued(s: Replica,request: Value) -> bool {
     false
 }
 
-priv fn Replica.stage_received(mut s: Replica,row: Value,proposal: bool) -> Value fails { WriteError } {
+priv fn Replica.stage_received(mut s: Replica,row: Value,proposal: bool,mut lengths: Map<str,u64>) -> Value fails { WriteError } {
     let request = row.get("request")
     let id = request.field("id")
     if (try s.decisions.get(id)) is .Ok && !s.has_queued(request) { fail rejection("mutation_collision") }
+    check_lengths(s.lengths,mut lengths,request.get("mutation").get("ops"))?
     s.stage_row(row,proposal)?
 }
 
@@ -197,12 +199,13 @@ pub fn Replica.receive(mut s: Replica,packet: Value,service: bool) -> Value fail
     if service && start != before { return valid_result(true).with("status",string("head_moved")) }
     let plans = list()
     let acknowledged: Set<str> = Set.new()
+    let lengths: Map<str,u64> = Map.new()
     s.history.begin_change()
     for i in before-start..count {
         let row = rows.items[i]
         let request = row.get("request")
         let id = request.field("id")
-        match try s.stage_received(row,service) {
+        match try s.stage_received(row,service,mut lengths) {
             .Ok(result) => plans.items.push(move result)
             .Err(error) => {
                 s.history.restore()
@@ -256,6 +259,10 @@ pub fn Replica.exchange(mut s: Replica,input: Value) -> Value fails { WriteError
         "offer" if !service => s.prepare(input)?
         "receive" if !service => s.receive(input.get("packet"),false)?
         "read" if service => s.read_page(input)?
+        "check_extension" if service => {
+            let n = s.extension_length(input.get("after"))?
+            valid_result(true).with("added",integer(n.to_i64()))
+        }
         "append" if service => s.receive(input.get("packet"),true)?
         _ => fail rejection("invalid_request")
     }

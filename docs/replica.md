@@ -48,11 +48,15 @@ try {
 
 On subsequent runs use `ReplicaFolder.open(engine,directory)` for each folder and `new StoredReplicaLog(engine,'survey.sqlite',{collection})`. Each folder stores the peer and its saved file observation under `.mdbase/blood-replica/`. Keep that directory private. It contains the original documents, rejected work and earlier versions. Do not copy its contents into an active peer, move a registered directory or place the SQLite log inside a managed folder.
 
-`capture()` commits outside changes to the offline queue. `submit(key,edits,options)` captures first, then plans an API edit and updates disk through the journal. `sync(log)` captures, exchanges and writes the resulting view. To query it, use `asCollection()`. A separate host cannot open the folder while the peer holds its lock. Close all handles when finished. Monitor disk changes yourself or explicitly call these methods. No watcher or server starts.
+`capture()` commits outside changes to the offline queue. A new `submit(key,edits,options)` captures first, then plans an API edit and updates disk through the journal. Repeating your own mutation key looks up its receipt, including a rejection still held for review. Use a new key for a correction. `sync(log)` captures, exchanges and writes the resulting view. To query it, use `asCollection()`. A separate host cannot open the folder while the peer holds its lock. Close all handles when finished. Monitor disk changes yourself or explicitly call these methods. No watcher or server starts.
 
 Use `folder.serialize()` for a portable archive. It includes only observed edits. Call `capture()` before exporting outside changes. For every received page the folder verifies both its confirmed and tentative state before advancing SQLite. This keeps an attachment descriptor, or a note path that is also a parent directory, from making the folder impossible to reopen. A previous valid page can still commit.
 
 `StoredReplicaLog.open(engine,path)` opens an existing log and discovers its collection. `log.extend(text)` replays a full portable archive, checks the live log as a prefix and publishes all new entries in one SQLite transaction. A competing writer forces another prefix check. Only a verified continuation can succeed.
+
+An attachment revision identifies one byte sequence. Every blob descriptor for it must declare the same size, even after a move, deletion or replacement. This applies across file IDs. A contradiction gives `inconsistent_size` on submission, while preparing a pending edit after a sync, or before publishing an incoming page or archive extension. `ReplicaLog.extensionLength(after)` checks this rule and the exact prefix before returning the number of entries to append. The host still checks the actual byte length and digest separately.
+
+Older portable archives with a contradictory entry can still be opened and inspected. Their receipts and checksums keep their original meanings. A backup or repair that depends on the two descriptions refuses the inconsistent history. Keep the original archive and private objects when recovering documents. Submitting a correction at the end cannot remove an earlier entry from the history.
 
 ### Review and recovery
 

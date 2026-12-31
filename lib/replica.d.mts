@@ -77,6 +77,7 @@ export class ReplicaLog extends Endpoint implements Transport {
   constructor(engine:Engine,options:LogOptions);
   readonly device:undefined;
   static restore(engine:Engine,text:string):ReplicaLog;
+  extensionLength(after:Head):number;
   append(packet:Packet):Accepted;
   read(after:Head,options?:PageOptions):Page;
 }

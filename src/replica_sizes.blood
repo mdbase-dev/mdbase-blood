@@ -1,0 +1,73 @@
+namespace mdbase
+
+// A blob revision names immutable plaintext across all file identities,
+// including deleted files and earlier versions. Check this protocol rule
+// separately from Connect's planner, which can return a no-op for the
+// same revision even when a caller describes its size incorrectly.
+priv fn revision_content(op: str) -> bool {
+    match op {
+        "file_put" | "file_attach" | "ordinary_attachment_continuation" |
+        "unindexed_markdown_put" | "record_to_unindexed_markdown" => true
+        _ => false
+    }
+}
+
+priv fn seed_lengths(initial: Value,restoring: bool) -> Map<str,u64> fails { WriteError } {
+    let sizes: Map<str,u64> = Map.new()
+    for name in ["objects","file_tombstones"] {
+        let .Some(objects) = initial.peek(name) else { continue }
+        for item in objects.items {
+            let content = item.get("content")
+            if content.field("kind") != "blob" { continue }
+            let key = content.field("revision")
+            let size = content.get("size").u()
+            if (try sizes.get(key)) is .Ok(old) {
+                if !restoring && old != size { fail rejection("inconsistent_size") }
+            } else { sizes.insert(move key,size) }
+        }
+    }
+    move sizes
+}
+
+// Keep only the assignments introduced by this page or draft. A refused
+// page or queue member drops its tentative assignments with its edits.
+priv fn check_lengths(known: Map<str,u64>,mut extra: Map<str,u64>,ops: Value) fails { WriteError } {
+    for op in ops.items {
+        if !revision_content(op.field("op")) { continue }
+        let .Some(content) = op.peek("content") else { continue }
+        if content.field("kind") != "blob" || !file_count(content.get("size")) { continue }
+        let key = content.field("revision")
+        let size = content.get("size").u()
+        if (try known.get(key)) is .Ok(old) {
+            if old != size { fail rejection("inconsistent_size") }
+        } else if (try extra.get(key)) is .Ok(prior) {
+            if prior != size { fail rejection("inconsistent_size") }
+        } else { extra.insert(move key,size) }
+    }
+}
+
+// Restoring a complete, previously saved history is allowed. Importing
+// its suffix into another log is a new publication, just like append.
+// Replaying the archive rebuilt this high-water mark, even for a suffix
+// longer than one exchange page.
+pub fn Replica.extension_length(s: Replica,after: Value) -> u64 fails { WriteError } {
+    if !s.includes(after) { fail rejection("diverged") }
+    let seq = after.get("seq").u()
+    if s.last_size_conflict > seq { fail rejection("inconsistent_size") }
+    s.entries.items.len()-seq
+}
+
+priv fn plan_sized_draft(mut draft: ReplicaDraft,change: Value) -> Value fails { WriteError } {
+    let extra: Map<str,u64> = Map.new()
+    check_lengths(draft.lengths,mut extra,change.get("ops"))?
+    let plan = draft.current.replica_plan(change,false)?
+    for (key,size) in extra.entries() { draft.lengths.insert(key.clone(),size) }
+    move plan
+}
+
+priv fn check_submission_sizes(s: Replica,change: Value) fails { WriteError } {
+    let extra: Map<str,u64> = Map.new()
+    if s.draft is .Some(draft) {
+        check_lengths(draft.lengths,mut extra,change.get("ops"))?
+    } else { check_lengths(s.lengths,mut extra,change.get("ops"))? }
+}

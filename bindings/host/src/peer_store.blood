@@ -125,8 +125,10 @@ priv fn apply_extension(mut session: Session,request: Value) -> Value {
     }
     if !current.device.is_empty() || !other.device.is_empty() { return reject("wrong_endpoint") }
     if other.collection != current.collection { return reject("wrong_collection") }
-    if !other.includes(current.head()) { return reject("diverged") }
-    let added = other.entries.items.len() - current.entries.items.len()
+    let added = match try other.extension_length(current.head()) {
+        .Ok(n) => n
+        .Err(e) => return e.result()
+    }
     let answer = other.reply(valid_result(true).with("added",integer(added.to_i64())),false)
     if added != 0 { session = Session {version:session.version+1,replica:.Some(move other)} }
     answer.with("version",integer(session.version))

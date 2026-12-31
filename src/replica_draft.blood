@@ -11,12 +11,13 @@ pub struct Tentative {
 }
 pub struct ReplicaDraft {
     current: RecordHistory
+    lengths: Map<str,u64> = Map.new()
     outcomes: Vec<Tentative> = []
 }
 pub fn ReplicaDraft.extend(mut draft: ReplicaDraft,queue: Value,n: u64) {
     while draft.outcomes.len() < n {
         let request = queue.items[draft.outcomes.len()]
-        match try draft.current.replica_plan(request.get("mutation"),false) {
+        match try plan_sized_draft(mut draft,request.get("mutation")) {
             .Ok(plan) => {
                 let changes: Vec<str> = []
                 for effect in plan.get("effects").items {
@@ -30,7 +31,7 @@ pub fn ReplicaDraft.extend(mut draft: ReplicaDraft,queue: Value,n: u64) {
 }
 pub fn Replica.work(mut s: Replica) -> ReplicaDraft {
     if s.draft.take() is .Some(draft) { return draft }
-    ReplicaDraft {current:s.history.clone()}
+    ReplicaDraft {current:s.history.clone(),lengths:s.lengths.clone()}
 }
 pub fn Replica.project(mut s: Replica) {
     if s.pending.items.is_empty() { return }

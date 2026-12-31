@@ -10,6 +10,8 @@ pub struct Replica {
     genesis: str
     history: RecordHistory
     entries: Value = list()
+    lengths: Map<str,u64> = Map.new()
+    last_size_conflict: u64 = 0
     positions: Map<str,u64> = Map.new()
     latest: Value = obj()
     touched: Map<str,u64> = Map.new()
@@ -25,13 +27,17 @@ pub fn replica_name(name: str) -> bool {
     !name.is_empty() && name.len() <= 256 && !name.contains("\u{0}")
 }
 pub fn new_replica(collection: str,device: str,initial: Value) -> Replica fails { WriteError } {
+    replica_from_seed(collection,device,initial,false)?
+}
+priv fn replica_from_seed(collection: str,device: str,initial: Value,restoring: bool) -> Replica fails { WriteError } {
     checked_arg(replica_name(collection) && (device.is_empty() || replica_name(device)))?
     let history = open_history(initial)?
     let seed = history.state()
     let anchor = single("format",string("mdbase-blood/genesis/1"))
     anchor.put("collection",string(collection))
     anchor.put("initial",seed.clone())
-    Replica {collection:collection.clone(),device:device.clone(),initial:move seed,
+    let sizes = seed_lengths(seed,restoring)?
+    Replica {collection:collection.clone(),device:device.clone(),initial:move seed,lengths:move sizes,
         genesis:digest(anchor),history:move history}
 }
 pub fn Replica.at(s: Replica,n: u64) -> Value {
@@ -133,6 +139,16 @@ pub fn Replica.publish(mut s: Replica,n: u64,planned: Value) {
         if effect.has("id") { put_indexed(mut s.latest,mut s.touched,effect.field("id"),integer(n.to_i64())) }
     }
     for op in request.get("mutation").get("ops").items {
+        // Old archives still replay their exact, verified decisions. Keep
+        // the first declared size. Backup and repair independently reject
+        // any historical contradiction instead of trusting either length.
+        if revision_content(op.field("op")) && op.peek("content") is .Some(content) && content.field("kind") == "blob" {
+            let key = content.field("revision")
+            let size = content.get("size").u()
+            if (try s.lengths.get(key)) is .Ok(first) {
+                if first != size { s.last_size_conflict = n }
+            } else { s.lengths.insert(move key,size) }
+        }
         if op.field("op") == "conflict_dismiss" {
             let prior = std.mem.replace(mut s.conflicts,list())
             for unresolved in move prior.items {
@@ -164,7 +180,7 @@ pub fn open_replica(state: Value) -> Replica fails { WriteError } {
     history_fields(state,["format","collection","device","initial","entries","pending","rejected","checksum"])?
     if state.field("format") != "mdbase-blood/replica/1" ||
         state.field("checksum") != digest(state.without("checksum")) { fail rejection("invalid_archive") }
-    let s = new_replica(state.field("collection"),state.field("device"),state.get("initial"))?
+    let s = replica_from_seed(state.field("collection"),state.field("device"),state.get("initial"),true)?
     if state.has("device") && s.device.is_empty() { fail rejection("invalid_archive") }
     let .Some(entries) = state.peek("entries") else { fail rejection("invalid_archive") }
     if entries.kind != .List { fail rejection("invalid_archive") }

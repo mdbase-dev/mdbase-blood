@@ -131,7 +131,7 @@ test('extend over two pages in one generation and reject an invalid or divergent
   const target=new StoredReplicaLog(native,b,options);
   t.after(()=>{peer.close();target.close();});
   assert.throws(()=>StoredReplicaLog.open(wasm,a),{code:'wrong_endpoint'});
-  const original=target.serialize();
+  const original=target.serialize(),start=target.head;
   for(let i=0;i<67;i++)writer.submit('move'+i,add('note'+i));
   await writer.sync(source);
   assert.throws(()=>target.extend(source.serialize().replace('note65','broken')),{code:'invalid_archive'});
@@ -140,11 +140,14 @@ test('extend over two pages in one generation and reject an invalid or divergent
   assert.equal(target.generation,0);
   assert.deepEqual(target.extend(source.serialize()),{added:67,head:source.head});
   assert.equal(target.generation,1);
+  assert.equal(target.extensionLength(start),67);
+  assert.equal(target.extensionLength(source.head),0);
   assert.equal(target.extend(source.serialize()).added,0);
   assert.throws(()=>target.extend(original),{code:'diverged'});
   const fork=new ReplicaLog(wasm,options);
   await peer.submit('first',add('fork'));
   await peer.sync(fork);
+  assert.throws(()=>target.extensionLength(fork.head),{code:'diverged'});
   assert.throws(()=>target.extend(fork.serialize()),{code:'diverged'});
   assert.equal(target.generation,1);
   target.close();
@@ -162,7 +165,7 @@ test('competing commit between extension check and publication cannot be overwri
   const fork=new Replica(wasm,client),winner=new Replica(wasm,{...options,device:'south'});
   winner.submit('a',add('winner'));
   fork.submit('b',add('fork'));await fork.sync(next);
-  const target=StoredReplicaLog.open(racing(native,'read',()=>first.append(winner.offer().packet)),file);
+  const target=StoredReplicaLog.open(racing(native,'check_extension',()=>first.append(winner.offer().packet)),file);
   try{
     assert.throws(()=>target.extend(next.serialize()),{code:'diverged'});
     assert.equal(target.serialize(),first.serialize());

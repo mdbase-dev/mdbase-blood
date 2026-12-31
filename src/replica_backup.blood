@@ -34,11 +34,7 @@ priv fn ContentIndex.changes(mut b: ContentIndex,entries: Value) fails { WriteEr
         let .Some(ops) = mutation.peek("ops") else { fail rejection("invalid_archive") }
         checked_arg(ops.kind is .List)?
         for op in ops.items {
-            match op.field("op") {
-                "file_put" | "file_attach" | "ordinary_attachment_continuation" |
-                "unindexed_markdown_put" | "record_to_unindexed_markdown" => b.include(op.get("content"))?
-                _ => {}
-            }
+            if revision_content(op.field("op")) { b.include(op.get("content"))? }
         }
     }
 }

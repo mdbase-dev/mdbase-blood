@@ -34,7 +34,7 @@ pub fn Replica.witness(s: Replica,key: str) -> Value fails { WriteError } {
         if n == s.entries.items.len() {
             out.put("records",receipt_records(s.history,request,s.latest))
         } else {
-            let prior = new_replica(s.collection,s.device,s.initial)?
+            let prior = replica_from_seed(s.collection,s.device,s.initial,true)?
             for i in 0..n {
                 let plan = prior.stage_row(s.entries.items[i])?
                 prior.publish(i+1,plan)
@@ -48,7 +48,7 @@ pub fn Replica.witness(s: Replica,key: str) -> Value fails { WriteError } {
     for i in 0..s.pending.items.len() {
         let request = s.pending.items[i]
         if request.field("id") != key { continue }
-        let draft = ReplicaDraft {current:s.history.clone()}
+        let draft = ReplicaDraft {current:s.history.clone(),lengths:s.lengths.clone()}
         draft.extend(s.pending,i+1)
         if draft.outcomes[i].error.kind == .Missing {
             out.put("records",receipt_records(draft.current,request,s.latest))
