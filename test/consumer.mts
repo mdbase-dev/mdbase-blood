@@ -199,7 +199,7 @@ try {
   if(created.id!==saved.id || (await folder.query({where:'name == "A"'})).records[0]?.id!==created.id)
     throw Error('hosted identity');
 } finally { await folder.close(); }
-const opened=await Local.open('hosted',{backend:'wasm'});
+const opened=await Local.open('hosted',{backend:'wasm',writeCheck:'events'});
 try {
   if((await opened.get(saved))?.path!=='Moved.md')throw Error('reopen');
   try {

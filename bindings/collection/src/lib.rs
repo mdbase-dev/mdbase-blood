@@ -97,6 +97,14 @@ impl OpenOptions {
         self.options["client"] = json!([name.into(), version.into()]);
         self
     }
+    /// Use Linux directory notifications plus target and resource reads for
+    /// ordinary updates. Use the default if outside writers can use mmap,
+    /// external hard links or network storage. Other platforms fall back to
+    /// the full comparison.
+    pub fn check_with_events(mut self) -> Self {
+        self.options["write_check"] = "events".into();
+        self
+    }
     /// Opt in to checking only touched records and known resources on
     /// non-structural writes. Use the default for whole-folder checks.
     pub fn check_targets_only(mut self) -> Self {

@@ -170,3 +170,22 @@ fn malformed_and_outside_paths_do_not_replace_the_open_host() -> mdbase::Result<
     assert!(matches!(err, Error::InvalidPath { .. }));
     Ok(())
 }
+
+#[test]
+fn event_policy_catches_a_change_to_an_unrelated_record() -> mdbase::Result<()> {
+    let folder = Fixture::new("notifications");
+    let db = folder.init()?;
+    let first = db.create(Create::at("A.md").body("initial\n"))?;
+    db.create(Create::at("Notes/B.md").body("note\n"))?;
+    db.try_close()?;
+    let db = Collection::builder(&folder.0).check_with_events().open()?;
+    let saved = db.replace(Replace::at(&first, "saved\n"))?;
+    fs::write(folder.0.join("Notes/B.md"), "edit\n")?;
+    assert!(matches!(
+        db.replace(Replace::at(&saved, "unsaved\n")),
+        Err(Error::Conflict { .. })
+    ));
+    assert_eq!(fs::read_to_string(folder.0.join("Notes/B.md"))?, "edit\n");
+    assert_eq!(fs::read_to_string(folder.0.join("A.md"))?, "saved\n");
+    db.try_close()
+}
