@@ -73,6 +73,10 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   peer log LOG.sqlite               Write a portable log to stdout
   peer import LOG.sqlite ARCHIVE    Extend from a portable log (--apply)
   peer accept ID...                 Replace all reviewed held edits (--apply)
+  peer resolve CHOICES              Settle every hold from a JSON array (--apply)
+    --attachments                   Track ordinary files too, on init or join
+    --shared-files FILE.sqlite      Attachment bytes beside the log, on join or sync
+  peer attachment REVISION FILE     Save a stored version to a new file (--apply)
   history FILE [--archive]          Replay note and file edits or verify an archive
   replay                            Read a raw Blood operation log on stdin
 
@@ -315,7 +319,7 @@ async function watch(argv, values) {
 async function main() {
   const {values,positionals} = parseArgs({allowPositionals:true, options:{
     directory:{...string, short:'C', default:'.'}, help:{...boolean,short:'h'},
-    native:boolean, apply:boolean, 'create-only':boolean, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
+    native:boolean, apply:boolean, 'create-only':boolean, attachments:boolean, 'shared-files':string, compact:boolean, archive:boolean, where:string, type:string, select:string, sort:string,
     limit:string, offset:string, after:string, body:string, 'body-in-results':boolean, 'file-times':boolean, 'candidate-paths':boolean, candidates:boolean, 'group-order':string, 'update-refs':boolean, 'if-revision':string,
     'installed-by':string,adopt:string,'target-overrides':string,'preserve-seed-targets':string,
     'allow-downgrade':boolean,'assessment-digest':string,'collection-revision':string,records:string,review:string,'task-contract':string,'replace-random':string,diff:boolean,
