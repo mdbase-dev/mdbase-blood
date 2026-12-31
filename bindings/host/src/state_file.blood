@@ -86,6 +86,18 @@ priv fn check_store(file: StoreFile) needs { std.sys.Fs } fails { CliError } {
     check_sidecars(path)?
 }
 
+// The mode belongs to the SQLite file. Keep the existing mode unless a
+// caller explicitly requests a switch, after validating origin and recovery.
+priv fn select_state_journal(file: StoreFile,db: IdentityDb,mode: str)
+    needs { std.sys.Fs,LocalSql } fails { CliError } {
+    check_store(file)?
+    let sql = if mode == "wal" { "PRAGMA journal_mode=WAL" } else { "PRAGMA journal_mode=DELETE" }
+    if db.one(sql,[])?.field("journal_mode") != mode || db.one("PRAGMA synchronous",[])?.get("synchronous").i() != 2 {
+        fail store_failure("Could not set the requested SQLite journal with FULL synchronization")
+    }
+    check_store(file)?
+}
+
 priv fn open_identities(file: StoreFile) -> IdentityDb needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     check_store(file)?
     let path = file.path

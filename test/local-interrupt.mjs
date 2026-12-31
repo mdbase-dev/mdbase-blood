@@ -20,8 +20,8 @@ const folder=()=>mkdtempSync(resolve(process.env.MDBASE_TEST_DIR||'build','local
 const pairs=process.env.MDBASE_TEST_STANDALONE
   ? [['standalone','native'],['wasm','standalone'],['standalone','standalone']]
   : [['native','wasm'],['wasm','native']];
-function launch(root,backend,init=null) {
-  return backend==='standalone'?openLibraryProcess(root,init):LocalFolder.open(root,init,{backend});
+function launch(root,backend,init=null,stateJournal) {
+  return backend==='standalone'?openLibraryProcess(root,init,{stateJournal}):LocalFolder.open(root,init,{backend,stateJournal});
 }
 const open=(root,backend)=>launch(root,backend);
 const identityCuts=backend=>backend==='standalone'?['during-identity','before-commit']:[];
@@ -41,8 +41,8 @@ function kill(root,phase,backend,op='local',id) {
   assert.equal(result.error,undefined);
   assert.equal(result.signal,'SIGKILL',phase+' '+result.stderr);
 }
-async function initial(root,backend) {
-  const c=await launch(root,backend,{timezone:'UTC'});
+async function initial(root,backend,stateJournal) {
+  const c=await launch(root,backend,{timezone:'UTC'},stateJournal);
   try {
     const res=await c.call('batch',{ops:[
       {op:'create',path:'A.md',body:'original\n'},
@@ -53,10 +53,11 @@ async function initial(root,backend) {
     return res.ok;
   } finally { await c.close(); }
 }
-function inspect(root) {
+function inspect(root,stateJournal) {
   const db=new DatabaseSync(join(root,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
   try {
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    if(stateJournal)assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,stateJournal);
     return db.prepare('SELECT * FROM pending').all();
   } finally { db.close(); }
 }
@@ -223,15 +224,16 @@ if(process.platform==='linux'&&!process.env.MDBASE_TEST_WRITER_ROOT){
     const pre=hosted?['before-prepare','prepared']:
       ['before-prepare','prepared','published','backup-0','install-0'];
     const post=hosted?['before-identity','during-identity','before-commit','identity']:after;
-    test(backend+' event policy interruption recovers on '+other,async t=>{
+    for(const stateJournal of [undefined,'wal'])test(
+      backend+' event policy interruption recovers on '+other+' with '+(stateJournal??'default')+' state',async t=>{
       for(const phase of [...pre,...post]){
         const root=folder();
         try {
-          const [a,b]=await initial(root,other);
+          const [a,b]=await initial(root,other,stateJournal);
           addWatchedNotes(root);
           kill(root,phase,backend,'events');
           const committed=post.includes(phase);
-          assert.equal(inspect(root).length,['before-prepare','identity'].includes(phase)?0:1,phase);
+          assert.equal(inspect(root,stateJournal).length,['before-prepare','identity'].includes(phase)?0:1,phase);
           for(const host of [other,backend]){
             const db=await open(root,host);
             try {

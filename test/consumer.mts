@@ -189,7 +189,7 @@ const edit = history.append({id:path,base:original,new:{path:'Tasks/Moved.md',do
 if (edit.status !== 'applied') throw Error('move');
 const resumed = RecordHistory.replay(engine,history.serialize());
 if (resumed.lookup(path)?.path !== 'Tasks/Moved.md') throw Error('alias');
-const budget={threads:4,writeCheck:'events'} satisfies StdioOptions;
+const budget={threads:4,writeCheck:'events',stateJournal:'wal',apply:true} satisfies StdioOptions;
 // @ts-expect-error The stdio server never accepts target-only protection.
 const _unsupportedPolicy:StdioOptions={writeCheck:'targets'};
 void _unsupportedPolicy;
@@ -202,7 +202,7 @@ try {
   if(created.id!==saved.id || (await folder.query({where:'name == "A"'})).records[0]?.id!==created.id)
     throw Error('hosted identity');
 } finally { await folder.close(); }
-const opened=await Local.open('hosted',{backend:'wasm',writeCheck:'events'});
+const opened=await Local.open('hosted',{backend:'wasm',writeCheck:'events',stateJournal:'wal'});
 try {
   if((await opened.get(saved))?.path!=='Moved.md')throw Error('reopen');
   try {

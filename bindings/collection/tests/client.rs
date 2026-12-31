@@ -178,7 +178,10 @@ fn event_policy_catches_a_change_to_an_unrelated_record() -> mdbase::Result<()> 
     let first = db.create(Create::at("A.md").body("initial\n"))?;
     db.create(Create::at("Notes/B.md").body("note\n"))?;
     db.try_close()?;
-    let db = Collection::builder(&folder.0).check_with_events().open()?;
+    let db = Collection::builder(&folder.0)
+        .state_journal(mdbase::StateJournal::Wal)
+        .check_with_events()
+        .open()?;
     let saved = db.replace(Replace::at(&first, "saved\n"))?;
     fs::write(folder.0.join("Notes/B.md"), "edit\n")?;
     assert!(matches!(

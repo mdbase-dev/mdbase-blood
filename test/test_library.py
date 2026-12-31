@@ -1,8 +1,9 @@
 """Exercise a real folder and two thread registrations through ctypes."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from concurrent.futures import ThreadPoolExecutor
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -23,6 +24,18 @@ class FolderTests(unittest.TestCase):
             method(*args, **kwargs)
         self.assertEqual(err.exception.code, code, err.exception.reply)
         return err.exception.reply["error"]
+
+    def test_state_journal_persists_without_changing_identity(self):
+        path = self.root / ".mdbase" / "blood" / "blood-v1.sqlite"
+        with LIB.open_folder(self.root, init={"timezone": "UTC"}, state_journal="wal") as db:
+            record = db.create("Log.md", body="persisted\n")
+        for choice, expected in ((None, "wal"), ("delete", "delete"), (None, "delete")):
+            with LIB.open_folder(self.root, state_journal=choice) as db:
+                self.assertEqual(db.get(record), record)
+            with closing(sqlite3.connect(path)) as conn:
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], expected)
+                self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        self.assert_error("invalid_input", LIB.open_folder, self.root, state_journal="off")
 
     def test_held_save_survives_handle_and_resolution(self):
         path = self.root / "Log.md"

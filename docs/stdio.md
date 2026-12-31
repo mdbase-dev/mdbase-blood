@@ -31,6 +31,8 @@ The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` ad
 
 With `apply: true`, ordinary edits use full folder checks by default. To opt into [Linux notification checks](recovery.md#hosted-folder-save-checks), pass `writeCheck: 'events'` or start `mdbase-data serve --stdio --apply --write-check events`. Known resources and edit targets are always checked. Lost coverage or an unexpected path forces a complete check. Writes via memory mappings, outside hard links or remote mounts can escape notification. Use `'folder'` when those writers may be present. Read-only mode ignores the selected policy and still rejects mutations. This server accepts only `folder` and `events`.
 
+To change the persistent SQLite state journal use [`stateJournal`](recovery.md#choosing-the-sqlite-journal) with `apply: true`. The [SDK timing comparison](folder-performance.md#notification-checks-in-an-sdk-client) includes guarded writes on tmpfs and on a shared drive.
+
 ## Supported operations
 
 - API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.

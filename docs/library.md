@@ -188,6 +188,8 @@ The adapter starts one `mdbase-local` process per collection. With `backend:'was
 
 Use `rescan` after an external change. A healthy host with a complete previous scan checks the complete set of names and the device, inode, size, modification and change times of files. It rereads changed inputs. Up to 1,000 in-place note edits can be applied directly to the live planner. New names, disappearances, layout changes, active holds, unreadable notes and larger batches force full reconciliation. If the planner advances and the database fails, the handle refuses further calls until close and reopen. The default save always reads the current bytes of the folder, including sources whose stamps are unchanged.
 
+The [SQLite journal option](recovery.md#choosing-the-sqlite-journal) also works from Blood, C, Rust and Python. It selects how to persist SQLite transactions. The file journal remains enabled.
+
 ## Failure behavior and checks
 
 Each write first prepares a file journal and a pending SQL row. The row contains the transaction ID, expected old and new hashes for each affected path, the identity changes to apply, and a checksum of the ID and payload. A durable commit marker distinguishes rollback from roll-forward. When the active journal is gone, the host compares the complete set of affected files with both sides before inferring a decision. A mismatch or damaged checksum stops recovery and leaves the pending evidence intact. Do not delete the database or run an unrelated writer to force progress. Preserve a copy of the directory and sidecars before investigating. The [journal limitations](recovery.md) apply.

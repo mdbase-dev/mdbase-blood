@@ -45,6 +45,18 @@ The model covers one create, save or delete and the six possible installation or
 
 This is bounded evidence for process interruption. It assumes completed filesystem calls and no other editors. It does not simulate torn writes, reordered persistent storage, disk failures, device power loss or all possible interleavings of live processes.
 
+## Choosing the SQLite journal
+
+The state database and the Markdown transaction have separate journals. `stateJournal` selects SQLite's persistent mode for `blood-v1.sqlite` only. The file checks, backup links and recovery decisions are the same in both modes. The host uses `synchronous=FULL`. Omitting the option keeps the stored mode. A new state file uses SQLite's default rollback journal on the tested builds.
+
+For a durable store used on one computer with a local filesystem, you can try `stateJournal: 'wal'`. [SQLite WAL](https://sqlite.org/wal.html) can reduce [time waiting on the drive](folder-performance.md#waiting-for-durable-writes). It needs same-machine access to the database and can leave live `-wal` and `-shm` files. Keep the entire state directory private. Use the backup API or close all handles cleanly before copying the directory. Never discard a WAL file to force a reopen. Use a maintained SQLite version, particularly if other tools can open a live store. Use `'delete'` to return to rollback journaling. Changing modes can require exclusive database access.
+
+- In `mdbase-blood/local`, pass `{stateJournal: 'wal'}` to `Collection.open`. In `mdbase-blood/stdio` pass `{apply: true, stateJournal: 'wal'}`.
+- For `mdbase-local serve` or `mdbase-data serve --stdio` add `--apply --state-journal wal`. A viewer cannot change the mode.
+- Blood and C options use `"state_journal": "wal"`. Python accepts `open_folder(root, state_journal="wal")`. For Rust use `.state_journal(mdbase::StateJournal::Wal)` or `StateJournal::Delete` on the collection builder.
+
+The host verifies the identity database and recovers unfinished work before switching modes. The [mode tests](../test/local-journal-mode.test.mjs) verify record identity, protection from outside edits and exclusive writer access. The [interruption tests](../test/local-interrupt.mjs) repeat event-policy saves with both journal modes. The [SDK tests](../test/sdk/stdio.mjs) kill a multi-file rename and deletion at 15 boundaries for each combination of two journal modes and two recovery hosts. These are process exits. They do not simulate storage hardware losing acknowledged writes.
+
 ## Hosted folder save checks
 
 The [standalone Blood host](library.md) and [Node library](local.md) share a journal and a pending row in their own SQLite database. Reopen with either host to reconcile both stores together. The unhosted CLI cannot finish the SQLite part. The standalone host compares the live input bytes directly during a full check. The following helper behavior applies to the Node host.

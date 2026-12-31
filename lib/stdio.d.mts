@@ -8,6 +8,8 @@ export interface StdioOptions {
   threads?:1|2|4;
   /** Full byte checks by default. Linux events assume local writes under this root. */
   writeCheck?:'folder'|'events';
+  /** Requires apply. Persist WAL (same-machine storage only) or rollback journaling. */
+  stateJournal?:'wal'|'delete';
   /** Location of the local profile used for the daemon ownership check. */
   stateDir?:string;
   signal?:AbortSignal;

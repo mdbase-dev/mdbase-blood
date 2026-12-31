@@ -39,6 +39,8 @@ try {
 - Catch `MdbaseError` and check `code`, `help` and `details`. A conflict can leave a newer outside version visible on the next read. A failed operation that could not recover its state requires closing and reopening. See [the complete types](../lib/local.d.mts).
 - Always await `close()`, including after a failure. `Symbol.asyncDispose` is also available. Calls queue in order for the life of the handle.
 
+The optional [`stateJournal` setting](recovery.md#choosing-the-sqlite-journal) persists SQLite WAL or rollback journaling for the state database. It is independent of `writeCheck`. Omit it to keep the stored mode.
+
 ## Editors and moves
 
 The worker observes the folder at open, on `rescan()` and after certain conflicts. There is no background polling. Call `rescan()` after outside changes. A missing file can be the first half of a move. The host gives it up to three seconds to arrive at a new path. Call `settle(5000)` to finish outstanding moves. A shorter deadline can return `false`. Stable paths match first, then unique filesystem identities including birth time, then unique revisions. Ambiguous identical copies do not provide reliable rename evidence.

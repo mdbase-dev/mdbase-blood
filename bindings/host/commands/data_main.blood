@@ -60,6 +60,7 @@ pub fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails
     if c.name == "serve" && c.opts.has("apply") && c.opts.has("write-check") {
         options.put("write_check",c.opts.get("write-check"))
     }
+    if c.opts.has("state-journal") { options.put("state_journal",c.opts.get("state-journal")) }
     let folder = LocalFolder.open(root,options)?
     defer close_folder(move folder)
     if !data_ok(folder.settle(5000))?.yes() { fail host_failure("unavailable","Folder scan has not finished") }

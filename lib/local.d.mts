@@ -96,6 +96,8 @@ export interface OpenOptions {
    * 'targets' relies on your last scan for other records. Structural writes
    * and disputed views require a full check under all three policies. */
   writeCheck?:'folder'|'events'|'targets';
+  /** Persist the SQLite mode. Use WAL only on a local filesystem on a single machine. */
+  stateJournal?:'wal'|'delete';
   /** Override a leftover host descriptor. Cannot override an OS lock. */
   takeOver?:boolean;
   client?:[name:string,version:string];

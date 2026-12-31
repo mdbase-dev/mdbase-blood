@@ -405,16 +405,40 @@ test('notifications preserve SDK write receipts, replay and unrelated edits acro
   assert.equal(accepted.records[0].frontmatter.rank,5);
 });
 
+test('a viewer cannot change the journal mode, and a writer can return to rollback journaling',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const f=fixture(t);
+  const file=join(f.folder,'.mdbase','blood','blood-v1.sqlite');
+  for(const stateJournal of ['off','memory','delete;',true,null]){
+    await assert.rejects(()=>f.open({apply:true,stateJournal}),{code:'invalid_input'});
+  }
+  await assert.rejects(()=>f.open({stateJournal:'wal'}),{code:'invalid_input'});
+  for(const args of [['--state-journal','wal'],['--apply','--state-journal','off']]){
+    const p=spawnSync(binary,[...f.args,...args],{encoding:'utf8',timeout:10000});
+    assert.notEqual(p.status,0);
+    assert.match(p.stderr,/state-journal/);
+  }
+  for(const [stateJournal,expected] of [['wal','wal'],[undefined,'wal'],['delete','delete']]){
+    const opened=await f.open({apply:!!stateJournal,stateJournal});
+    assert.equal((await opened.client.get(byPath,{include})).document,source);
+    await opened.close();
+    const db=new DatabaseSync(file,{readOnly:true});
+    try{assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,expected);}
+    finally{db.close();}
+  }
+});
+
 const probe=process.env.MDBASE_DATA_PROBE;
 if(probe)for(const recovery of ['stdio','wasm']){
-  test('kill a real SDK submit at each journal boundary, recover with '+recovery+' and retry once',async t=>{
+  for(const stateJournal of [undefined,'wal'])test(
+    'kill a real SDK submit with '+(stateJournal??'default')+' state, recover with '+recovery+' and retry once',async t=>{
     const {LocalFolder}=await import('../../lib/local-folder.mjs');
     const {DatabaseSync}=await import('node:sqlite');
     const before=['before-prepare','prepared','published','backup-0','backup-1','install-1','install-2','backup-3'];
     const after=['committed','release-new','retired','before-identity','during-identity','before-commit','identity'];
     for(const point of before.concat(after)){
       const f=fixture(t,{'d.md':'To delete.'});
-      const setup=await f.open();
+      const setup=await f.open({apply:!!stateJournal,stateJournal});
       const a=await setup.client.get(byPath);
       const b=await setup.client.get({path:'b.md'});
       const d=await setup.client.get({path:'d.md'});
@@ -431,6 +455,8 @@ if(probe)for(const recovery of ['stdio','wasm']){
       const db=new DatabaseSync(join(f.folder,'.mdbase','blood','blood-v1.sqlite'),{readOnly:true});
       let captured;
       try{
+        assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,stateJournal??'delete');
+        assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
         const pending=db.prepare('SELECT payload FROM pending').get();
         if(!['before-prepare','identity'].includes(point)){
           const receipt=JSON.parse(pending.payload).delta.client_receipt;

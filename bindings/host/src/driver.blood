@@ -14,6 +14,7 @@ priv fn library_usage() -> str {
     out.push("Add --apply to enable apply, batch and resolve_hold, including in serve.\n")
     out.push("Options: --state-dir DIRECTORY, --timezone ZONE, --name NAME (init).\n")
     out.push("         --write-check folder|events|targets, --constrained, --init JSON (serve).\n")
+    out.push("         --state-journal wal|delete persists a SQLite mode and requires --apply.\n")
     out.push("         --take-over replaces a stale host announcement only if the OS lock is free.\n")
     out.push("Run mdbase-local peer --help or checkout --help for offline exchange.\n")
     out
@@ -52,6 +53,7 @@ priv fn parse_host_args(words: Vec<str>) -> HostArgs needs { std.sys.Stdio } fai
                 "--write-check" => command.options.put("write_check",string(value))
                 "--name" => init.put("name",string(value))
                 "--timezone" => command.options.put("timezone",string(value))
+                "--state-journal" => command.options.put("state_journal",string(value))
                 "--state-dir" => command.options.put("state_dir",string(value))
                 _ => fail host_failure("invalid_input","Unknown option $word")
             }
@@ -233,6 +235,9 @@ priv fn run_host(words: Vec<str>) -> bool needs { LibraryHost,std.sys.Stdio } fa
         return true
     }
     let command = parse_host_args(words)?
+    if command.options.has("state_journal") && !command.apply {
+        fail host_failure("invalid_input","--state-journal requires --apply")
+    }
     let folder = LocalFolder.open(command.root,command.options)?
     defer close_folder(move folder)
     if command.name == "serve" { serve_local(mut folder,command.apply)?;return true }

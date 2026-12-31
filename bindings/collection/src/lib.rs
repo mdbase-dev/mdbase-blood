@@ -32,6 +32,16 @@ pub struct InitOptions {
     pub timezone: Option<String>,
 }
 
+/// Persistent journal mode for the folder's SQLite state, independent of
+/// file verification and the recoverable Markdown journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateJournal {
+    /// Local filesystem with all clients on the same machine.
+    Wal,
+    /// Use SQLite's rollback journal.
+    Delete,
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenOptions {
     root: PathBuf,
@@ -77,6 +87,15 @@ fn detected_zone() -> Option<String> {
 impl OpenOptions {
     pub fn state_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.state_dir = Some(path.into());
+        self
+    }
+    /// Persist this mode when opening. Omitting it keeps the stored mode.
+    pub fn state_journal(mut self, mode: StateJournal) -> Self {
+        self.options["state_journal"] = match mode {
+            StateJournal::Wal => "wal",
+            StateJournal::Delete => "delete",
+        }
+        .into();
         self
     }
     pub fn take_over(mut self, yes: bool) -> Self {

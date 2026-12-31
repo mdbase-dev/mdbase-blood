@@ -342,6 +342,8 @@ Simple cases varied with load. Compiling the combined rule once reduced median o
 
 ## Real folder API
 
+The [production SDK comparison](folder-performance.md#notification-checks-in-an-sdk-client) includes 828 publications and 136 process opens across memory-backed and SSD runs. A separate run measured durable write waits through Linux file synchronization calls.
+
 The [updated Node open path](folder-performance.md#opening-a-node-folder) was compared against the previous native and Wasm hosts over 32 visits, then repeated on Wasm over 24 more. The format tests check ordinary and malformed openings in both transports. The comparison used full folder checks for every save.
 
 The [six-host comparison](folder-performance.md#how-soon-can-i-use-the-folder) measures save, first open, reopen and time to first results on the same 10,000 notes, including 4,200 tasks. It includes the standalone host, its optional concurrent file checks, both Node folder backends, and Connect storage with either planner. The report includes traces and reproduction commands. The [Blood 0.0.28 upgrade](compiler-upgrade.md) holds those optimizations constant and compares artifact size, build settings, queries and compatibility. The earlier measurements below give historical context.

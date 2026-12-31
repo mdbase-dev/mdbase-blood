@@ -86,6 +86,45 @@ node scripts/bench-report.mjs build/compare-events.log build/events
 
 The report checks the input digests, alternating order, sample counts, medians, planner counts and matching result proofs before writing the round and digest tables.
 
+## Notification checks in an SDK client
+
+On 31 December 2026 the same SDK client opened a mixed folder of 10,000 notes, read a task, paged through 25 sorted results and published five guarded title edits per visit. It validated the bytes and the receipt, including after reopening with the other compatible host. The two Blood processes used one reader and the same binary. Only the write policy changed. The two Connect processes shared their own storage. The production SDK was 0.9.146 with Connect `70fda8ee`, Node 22.22.0 and Blood 0.0.28.
+
+These are medians of eight rotating rounds in milliseconds on Linux. [Memory-backed results](measurements/sdk-events.jsonl) had load 8.43–8.64 on 16 logical CPUs. The [shared NVMe drive](measurements/sdk-events-nvme.jsonl) used ext4, with load 14.27–18.00, nice level 7 and idle I/O priority so other users had preference. These are two operating conditions. The difference also includes contention and scheduling.
+
+| Process | tmpfs save | tmpfs reopen | tmpfs through page | tmpfs warm page | SSD save | SSD reopen | SSD through page | SSD warm page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock Connect | 4.30 | 235 | 243 | 6.53 | 349 | 590 | 606 | 11.06 |
+| Connect with Blood planning | 6.21 | 235 | 243 | 8.30 | 340 | 735 | 753 | 11.37 |
+| Standalone Blood, full check | 59.47 | 172 | 283 | 3.80 | 816 | 353 | 486 | 8.24 |
+| Standalone Blood, notifications | 2.18 | 190 | 305 | 4.02 | 725 | 348 | 487 | 6.39 |
+
+Notifications beat stock Connect on save latency in all eight tmpfs pairs. A [12-round repeat](measurements/sdk-events-repeat.jsonl) with nine writes per visit and load 8.24–9.73 found the same ordering in 11 pairs. The medians were 2.93 ms with notifications, 5.61 with stock Connect, 6.58 with Blood planning inside Connect and 64.52 with full checks. The three comparisons together verified 828 publications across 136 opens.
+
+On the contended drive Connect won every save pair against both standalone modes. Both Connect planners spent similar time saving in that run. For a desktop app where commits must survive interruption, keep the storage layer in the comparison. The faster tmpfs case can hide most of the costs the application will pay.
+
+### Waiting for durable writes
+
+The [Linux sync probe](../test/sync-profile.c) measures elapsed time inside the real `fsync` and `fdatasync` calls. The driver counts only calls entirely within an individual SDK publication. It records file classes and elapsed nanoseconds without paths. A [separate SSD run](measurements/sdk-sync-nvme.jsonl) used 100 notes to reduce scanning costs, four rounds and five edits per visit at load 17.44–21.04. The table uses 20 individual edits per host. The fraction is summed sync time over summed publication time. Concurrent calls could overlap.
+
+| Process | Typical sync calls | Median save | Median time in sync calls | Fraction |
+| --- | ---: | ---: | ---: | ---: |
+| Stock Connect | 6 | 374 ms | 367 ms | 94.6% |
+| Standalone Blood, full check | 18 | 974 ms | 962 ms | 99.2% |
+| Standalone Blood, notifications | 18 | 886 ms | 880 ms | 99.2% |
+| Notifications and SQLite WAL | 12 | 801 ms | 796 ms | 99.3% |
+
+A usual Blood edit waited for 10 file or directory syncs and two SQLite transactions of four calls each. With SQLite WAL, those two transactions typically cost one call each. The first edit after reopening used two more calls. Both configurations set `synchronous=FULL`. The WAL trial used an explicitly configured disposable database. The folder journal, commit marker and outside-write protection remained in place. See [how to select the SQLite journal](recovery.md#choosing-the-sqlite-journal).
+
+```sh
+make sdk-storage-bench BENCH_ARGS='vault 8 5 --events' > build/ssd.log
+node scripts/report-sdk-storage.mjs build/ssd.log --build build
+make sdk-storage-bench BENCH_ARGS='100 4 5 --syncs' > build/sync.log
+node scripts/report-sdk-storage.mjs build/sync.log --build build
+```
+
+Use `MDBASE_TEST_DIR` to choose a private directory on the desired filesystem. Pass `--save output.jsonl` to keep validated samples. The timing probe requires Linux and a C compiler. For the reference SSD run we first built the binaries, then executed `ionice --class idle nice -n 7 scripts/sdk-tests storage-bench vault 8 5 --events` and a separate `100 4 5 --syncs` run. Do not compare different runs as if the drive queue or CPU load were fixed.
+
 ## One SDK client across four processes
 
 The [thin-client benchmark](../test/sdk/bench-storage.mjs) uses the same released SDK and request flow for all four processes. Stock Connect and the hybrid take turns writing **the same SQLite history and files**. Blood's own one- and four-reader hosts share a second folder and its persistent state. The four-reader configuration is optional. Blood uses whole-folder guards. Connect uses its own local ingest and publication rules. No network service, watches or remote acknowledgements are involved.

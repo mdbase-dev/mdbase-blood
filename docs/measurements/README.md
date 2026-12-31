@@ -1,5 +1,7 @@
 # Individual measurements
 
+The [SDK notification run](sdk-events.jsonl), [repeat](sdk-events-repeat.jsonl), [SSD run](sdk-events-nvme.jsonl) and [sync call timings](sdk-sync-nvme.jsonl) include the warm-up, measured visits and final checks. Run `node scripts/report-sdk-storage.mjs docs/measurements/sdk-events.jsonl` to recompute one table. Pass `--build build` only with the matching binaries. The [report](../folder-performance.md#notification-checks-in-an-sdk-client) explains the different loads and filesystems.
+
 The [startup comparison](startup-rounds.csv) and [Wasm replication](startup-repeat-rounds.csv) use full checks on all saves. Pair them with the [first](startup-digests.csv) and [repeat](startup-repeat-digests.csv) artifact hashes and the [timing method](../folder-performance.md#opening-a-node-folder). The result digest is per experiment because the final edit depends on the number of writes.
 
 [Six-host visits](current-rounds.csv) and [binary identities](current-digests.csv) accompany [the protected folder comparison](../folder-performance.md#how-soon-can-i-use-the-folder). Each round visits all hosts, reversing the order in even rounds. Times are milliseconds except the three `Ns` columns. They count nanoseconds across all 13 saves in the hybrid planner. `position` counts visits from the start of the run. `readers` applies to the standalone process. Load extrema come from sampling one-minute host load during the visit. `proof` hashes the compared results. `inputs_sha256` binds the harness, JS modules and binaries in the runner's input order.

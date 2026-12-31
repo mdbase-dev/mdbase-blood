@@ -130,6 +130,10 @@ pub linear struct LocalFolder {
     priv events: FolderEvents
 }
 pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { LibraryHost } fails { CliError } {
+    let journal = options.get("state_journal")
+    if journal.kind != .Missing && journal.text != "wal" && journal.text != "delete" {
+        fail host_failure("invalid_input","Expected state_journal wal or delete")
+    }
     let policy = options.get("write_check")
     if policy.kind != .Missing && policy.text != "folder" && policy.text != "targets" && policy.text != "events" {
         fail host_failure("invalid_input","Unknown write check policy")
@@ -156,6 +160,7 @@ pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { Li
     errdefer close_identities(move db)
     verify_lease(lease)?
     recover_host(lease,file,db)?
+    if journal.kind != .Missing { select_state_journal(file,db,journal.text)? }
     let state = FolderState {feed:FolderFeed {epoch:feed_epoch()?}}
     let events = listen_for_writes(root,policy.text == "events")
     errdefer stop_listening(move events)
