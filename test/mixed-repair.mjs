@@ -498,11 +498,147 @@ for(const [maker,name] of [['wasm','standalone'],['standalone','wasm']]){
   });
 }
 
+// Only one pathname. A second unchanged file would let a check against
+// the current checkout accidentally recognize the partially repaired store.
+function versions(t){
+  const ctx=site(t),{a,b,c}=ctx,host=hosts.standalone;
+  put(a,photo,before);
+  done(host.init(a,'camp','Hike'));
+  done(host.start(ctx,a));
+  put(a,photo,newer);
+  done(host.sync(ctx,a));
+  done(host.join(ctx,b,'desk'));
+  put(a,photo,latest);
+  ctx.head=done(host.sync(ctx,a)).head;
+  done(host.join(ctx,c,'late'));
+  holds(privateFiles(b),[newer]);
+  holds(privateFiles(c),[latest]);
+  return ctx;
+}
+for(const name of ['standalone','wasm']){
+  const host=hosts[name];
+  test(name+' partial repair with only the latest version can update a device one version behind',t=>{
+    const ctx=versions(t);
+    fs.unlinkSync(ctx.shared);
+    const tool=name==='standalone'?hosts.wasm:hosts.standalone;
+    const repaired=done(tool.repair(ctx,ctx.c,{create:true,apply:true}),1);
+    assert.equal(repaired.complete,false);
+    assert.deepEqual(repaired.restored,total([latest]));
+    holds(ctx.shared,[latest]);
+    assert.deepEqual(done(host.sync(ctx,ctx.b)).head,ctx.head);
+    assert.deepEqual(read(ctx.b,photo),latest);
+    holds(ctx.shared,[latest]);
+  });
+}
+test('partial repair with only a replaced version allows a waiting join and a note publication',t=>{
+  const ctx=versions(t),{a,b,home,shared}=ctx,host=hosts.wasm;
+  fs.unlinkSync(shared);
+  const repaired=done(host.repair(ctx,b,{create:true,apply:true}),1);
+  assert.equal(repaired.complete,false);
+  holds(shared,[newer]);
+  // The match is neither a live file nor a file in the initial seed.
+  const visitor=join(home,'visitor');
+  const waiting=done(host.join(ctx,visitor,'visitor'),1);
+  assert.equal(waiting.error,'file_missing');
+  assert.deepEqual(waiting.missing,[photo]);
+  assert.equal(has(visitor,photo),false);
+  // A waiting device must not bypass the guard by having missing files.
+  const wrong=join(home,'wrong.sqlite'),other=new SQLiteFileStore(wrong);
+  try{other.put(digest(loose),loose);}finally{other.close();}
+  const refused=host.sync({...ctx,shared:wrong},visitor);
+  assert.equal(refused.exit,host.refused);
+  assert.match(refused.problem,wrongStore);
+  holds(wrong,[loose]);
+  put(a,source,'Desk map\n');
+  const peer=done(host.sync(ctx,a));
+  assert.equal(peer.head.seq,ctx.head.seq+1);
+  holds(shared,[newer]);
+  done(hosts.standalone.repair(ctx,a,{apply:true}));
+  assert.deepEqual(done(host.sync(ctx,visitor)).head,peer.head);
+  assert.deepEqual(read(visitor,photo),latest);
+  assert.equal(String(read(visitor,source)),'Desk map\n');
+});
+test('a log of deleted files still rules out a store full of unrelated bytes',t=>{
+  const ctx=versions(t),{a,home}=ctx,host=hosts.wasm;
+  fs.unlinkSync(join(a,photo));
+  done(hosts.standalone.sync(ctx,a));
+  const wrong=join(home,'other.sqlite'),other=new SQLiteFileStore(wrong);
+  try{other.put(digest(loose),loose);}finally{other.close();}
+  const visitor=join(home,'visitor');
+  const result=host.join({...ctx,shared:wrong},visitor,'visitor');
+  assert.equal(result.exit,host.refused);
+  assert.match(result.problem,wrongStore);
+  assert.equal(has(visitor,'.mdbase'),false);
+  holds(wrong,[loose]);
+  assert.deepEqual(done(host.join(ctx,visitor,'visitor')).attachments,{});
+});
+
+for(const name of ['standalone','wasm']){
+  test(name+' does not publish into an unrelated store or the private copy of another device',t=>{
+    const ctx=versions(t),{a,b,home}=ctx,host=hosts[name];
+    const wrong=join(home,'other.sqlite'),other=new SQLiteFileStore(wrong);
+    try{other.put(digest(loose),loose);}finally{other.close();}
+    put(b,photo,draft);
+    for(const [shared,problem] of [[wrong,wrongStore],[privateFiles(a),unsafePath]]){
+      const attempt={...ctx,shared};
+      const prior=rows(shared);
+      const target=join(home,'visitor');
+      fs.mkdirSync(target,{recursive:true});
+      for(const refused of [host.join(attempt,target,'visitor'),host.sync(attempt,b)]){
+        assert.equal(refused.exit,host.refused);
+        assert.match(refused.problem,problem);
+      }
+      assert.equal(has(target,'.mdbase'),false);
+      assert.deepEqual(rows(shared),prior);
+      assert.deepEqual(logHead(ctx),ctx.head);
+      assert.deepEqual(read(b,photo),draft);
+      assert.deepEqual(done(host.status(b)).dirty,[photo]);
+    }
+  });
+}
+
 const probe=process.env.MDBASE_PEER_PROBE||'build/host-probe';
 function repairCommand(driver,ctx,create){
   if(driver==='standalone')return [probe,['checkout','repair',ctx.a,JSON.stringify({...paths(ctx),create}),'--apply']];
   return [process.execPath,['--no-warnings','test/repair-child.mjs',driver,ctx.a,ctx.log,ctx.shared,create?'create':'extend']];
 }
+// Force SQLite to spill uncommitted pages to the main file. A death after
+// INSERT with all the pages still in memory doesn't test rollback on open.
+for(const [driver,other] of [['wasm','standalone'],['standalone','wasm']]){
+  test(driver+' spilled repair rolls back on writable open by '+other,t=>{
+    const ctx=site(t),{a,b,shared}=ctx,host=hosts.standalone;
+    const copies=[1,2,3,4].map(v=>Buffer.alloc(3*512*1024,v));
+    put(a,photo,copies[0]);
+    done(host.init(a,'camp','Hike'));
+    done(host.start(ctx,a));
+    for(const bytes of copies.slice(1)){
+      put(a,photo,bytes);
+      done(host.sync(ctx,a));
+    }
+    fs.unlinkSync(shared);
+    const partial=new SQLiteFileStore(shared);
+    try{partial.put(digest(copies[0]),copies[0]);}finally{partial.close();}
+    const before=fs.statSync(shared).size;
+    const [command,args]=repairCommand(driver,ctx,false);
+    const killed=spawnSync(command,args,{encoding:'utf8',timeout:60000,
+      env:{...process.env,MDBASE_TEST_KILL_AFTER:'repair-before-commit'}});
+    assert.ifError(killed.error);
+    assert.equal(killed.signal,'SIGKILL',killed.stdout+' '+killed.stderr);
+    assert.ok(fs.statSync(shared+'-journal').size>512,'missing rollback journal');
+    assert.ok(fs.statSync(shared).size>before,'the repair never spilled a dirty page');
+    // Read-only inspection cannot roll back a hot journal. Do not open
+    // another writable handle between the kill and the other host's retry.
+    const result=done(hosts[other].repair(ctx,a,{apply:true}));
+    assert.equal(result.complete,true);
+    assert.deepEqual(result.present,total(copies.slice(0,1)));
+    assert.deepEqual(result.restored,total(copies.slice(1)));
+    holds(shared,copies);
+    assert.equal(edit(shared,db=>db.prepare('PRAGMA integrity_check').get().integrity_check),'ok');
+    done(hosts[other].join(ctx,b,'reader'));
+    assert.deepEqual(read(b,photo),copies[3]);
+  });
+}
+
 async function pauseRepair(ctx,driver,create,point,work){
   const [command,args]=repairCommand(driver,ctx,create);
   const child=spawn(command,args,{env:{...process.env,MDBASE_TEST_PAUSE:point},timeout:60000});

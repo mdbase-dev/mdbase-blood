@@ -51,7 +51,13 @@ const hosts={
         env:{...process.env,MDBASE_TEST_KILL_AFTER:'peer-commit'},encoding:'utf8',timeout:30000});
       assert.ifError(result.error);
       assert.equal(result.signal,'SIGKILL',result.stderr+result.stdout);
-      assert.throws(()=>checkout(root,'status'),{code:'recovery_required'});
+      // The log is durable but the new object hasn't been copied down.
+      // Read-only status can name it without advancing the disk snapshot.
+      const waiting=checkout(root,'status');
+      assert.equal(waiting.head.seq,1);
+      assert.deepEqual(waiting.missing_files,[{path:photo,revision:digest(newer),size:newer.length}]);
+      assert.deepEqual(waiting.dirty,[]);
+      assert.deepEqual(read(root,photo),before);
       edit();
     },
   },

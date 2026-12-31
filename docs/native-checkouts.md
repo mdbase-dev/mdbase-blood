@@ -68,6 +68,8 @@ survey_checkout repair survey/camp '{"log":"survey/log.db","shared_files":"surve
 survey_checkout repair survey/camp '{"log":"survey/log.db","shared_files":"survey/bytes.db"}' --apply
 ```
 
+Keep the log and shared bytes outside every managed checkout. The host refuses a nonempty shared store with no version in common with the log once the log has recorded a file. An old version is enough to recognize a partial repair. A missing or empty store can still leave a standalone checkout waiting for bytes. The Node CLI requires an existing store with a matching version when the log has attachments. Neither check establishes ownership. Use a separate store per collection.
+
 The [report and retry rules](peer-cli-files.md#restore-lost-shared-bytes) match the Node command. Completion covers every logged version through the reported head. The check can run again on a later head. An incomplete apply exits 1 and keeps the verified rows, allowing a second device to contribute the rest.
 
 A capture can include a note and a photo in the same request. When moving and editing a photo, capture the move first, then edit and capture again. Blood refuses `attachment_move_with_edit` when it identifies both changes to one file in a scan. Without identity evidence a move and replacement can look like a deletion and a new file. Outside moves leave note links alone. For embedded images prefer `![Bridge](bridge.png)` or `![[./bridge.png]]`. A bare `![[bridge.png]]` is treated as a record name for link resolution, even when a viewer displays the image. Use `submit` with `file_move` and `update_refs:true` for a planned move with reference updates. A direct `file_put` may only reuse a version already stored locally. For new contents, save a file and run `capture`.

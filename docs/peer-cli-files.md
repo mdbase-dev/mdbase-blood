@@ -35,7 +35,7 @@ Use paths relative to your working directory for the log and shared files. The `
 
 The first `sync --create-only` copies the initial attachments into the shared file before it creates the log, so nobody can join too early. If it's interrupted in between, run the same command again. Otherwise it only accepts a fresh filename. Without `--create-only`, a missing shared file is an error.
 
-Both files must end in `.sqlite`, be separate regular files without links, and sit outside every checkout. The bytes are plaintext. Keep the pair together, and use one pair per collection. The command refuses a shared file that has none of the attachments in the log. It can't recognize the wrong file for a collection that has no attachments yet.
+Both files must end in `.sqlite`, be separate regular files without links, and sit outside every checkout. The bytes are plaintext. Keep the pair together, and use one pair per collection. To check that the shared file belongs with this log, the command looks for at least one version recorded anywhere in the verified history. This works after a partial repair, even if the shared file has only an earlier upload, a deleted file, or a newer version that the device has never seen. A waiting device uses the same check. It cannot distinguish stores that share a revision or collections that have never logged a file.
 
 ## Read the status
 
@@ -64,7 +64,9 @@ If the store still exists, omit `--create-only`. To finish a partial repair, rep
 
 The report names the log `head` and the device's `device_head`. `required` counts unique versions across the entire log. `present` counts the ones already verified in the store. `recoverable` and `unavailable` list the other revisions and sizes before copying. `restored` counts the bytes and versions actually copied. A preview succeeds even with gaps. An incomplete apply commits what the device can supply, reports `complete:false` and exits 1. Check the report before taking a [backup](native-checkouts.md).
 
-The source folder and log remain read-only. The command never scans a working file for a match, queues an edit, publishes a draft or overwrites a damaged row. If a required row has the wrong hash or length, repair stops before committing any insert. An unrelated nonempty store, a divergent log, a log older than the device, aliases and private stores are refused. If a process dies while creating a store, check the final name before retrying. A private `.blood-database-*.tmp` file may remain next to it. A successful publication is a single no-replace rename. Treat incomplete staging files as private data.
+The source folder and log remain read-only. The command never scans a working file for a match, queues an edit, publishes a draft or overwrites a damaged row. If a required row has the wrong hash or length, repair stops before committing any insert. An unrelated nonempty store, a divergent log, a log older than the device, aliases and private stores are refused. If a process dies while creating a store, check the final name before retrying. Private `.blood-database-*.tmp` files and their SQLite sidecars may remain next to it. A successful publication is a single no-replace rename. Treat incomplete staging files as private data.
+
+After a crash with a large repair in flight, SQLite may need its rollback journal to undo an unfinished transaction. A read-only preview can then fail. Leave the journal in place. Retry the original repair with `--apply` on the same store, without `--create-only` if the final name already exists. A writable open lets SQLite recover before Blood checks the rows again.
 
 ## Review held edits
 

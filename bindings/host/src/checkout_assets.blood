@@ -152,6 +152,29 @@ priv fn checkout_log_path(directory: str,log: str) -> str needs { std.sys.Fs } f
     if full == root || full.starts_with("$root/") { fail peer_fault("log_inside_checkout") }
     full
 }
+priv fn check_shared_path(path: str) needs { std.sys.Fs } fails { CliError } {
+    let _ = backup_destination(path)?
+    let dir = std.path.parent(path) ?? { fail unsafe_host_path(path) }
+    while dir != "/" && !dir.is_empty() {
+        if journal_stat("$dir/.mdbase/blood-replica")?.is_some() { fail peer_fault("managed_checkout") }
+        dir = std.path.parent(dir) ?? { break }
+    }
+}
+// A device may be on an older version, or a repair may only have
+// restored an old upload. Check all verified blob keys. This is a path
+// guard, separate from the per-row hash and size checks in the copy loop.
+priv fn check_shared_history(log: Replica,shared: str) needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    if shared.is_empty() || log.lengths.len() == 0 || require_regular(shared)? is .None { return }
+    // SQLite needs a writable open to roll back a spilled, killed repair.
+    let files = open_bytes(shared,true,false)?
+    defer close_attachments(move files)
+    if files.db.one("SELECT 1 FROM mdb_file_bytes LIMIT 1",[])?.kind == .Missing { return }
+    for (key,_) in log.lengths.entries() {
+        if files.db.one("SELECT 1 FROM mdb_file_bytes WHERE revision=?",[string(key)])?.kind != .Missing { return }
+    }
+    fail peer_fault("wrong_store")
+}
+
 priv fn checkout_shared(root: str,path: str,input: Value,mixed: bool) -> str needs { std.sys.Fs } fails { CliError } {
     if !mixed {
         if input.has("shared_files") || input.get("attachments").yes() { fail peer_fault("attachments_disabled") }
@@ -160,7 +183,8 @@ priv fn checkout_shared(root: str,path: str,input: Value,mixed: bool) -> str nee
     if input.field("shared_files").is_empty() { fail peer_fault("file_store_required") }
     let shared = checkout_log_path(root,input.field("shared_files"))?
     separate_database(path,shared)?
-    let _ = backup_destination(shared)?
+    check_shared_path(path)?
+    check_shared_path(shared)?
     move shared
 }
 
@@ -170,6 +194,7 @@ priv fn publish_checkout_seed(site: CheckoutData,blank: Replica,shared: str)
     needs { LibraryHost } fails { CliError } {
     let entries = log_inventory(blank)?.get("attachments")
     if entries.items.is_empty() { return }
+    check_shared_history(blank,shared)?
     let local = AttachmentStore.open(asset_file(site),false)?
     defer close_attachments(move local)
     let remote = AttachmentStore.open(shared,true)?

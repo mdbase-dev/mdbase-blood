@@ -119,6 +119,10 @@ pub fn ReplicaFolder.sync(mut folder: ReplicaFolder,mut log: ReplicaStore,option
     if server.has("device") { fail peer_fault("wrong_endpoint") }
     if server.field("collection") != folder.site.data.field("collection") { fail peer_fault("wrong_collection") }
     let shared = checkout_shared(folder.site.root,log.file.path,options,folder.site.attachments)?
+    if folder.site.attachments {
+        let .Some(source) = log.resident.replica else { fail peer_fault("corrupt_store") }
+        check_shared_history(source,shared)?
+    }
     let before = checkout_view(mut folder.store)?
     let outside = missing()
     if checkout_blocked(folder.site.data,before) {

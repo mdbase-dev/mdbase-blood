@@ -19,15 +19,16 @@ priv fn checkout_usage() -> str {
 }
 priv fn checkout_join(directory: str,input: Value) -> Value needs { LibraryHost } fails { CliError } {
     let path = checkout_log_path(directory,input.field("log"))?
+    let mixed = input.get("attachments").yes()
+    let shared = checkout_shared(directory,path,input,mixed)?
     let log = ReplicaStore.open(path,obj())?
     defer close_replica_store(move log)
     let status = sync_status(mut log)?
     if status.has("device") { fail peer_fault("wrong_endpoint") }
     if (try replica_limit(input)) is .Err { fail peer_fault("invalid_request") }
     let .Some(source) = log.resident.replica else { fail peer_fault("corrupt_store") }
-    let mixed = input.get("attachments").yes()
     checkout_valid(source.history.state(),mixed)?
-    let _ = checkout_shared(directory,path,input,mixed)?
+    check_shared_history(source,shared)?
     let options = single("device",input.get("device")).with("collection",status.get("collection"))
     options.put("initial",source.initial.clone())
     if input.has("attachments") { options.put("attachments",input.get("attachments")) }

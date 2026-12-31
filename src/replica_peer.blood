@@ -253,6 +253,14 @@ pub fn Replica.exchange(mut s: Replica,input: Value) -> Value fails { WriteError
     match action {
         "verify" => valid_result(true)
         "backup" => s.backup_manifest()?
+        // Already verified on replay, including genesis, earlier uploads
+        // and deletions. There is no need to fit the history in a backup.
+        "file_revisions" if service => {
+            let keys: Vec<str> = []
+            for (key,_) in s.lengths.entries() { keys.push(key.clone()) }
+            keys.sort()
+            valid_result(true).with("revisions",texts(keys))
+        }
         "view" => s.view()
         "witness" => s.witness(input.field("id"))?
         "submit" if !service => s.capture(input)?

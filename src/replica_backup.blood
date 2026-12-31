@@ -187,6 +187,9 @@ test "repair excludes private content and the suffix of a different device" {
     assert reply.get("receipt").field("state") == "pending"
     assert repair_inventory(desk,log)?.get("attachments").items.is_empty()
     backup_edit(mut log,"field","share",edit)?
+    let query = single("action",string("file_revisions"))
+    assert (try desk.exchange(query)) is .Err
+    assert log.exchange(query)?.get("revisions").strict(texts([key.clone()]))
     let later = repair_inventory(desk,log)?
     assert later.get("required").get("count").i() == 1 && later.get("allowed").items.is_empty()
     let other = open_replica(log.fork_peer(single("device",string("friend")))?.get("state"))?
