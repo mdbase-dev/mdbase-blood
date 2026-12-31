@@ -71,7 +71,7 @@ Each session retains at most eight orders, each with at most 65,536 membership b
 
 Add `'x-blood-index': true` to a session query for optional `meta['x-blood-index']` observations. The mode reports `build`, `reuse`, `refresh`, `refill` or `scan`. `evaluated` counts records tested for membership, and `prefix` counts ordered positions available for the result. This field is absent on the general execution path.
 
-A separate [field lookup](query.md#selective-lookups-in-an-open-session) reuses exact values when the predicate changes. Ask for `x-blood-candidates` to see the lookup and residual count.
+A separate [field lookup](query.md#selective-lookups-in-an-open-session) can reuse the same column across changing equality tests, text ranges and tag filters. It keeps uncertain records for CEL evaluation so that type errors still reach the caller. The [timing comparison](verification.md#changing-filters-in-an-open-collection) separates first use and repeated requests. Ask for `x-blood-candidates` to see the lookup and residual count.
 
 ### Saved views
 

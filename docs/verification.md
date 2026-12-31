@@ -187,22 +187,33 @@ For example, a three-run snapshot at commit `2d516a7` returned the same 10,000-n
 
 `node scripts/bench-core.mjs --sizes 1000,10000,50000 --runs 9` keeps a single snapshot per engine for eight requests, each with a warm-up and nine measured variations. Both native processes use the same line-oriented transport. The WASM module is compiled once, outside timing. Each call includes JSON, query compilation, evaluation, ordering and decoding by Node. The benchmark rotates the order and compares all returned values, diagnostics, paths, window counts and group summaries. Each of the eight workloads at 1,000 notes also checks a first call against the original Connect fixture runner.
 
-The [Rust adapter](../scripts/oracle-session.rs) parses documents and captures type membership on open, then uses Core's `QueryPlan::evaluate`, `compare_evaluated` and group reducers. It does a complete scan and sorts every match. The Blood control also visits all records, keeps a bounded prefix where possible, and uses the general expression evaluator. Normal sessions can reuse a sort or an equality posting list and run direct scalar comparisons. This compares the implementations of these particular calls. Connect's production storage providers, permissions, network, memory pressure and storage I/O are outside this experiment.
+The [Rust adapter](../scripts/oracle-session.rs) parses documents and captures type membership on open, then uses Core's `QueryPlan::evaluate`, `compare_evaluated` and group reducers. It scans every record and sorts every match. The Blood scan control visits all records and uses the general expression evaluator, keeping a bounded prefix where possible. Normal sessions can also reuse ordered results and [field indexes](query.md#selective-lookups-in-an-open-session) and read selected values directly. The production Connect database, permissions, network and folder I/O are outside this test.
 
-Median milliseconds on a shared Linux x86-64 machine, 50,000 generated tasks, 25 visible rows at most. Opening the fixtures took 526 ms for the Rust adapter, 483 ms for native Blood and 637 ms for WASM in this run.
+### Changing filters in an open collection
 
-| Request | Rust scan | Native scan | WASM scan | Native session | WASM session |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| All tasks, changing offset | 435.98 | 133.47 | 314.58 | 6.11 | 6.78 |
-| Exact title, changing key | 449.85 | 85.23 | 190.33 | 0.51 | 0.41 |
-| 64-title interval | 462.76 | 97.72 | 206.77 | 17.69 | 31.78 |
-| Body substring | 488.20 | 109.05 | 237.17 | 106.91 | 254.18 |
-| List of tags | 550.45 | 127.05 | 294.64 | 121.27 | 307.00 |
-| Filtered order, changing offset | 800.21 | 207.50 | 461.71 | 0.60 | 0.48 |
-| Computed fields | 1,372.21 | 204.08 | 458.25 | 197.49 | 445.61 |
-| Group and sum over 64 matches | 465.28 | 96.37 | 199.34 | 91.79 | 204.33 |
+Median milliseconds in a session with 50,000 tasks and pages of at most 25. Compare `4913fba` (before) with `e28841b` (after). The scan columns use the new build with shortcuts disabled. Each workload had one warm-up excluded from the median, then eight measured variations. [Raw times](measurements/query-50000.jsonl) include the first request separately. Test order alternated forward and backward, with the two builds adjacent per engine. One-minute load was 8.6–11.1 on 16 logical CPUs.
 
-The largest gaps come from avoiding repeated work. The body, tag, projection and group workloads use the general evaluator even in a normal session. Differences between those two Blood columns illustrate run-to-run variation. These figures cannot establish a general language speed comparison.
+| Request | Native before | Native after | Wasm before | Wasm after | Native scan | Wasm scan | Rust scan |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| All tasks, changing offset | 4.661 | 4.500 | 5.522 | 5.096 | 89.681 | 214.749 | 404.103 |
+| Exact title, changing key | 0.323 | 0.379 | 0.335 | 0.364 | 88.248 | 192.938 | 500.656 |
+| 64-title interval | 14.277 | 0.511 | 29.075 | 0.446 | 80.235 | 173.395 | 435.029 |
+| Body substring | 83.389 | 4.767 | 203.402 | 19.588 | 88.626 | 205.179 | 419.594 |
+| List of tags, sorted by due date | 92.978 | 13.811 | 223.679 | 31.334 | 97.333 | 217.569 | 410.977 |
+| Filtered order, changing offset | 0.489 | 0.334 | 0.389 | 0.309 | 152.495 | 329.421 | 626.116 |
+| Computed fields | 143.074 | 88.466 | 349.798 | 212.715 | 127.296 | 295.221 | 1060.763 |
+| Group and sum over 64 matches | 111.610 | 1.061 | 251.712 | 0.941 | 128.747 | 259.527 | 585.079 |
+
+The [10,000-task repeat](measurements/query-10000.jsonl) used 12 measured variations at load 8.6–9.6. Ranges, body search, tag filters, computed fields and grouped ranges were faster in all 200 pairs across the two sizes and targets. Exact title lookup already used a posting list. Its median moved by less than 0.06 ms in every comparison, in both directions.
+
+The first use of a column can take longer. For 50,000 notes the first native interval took 24.5 ms versus 18.3 ms before. The grouped query comes later and can reuse that title index even on its first call. The body search still reads every body. Computed fields still evaluate the projections on every candidate. [Query inputs](../src/query_inputs.blood) avoid preparing unused CEL objects and keep the original spelling of dates selected directly. These measurements cover these specific request sequences and generated notes.
+
+Reproduce with the same [runner](../scripts/bench-core.mjs), [artifact digests](measurements/query-artifacts.sha256) and Rust oracle. Place the two native binaries at the named paths with their corresponding `.wasm` files alongside them.
+
+```sh
+node scripts/bench-core.mjs --samples --binary build/query-old --candidate build/query-step2 --sizes 10000 --runs 12
+node scripts/bench-core.mjs --samples --binary build/query-old --candidate build/query-step2 --sizes 50000 --runs 8
+```
 
 ## Interactive timings
 
