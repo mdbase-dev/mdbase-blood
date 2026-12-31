@@ -189,7 +189,10 @@ const edit = history.append({id:path,base:original,new:{path:'Tasks/Moved.md',do
 if (edit.status !== 'applied') throw Error('move');
 const resumed = RecordHistory.replay(engine,history.serialize());
 if (resumed.lookup(path)?.path !== 'Tasks/Moved.md') throw Error('alias');
-const budget={threads:4} satisfies StdioOptions;
+const budget={threads:4,writeCheck:'events'} satisfies StdioOptions;
+// @ts-expect-error The stdio server never accepts target-only protection.
+const _unsupportedPolicy:StdioOptions={writeCheck:'targets'};
+void _unsupportedPolicy;
 if(typeof openStdioFolder!=='function' || budget.threads!==4)throw Error('missing SDK transport');
 const folder=await Local.init('hosted',{name:'Offline',timezone:'UTC'},{backend:'native'});
 let saved:Note;

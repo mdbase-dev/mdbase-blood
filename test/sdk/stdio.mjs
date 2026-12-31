@@ -288,10 +288,13 @@ test('the binary enforces viewer grants and never ignores unknown preconditions'
   const make=()=>sdk.wire.submitParams.enc({mutationId:sdk.uuidv7(),ops:[{kind:'delete',id:a.id}]});
   const dry=make();
   dry.set(6,true);
-  const [preview,refused]=sendRaw(f,[request(1,'submit',dry),request(2,'submit',make())],false);
-  assert.equal(sdk.wire.submitResult.dec(preview.result)[0].preflight.broken.length,2);
-  assert.equal(refused.problem.code,'forbidden');
-  assert.equal(refused.problem.reason,'read_only');
+  for(const args of [f.args,[...f.args,'--write-check=events']]){
+    const [preview,refused]=sendRaw({args},[request(1,'submit',dry),request(2,'submit',make())],false);
+    assert.equal(sdk.wire.submitResult.dec(preview.result)[0].preflight.broken.length,2);
+    assert.equal(refused.problem.code,'forbidden');
+    assert.equal(refused.problem.reason,'read_only');
+    assert.equal(f.read('a.md'),source);
+  }
   const mistakes=[p=>p.set(21,true),p=>p.get(0)[0].set(4,true),p=>p.get(0)[0].set(3,'wrong'),
     p=>p.get(0)[0].set(3,new Uint8Array(31)),p=>p.set(1,new Uint8Array(32)),
     p=>p.set(0,[]),p=>p.set(4,true),p=>p.set(11,new Uint8Array(64)),p=>p.set(6,'false'),p=>p.set(9,99)];
@@ -337,9 +340,9 @@ test('a later stale guard rejects the whole batch and a correction uses a fresh 
   assert.throws(()=>f.read('b.md'),{code:'ENOENT'});
 });
 
-test('full-folder protection rejects edited targets, other files, and no-op saves without holding the draft',async t=>{
+for(const writeCheck of ['folder','events'])test(writeCheck+' protection rejects edited targets, other files and no-op saves without holding the draft',async t=>{
   const f=fixture(t);
-  const {client:c}=await f.open({apply:true});
+  const {client:c}=await f.open({apply:true,writeCheck});
   const a=await c.get(byPath);
   for(const [path,patch,edit] of [
     ['b.md',{title:'One'},'Unrelated edit'],
@@ -358,6 +361,48 @@ test('full-folder protection rejects edited targets, other files, and no-op save
     await assert.rejects(()=>c.query({limit:1,cursor:prior.cursor}),{reason:'cursor_stale'});
     assert.equal((await c.getStatus()).holds,0);
   }
+});
+
+test('notifications preserve SDK write receipts, replay and unrelated edits across reopening',async t=>{
+  const f=fixture(t);
+  for(const writeCheck of ['targets',false,[],null,'event'])await assert.rejects(
+    ()=>f.open({apply:true,writeCheck}),{code:'invalid_input'});
+  for(const flag of ['--write-check=targets','--write-check=','--write-check=event']){
+    const rejected=spawnSync(binary,[...f.args,'--apply',flag],{encoding:'utf8'});
+    assert.notEqual(rejected.status,0);
+    assert.match(rejected.stderr,/write-check/);
+  }
+  const host=await f.open({apply:true,writeCheck:'events'});
+  const c=host.client;
+  const {id}=await c.get(byPath);
+  let last;
+  for(let rank=1;rank<=4;rank++){
+    const mutationId=sdk.uuidv7();
+    const ops=[{kind:'update',id,patch:new Map([['rank',rank]])}];
+    const submitted=await c.submit(ops,{mutationId,include});
+    const applied=await submitted.published;
+    assert.equal(applied.records[0].frontmatter.rank,rank);
+    assert.equal(applied.records[0].document,f.read('a.md'));
+    assert.equal((await c.receipt(mutationId)).published,'published');
+    last={ops,mutationId};
+  }
+  const saved=f.read('a.md');
+  f.write('incoming/new.md','outside writer');
+  const mutationId=sdk.uuidv7();
+  const ops=[{kind:'update',id,patch:new Map([['rank',5]])}];
+  await assert.rejects(()=>c.submit(ops,{mutationId}),{code:'conflict',reason:'concurrent_modification'});
+  await assert.rejects(()=>c.receipt(mutationId),{code:'not_found'});
+  assert.equal(f.read('incoming/new.md'),'outside writer');
+  assert.equal(f.read('a.md'),saved);
+  await host.close();
+  const {client:next}=await f.open({apply:true});
+  assert.equal((await next.receipt(last.mutationId)).status,'applied');
+  assert.equal((await (await next.submit(last.ops,{mutationId:last.mutationId})).published).published,'published');
+  assert.equal(f.read('a.md'),saved);
+  assert.equal((await next.get({path:'incoming/new.md'},{include})).body,'outside writer');
+  const accepted=await (await next.submit(ops,{mutationId,include})).published;
+  assert.equal(accepted.records[0].id,id);
+  assert.equal(accepted.records[0].frontmatter.rank,5);
 });
 
 const probe=process.env.MDBASE_DATA_PROBE;

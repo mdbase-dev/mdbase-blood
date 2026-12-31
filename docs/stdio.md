@@ -29,6 +29,8 @@ Set `threads: 2` or `threads: 4` to opt into [parallel indexing](folder-performa
 
 The bridge starts `build/mdbase-data serve --stdio -C ./notes`. `apply: true` adds `--apply`. Without it both the SDK and the binary enforce a viewer grant. The SDK also disallows preflights for viewers. Set `binary` for a different executable or `stateDir` for the profile used to check daemon registrations. Folder state stays in `.mdbase/blood`. The adapter pipes bytes between the SDK and the process. Blood decodes, plans, journals and answers each request. The frame format is a four-byte big-endian length followed by one `mdb-cbor/1` message, up to 16 MiB.
 
+With `apply: true`, ordinary edits use full folder checks by default. To opt into [Linux notification checks](recovery.md#hosted-folder-save-checks), pass `writeCheck: 'events'` or start `mdbase-data serve --stdio --apply --write-check events`. Known resources and edit targets are always checked. Lost coverage or an unexpected path forces a complete check. Writes via memory mappings, outside hard links or remote mounts can escape notification. Use `'folder'` when those writers may be present. Read-only mode ignores the selected policy and still rejects mutations. This server accepts only `folder` and `events`.
+
 ## Supported operations
 
 - API 1.0 through 1.3 handshake, path-scoped local collection identity, status, record lookup by UUID or path, sorted and paged queries, selected values, links and backlinks. Cursors are tied to the open view. Refresh the query on `cursor_stale`.

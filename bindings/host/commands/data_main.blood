@@ -56,7 +56,11 @@ pub fn run_data(words: Vec<str>) -> u8 needs { LibraryHost,std.sys.Stdio } fails
     let request = if c.name == "serve" { missing() } else { data_request(c)? }
     let root = host_path(c.opts.get("root").or_text("."),false)?
     check_data_profile(root,state)?
-    let folder = LocalFolder.open(root,single("timezone",string(machine)))?
+    let options = single("timezone",string(machine))
+    if c.name == "serve" && c.opts.has("apply") && c.opts.has("write-check") {
+        options.put("write_check",c.opts.get("write-check"))
+    }
+    let folder = LocalFolder.open(root,options)?
     defer close_folder(move folder)
     if !data_ok(folder.settle(5000))?.yes() { fail host_failure("unavailable","Folder scan has not finished") }
     match c.name {

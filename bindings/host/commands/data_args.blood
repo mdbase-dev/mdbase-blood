@@ -21,7 +21,7 @@ priv fn data_help() -> str {
     text.push("  update PATH [--fields JSON] [--body TEXT | --body-file FILE]\n")
     text.push("  delete PATH | rename PATH TO [--no-update-refs]\n")
     text.push("  batch --request FILE              Atomic {ops:[...]} request\n")
-    text.push("  serve --stdio [--apply]            One trusted SDK connection, read-only by default\n")
+    text.push("  serve --stdio [--apply] [--write-check folder|events]   One SDK connection, read-only by default\n")
     text.push("Writes apply by default. Use --dry-run to preview. Supply --if-revision HEX on\n")
     text.push("update, delete or rename to guard a write. A FILE of - reads UTF-8 stdin.\n")
     text.push("Only unregistered local folders are supported. Use the installed mdbase for daemon access.\n")
@@ -30,7 +30,7 @@ priv fn data_help() -> str {
 
 priv fn data_options(cmd: str) -> Vec<str> fails { CliError } {
     match cmd {
-        "serve" => ["stdio","apply"]
+        "serve" => ["stdio","apply","write-check"]
         "init" => ["name","timezone"]
         "read" | "types" | "validate" => []
         "query" => ["types","where","order-by","offset","limit","include-body","request"]
@@ -49,7 +49,11 @@ priv fn check_data_args(c: DataArgs) fails { CliError } {
         if !allowed.contains(key) { fail bad_argument("Unexpected option --$key for ${c.name}") }
     }
     if c.name == "serve" && (!c.opts.has("stdio") || c.opts.has("json") || c.opts.has("yes")) {
-        fail bad_argument("serve requires --stdio and accepts only -C, --state-dir and --apply")
+        fail bad_argument("serve requires --stdio and accepts only -C, --state-dir, --apply and --write-check")
+    }
+    if c.opts.has("write-check") {
+        let mode = c.opts.field("write-check")
+        if mode != "folder" && mode != "events" { fail bad_argument("Expected --write-check folder or events") }
     }
     let n = c.args.len()
     let ok = match c.name {

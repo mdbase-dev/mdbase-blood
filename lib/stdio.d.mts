@@ -6,6 +6,8 @@ export interface StdioOptions {
   binary?:string;
   /** Linux host thread budget. Inherits BLOOD_THREADS when omitted. */
   threads?:1|2|4;
+  /** Full byte checks by default. Linux events assume local writes under this root. */
+  writeCheck?:'folder'|'events';
   /** Location of the local profile used for the daemon ownership check. */
   stateDir?:string;
   signal?:AbortSignal;
