@@ -1,0 +1,77 @@
+namespace mdbase
+
+// Only recognize a whole, side-effect-free predicate. An unrelated branch
+// can suppress an error, and a projection can warn even on a nonmatch.
+pub struct TextPredicate {
+    field: str = ""
+    needle: str = ""
+    body: bool = false
+    lower: bool = false
+    member: bool = false
+}
+
+priv fn plain_identifier(e: Expr) -> bool {
+    if e.kind != .Ident { return false }
+    match e.name {
+        "file" | "this" | "projection" | "raw" | "record" => false
+        _ => true
+    }
+}
+priv fn list_member_test(seq: Expr,needle: Expr) -> Option<TextPredicate> {
+    if !plain_identifier(seq) || needle.kind != .Literal || needle.value.kind != .Text { return .None }
+    .Some(TextPredicate {field:seq.name.clone(),member:true,needle:needle.value.text.clone()})
+}
+
+priv fn substring_test(receiver: Expr,needle: str,lower: bool) -> Option<TextPredicate> {
+    let body = receiver.kind == .Field && !receiver.optional && file_member(receiver) == "body"
+    if !body && !plain_identifier(receiver) { return .None }
+    .Some(TextPredicate {field:receiver.name.clone(),needle:needle.clone(),body,lower})
+}
+
+priv fn text_predicate(e: Expr) -> Option<TextPredicate> {
+    if e.kind is .Call && e.method && e.name == "contains" && e.args.len() == 2 {
+        let arg = e.args[1]
+        if arg.kind != .Literal || arg.value.kind != .Text { return .None }
+        let receiver = e.args[0]
+        if receiver.kind is .Call && receiver.name == "lower" && receiver.method && receiver.args.len() == 1 {
+            return substring_test(receiver.args[0],arg.value.text,true)
+        }
+        return substring_test(receiver,arg.value.text,false)
+    }
+    if e.kind is .Binary && e.name == "in" { return list_member_test(e.args[1],e.args[0]) }
+    if e.kind is .Macro && e.name == "exists" {
+        let binding = e.args[1].name
+        let comparison = e.args[2]
+        if comparison.kind != .Binary || comparison.name != "==" { return .None }
+        for i in 0..2u64 {
+            let side = comparison.args[i]
+            if side.kind is .Ident && side.name == binding {
+                return list_member_test(e.args[0],comparison.args[1-i])
+            }
+        }
+    }
+    .None
+}
+
+// Keep the full evaluator for values that might become timestamps, for
+// missing/wrongly typed inputs and for comprehensions near the step limit.
+priv fn raw_string(value: Value) -> bool {
+    value.kind is .Text && (value.text.len() < 16 || at(value.text,4) != '-' || at(value.text,7) != '-')
+}
+priv fn contains_text(t: TextPredicate,value: str) -> bool {
+    if t.lower { lowercase(value).contains(t.needle) } else { value.contains(t.needle) }
+}
+priv fn direct_text(t: TextPredicate,r: Record) -> Option<bool> {
+    if t.body { return .Some(contains_text(t,r.doc.body)) }
+    let .Some(value) = r.effective().peek(t.field) else { return .None }
+    if t.member {
+        if value.kind != .List || value.items.len() > 65536 { return .None }
+        for item in value.items {
+            if !raw_string(item) { return .None }
+            if item.text == t.needle { return .Some(true) }
+        }
+        return .Some(false)
+    }
+    if raw_string(value) { return .Some(contains_text(t,value.text)) }
+    .None
+}

@@ -42,7 +42,11 @@ for (const id of ['000120', '000012']) {
 
 The optional report includes `mode` (`build`, `reuse`, `path`, `none`, `window` or `scan`), `indexed`, the number of records `evaluated` by the residual evaluator and a field when applicable. Building the column reads the inventory. The count measures subsequent evaluations. More than half the records in a lookup triggers a sequential scan. Ordering and diagnostics retain the original inventory order on equal inputs.
 
-The four most recent columns are kept per session. Each has a limit of 65,536 records, 131,072 postings and 4 MiB of logical key bytes. Values and queries wider than 256 UTF-8 bytes bypass field lookup. A large batch of additions or a catalog replacement clears the columns. Ordinary edits and small moves update and relocate them in place.
+[Text ranges and list membership](../src/query_range.blood) use the same cache. A range accepts one bound or two bounds joined by `&&` on the same field, such as `title >= "A" && title < "B"`. A tag check can use `tags.exists(t, t == "urgent")` or `"urgent" in tags`. Each distinct tag contributes at most one posting per row. Missing or unexpected values, possible timestamps, long strings and lists of more than 32 items stay in the candidate set. This lets the regular evaluator report type errors at their original positions. If more than half the rows would require evaluation, a scan avoids sorting the candidate positions.
+
+[Substring tests](../src/query_text.blood) can read an ordinary text field or `file.body` directly, including `file.body.lower().contains("needle")`. The first body search still examines every candidate. A saved window can reuse the matches and recheck just the edits. The portable store plan and the SQLite index format are unchanged.
+
+The four most recent columns are kept per session. Each has a limit of 65,536 records, 131,072 postings and 4 MiB of logical key bytes. Text keys longer than 256 UTF-8 bytes bypass field lookup. A large batch of additions or a catalog replacement clears the columns. Ordinary edits and small moves update and relocate them in place.
 
 `node scripts/bench-lookups.mjs --size 50000 --rounds 36` generates 50,000 synthetic tasks and checks 181 queries and 36 edits per target. It includes the JS round trip. A local Linux x86-64 run gave these times in milliseconds. The first title is one measurement. Other columns are medians. The earlier binaries came from the same checkout before the lookup work and used the same driver with `--baseline`.
 

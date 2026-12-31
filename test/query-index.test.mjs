@@ -46,6 +46,63 @@ for(const [backend,start] of Object.entries(open)) {
     }
   });
 
+  test(backend+' range and list postings prune only typed matches and preserve exceptional rows',async t=>{
+    const sources=snapshot(256,false);
+    // Make one pair of keys coincide, another prefix compare equal up to
+    // an accent, and keep one row whose comparisons raise diagnostics.
+    const custom=(title,tags)=>'---\n'+JSON.stringify({type:'task',title,tags})+'\n---\nExample\n';
+    sources[path(0)]=custom('é',['!','!']);
+    sources[path(1)]=custom('é',['!']);
+    sources[path(2)]=custom('éé',['']);
+    sources[path(3)]=custom(0,0);
+    const db=await start(sources);
+    t.after(()=>db.close());
+    const report='x-blood-candidates';
+    const probe=async(where,count,indexed=true,extra={})=>{
+      const op={where,limit:4,select:['file.path','title'],...extra};
+      const out=await db.query({...op,[report]:true});
+      assert.ok(out.valid,where);
+      const data=out.meta[report];
+      delete out.meta[report];
+      assert.deepEqual(out,await db.query({...op,'x-blood-full-scan':true}),where);
+      assert.equal(out.meta.total_count,count,where);
+      assert.equal(data.indexed,indexed,where+' '+JSON.stringify(data));
+      if(indexed)assert.equal(data.evaluated,count+1,where+' '+JSON.stringify(data));
+    };
+    await probe('"é" <= title && title <= "é"',2);
+    await probe('title > "é"',1);
+    await probe('"é" > title && title >= "é"',0);
+    await probe('title >= "éé" && title < "é"',0);
+    await probe('title > "éé"',0);
+    await probe('tags.exists(t,t == "!")',2);
+    await probe('"" in tags',1);
+    await probe('tags.exists(v, "task" == v)',252,false);
+    await probe('title <= "éé"',255,false);
+    // Force a new lookup after each change. The grouped plan has no
+    // window cache and so cannot conceal a stale posting.
+    const grouped={group_by:[{field:'type'}],summaries:[{function:'count',field:'title'}]};
+    const interval='title >= "é" && title < "éé"';
+    const member='tags.exists(x, "!" == x)';
+    for(let i=0;i<16;i++){
+      const update=i%4===0?null:custom('µ'+i,['new'+i]);
+      const delta={[path(0)]:update,[path(1)]:update,[path(4)]:custom('é',['!','!'])};
+      assert.ok((await db.sync(delta)).valid);
+      await probe(interval,1,true,grouped);
+      await probe(member,1,true,grouped);
+      assert.ok((await db.sync({[path(0)]:sources[path(0)],[path(1)]:sources[path(1)],[path(4)]:sources[path(4)]})).valid);
+      await probe(interval,2,true,grouped);
+      await probe(member,2,true,grouped);
+    }
+    const long='λ'.repeat(129);
+    assert.ok((await db.sync({[path(3)]:custom(long,[long]),[path(4)]:custom(long,[long])})).valid);
+    await probe('title > "éé"',2,false,{projections:{all:'title'}});
+    await probe('title >= "é" && title < "éé"',2,false,{projections:{check:'1 / 0'}});
+    const wide=await db.query({where:'title > "éé"',[report]:true,summaries:[{function:'count',field:'title'}]});
+    assert.deepEqual(wide.paths,[path(3),path(4)]);
+    assert.equal(wide.meta[report].evaluated,2);
+    assert.equal(wide.meta[report].indexed,true);
+  });
+
   test(backend+' scans the same snapshot without using or replacing resident query indexes',async t=>{
     const files=snapshot(512,false);
     const db=await start(files);

@@ -25,6 +25,7 @@ const body=(n,iteration)=>{
     category:[true,'1',1,null,[1],{},'false',false,'',wide,undefined,'é','ß','ΩΣ','ΟΣ','done','open'][r],
     due:'2027-01-'+String(1+r).padStart(2,'0'),
     created:'2026-10-15T00:00:00Z',rank:r%7,
+    tags:r===4?null:['task','area/'+(r%11),'area/'+(r%11)],
     extra:r%2?'alpha':'beta'
   };
   return '---\n'+JSON.stringify(data)+'\n---\ntext '+n+' v'+iteration+' [[Tasks/000006]]';
@@ -91,6 +92,16 @@ try{
       where('file.path == "'+path(step%60)+'" || file.path == "'+path(9)+'"'),
       where('file.path == "'+path(step%60)+'" && file.body.contains("text")'),
       where('owner == "owner-'+step%13+'"',{group_by:[{field:'status'}],summaries:[{function:'sum',field:'priority'}]}),
+      where('title >= "Task '+n+'" && title < "Task '+m+'"',{group_by:[{field:'status'}],summaries:[{function:'sum',field:'priority'}]}),
+      where('"Task '+n+'" < title && "Task '+m+'" >= title'),
+      where('title < "Task '+n+'"',{types:['memo']}),
+      where('title > "Task '+n+'"',{select:[{name:'ok',expr:'1 / priority'}]}),
+      where('category >= "M" && category < "δ"'),
+      where('tags.exists(t,t == "area/'+n%11+'")',{order_by:[{field:'title'}]}),
+      where('"area/'+m%11+'" in tags'),
+      where('file.body.contains("text '+n+' ")',{include_body:true}),
+      where('file.body.lower().contains("tasks/'+String(n).padStart(6,'0')+'")'),
+      where('extra.lower().contains("ph")'),
       where('category == '+JSON.stringify(category)),
       where('category == true || category == "1" || category == true'),
       where('category == false || category == ""'),

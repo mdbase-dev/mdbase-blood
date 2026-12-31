@@ -1,0 +1,106 @@
+namespace mdbase
+
+// The evaluator compares strings in UTF-8 order. Only accept a top-level
+// bound, or two bounds on the same field. Moving an arbitrary later test
+// ahead of an earlier expression could hide a diagnostic from that row.
+priv struct TextBound {
+    key: str
+    lower: bool
+    inclusive: bool
+}
+priv fn take_bound(mut term: LookupTerm,e: Expr) -> bool {
+    if e.kind != .Binary { return false }
+    let op = e.name
+    if op != "<" && op != "<=" && op != ">" && op != ">=" { return false }
+    let i = if e.args[0].kind is .Literal { 1u64 } else { 0u64 }
+    let field = e.args[i]
+    let literal = e.args[1-i]
+    if !plain_identifier(field) || field.name.len() > 256 || literal.kind != .Literal ||
+        literal.value.kind != .Text || literal.value.text.len() > 256 { return false }
+    if term.field.is_empty() { term.field = field.name.clone() }
+    if term.field != field.name { return false }
+    term.bounds.push(TextBound {key:scalar_key(literal.value),
+        lower:(op == ">" || op == ">=") != (i == 1),inclusive:op.len() == 2})
+    true
+}
+priv fn range_term(e: Expr) -> Option<LookupTerm> {
+    if e.kind != .Binary { return .None }
+    let term = LookupTerm {kind:"range"}
+    if e.name == "&&" {
+        if !take_bound(mut term,e.args[0]) || !take_bound(mut term,e.args[1]) { return .None }
+    } else if !take_bound(mut term,e) { return .None }
+    .Some(move term)
+}
+
+// Unknown, possibly temporal, mixed and oversized values get a separate
+// posting. Always evaluate them in source order along with the matches.
+// Every actual string key, even the empty string, begins with "s".
+priv fn ordered_key(r: Record,field: str) -> str {
+    if r.effective().peek(field) is .Some(value) && raw_string(value) && value.text.len() <= 256 {
+        return scalar_key(value)
+    }
+    "!"
+}
+priv fn member_keys(r: Record,field: str) -> Vec<str> {
+    let .Some(list) = r.effective().peek(field) else { return ["!"] }
+    if list.kind != .List || list.items.len() > 32 { return ["!"] }
+    let keys: Vec<str> = []
+    for item in list.items {
+        if !raw_string(item) || item.text.len() > 256 { return ["!"] }
+        add_unique(mut keys,scalar_key(item))
+    }
+    move keys
+}
+
+priv fn key_bound(keys: Vec<str>,key: str,after: bool) -> u64 {
+    let lo = 0u64
+    let hi = keys.len()
+    while lo < hi {
+        let mid = lo+(hi-lo)/2
+        let order = std.text.cmp(keys[mid],key)
+        if order is .Less || (after && order is .Equal) { lo = mid+1 }
+        else { hi = mid }
+    }
+    lo
+}
+priv fn build_range(mut col: LookupColumn) {
+    for (key,_) in col.values.slots.entries() {
+        if key != "!" { col.sorted.push(key.clone()) }
+    }
+    col.sorted.sort()
+    col.ordered = true
+}
+priv fn sorted_add(mut col: LookupColumn,key: str) {
+    if key == "!" || col.values.slots.contains(key) { return }
+    let i = key_bound(col.sorted,key,false)
+    if (try col.sorted.insert(i,key.clone())) is .Err { col.usable = false }
+}
+priv fn sorted_remove(mut col: LookupColumn,key: str) {
+    if key == "!" || col.values.slots.contains(key) { return }
+    let i = key_bound(col.sorted,key,false)
+    if i >= col.sorted.len() || col.sorted[i] != key { col.usable = false; return }
+    let _ = col.sorted.try_remove(i)
+}
+priv fn range_hits(mut rows: RowLookup,col: LookupColumn,probe: LookupTerm,limit: u64) -> bool {
+    let lo = 0u64
+    let hi = col.sorted.len()
+    for bound in probe.bounds {
+        let pos = key_bound(col.sorted,bound.key,bound.lower != bound.inclusive)
+        if bound.lower { if pos > lo { lo = pos } }
+        else if pos < hi { hi = pos }
+    }
+    if !append_hits(mut rows,col,"!",limit) { return false }
+    if hi <= lo { return true }
+    if hi-lo > limit-rows.positions.len() { return false }
+    for i in lo..hi {
+        if !append_hits(mut rows,col,col.sorted[i],limit) { return false }
+    }
+    true
+}
+priv fn append_hits(mut rows: RowLookup,col: LookupColumn,key: str,limit: u64) -> bool {
+    let slot = col.values.slots.get(key) ?? { return true }
+    let hits = col.values.entries[slot]
+    if hits.len() > limit-rows.positions.len() { return false }
+    for pos in hits { rows.positions.push(pos) }
+    true
+}

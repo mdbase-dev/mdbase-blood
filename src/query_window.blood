@@ -41,10 +41,7 @@ pub fn admit_row(mut rows: Vec<QueryRow>,move candidate: QueryRow,keep: u64) {
 priv fn simple_predicate(e: Expr) -> bool {
     match e.kind {
         .Literal => true
-        .Ident => match e.name {
-            "file" | "this" | "projection" | "record" | "raw" => false
-            _ => true
-        }
+        .Ident => plain_identifier(e)
         .Binary | .Unary | .Conditional | .Regex => {
             for arg in e.args { if !simple_predicate(arg) { return false } }
             true
@@ -55,7 +52,7 @@ priv fn simple_predicate(e: Expr) -> bool {
 pub fn QueryPlan.plain_page(plan: QueryPlan) -> bool {
     if !plan.projections.is_empty() || !plan.groups.is_empty() || !plan.summaries.is_empty() || plan.context.kind != .Missing { return false }
     for col in plan.select { if col.expr is .Some { return false } }
-    if plan.predicate is .Some(expr) { return simple_predicate(expr) }
+    if plan.predicate is .Some(expr) { return plan.text_test is .Some || simple_predicate(expr) }
     true
 }
 
@@ -98,7 +95,8 @@ priv fn direct_test(e: Expr,record: Value) -> Option<bool> {
 pub fn Collection.page_candidate(c: Collection,plan: QueryPlan,r: Record,position: u64,clock: EvalClock,mut diagnostics: Value) -> Option<QueryRow> {
     if !plan.accepts(r.names) { return .None }
     if plan.predicate is .Some(e) {
-        if direct_test(e,r.effective()) is .Some(matches) {
+        let result = if plan.text_test is .Some(t) { direct_text(t,r) } else { direct_test(e,r.effective()) }
+        if result is .Some(matches) {
             if !matches { return .None }
         } else {
             let ctx = Activation {record:c.cel_record(r.names,r.path,r.effective()),clock:clock.clone()}

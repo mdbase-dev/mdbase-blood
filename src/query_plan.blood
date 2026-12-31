@@ -19,6 +19,7 @@ pub struct QueryPlan {
     types: Vec<str> = []
     projections: Vec<Projection> = []
     predicate: Option<Expr> = .None
+    text_test: Option<TextPredicate> = .None
     select: Vec<Column> = []
     order: Vec<Column> = []
     groups: Vec<Column> = []
@@ -184,7 +185,11 @@ pub fn compile_query_body(args: Value,executing: bool) -> QueryPlan fails { Quer
     for col in plan.groups {
         if !names.insert(col.name.clone()) { fail bad_query("group_by","group fields produce duplicate output names") }
     }
-    if args.has("where") { plan.predicate = .Some(query_cel(args.field("where"),"where")?) }
+    if args.has("where") {
+        let expr = query_cel(args.field("where"),"where")?
+        if plan.projections.is_empty() && !args.has("context") { plan.text_test = text_predicate(expr) }
+        plan.predicate = .Some(move expr)
+    }
     if args.has("limit") { plan.limit = args.get("limit").u() }
     if args.has("offset") { plan.offset = args.get("offset").u() }
     plan.body = args.get("include_body").yes()
