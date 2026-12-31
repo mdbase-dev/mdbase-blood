@@ -53,6 +53,28 @@ function pair(t,one,two){
 const flush=async(log,sharedFiles,...peers)=>{for(const peer of peers)await peer.sync(log,{sharedFiles});};
 
 for(const [label,one,two] of [['native',native,wasm],['WASM',wasm,native]]){
+  test(label+' a blocked upload still receives another device’s confirmed attachment',async t=>{
+    const {a,b,left,right,log,sharedFiles}=pair(t,one,two);
+    await a.publishInitial(sharedFiles);
+    await flush(log,sharedFiles,b);
+    save(left,'mine.png',third);
+    save(right,'theirs.png',Buffer.from('Another'));
+    await flush(log,sharedFiles,b);
+    const damaged={
+      has:key=>key===revision(third)||sharedFiles.has(key),
+      get:key=>key===revision(third)?Buffer.alloc(third.length):sharedFiles.get(key),
+      put:()=>assert.fail('must not replace a damaged shared row')
+    };
+    await assert.rejects(a.sync(log,{sharedFiles:damaged}),{code:'file_mismatch'});
+    assert.equal(a.pending,1);
+    assert.equal(log.head.seq,1);
+    assert.deepEqual(a.view().missing,[]);
+    assert.deepEqual(Buffer.from(a.attachment(revision(Buffer.from('Another')))),Buffer.from('Another'));
+    await flush(log,sharedFiles,a,b);
+    assert.equal(log.head.seq,2);
+    assert.deepEqual(read(right,'mine.png'),third);
+    assert.deepEqual(read(left,'theirs.png'),Buffer.from('Another'));
+  });
   test(label+' a join waits for its bytes, then installs one complete snapshot',async t=>{
     const {a,b,right,left,log,sharedFiles,keep}=pair(t,one,two);
     const {payload}=marker(left);

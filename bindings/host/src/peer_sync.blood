@@ -70,7 +70,15 @@ priv fn sync_peers(mut peer: ReplicaStore,mut log: ReplicaStore,options: Value,r
             for item in move rejected.items { receipts.items.push(move item) }
             let packet = next.get("packet")
             if !packet.get("entries").items.is_empty() {
-                publish_attachments(route,packet,mut published)?
+                if (try publish_attachments(route,packet,mut published)) is .Err(error) {
+                    // Peers can confirm other files even while this upload
+                    // stays blocked. Fetch their bytes on the failed round,
+                    // keeping the original error and every pending intent.
+                    if (try receive_attachments(route,peer,mut answer,published)) is .Err(download) {
+                        error.message.push(". A download also failed (${download.code})")
+                    }
+                    fail move error
+                }
                 let appended = log.command(single("action",string("append")).with("packet",move packet))?
                 if !appended.get("valid").yes() { return move appended }
                 if appended.field("status") == "head_moved" { raced += 1 }

@@ -70,7 +70,7 @@ The [runtime harness](connect-planner.md#upstream-runtime-tests) passed 610 upst
 
 ## Finite refinement checks
 
-[Blood verification](models.md) compares eight finite graphs with the production runtime, editor, offline exchange and folder notification code. The checks reached 1,129 implementation states and replayed 7,448 transitions. Independent client runs exercised all 180 complete editor orders, 442 exchange edges and 1,743 scanner lending edges on each backend. The resident clients also replayed each exchange edge after warming their read caches, including 34 restarts per target. The [SQLite scanner test](models.md#atomic-checkout-and-return) passed all 3,486 transitions across both write and reopen directions.
+[Blood verification](models.md) compares fifteen finite graphs with the production runtime, editor, offline exchange, attachment planning and folder notification code. The checks reached 2,580 implementation states and replayed 19,338 transitions. [Attachment tests](transfer-model.md) replayed 8,348 edges with SQLite per engine, then exercised standalone recovery from 156 durable states. Independent client runs exercised all 180 complete editor orders, 442 exchange edges and 1,743 scanner lending edges on each backend. The resident clients also replayed each exchange edge after warming their read caches, including 34 restarts per target. The [SQLite scanner test](models.md#atomic-checkout-and-return) passed all 3,486 transitions across both write and reopen directions.
 
 ## Offline peers
 

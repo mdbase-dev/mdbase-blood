@@ -35,6 +35,41 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     await work({root,keep,close,collection,device,open,options});
   });
 
+  for(const problem of ['file_mismatch','file_missing'])
+  run('a blocked upload does not strand a confirmed download on '+problem,async ({open,options})=>{
+    const log=new ReplicaLog(engine,options),repo=new MemoryFileStore(),files=new MemoryFileStore();
+    const bytes=sample.slice(2),key=hash(sample),theirs=hash(bytes);
+    let damaged=true;
+    const sharedFiles={
+      has:k=>(damaged&&problem==='file_mismatch'&&k===key)||repo.has(k),
+      get:k=>damaged&&problem==='file_mismatch'&&k===key?new Uint8Array(sample.length):repo.get(k),
+      put:(k,b)=>repo.put(k,b)
+    };
+    const a=await open({log,sharedFiles,online:false,files});
+    const b=await open({log,peer:new Replica(engine,{...options,device:sdk.uuidv7()}),sharedFiles,online:false});
+    const mine=await a.files.upload(path,sample);
+    const other=await b.files.upload('other.jpg',bytes);
+    await b.host.sync();
+    await other.confirmed;
+    const get=files.get.bind(files);
+    if(problem==='file_missing')files.get=k=>damaged&&k===key?undefined:get(k);
+    for(let i=0;i<2;i++){
+      await assert.rejects(()=>a.host.sync(),{code:problem});
+      assert.equal(log.head.seq,1);
+      assert.equal(a.peer.head.seq,1);
+      assert.equal(a.peer.pending,1);
+      assert.deepEqual(files.get(theirs),bytes);
+      assert.deepEqual(await a.files.download(other.fileId),bytes);
+      assert.equal(repo.has(key),false);
+    }
+    damaged=false;
+    const ok=await a.host.sync();
+    assert.deepEqual(ok.files.fetched,{count:0,bytes:0});
+    assert.equal((await mine.confirmed).seq,2);
+    assert.deepEqual(repo.get(key),sample);
+    assert.equal(a.peer.pending,0);
+  });
+
   run('transfers a live file once, survives a lost byte-store acknowledgement and reopens offline',async ctx=>{
     const {root,keep,open,options,device,collection,close}=ctx;
     const logPath=join(root,'history.sqlite'),branch=join(root,'sender.sqlite'),remote=join(root,'reader.sqlite');

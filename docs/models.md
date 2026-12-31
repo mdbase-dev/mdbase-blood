@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds six small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds seven small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -16,8 +16,13 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Atomic loans with lost acknowledgements | 120 | 840 | 249 | 1,743 |
 | Review of two rejected drafts | 19 | 152 | 19 | 152 |
 | Folder notifications and retries | 16 | 208 | 56 | 728 |
+| Attachment transfer across seven cases | 1,025 | 8,348 | 1,451 | 11,890 |
 
-Together these eight configurations reach 1,129 implementation states and 7,448 transitions.
+Together these fifteen configurations reach 2,580 implementation states and 19,338 transitions.
+
+## Attachment transfer
+
+[The transfer model](transfer-model.md) checks publication, interruption, corruption and eventual delivery. It found a case where even unlimited retries could leave an unrelated download unavailable. The previous behavior remains a negative control. Run `make models-transfers` for a cross-check with SQLite and the real byte stores.
 
 ## Folder notifications and retries
 

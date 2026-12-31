@@ -44,6 +44,30 @@ function setup(t){
     sync:(device,error)=>call('sync',device,stores(device),{error})};
 }
 
+for(const problem of ['file_mismatch','file_missing'])
+test('a blocked upload does not strand a confirmed download on '+problem,t=>{
+  const {root,put,sync,get}=setup(t);
+  put(op('my-photo'),sample);
+  put({...op('their-photo',null,'b'),file_id:'other',path:'other.jpg'},next,undefined,'b');
+  sync('b');
+  const db=new DatabaseSync(join(root,problem==='file_mismatch'?shared:'a.files'));
+  try{
+    if(problem==='file_mismatch')db.prepare('INSERT INTO mdb_file_bytes VALUES (?,?)').run(key(sample),new Uint8Array(sample.length));
+    else db.prepare('DELETE FROM mdb_file_bytes WHERE revision=?').run(key(sample));
+    for(let i=0;i<2;i++){
+      sync('a',problem);
+      assert.deepEqual(get({file_id:'other',files:'a.files'}),next);
+    }
+    if(problem==='file_mismatch')db.prepare('DELETE FROM mdb_file_bytes WHERE revision=?').run(key(sample));
+    else db.prepare('INSERT INTO mdb_file_bytes VALUES (?,?)').run(key(sample),sample);
+  }finally{db.close();}
+  const ok=sync('a');
+  assert.equal(ok.head.seq,2);
+  assert.equal(ok.pending,0);
+  assert.deepEqual(ok.files.fetched,{count:0,bytes:0});
+  assert.deepEqual(get(sampleRef),sample);
+});
+
 test('a replacement on one device survives a retry of the first upload from the other device',t=>{
   const {call,put,get,sync,root}=setup(t);
   const first=op('camp-1');

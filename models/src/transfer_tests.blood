@@ -1,0 +1,777 @@
+namespace mdbase
+
+// Two devices share a log and a separate immutable object store. No write
+// spans both. Each step below ends at one durable write or one lost piece
+// of process memory, so any interruption is a Crash between two steps.
+// X and Y are the only contents. Entries keep the names of their mutations.
+@derive(Copy,Eq,Hash)
+priv enum TransferCase { Separate, SamePath, SameBytes, Replace, Album, Capture, Damaged }
+@derive(Copy,Eq,Hash)
+priv enum TransferOp { Store, Submit, Offer, First, Second, Append, Read, Fetch, Crash, Collect }
+@derive(Copy,Eq,Hash)
+priv struct TransferStep { alice: bool, op: TransferOp }
+// A proposal and its progress exist only in memory, or on the wire. It
+// outlives its own append, so a duplicate or late delivery is possible.
+@derive(Copy,Eq,Hash)
+priv struct TransferHeld { after_error: bool = false, on: bool = false, base: Prefix = .Empty, done: u64 = 0 }
+@derive(Copy,Eq,Hash)
+priv struct TransferSide {
+    known: Prefix = .Empty
+    queued: bool = true
+    refused: bool = false
+    files: u64 = 0
+    held: TransferHeld = TransferHeld {}
+    // Only a deliberately broken rule reads this. It is otherwise false.
+    fresh: bool = false
+}
+@derive(Copy,Eq,Hash)
+priv struct TransferWorld {
+    log: Prefix = .Empty
+    shared: u64 = 0
+    a: TransferSide = TransferSide {}
+    b: TransferSide = TransferSide {}
+    valid: bool = true
+}
+@derive(Copy,Eq)
+priv enum TransferFault {
+    None, EarlyAppend, TrustPresence, UndoRace, Collect, FetchOnce,
+    ConfirmAppend, ShareAll, FetchHistory, ForgetDraft, StarveDownloads,
+}
+@derive(Copy)
+priv struct TransferRules { kind: TransferCase, fault: TransferFault = .None }
+
+priv fn transfer_owner(kind: TransferCase,first: bool) -> bool { first || kind is .Replace }
+priv fn transfer_exists(kind: TransferCase,first: bool) -> bool { first || !(kind is .Album | .Capture) }
+priv fn transfer_mask(kind: TransferCase,first: bool) -> u64 {
+    match kind {
+        .Album => 3
+        .Capture | .SameBytes => 1
+        _ => if first { 1 } else { 2 }
+    }
+}
+// Files visible at a prefix. A replaced version stays in the log only.
+priv fn transfer_live(kind: TransferCase,p: Prefix) -> u64 {
+    if kind is .Replace && p is .AB { return 2 }
+    let result = 0u64
+    if prefix_has(p,true) { result = result | transfer_mask(kind,true) }
+    if prefix_has(p,false) { result = result | transfer_mask(kind,false) }
+    result
+}
+priv fn transfer_logged(kind: TransferCase,p: Prefix) -> u64 {
+    let result = 0u64
+    if prefix_has(p,true) { result = result | transfer_mask(kind,true) }
+    if prefix_has(p,false) { result = result | transfer_mask(kind,false) }
+    result
+}
+priv fn transfer_owned(kind: TransferCase,alice: bool) -> u64 {
+    let result = 0u64
+    for first in [true,false] {
+        if transfer_exists(kind,first) && transfer_owner(kind,first) == alice { result = result | transfer_mask(kind,first) }
+    }
+    result
+}
+// The damaged row for X was in the shared store before either device ran.
+priv fn transfer_bad(kind: TransferCase) -> u64 { if kind is .Damaged { 1 } else { 0 } }
+priv fn transfer_lowest(mask: u64) -> u64 { if (mask & 1) != 0 { 1 } else { mask & 2 } }
+
+// Which of its own entries would a device propose at this prefix?
+priv fn transfer_next(kind: TransferCase,alice: bool,p: Prefix) -> Prefix {
+    for first in [true,false] {
+        if transfer_exists(kind,first) && transfer_owner(kind,first) == alice && !prefix_has(p,first) {
+            return if first { .A } else { .B }
+        }
+    }
+    .Empty
+}
+priv fn transfer_pending(kind: TransferCase,alice: bool,d: TransferSide) -> bool {
+    d.queued && !d.refused && transfer_next(kind,alice,d.known) != .Empty
+}
+priv fn transfer_extend(p: Prefix,entry: Prefix) -> Prefix {
+    match p { .Empty => entry, .A => .AB, .B => .BA, _ => .Invalid }
+}
+priv fn transfer_after(log: Prefix,base: Prefix) -> Prefix {
+    if base is .Empty { return prefix_first(log) }
+    match log { .AB => .B, .BA => .A, _ => .Empty }
+}
+
+priv fn transfer_effect(m: TransferRules,before: TransferWorld,step: TransferStep) -> Option<(TransferWorld,str)> {
+    let s = before
+    let alice = step.alice
+    let d = if alice { s.a } else { s.b }
+    let kind = m.kind
+    let bad = transfer_bad(kind)
+    let own = transfer_next(kind,alice,d.known)
+    let proposal = transfer_next(kind,alice,d.held.base)
+    let mask = if proposal is .Empty { 0u64 } else { transfer_mask(kind,proposal is .A) }
+    let count = if mask == 3 { 2u64 } else { 1u64 }
+    let reply = "done"
+    match step.op {
+        .Store => {
+            if !(kind is .Capture) || !alice { return .None }
+            reply = if d.files == 0 { "stored" } else { "present" }
+            d.files = 1
+        }
+        .Submit => {
+            if !(kind is .Capture) || !alice || d.files == 0 { return .None }
+            reply = if prefix_has(d.known,true) { "confirmed" } else { "pending" }
+            d.queued = true
+        }
+        .Offer => {
+            // A new round replaces whatever the last one had in memory.
+            d.held = TransferHeld {}
+            if !transfer_pending(kind,alice,d) { reply = "idle" }
+            else if kind is .SamePath && d.known != .Empty {
+                d.refused = true
+                reply = "rejected"
+            } else {
+                d.held = TransferHeld {on:true,base:d.known}
+                reply = "offered"
+            }
+        }
+        .First | .Second => {
+            let at = if step.op is .First { 0u64 } else { 1u64 }
+            if !d.held.on || d.held.done != at || at >= count { return .None }
+            let item = if at == 1 { 2u64 } else { transfer_lowest(mask) }
+            if (s.shared & item) == 0 {
+                s.shared = s.shared | item
+                d.held.done += 1
+                reply = "copied"
+            } else if (bad & item) != 0 && m.fault != .TrustPresence {
+                d.held = TransferHeld {after_error:m.fault != .StarveDownloads}
+                reply = "file_mismatch"
+            } else {
+                d.held.done += 1
+                reply = "present"
+            }
+        }
+        .Append => {
+            if !d.held.on || (d.held.done < count && m.fault != .EarlyAppend) { return .None }
+            if d.held.base == s.log {
+                s.log = transfer_extend(s.log,proposal)
+                reply = "applied"
+            } else if transfer_after(s.log,d.held.base) == proposal { reply = "unchanged" }
+            else {
+                reply = "head_moved"
+                if m.fault is .UndoRace { s.shared = s.shared & ~mask }
+            }
+        }
+        .Read => {
+            d.fresh = false
+            if d.known == s.log { reply = "unchanged" }
+            else {
+                d.known = transfer_extend(d.known,transfer_after(s.log,d.known))
+                d.fresh = m.fault is .FetchOnce
+                reply = "applied"
+            }
+        }
+        .Fetch => {
+            // After an upload fails we have one opportunity to fetch the
+            // confirmed prefix before returning the original error.
+            if transfer_pending(kind,alice,d) && !d.held.after_error { return .None }
+            if d.held.after_error { d.held = TransferHeld {} }
+            let needed = transfer_live(kind,d.known) & ~d.files
+            let item = transfer_lowest(needed)
+            if item == 0 || (m.fault is .FetchOnce && !d.fresh) { reply = "idle" }
+            else if (s.shared & item) == 0 { reply = "file_missing" }
+            else if (bad & item) != 0 { reply = "file_mismatch" }
+            else { d.files = d.files | item; reply = "copied" }
+        }
+        .Crash => { d.held = TransferHeld {}; d.fresh = false; reply = "restored" }
+        .Collect => {
+            if m.fault != .Collect || !alice { return .None }
+            s.shared = s.shared & transfer_logged(kind,s.log)
+        }
+    }
+    if alice { s.a = d } else { s.b = d }
+    .Some((s,reply))
+}
+priv fn transfer_start(kind: TransferCase) -> TransferWorld {
+    let s = TransferWorld {}
+    s.shared = transfer_bad(kind)
+    s.a.files = transfer_owned(kind,true)
+    s.b.files = transfer_owned(kind,false)
+    if kind is .Capture { s.a.files = 0; s.a.queued = false }
+    s
+}
+priv fn transfer_steps(m: TransferRules) -> Vec<TransferStep> {
+    let result: Vec<TransferStep> = []
+    if m.kind is .Capture {
+        for op in [TransferOp.Store,.Submit] { result.push(TransferStep {alice:true,op}) }
+    }
+    for alice in [true,false] {
+        for op in [TransferOp.Offer,.First,.Second,.Append,.Read,.Fetch,.Crash] { result.push(TransferStep {alice,op}) }
+    }
+    if m.fault is .Collect { result.push(TransferStep {alice:true,op:.Collect}) }
+    result
+}
+priv fn transfer_settled(kind: TransferCase,s: TransferWorld,alice: bool) -> bool {
+    let d = if alice { s.a } else { s.b }
+    let live = transfer_live(kind,s.log)
+    d.queued && !transfer_pending(kind,alice,d) && d.known == s.log && (live & ~d.files) == 0
+}
+
+impl verify.Model<TransferWorld,TransferStep> for TransferRules {
+    fn init(m: Self,mut out: Vec<TransferWorld>) { out.push(transfer_start(m.kind)) }
+    fn actions(m: Self,_s: TransferWorld,mut out: Vec<TransferStep>) {
+        for step in transfer_steps(m) { out.push(step) }
+    }
+    fn step(m: Self,s: TransferWorld,step: TransferStep) -> Option<TransferWorld> {
+        let .Some((next,_)) = transfer_effect(m,s,step) else { return .None }
+        .Some(next)
+    }
+    fn check(m: Self,s: TransferWorld,mut broken: Vec<verify.FailureId>) {
+        let good = s.shared & ~transfer_bad(m.kind)
+        let logged = transfer_logged(m.kind,s.log)
+        if (logged & ~good) != 0 { broken.push(verify.FailureId.invariant("log",.Custom("entry-without-bytes"))) }
+        if !s.valid || s.log is .Invalid || !prefix_of(s.a.known,s.log) || !prefix_of(s.b.known,s.log) {
+            broken.push(verify.FailureId.invariant("log",.Custom("inconsistent-prefix")))
+        }
+        for alice in [true,false] {
+            let d = if alice { s.a } else { s.b }
+            let owned = transfer_owned(m.kind,alice)
+            // Nothing arrives without an entry naming it. A rejected or
+            // superseded version stays with the device that made it.
+            if (d.files & ~(owned | transfer_logged(m.kind,d.known))) != 0 {
+                broken.push(verify.FailureId.invariant("device",.Custom("unnamed-bytes")))
+            }
+            if d.queued && (owned & ~d.files) != 0 { broken.push(verify.FailureId.invariant("device",.Custom("lost-source"))) }
+        }
+    }
+}
+priv fn transfer_name(op: TransferOp) -> str {
+    match op {
+        .Store => "store", .Submit => "submit", .Offer => "offer", .First => "copy-1", .Second => "copy-2",
+        .Append => "append", .Read => "read", .Fetch => "fetch", .Crash => "crash", .Collect => "collect",
+    }
+}
+impl verify.Named<TransferStep> for TransferRules {
+    fn action_name(_m: Self,step: TransferStep) -> str {
+        let who = if step.alice { "a" } else { "b" }
+        let name = transfer_name(step.op)
+        "$name-$who"
+    }
+}
+@derive(Copy,Eq)
+priv enum TransferGoal { Settled, KnowsB, HasB }
+impl verify.Temporal<TransferWorld,TransferStep,TransferGoal,TransferStep> for TransferRules {
+    fn holds(m: Self,goal: TransferGoal,s: TransferWorld) -> bool {
+        match goal {
+            .Settled => transfer_settled(m.kind,s,true) && transfer_settled(m.kind,s,false)
+            .KnowsB => prefix_has(s.a.known,false)
+            .HasB => (s.a.files & 2) != 0
+        }
+    }
+    fn law(_m: Self,step: TransferStep) -> Option<TransferStep> {
+        if step.op is .Crash | .Collect { .None } else { .Some(step) }
+    }
+    fn law_bit(_m: Self,step: TransferStep) -> u8 {
+        let bit: u8 = match step.op {
+            .Store => 0, .Submit => 1, .Offer => 2, .First => 3, .Second => 4,
+            .Append => 5, .Read => 6, .Fetch => 7, _ => 8,
+        }
+        if step.alice { bit } else { bit+16 }
+    }
+}
+priv fn transfer_cases() -> Vec<TransferCase> {
+    [TransferCase.Separate,.SamePath,.SameBytes,.Replace,.Album,.Capture,.Damaged]
+}
+priv fn transfer_case_name(kind: TransferCase) -> str {
+    match kind {
+        .Separate => "separate", .SamePath => "same-path", .SameBytes => "same-bytes", .Replace => "replace",
+        .Album => "album", .Capture => "capture", .Damaged => "damaged",
+    }
+}
+priv fn transfer_path(m: TransferRules,steps: Vec<TransferStep>) -> str {
+    let names: Vec<str> = []
+    for step in steps { names.push(verify.Named.action_name(m,step)) }
+    join_text(names," -> ")
+}
+
+// Both contents are short text here, stored under their real SHA-256
+// revisions. The JavaScript replay repeats every edge with binary data.
+priv fn transfer_text(bit: u64) -> str { if bit == 1 { "ridge" } else { "cloud" } }
+priv fn transfer_blob(bit: u64) -> Value {
+    let text = transfer_text(bit)
+    let key = revision(text)
+    single("kind",string("blob")).with("revision",string(key)).with("size",integer(text.len().to_i64()))
+        .with("blob_id",string(tail(key,7))).with("part_size",integer(1048576)).with("id_epoch",integer(0))
+}
+priv fn transfer_put(kind: TransferCase,first: bool,bit: u64) -> Value {
+    let name = if kind is .Replace { "photo" } else if kind is .Album { "album$bit" } else if first { "one" } else { "two" }
+    let path = if kind is .SamePath { "photo.bin" } else { "$name.bin" }
+    let op = single("op",string("file_put")).with("id",string(name)).with("path",string(path)).with("content",transfer_blob(bit))
+    if kind is .Replace && !first { op.put("if_revision",string(revision(transfer_text(1)))) }
+    op
+}
+priv fn transfer_request(kind: TransferCase,first: bool) -> Value {
+    let ops = list()
+    for bit in [1u64,2] {
+        if (transfer_mask(kind,first) & bit) != 0 { ops.items.push(transfer_put(kind,first,bit)) }
+    }
+    single("id",string(if first { "a" } else { "b" })).with("mutation",single("ops",move ops))
+}
+// Rebuild the expected confirmed files without asking the planner.
+priv fn transfer_view(kind: TransferCase,p: Prefix) -> Value {
+    let result = obj()
+    for first in [true,false] {
+        if !prefix_has(p,first) { continue }
+        for op in transfer_request(kind,first).get("mutation").get("ops").items {
+            result.put(op.field("id"),op.only(["path","content"]))
+        }
+    }
+    result
+}
+
+@derive(Eq)
+priv struct TransferSnap { log: str, a: str, b: str, shared: str, files_a: str, files_b: str, held_a: str, held_b: str, fresh_a: bool, fresh_b: bool }
+priv struct TransferDisk {
+    peer: Value = obj()
+    files: Value = obj()
+    // Volatile: the packet, its manifest and the number of checked objects.
+    held: Value = obj()
+    fresh: bool = false
+}
+priv struct TransferHost {
+    kind: TransferCase
+    fault: TransferFault = .None
+    log: Value = obj()
+    shared: Value = obj()
+    a: TransferDisk = TransferDisk {}
+    b: TransferDisk = TransferDisk {}
+    reply: str = ""
+}
+priv fn transfer_open(device: str) -> Value {
+    let args = single("collection",string("field")).with("action",string("open"))
+    if !device.is_empty() { args.put("device",string(device)) }
+    replica_request(args).get("state")
+}
+priv fn transfer_submit(mut disk: TransferDisk,request: Value) -> str {
+    let out = replica_request(exchange_command("submit",disk.peer).with("id",request.get("id")).with("mutation",request.get("mutation")))
+    if out.has("state") { disk.peer = out.get("state") }
+    if out.get("valid").yes() { out.get("receipt").field("state") } else { out.get("error").field("code") }
+}
+priv fn transfer_items(direction: str,key: str,value: Value) -> Value {
+    match try transfer_manifest(single("direction",string(direction)).with(key,value.clone())) {
+        .Ok(result) => result.get("attachments")
+        .Err(_) => missing()
+    }
+}
+// Copy one manifest item as both hosts do: verify an existing object, and
+// never write one that differs from the revision and size in the log.
+priv fn transfer_copy(source: Value,mut target: Value,item: Value,trust: bool) -> str {
+    let key = item.field("revision")
+    if target.has(key) {
+        let data = target.field(key)
+        if !trust && (revision(data) != key || data.len() != item.get("size").u()) { return "file_mismatch" }
+        return "present"
+    }
+    if !source.has(key) { return "file_missing" }
+    let data = source.field(key)
+    if revision(data) != key || data.len() != item.get("size").u() { return "file_mismatch" }
+    target.put(key,string(data))
+    "copied"
+}
+priv fn transfer_run(mut log: Value,mut shared: Value,mut disk: TransferDisk,step: TransferStep,
+    kind: TransferCase,fault: TransferFault) -> str fails { verify.Refused } {
+    match step.op {
+        .Collect => fail verify.Refused {}
+        .Store | .Submit => {
+            if !(kind is .Capture) || !step.alice { fail verify.Refused {} }
+            let text = transfer_text(1)
+            let key = revision(text)
+            if step.op is .Store {
+                if disk.files.has(key) { return "present" }
+                disk.files.put(key,string(text))
+                return "stored"
+            }
+            if !disk.files.has(key) { fail verify.Refused {} }
+            transfer_submit(mut disk,transfer_request(kind,true))
+        }
+        .Crash => { disk.held = obj(); disk.fresh = false; "restored" }
+        .Offer => {
+            disk.held = obj()
+            let out = replica_request(exchange_command("offer",disk.peer).with("limit",integer(1)))
+            disk.peer = out.get("state")
+            if !out.get("rejected").items.is_empty() {
+                if fault is .ForgetDraft { disk.files = obj() }
+                return "rejected"
+            }
+            let packet = out.get("packet")
+            if packet.get("entries").items.is_empty() { return "idle" }
+            let items = transfer_items("publish","entries",packet.get("entries"))
+            disk.held = single("packet",move packet).with("items",move items).with("done",integer(0))
+            "offered"
+        }
+        .First | .Second => {
+            let at = if step.op is .First { 0u64 } else { 1u64 }
+            let items = disk.held.get("items")
+            if disk.held.get("done").u() != at || at >= items.items.len() { fail verify.Refused {} }
+            if fault is .ShareAll {
+                // Sweep the whole private store instead of the proposal.
+                for i in 0..disk.files.keys.len() { shared.put(disk.files.keys[i],disk.files.items[i].clone()) }
+            }
+            let reply = transfer_copy(disk.files,mut shared,items.items[at],fault is .TrustPresence)
+            if reply == "file_mismatch" || reply == "file_missing" {
+                disk.held = if fault is .StarveDownloads { obj() } else { single("fetch",boolean(true)) }
+            }
+            else { disk.held.put("done",integer(at.to_i64()+1)) }
+            reply
+        }
+        .Append => {
+            let items = disk.held.get("items")
+            if !disk.held.has("packet") { fail verify.Refused {} }
+            if disk.held.get("done").u() < items.items.len() && fault != .EarlyAppend { fail verify.Refused {} }
+            let packet = disk.held.get("packet")
+            let out = replica_request(exchange_command("append",log).with("packet",packet.clone()))
+            if !out.get("valid").yes() { return out.get("error").field("code") }
+            log = out.get("state")
+            if fault is .ConfirmAppend {
+                let got = replica_request(exchange_command("receive",disk.peer).with("packet",move packet))
+                if got.has("state") { disk.peer = got.get("state") }
+            }
+            let status = out.field("status")
+            if fault is .UndoRace && status == "head_moved" {
+                for item in items.items { shared = shared.without(item.field("revision")) }
+            }
+            status
+        }
+        .Read => {
+            let head = replica_request(exchange_command("verify",disk.peer)).get("head")
+            let page = replica_request(exchange_command("read",log).with("after",move head).with("limit",integer(1)))
+            let got = replica_request(exchange_command("receive",disk.peer).with("packet",page.get("packet")))
+            if !got.get("valid").yes() { return got.get("error").field("code") }
+            disk.peer = got.get("state")
+            disk.fresh = fault is .FetchOnce && got.field("status") == "applied"
+            got.field("status")
+        }
+        .Fetch => {
+            let view = replica_request(exchange_command("view",disk.peer))
+            if disk.held.get("fetch").yes() { disk.held = obj() }
+            else if view.get("pending").i() != 0 { fail verify.Refused {} }
+            if fault is .FetchOnce && !disk.fresh { return "idle" }
+            let items = transfer_items("fetch","objects",view.get("confirmed").get("objects"))
+            if fault is .FetchHistory { items = transfer_items("publish","entries",disk.peer.get("entries")) }
+            for item in items.items {
+                if disk.files.has(item.field("revision")) { continue }
+                return transfer_copy(shared,mut disk.files,item,fault is .TrustPresence)
+            }
+            "idle"
+        }
+    }
+}
+
+// Unknown keys and undamaged rows with wrong bytes both invalidate a store.
+priv fn transfer_bits(files: Value,bad: u64) -> u64 fails { WriteError } {
+    let result = 0u64
+    for bit in [1u64,2] {
+        let key = revision(transfer_text(bit))
+        if !files.has(key) { continue }
+        checked_arg((files.field(key) == transfer_text(bit)) != ((bad & bit) != 0))?
+        result = result | bit
+    }
+    let known = if result == 3 { 2u64 } else if result == 0 { 0u64 } else { 1u64 }
+    checked_arg(files.keys.len() == known)?
+    result
+}
+priv fn transfer_same_request(kind: TransferCase,row: Value) -> bool {
+    let first = row.field("id") == "a"
+    let wanted = transfer_request(kind,first)
+    let origin = if transfer_owner(kind,first) { "a" } else { "b" }
+    (first || row.field("id") == "b") && row.field("origin") == origin &&
+        row.get("mutation").without("source").strict(wanted.get("mutation"))
+}
+priv fn transfer_observe_side(h: TransferHost,alice: bool) -> TransferSide fails { WriteError } {
+    let disk = if alice { h.a } else { h.b }
+    let known = archive_order(disk.peer.get("entries"))
+    let view = replica_request(exchange_command("view",disk.peer))
+    checked_arg(view.get("valid").yes() && view.get("conflicts").items.is_empty())?
+    let rows = disk.peer.get("entries")
+    let logged = h.log.get("entries")
+    checked_arg(rows.items.len() <= logged.items.len())?
+    for i in 0..rows.items.len() {
+        checked_arg(rows.items[i].strict(logged.items[i]) && transfer_same_request(h.kind,rows.items[i].get("request")))?
+    }
+    let wanted = transfer_view(h.kind,known)
+    let found = view.get("confirmed").get("objects")
+    checked_arg(found.keys.len() == wanted.keys.len())?
+    for i in 0..wanted.keys.len() {
+        checked_arg(found.get(wanted.keys[i]).only(["path","content"]).strict(wanted.items[i]))?
+    }
+    let d = TransferSide {known,queued:false}
+    d.refused = disk.peer.get("rejected").keys.len() != 0
+    // Check that every owned mutation has exactly one durable decision.
+    for first in [true,false] {
+        if !transfer_exists(h.kind,first) || transfer_owner(h.kind,first) != alice { continue }
+        let id = if first { "a" } else { "b" }
+        let state = view.get("receipts").get(id).field("state")
+        let queue = 0u64
+        for row in disk.peer.get("pending").items {
+            if row.field("id") == id && transfer_same_request(h.kind,row) { queue += 1 }
+        }
+        if state.is_empty() && h.kind is .Capture { checked_arg(queue == 0)?; continue }
+        d.queued = true
+        let expected = if prefix_has(known,first) { "confirmed" } else if d.refused { "rejected" } else { "pending" }
+        checked_arg(state == expected && queue == (if state == "pending" { 1u64 } else { 0u64 }))?
+        if d.refused {
+            let reject = disk.peer.get("rejected").get(id)
+            checked_arg(transfer_same_request(h.kind,reject.get("request")) && reject.get("problem").field("reason") == "path_taken")?
+        }
+    }
+    if alice && h.kind is .Capture {} else { d.queued = true }
+    d.files = transfer_bits(disk.files,0)?
+    if disk.held.get("fetch").yes() { d.held.after_error = true }
+    if disk.held.has("packet") {
+        let packet = disk.held.get("packet")
+        let proposed = packet.get("entries")
+        checked_arg(proposed.items.len() == 1 && transfer_same_request(h.kind,proposed.items[0].get("request")))?
+        let n = packet.get("base").get("seq").u()
+        checked_arg(n <= rows.items.len())?
+        let base = if n == 0 { Prefix.Empty } else if n == 1 { prefix_first(known) } else { known }
+        d.held = TransferHeld {on:true,base,done:disk.held.get("done").u()}
+        checked_arg(disk.held.get("items").items.len() == (if h.kind is .Album { 2u64 } else { 1u64 }))?
+    }
+    d
+}
+priv fn transfer_observe(h: TransferHost) -> TransferWorld fails { WriteError } {
+    let s = TransferWorld {}
+    s.log = archive_order(h.log.get("entries"))
+    s.shared = transfer_bits(h.shared,transfer_bad(h.kind))?
+    s.a = transfer_observe_side(h,true)?
+    s.b = transfer_observe_side(h,false)?
+    s
+}
+impl verify.Sut<TransferWorld,TransferStep> for TransferHost {
+    fn reset(mut h: Self) {
+        h.log = transfer_open("")
+        h.a = TransferDisk {peer:transfer_open("a")}
+        h.b = TransferDisk {peer:transfer_open("b")}
+        h.shared = obj()
+        h.reply = ""
+        if h.kind is .Capture { return }
+        for first in [true,false] {
+            if !transfer_exists(h.kind,first) { continue }
+            let alice = transfer_owner(h.kind,first)
+            for bit in [1u64,2] {
+                if (transfer_mask(h.kind,first) & bit) == 0 { continue }
+                let text = transfer_text(bit)
+                if alice { h.a.files.put(revision(text),string(text)) } else { h.b.files.put(revision(text),string(text)) }
+            }
+            let request = transfer_request(h.kind,first)
+            let _ = if alice { transfer_submit(mut h.a,request) } else { transfer_submit(mut h.b,request) }
+        }
+        if h.kind is .Damaged { h.shared.put(revision(transfer_text(1)),string("fudge")) }
+    }
+    fn observe(h: Self) -> TransferWorld { transfer_observe(h) ?? TransferWorld {valid:false} }
+    fn apply(mut h: Self,step: TransferStep) fails { verify.Refused } {
+        h.reply = if step.alice {
+            transfer_run(mut h.log,mut h.shared,mut h.a,step,h.kind,h.fault)?
+        } else { transfer_run(mut h.log,mut h.shared,mut h.b,step,h.kind,h.fault)? }
+    }
+}
+// Serializing and parsing all three archives on every edge also makes each
+// step a process restart for the durable half of the state.
+impl verify.Snapshot<TransferSnap> for TransferHost {
+    fn save(h: Self) -> TransferSnap {
+        TransferSnap {log:h.log.json(),shared:h.shared.json(),a:h.a.peer.json(),b:h.b.peer.json(),files_a:h.a.files.json(),
+            files_b:h.b.files.json(),held_a:h.a.held.json(),held_b:h.b.held.json(),fresh_a:h.a.fresh,fresh_b:h.b.fresh}
+    }
+    fn restore(mut h: Self,move snap: TransferSnap) {
+        h.log = strict_json(snap.log) ?? missing()
+        h.shared = strict_json(snap.shared) ?? missing()
+        h.a = TransferDisk {peer:strict_json(snap.a) ?? missing(),files:strict_json(snap.files_a) ?? missing(),
+            held:strict_json(snap.held_a) ?? missing(),fresh:snap.fresh_a}
+        h.b = TransferDisk {peer:strict_json(snap.b) ?? missing(),files:strict_json(snap.files_b) ?? missing(),
+            held:strict_json(snap.held_b) ?? missing(),fresh:snap.fresh_b}
+        h.reply = ""
+    }
+}
+priv fn transfer_expected(m: TransferRules,s: TransferWorld,step: TransferStep) -> str {
+    let .Some((_,reply)) = transfer_effect(m,s,step) else { return "refused" }
+    reply
+}
+
+// Separate tests let the runner use another worker for the largest graph.
+priv fn transfer_refines(kind: TransferCase,model: (u64,u64),concrete: (u64,u64)) -> str needs { std.test.Asserts } {
+    let m = TransferRules {kind}
+    let spec = verify.spec<TransferRules,TransferWorld,TransferStep>(m)
+    let g = spec.explore(.{name:"transfer",max_states:.Some(4096u64)})
+    let host = TransferHost {kind}
+    let verdict = spec.try_refine_out(g,mut host,.{name:"transfer"},
+        |s:TransferWorld| -> TransferWorld { s },
+        |s:TransferWorld,step:TransferStep,h:TransferHost| -> bool { h.reply == transfer_expected(TransferRules {kind:h.kind},s,step) })
+    verdict.assert_proved()
+    let line = ""
+    if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+        let abstract = g.states_len()
+        let transitions = g.generated_edges()
+        assert (abstract,transitions) == model && (states,edges) == concrete
+        let name = transfer_case_name(kind)
+        line = "transfer $name model=$abstract/$transitions concrete=$states/$edges depth=$depth\n"
+    } else { assert false }
+    line
+}
+test "model: attachments reach shared storage before the log with two independent senders" {
+    // Copies and fetches follow the manifest, which is sorted by revision.
+    assert revision(transfer_text(1)) < revision(transfer_text(2))
+    let line = transfer_refines(.Separate,(397,3296),(718,6012))
+    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(line)? }
+}
+test "model: attachments reach shared storage before the log in races, replacements and failures" {
+    for (kind,model,concrete) in [
+        (TransferCase.SamePath,(193u64,1504u64),(298u64,2330u64)), (TransferCase.SameBytes,(217,1772),(217,1772)),
+        (TransferCase.Replace,(77,612),(77,612)), (TransferCase.Album,(41,333),(41,333)),
+        (TransferCase.Capture,(25,250),(25,250)), (TransferCase.Damaged,(75,581),(75,581)),
+    ] {
+        let line = transfer_refines(kind,model,concrete)
+        provide { std.sys.SystemStdio } { std.sys.Stdio.write_out(line)? }
+    }
+}
+
+test "model: attachment safety rules reject four unsafe publishers" {
+    for (kind,fault,wanted) in [
+        (TransferCase.Separate,TransferFault.EarlyAppend,"offer-a -> append-a"),
+        (TransferCase.Damaged,.TrustPresence,"offer-a -> copy-1-a -> append-a"),
+        (TransferCase.SameBytes,.UndoRace,"offer-a -> copy-1-a -> append-a -> offer-b -> copy-1-b -> append-b"),
+        (TransferCase.Separate,.Collect,"offer-a -> copy-1-a -> collect-a -> append-a"),
+    ] {
+        let m = TransferRules {kind,fault}
+        let verdict = verify.spec<TransferRules,TransferWorld,TransferStep>(m).try_explore(.{name:"unsafe",max_states:.Some(8192u64)}).verdict
+        if verdict is .Violated {id,witness,..} && witness is .Trace {steps,..} {
+            let path = transfer_path(m,steps)
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer unsafe rule: $path\n")? }
+            assert id.op == "log" && path == wanted
+        } else { assert false }
+    }
+}
+
+test "model: attachment drivers with one omitted check have short counterexamples" {
+    for (kind,fault,wanted) in [
+        (TransferCase.Separate,TransferFault.EarlyAppend,"append-a"), (TransferCase.Damaged,.TrustPresence,"copy-1-a"),
+        (TransferCase.SameBytes,.UndoRace,"append-b"), (TransferCase.Separate,.FetchOnce,"fetch-b"),
+        (TransferCase.Separate,.ConfirmAppend,"append-a"), (TransferCase.Replace,.ShareAll,"copy-1-a"),
+        (TransferCase.Replace,.FetchHistory,"fetch-b"), (TransferCase.SamePath,.ForgetDraft,"offer-b"),
+    ] {
+        let m = TransferRules {kind}
+        let spec = verify.spec<TransferRules,TransferWorld,TransferStep>(m)
+        let g = spec.explore(.{name:"transfer",max_states:.Some(4096u64)})
+        let host = TransferHost {kind,fault}
+        let verdict = spec.try_refine_out(g,mut host,.{name:"broken transfer"},
+            |s:TransferWorld| -> TransferWorld { s },
+            |s:TransferWorld,step:TransferStep,h:TransferHost| -> bool { h.reply == transfer_expected(TransferRules {kind:h.kind},s,step) })
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            let path = transfer_path(m,steps)
+            let kind_name = transfer_case_name(kind)
+            let op = id.op
+            assert op == wanted
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer counterexample ($kind_name, $op): $path\n")? }
+        } else { assert false }
+    }
+}
+
+// Every step but Crash is fair. Crash itself is unlimited.
+priv fn transfer_fair(m: TransferRules,without: Option<TransferStep>) -> Vec<verify.Fairness<TransferStep>> {
+    let result: Vec<verify.Fairness<TransferStep>> = []
+    for step in transfer_steps(m) {
+        if step.op is .Crash | .Collect { continue }
+        if without is .Some(skip) && skip == step { continue }
+        result.push(.Strong {law:step})
+    }
+    result
+}
+test "model: attachments eventually settle despite unlimited crashes" {
+    let props: Vec<verify.Property<TransferGoal>> = [.EventuallyAlways {pred:.Settled}]
+    for kind in transfer_cases() {
+        if kind is .Damaged { continue }
+        let m = TransferRules {kind}
+        let spec = verify.spec<TransferRules,TransferWorld,TransferStep>(m)
+        let g = spec.explore(.{name:"transfer",max_states:.Some(4096u64)})
+        spec.liveness_of(g,props,transfer_fair(m,.None),.{name:"transfer settles"})
+        // Weak fairness is too little. A process may die before each append.
+        let weak: Vec<verify.Fairness<TransferStep>> = []
+        for step in transfer_steps(m) { if step.op != .Crash { weak.push(.Weak {law:step}) } }
+        assert spec.try_liveness_of(g,props,weak,.{}) is .Violated
+        let needed: Vec<str> = []
+        for step in transfer_steps(m) {
+            if step.op is .Crash { continue }
+            let verdict = spec.try_liveness_of(g,props,transfer_fair(m,.Some(step)),.{})
+            if verdict is .Violated {witness,..} {
+                assert witness is .Lasso {..}
+                needed.push(verify.Named.action_name(m,step))
+            } else { assert verdict is .Proved }
+        }
+        let names = join_text(needed," ")
+        let name = transfer_case_name(kind)
+        provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer $name needs: $names\n")? }
+    }
+}
+test "model: attachments fetched only with new log entries can stay missing forever" {
+    let m = TransferRules {kind:.Separate,fault:.FetchOnce}
+    let spec = verify.spec<TransferRules,TransferWorld,TransferStep>(m)
+    let g = spec.explore(.{name:"fetch once",max_states:.Some(8192u64)})
+    let props: Vec<verify.Property<TransferGoal>> = [.EventuallyAlways {pred:.Settled}]
+    let verdict = spec.try_liveness_of(g,props,transfer_fair(m,.None),.{})
+    if verdict is .Violated {witness,..} && witness is .Lasso {stem,cycle,..} {
+        let before = transfer_path(m,stem)
+        let repeat = transfer_path(m,cycle)
+        provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer stranded: $before | $repeat\n")? }
+    } else { assert false }
+}
+test "model: attachment upload failure cannot strand another device’s confirmed bytes" {
+    let m = TransferRules {kind:.Damaged}
+    let spec = verify.spec<TransferRules,TransferWorld,TransferStep>(m)
+    let g = spec.explore(.{name:"damaged",max_states:.Some(4096u64)})
+    let arrives: Vec<verify.Property<TransferGoal>> = [.Eventually {pred:.KnowsB}]
+    spec.liveness_of(g,arrives,transfer_fair(m,.None),.{name:"entry arrives"})
+    let copies: Vec<verify.Property<TransferGoal>> = [.LeadsTo {trigger:.KnowsB,response:.HasB}]
+    spec.liveness_of(g,copies,transfer_fair(m,.None),.{name:"download despite upload failure"})
+    for i in 0..g.states_len() {
+        let .Some(s) = g.get_cloned(i) else { assert false; return }
+        assert !prefix_has(s.log,true) && s.a.queued && (s.a.files & 1) == 1
+    }
+    // Reproduce the old host order. Fair retries alone cannot help.
+    let previous = TransferRules {kind:.Damaged,fault:.StarveDownloads}
+    let stale = verify.spec<TransferRules,TransferWorld,TransferStep>(previous)
+    let blocked = stale.explore(.{name:"blocked",max_states:.Some(4096u64)})
+    assert blocked.is_exhausted() && blocked.states_len() == 40
+    assert stale.try_liveness_of(blocked,copies,transfer_fair(previous,.None),.{}) is .Violated
+}
+
+priv fn transfer_prefix_name(p: Prefix) -> str {
+    match p { .Empty => "-", .A => "a", .B => "b", .AB => "ab", .BA => "ba", .Invalid => "invalid" }
+}
+priv fn transfer_side_label(d: TransferSide) -> str {
+    let known = transfer_prefix_name(d.known)
+    let intent = if d.refused { "refused" } else if d.queued { "queued" } else { "none" }
+    let base = transfer_prefix_name(d.held.base)
+    let done = d.held.done
+    let held = if d.held.after_error { "recovering" } else if d.held.on { "$base+$done" } else { "idle" }
+    let files = d.files
+    "$known,$intent,$files,$held"
+}
+priv fn transfer_label(s: TransferWorld) -> str {
+    let log = transfer_prefix_name(s.log)
+    let a = transfer_side_label(s.a)
+    let b = transfer_side_label(s.b)
+    let shared = s.shared
+    "$log/$shared/$a/$b"
+}
+test "edges: attachment transfers in the JavaScript hosts" {
+    for kind in transfer_cases() {
+        let m = TransferRules {kind}
+        let g = verify.spec<TransferRules,TransferWorld,TransferStep>(m).explore(.{name:"transfer"})
+        assert g.is_exhausted()
+        let name = transfer_case_name(kind)
+        let root = transfer_label(transfer_start(kind))
+        provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer-root $name $root\n")? }
+        for i in 0..g.states_len() {
+            let .Some(s) = g.get_cloned(i) else { assert false; return }
+            let from = transfer_label(s)
+            for step in transfer_steps(m) {
+                let .Some((next,reply)) = transfer_effect(m,s,step) else { continue }
+                let to = transfer_label(next)
+                let action = verify.Named.action_name(m,step)
+                provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("transfer-edge $name $from $action $reply $to\n")? }
+            }
+        }
+    }
+}
