@@ -67,10 +67,16 @@ pub fn Replica.view(mut s: Replica) -> Value {
 // Admission can differ from planning at a later head. A submit runs
 // only as a preview. Undo even successful writes, then lazily plan the
 // new request through exactly the same path as restored queue layers.
-pub fn RecordHistory.test_submission(mut h: RecordHistory,change: Value) fails { WriteError } {
+pub fn RecordHistory.test_submission(mut h: RecordHistory,change: Value,editor: bool) fails { WriteError } {
     let command = change.with("stage",string("submit"))
     h.begin_change()
     let answer = try h.apply(command,"replica")
     h.restore()
+    // The durable head can advance while the previous snapshot is still
+    // being edited. Keep overlapping outside bytes on disk. An ordinary
+    // API submit or a later conflict at the log uses the normal policy.
+    if editor && answer is .Ok(plan) && !plan.get("conflicts").items.is_empty() {
+        fail file_conflict_error("field")
+    }
     if answer is .Err(error) { fail error }
 }

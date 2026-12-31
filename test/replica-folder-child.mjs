@@ -14,7 +14,10 @@ export async function interruptReplica(root,backend,action,stop){
     action==='init-files'?ReplicaFolder.create(engine,root,{device:'client',collection:'test',attachments:true}):
     ReplicaFolder.open(engine,root);
   try{
-    if(action==='save'){
+    if(action==='submit'){
+      const {id,mutation:{ops,...options}}=JSON.parse(process.argv[7]);
+      host.submit(id,ops,options);
+    }else if(action==='save'){
       const ids=host.view().visible.ids;
       const at=path=>Object.keys(ids).find(key=>ids[key]===path);
       host.submit('rename',[{op:'rename',id:at('A.md'),from:'A.md',to:'C.md',update_refs:true},

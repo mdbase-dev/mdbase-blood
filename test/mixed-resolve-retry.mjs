@@ -149,7 +149,13 @@ async function refused(ctx,code,attempt,label){
 for(const [near,far] of [['standalone','wasm'],['wasm','standalone']]){
   test(near+' edit resolution is repeatable on both hosts before and after exchange',async t=>{
     const ctx=await conflict(t),{a,b}=ctx,choices=edited(ctx);
+    const initial=checkout(b,'view').version;
     const first=await hosts[near].resolve(b,id,choices);
+    assert.throws(()=>write(b,'resolve',{id:'another',choices,if_version:initial}),{code:'concurrent_modification'});
+    const replayed=write(b,'resolve',{id,choices,if_version:initial});
+    assert.equal(replayed.replayed,true);
+    assert.deepEqual(plain(replayed.receipt),plain(first.receipt));
+    assert.throws(()=>write(b,'resolve',{id,choices:[],if_version:initial}),{code:'mutation_reused'});
     assert.equal(first.receipt.state,'pending');
     await repeats(ctx,choices,'pending','queued');
     assert.equal(sharedRevisions(ctx).includes(digest(draft)),false);

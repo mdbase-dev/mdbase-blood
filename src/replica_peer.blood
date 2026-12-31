@@ -29,9 +29,9 @@ priv fn RecordHistory.bind_request(h: RecordHistory,change: Value) -> Value {
     for op in change.get("ops").items { ops.items.push(h.bind_body(op)) }
     change.with("ops",move ops)
 }
-priv fn Replica.test_capture(mut s: Replica,change: Value) fails { WriteError } {
-    let .Some(draft) = s.draft.take() else { s.history.test_submission(change)?; return }
-    let result = try draft.current.test_submission(change)
+priv fn Replica.test_capture(mut s: Replica,change: Value,editor: bool) fails { WriteError } {
+    let .Some(draft) = s.draft.take() else { s.history.test_submission(change,editor)?; return }
+    let result = try draft.current.test_submission(change,editor)
     s.draft = .Some(move draft)
     if result is .Err(e) { fail e }
 }
@@ -58,16 +58,17 @@ pub fn Replica.capture(mut s: Replica,input: Value) -> Value fails { WriteError 
     request.put("base",s.head())
     request.put("mutation",change.clone())
     s.identity(request)?
-    let result = match try s.test_capture(change) {
+    let editor = input.get("retain_capture").yes() && change.field("source") == "external"
+    let result = match try s.test_capture(change,editor) {
         .Err(e) => {
             let receipt = s.refuse(id,e.error,e.member)
             // An editor can change the previous snapshot after a newer
             // prefix is durable. Its bytes already exist on disk. Give a
             // refused capture the same review path as a refused offer.
-            if input.get("retain_capture").yes() && change.field("source") == "external" {
+            if editor {
                 for op in change.get("ops").items {
                     let kind = op.field("op")
-                    if kind == "file_put" || kind == "file_move" || kind == "file_delete" {
+                    if kind == "file_put" || kind == "file_move" || kind == "file_delete" || e.error.field("code") == "conflict" {
                         s.rejected.put(id,receipt.with("request",move request))
                         break
                     }

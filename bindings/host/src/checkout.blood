@@ -53,6 +53,23 @@ pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value 
     let writes = action == "submit" || action == "capture" || action == "accept" || action == "resolve" || action == "recover"
     if folder.store.reader && writes { fail peer_fault("read_only") }
     current_checkout(mut folder)?
+    // A durable submit is a receipt lookup, even while its rejection
+    // is held or the caller still has the version from the first attempt.
+    // Let the replica check ownership of the ID before returning it.
+    if action == "submit" {
+        let id = request.field("id")
+        if checkout_decision(folder.site.data.get("resolved"),id).kind == .Object {
+            fail peer_fault("mutation_reused")
+        }
+        let .Some(peer) = folder.store.resident.replica else { fail peer_fault("missing_replica") }
+        if peer.decisions.get_view(id).is_some() {
+            let lookup = request.with("if_version",integer(folder.store.resident.version))
+            return folder.store.command(lookup)?.with("written",list())
+        }
+    }
+    if action == "resolve" && checkout_decision(folder.site.data.get("resolved"),request.field("id")).kind == .Object {
+        return resolve_checkout(mut folder.site,mut folder.store,request)?
+    }
     if request.has("if_version") && !request.get("if_version").strict(integer(folder.store.resident.version)) {
         return reject("concurrent_modification")
     }
@@ -65,12 +82,7 @@ pub fn ReplicaFolder.command(mut folder: ReplicaFolder,request: Value) -> Value 
             folder.store.command(request)?
         }
         "capture" | "submit" => {
-            if action == "submit" {
-                if checkout_decision(folder.site.data.get("resolved"),request.field("id")).kind == .Object {
-                    fail peer_fault("mutation_reused")
-                }
-                supported_folder_edit(folder.site,request)?
-            }
+            if action == "submit" { supported_folder_edit(folder.site,request)? }
             let outside = capture_checkout(mut folder.site,mut folder.store)?
             if outside.field("state") == "rejected" {
                 if action == "submit" { fail peer_fault("checkout_held") }

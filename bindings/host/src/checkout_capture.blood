@@ -30,7 +30,7 @@ priv fn finish_capture(mut site: CheckoutData,mut store: ReplicaStore) -> Value 
     let capture = site.data.get("capturing")
     let action = capture.get("options").with("ops",capture.get("ops"))
     let request = single("action",string("submit")).with("id",capture.get("key")).with("mutation",move action)
-    let outside = site.attachments && capture.get("options").field("source") == "external" && !capture.has("release")
+    let outside = capture.get("options").field("source") == "external" && !capture.has("release")
     if outside { request.put("retain_capture",boolean(true)) }
     let saved = checkout_reply(store.command(request)?)?
     let receipt = saved.get("receipt")
