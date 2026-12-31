@@ -55,6 +55,14 @@ console.log(receipt.effects, log.fileAt('MAPS/RIDGE.PNG'), log.current('walk'));
 | `sync_settings` | Supply `settings` to replace the inclusion policy. Only API mutations can set it. |
 | `conflict_dismiss` | An API acknowledgement of a conflict by `id` and `mutation`. It emits no content effect. Existing archive receipts remain intact. |
 
+## Link spelling on moves
+
+For a synced record rename or file move with `update_refs`, Blood uses the pinned Connect planner’s spelling. It drops a Markdown link’s optional title and trims Unicode space around a wiki target. An anchor or alias keeps its spelling. For example, moving `photo.png` to `Art/new photo.png` turns `![map](/photo.png#top "Atlas")` into `![map](/Art/new%20photo.png#top)` and `![[ /photo.png |200]]` into `![[/Art/new photo.png|200]]`. A local folder save preserves the title and padding. A bare `![[photo.png]]` is never an attachment reference in the planner, even in a client that displays it by filename.
+
+Two root moves need care. When `Notes/B.md` moves to `New.md` and `Notes/New.md` also exists, synced planning can change `[[B]]` in `Notes/A.md` to `[[New]]`, which resolves to the other note. Moving `Art/photo.png` to the root can likewise leave a bare wiki target that no longer selects the file. These spellings match Connect’s recorded bytes. Local folder moves add the leading slash in these cases. Use an explicit `/` target before syncing such a move.
+
+[Historical receipts](history.md#replaying-link-edits) still verify against the complete original decision.
+
 ## Preview metadata
 
 Use `{source: 'api', stage: 'submit', details: true}` to include `receipt.details`. The dependency list (`touches`) uses `i:` for an identity, `p:` for a normalized path and `s:settings` for the policy. `link_rewrites` names the referrer, prior text and replacement. `broken_links` lists links whose former target would no longer resolve after submission. At head and during recovery the broken-link list is empty. The ordinary compact receipt remains the default.

@@ -159,11 +159,11 @@ priv fn Replica.has_queued(s: Replica,request: Value) -> bool {
     false
 }
 
-priv fn Replica.stage_received(mut s: Replica,row: Value) -> Value fails { WriteError } {
+priv fn Replica.stage_received(mut s: Replica,row: Value,proposal: bool) -> Value fails { WriteError } {
     let request = row.get("request")
     let id = request.field("id")
     if (try s.decisions.get(id)) is .Ok && !s.has_queued(request) { fail rejection("mutation_collision") }
-    s.stage_row(row)?
+    s.stage_row(row,proposal)?
 }
 
 // Merge only an exact, consecutive extension of this log. Repeated pages
@@ -201,7 +201,7 @@ pub fn Replica.receive(mut s: Replica,packet: Value,service: bool) -> Value fail
         let row = rows.items[i]
         let request = row.get("request")
         let id = request.field("id")
-        match try s.stage_received(row) {
+        match try s.stage_received(row,service) {
             .Ok(result) => plans.items.push(move result)
             .Err(error) => {
                 s.history.restore()

@@ -1,0 +1,353 @@
+{
+  "format": "mdbase-blood/record-history/1",
+  "initial": {
+    "files": {
+      "Notes/A.md": "[[ B |See]] [[B]] [see](B.md#here \"book\") [[\u00a0Notes/B.md\u00a0]]\n![[ /photo.png |200]] ![img](</photo.png#x> \"pic\")\n![[Art/photo.png]]\n",
+      "Notes/B.md": "Hi\n",
+      "Notes/New.md": "Shadow\n"
+    },
+    "ids": {
+      "a": "Notes/A.md",
+      "b": "Notes/B.md",
+      "shadow": "Notes/New.md"
+    },
+    "tombstones": {},
+    "aliases": {},
+    "objects": {
+      "f": {
+        "path": "photo.png",
+        "kind": "ordinary",
+        "content": {
+          "kind": "blob",
+          "revision": "sha256:60be9861750facbfad8758254a2f76c0cfe78d54459a3bc187d49b1401fcd8e8",
+          "size": 3,
+          "blob_id": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+          "id_epoch": 1,
+          "part_size": 8388608
+        }
+      }
+    }
+  },
+  "mutations": [
+    {
+      "ops": [
+        {
+          "op": "create",
+          "id": "x",
+          "path": "Old.md",
+          "document": "Memo\n"
+        }
+      ],
+      "source": "api",
+      "clock_ms": 40,
+      "seed": "2348f998744212575d85959674f9607ab26f67708a917157472832386337c904",
+      "stage": "submit",
+      "details": true
+    },
+    {
+      "ops": [
+        {
+          "op": "rename",
+          "id": "b",
+          "from": "Notes/B.md",
+          "to": "New.md",
+          "update_refs": true
+        }
+      ],
+      "source": "api",
+      "clock_ms": 40,
+      "seed": "9e84869d369b2a5336f6aa599b6e91116cc3d761827ef5f4b90841b8848ec35e",
+      "stage": "submit",
+      "details": true
+    },
+    {
+      "ops": [
+        {
+          "op": "file_move",
+          "id": "f",
+          "from": "photo.png",
+          "to": "Art/photo.png",
+          "update_refs": true
+        }
+      ],
+      "source": "api",
+      "clock_ms": 40,
+      "seed": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97",
+      "stage": "submit",
+      "details": true
+    },
+    {
+      "ops": [
+        {
+          "op": "rename",
+          "id": "x",
+          "from": "Old.md",
+          "to": "Memo.md",
+          "update_refs": true
+        }
+      ],
+      "source": "api",
+      "clock_ms": 40,
+      "seed": "310ff200149b44a32f124023d7caba19a1a890763a980606813d3a3d4a085d36",
+      "stage": "submit",
+      "details": true
+    },
+    {
+      "ops": [
+        {
+          "op": "file_move",
+          "id": "f",
+          "from": "Art/photo.png",
+          "to": "final.png",
+          "update_refs": true
+        }
+      ],
+      "source": "api",
+      "clock_ms": 40,
+      "seed": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97",
+      "stage": "submit",
+      "details": true
+    }
+  ],
+  "entries": [
+    {
+      "status": "applied",
+      "effects": [
+        {
+          "kind": "put_record",
+          "id": "x",
+          "path": "Old.md",
+          "document": "Memo\n"
+        }
+      ],
+      "details": {
+        "touches": [
+          "i:x",
+          "p:old.md"
+        ],
+        "issues": [],
+        "ends_batch": false,
+        "link_rewrites": [],
+        "broken_links": [],
+        "base_text_fills": []
+      },
+      "aliases": [],
+      "conflicts": []
+    },
+    {
+      "status": "applied",
+      "effects": [
+        {
+          "kind": "put_record",
+          "id": "b",
+          "path": "New.md",
+          "document": "Hi\n"
+        },
+        {
+          "kind": "put_record",
+          "id": "a",
+          "path": "Notes/A.md",
+          "document": "[[ /New |See]] [[/New]] [see](../New.md#here \"book\") [[\u00a0Notes/B.md\u00a0]]\n![[ /photo.png |200]] ![img](</photo.png#x> \"pic\")\n![[Art/photo.png]]\n"
+        }
+      ],
+      "details": {
+        "touches": [
+          "i:a",
+          "i:b",
+          "p:new.md",
+          "p:notes/a.md",
+          "p:notes/b.md"
+        ],
+        "issues": [],
+        "ends_batch": false,
+        "link_rewrites": [
+          {
+            "path": "Notes/A.md",
+            "old_value": "[[ B |See]]",
+            "new_value": "[[ /New |See]]",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          },
+          {
+            "path": "Notes/A.md",
+            "old_value": "[[B]]",
+            "new_value": "[[/New]]",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          },
+          {
+            "path": "Notes/A.md",
+            "old_value": "[see](B.md#here \"book\")",
+            "new_value": "[see](../New.md#here \"book\")",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          }
+        ],
+        "broken_links": [],
+        "base_text_fills": []
+      },
+      "aliases": [
+        {
+          "id": "b",
+          "path": "Notes/B.md"
+        }
+      ],
+      "conflicts": []
+    },
+    {
+      "status": "applied",
+      "effects": [
+        {
+          "kind": "put_file",
+          "id": "f",
+          "path": "Art/photo.png",
+          "content": {
+            "kind": "blob",
+            "revision": "sha256:60be9861750facbfad8758254a2f76c0cfe78d54459a3bc187d49b1401fcd8e8",
+            "size": 3,
+            "blob_id": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+            "id_epoch": 1,
+            "part_size": 8388608
+          }
+        },
+        {
+          "kind": "put_record",
+          "id": "a",
+          "path": "Notes/A.md",
+          "document": "[[ /New |See]] [[/New]] [see](../New.md#here \"book\") [[\u00a0Notes/B.md\u00a0]]\n![[ /Art/photo.png |200]] ![img](</Art/photo.png#x> \"pic\")\n![[Art/photo.png]]\n"
+        }
+      ],
+      "details": {
+        "touches": [
+          "i:a",
+          "i:f",
+          "p:art/photo.png",
+          "p:notes/a.md",
+          "p:photo.png"
+        ],
+        "issues": [],
+        "ends_batch": false,
+        "link_rewrites": [
+          {
+            "path": "Notes/A.md",
+            "old_value": "![[ /photo.png |200]]",
+            "new_value": "![[ /Art/photo.png |200]]",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          },
+          {
+            "path": "Notes/A.md",
+            "old_value": "![img](</photo.png#x> \"pic\")",
+            "new_value": "![img](</Art/photo.png#x> \"pic\")",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          }
+        ],
+        "broken_links": [],
+        "base_text_fills": []
+      },
+      "aliases": [],
+      "conflicts": []
+    },
+    {
+      "status": "applied",
+      "effects": [
+        {
+          "kind": "put_record",
+          "id": "x",
+          "path": "Memo.md",
+          "document": "Memo\n"
+        }
+      ],
+      "details": {
+        "touches": [
+          "i:x",
+          "p:memo.md",
+          "p:old.md"
+        ],
+        "issues": [],
+        "ends_batch": false,
+        "link_rewrites": [],
+        "broken_links": [],
+        "base_text_fills": []
+      },
+      "aliases": [
+        {
+          "id": "x",
+          "path": "Old.md"
+        }
+      ],
+      "conflicts": []
+    },
+    {
+      "status": "applied",
+      "effects": [
+        {
+          "kind": "put_file",
+          "id": "f",
+          "path": "final.png",
+          "content": {
+            "kind": "blob",
+            "revision": "sha256:60be9861750facbfad8758254a2f76c0cfe78d54459a3bc187d49b1401fcd8e8",
+            "size": 3,
+            "blob_id": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+            "id_epoch": 1,
+            "part_size": 8388608
+          }
+        },
+        {
+          "kind": "put_record",
+          "id": "a",
+          "path": "Notes/A.md",
+          "document": "[[ /New |See]] [[/New]] [see](../New.md#here \"book\") [[\u00a0Notes/B.md\u00a0]]\n![[ /final.png |200]] ![img](</final.png#x> \"pic\")\n![[/final.png]]\n"
+        }
+      ],
+      "details": {
+        "touches": [
+          "i:a",
+          "i:f",
+          "p:art/photo.png",
+          "p:final.png",
+          "p:notes/a.md"
+        ],
+        "issues": [],
+        "ends_batch": false,
+        "link_rewrites": [
+          {
+            "path": "Notes/A.md",
+            "old_value": "![[ /Art/photo.png |200]]",
+            "new_value": "![[ /final.png |200]]",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          },
+          {
+            "path": "Notes/A.md",
+            "old_value": "![img](</Art/photo.png#x> \"pic\")",
+            "new_value": "![img](</final.png#x> \"pic\")",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          },
+          {
+            "path": "Notes/A.md",
+            "old_value": "![[Art/photo.png]]",
+            "new_value": "![[/final.png]]",
+            "field": null,
+            "op_index": 0,
+            "id": "a"
+          }
+        ],
+        "broken_links": [],
+        "base_text_fills": []
+      },
+      "aliases": [],
+      "conflicts": []
+    }
+  ]
+}

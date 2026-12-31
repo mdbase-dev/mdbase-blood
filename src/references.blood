@@ -14,7 +14,13 @@ priv fn relative_link(origin: str, to: str) -> str {
     }
     path
 }
-priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: str,index: LinkIndex) -> str {
+@derive(Copy, Eq)
+pub enum LinkStyle { Local, Connect, Legacy, LegacyLocal }
+pub fn LinkStyle.legacy(style: LinkStyle) -> bool {
+    style is .Legacy | .LegacyLocal
+}
+
+priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: str,index: LinkIndex,style: LinkStyle) -> str {
     let shape = if c.stem(link.target) == link.target { c.stem(to) } else { to.clone() }
     if link.target.starts_with("/") { return "/$shape" }
     if link.relative() {
@@ -26,7 +32,7 @@ priv fn Collection.relocated_link(c: Collection, link: Link, origin: str, to: st
         let probe = link.clone()
         probe.target = basename(shape)
         if c.resolve_in(probe,origin,index).path == to { return probe.target.clone() }
-        if !shape.contains("/") { return "/$shape" }
+        if style != .Connect && !shape.contains("/") { return "/$shape" }
     }
     shape
 }
@@ -70,7 +76,7 @@ pub fn Collection.references(c: Collection, old: Collection, draft: Draft) -> Re
     c.references_in(old,draft,old.link_index(),c.link_index())?
 }
 pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previous: LinkIndex,current: LinkIndex,
-    local_file: bool = false) -> References fails { WriteError } {
+    style: LinkStyle = .Local,file: bool = false) -> References fails { WriteError } {
     let plan = References {}
     let paths = c.files.keys.clone()
     paths.sort()
@@ -82,7 +88,7 @@ pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previ
         let body = ""
         let cursor = 0u64
         let changed = false
-        for link in c.record_links(record) {
+        for link in c.record_links(record,style.legacy()) {
             if old.resolve_in(link,before,previous).path != draft.from_path { continue }
             if !draft.to_path.is_empty() && c.resolve_in(link,path,current).path == draft.to_path { continue }
             if draft.to_path.is_empty() || !draft.update_refs {
@@ -92,12 +98,12 @@ pub fn Collection.references_in(c: Collection,old: Collection,draft: Draft,previ
                 plan.broken.items.push(move broken)
                 continue
             }
-            let target = c.relocated_link(link,path,draft.to_path,current)
+            let target = c.relocated_link(link,path,draft.to_path,current,style)
             // A bare wiki name can select a note but never an attachment.
             // Keep a root file explicit in a local folder. Synced planning
             // must preserve Connect's spelling and its history bytes.
-            if local_file && link.kind == .Wiki && !target.contains("/") { target = "/$target" }
-            let replacement = link.rewrite(target)
+            if file && (style is .Local | .LegacyLocal) && link.kind == .Wiki && !target.contains("/") { target = "/$target" }
+            let replacement = if style == .Connect { link.connect_rewrite(target) } else { link.rewrite(target) }
             let edit = single("path",string(path))
             edit.put("old_value",string(link.raw))
             edit.put("new_value",string(replacement))

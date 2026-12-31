@@ -85,7 +85,7 @@ pub fn RecordHistory.record_move(mut h: RecordHistory,old: ObservedRecord,move d
         let post = pre.clone()
         post.stage(from,nil())
         post.stage(to,string(draft.source))
-        changes = post.references_in(pre,draft,h.history_index(pre),h.history_index(post))?
+        changes = post.references_in(pre,draft,h.history_index(pre),h.history_index(post),mode.links)?
         let reserved: Set<str> = Set.new()
         let _ = reserved.insert(path_key(to))
         for change in changes.drafts {

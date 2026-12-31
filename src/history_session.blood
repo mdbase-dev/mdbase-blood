@@ -182,14 +182,19 @@ priv fn Session.local_write(mut s: Session,mut h: RecordHistory,args: Value) -> 
     result
 }
 
-priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Value,commit: bool) -> Value {
+priv fn Session.apply_history(mut s: Session,mut h: RecordHistory,mutations: Value,commit: bool,expected: Value) -> Value {
     if mutations.kind != .List { return reject("invalid_request") }
+    if expected.kind != .Missing && (expected.kind != .List || expected.items.len() != mutations.items.len()) {
+        return reject("invalid_archive")
+    }
     let count = mutations.items.len().to_i64()
     if std.i64.MAX-s.version < count { return reject("version_exhausted") }
     h.begin_change()
     let entries = list()
     for i in 0..mutations.items.len() {
-        match try s.plan_step(mut h,mutations.items[i],count == 1) {
+        let step = if expected.kind == .List { try h.replay_row(mutations.items[i],s.admission,expected.items[i]) }
+            else { try s.plan_step(mut h,mutations.items[i],count == 1) }
+        match step {
             .Ok(value) => entries.items.push(move value)
             .Err(e) => {
                 h.restore()
@@ -300,7 +305,12 @@ priv fn Session.handle_history(mut s: Session,mut h: RecordHistory,args: Value) 
         "history_holder" => h.at_holder(args)
         "history_plan" | "history_append" => {
             let .Some(batch) = args.peek("mutations") else { return reject("invalid_request") }
-            s.apply_history(mut h,batch,action == "history_append")
+            s.apply_history(mut h,batch,action == "history_append",missing())
+        }
+        "history_replay" => {
+            let .Some(batch) = args.peek("mutations") else { return reject("invalid_archive") }
+            let .Some(saved) = args.peek("entries") else { return reject("invalid_archive") }
+            s.apply_history(mut h,batch,true,saved)
         }
         "plan" => {
             s.refresh_plan_reads(h)

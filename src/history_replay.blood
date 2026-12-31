@@ -1,0 +1,54 @@
+namespace mdbase
+
+// During receipt verification a row is its own savepoint inside the
+// incoming page. On success keep the first version of each holder touched
+// since the page began. A later bad row must roll back the entire page.
+priv fn HistoryUndo.include_row(mut page: HistoryUndo,move row: HistoryUndo) {
+    if !page.active { return }
+    for saved in move row.saved {
+        if saved.slot < page.count && page.touched.insert(saved.slot) {
+            page.saved.push(move saved)
+        }
+    }
+    if page.assets.kind is .Missing { page.assets = move row.assets }
+    if page.aliases.kind is .Missing { page.aliases = move row.aliases }
+    // Entries expire in FIFO order. Once all originals have gone, the
+    // remaining evictions were themselves inserted by earlier rows.
+    for old in move row.bodies.expired {
+        if page.bodies.kept == 0 { break }
+        page.bodies.kept -= 1
+        page.bodies.expired.push(move old)
+    }
+}
+
+// Link spelling is part of a stored decision. A replay may recognise the
+// previous planner only for an exact whole receipt (or replica digest).
+// No spelling flag is accepted from a mutation or a new log proposal.
+pub fn RecordHistory.replay_row(mut h: RecordHistory,change: Value,admission: str,expected: Value)
+    -> Value fails { WriteError } {
+    let replica = admission == "replica"
+    let styles: Vec<LinkStyle> = if admission == "local" { [.Local,.LegacyLocal] }
+        else if admission == "" { [.Connect,.Legacy,.Local,.LegacyLocal] }
+        else { [.Connect,.Legacy] }
+    let outer = std.mem.replace(mut h.undo,HistoryUndo {})
+    let mismatch = rejection(if replica { "replay_mismatch" } else { "receipt_mismatch" })
+    for i in 0..styles.len() {
+        h.begin_change()
+        match try h.apply(change,admission,false,styles[i]) {
+            .Ok(result) => {
+                let verified = if replica { expected.kind == .Text && expected.text == digest(result) }
+                    else { expected.strict(result) }
+                if verified {
+                    let row = std.mem.replace(mut h.undo,HistoryUndo {})
+                    outer.include_row(move row)
+                    h.undo = move outer
+                    return result
+                }
+            }
+            .Err(error) => { if i == 0 { mismatch = move error } }
+        }
+        h.restore()
+    }
+    h.undo = move outer
+    fail move mismatch
+}

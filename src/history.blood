@@ -322,10 +322,10 @@ priv fn RecordHistory.apply_typed(mut h: RecordHistory,edit: Value,mutation: Val
     else { h.file_op(edit,mode,mut r)? }
 }
 
-pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str,verbose: bool = false) -> Value fails { WriteError } {
+pub fn RecordHistory.apply(mut h: RecordHistory,mutation: Value,admission: str,verbose: bool = false,links: LinkStyle = .Connect) -> Value fails { WriteError } {
     let ops = mutation.get("ops")
     let mode = history_mode(mutation)?
-    mode.local_files = admission == "local"
+    mode.links = if admission == "local" && !links.legacy() { .Local } else { links }
     h.check_ops(ops,mode)?
     if h.referencing { h.require_referrers(ops.items[0],mode)? }
     h.capture_ms = if h.track_times && mode.timed { .Some(mode.clock) } else { .None }
@@ -426,12 +426,11 @@ priv fn run_history(input: Value,archive: bool,full: bool,admission: str) -> Val
     let initial = if archive { h.state() } else { missing() }
     let entries = list()
     for i in 0..mutations.items.len() {
-        let receipt = match try h.apply(mutations.items[i],admission) {
+        let result = if stored { try h.replay_row(mutations.items[i],admission,expected.items[i]) }
+            else { try h.apply(mutations.items[i],admission) }
+        let receipt = match result {
             .Ok(value) => value
             .Err(e) => return e.result().with("index",integer(i.to_i64()))
-        }
-        if stored && !receipt.strict(expected.items[i]) {
-            return reject("receipt_mismatch").with("index",integer(i.to_i64()))
         }
         entries.items.push(move receipt)
     }

@@ -14,7 +14,7 @@ pub fn RecordHistory.rewrite_file_references(mut h: RecordHistory,old: ObservedR
         after.objects.insert(path_key(next),move next)
     }
     let request = Draft {from_path:old.path.clone(),to_path:to.clone(),update_refs:true}
-    let changes = snapshot.references_in(snapshot,request,before,after,mode.local_files)?
+    let changes = snapshot.references_in(snapshot,request,before,after,mode.links,true)?
     let reserved: Set<str> = Set.new()
     let _ = reserved.insert(path_key(to))
     let batch: Vec<ObservedRecord> = []

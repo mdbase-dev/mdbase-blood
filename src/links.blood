@@ -50,9 +50,10 @@ priv struct LinkScan {
     seen: Set<str> = Set.new()
     path: Vec<str> = []
     overlaps: bool
+    legacy: bool
 }
 priv fn LinkScan.add(mut s: LinkScan,field: str,text: str,declared: bool) {
-    let link = parse_link(text,declared) ?? { return }
+    let link = parse_link(text,declared,s.legacy) ?? { return }
     if !declared && link.kind != .Wiki { return }
     if s.overlaps && !s.seen.insert(contract_pointer(s.path)) { return }
     link.place = s.path.clone()
@@ -95,8 +96,8 @@ priv fn LinkScan.select(mut s: LinkScan,v: Value,rule: LinkRule,i: u64) {
         let _ = s.path.pop() ?? ""
     }
 }
-priv fn frontmatter_links(fields: Value,rules: Vec<LinkRule>) -> Vec<Link> {
-    let scan = LinkScan {overlaps:!rules.is_empty()}
+priv fn frontmatter_links(fields: Value,rules: Vec<LinkRule>,legacy: bool = false) -> Vec<Link> {
+    let scan = LinkScan {overlaps:!rules.is_empty(),legacy}
     for rule in rules { scan.select(fields,rule,0) }
     for i in 0..fields.keys.len() {
         let v = fields.items[i]
@@ -108,14 +109,14 @@ priv fn frontmatter_links(fields: Value,rules: Vec<LinkRule>) -> Vec<Link> {
     }
     move scan.links
 }
-priv fn all_links(r: Record,rules: Vec<LinkRule>) -> Vec<Link> {
-    let links = frontmatter_links(r.persisted(),rules)
-    let body = body_facts(r.doc.body)
+priv fn all_links(r: Record,rules: Vec<LinkRule>,legacy: bool = false) -> Vec<Link> {
+    let links = frontmatter_links(r.persisted(),rules,legacy)
+    let body = body_facts(r.doc.body,legacy)
     for link in body.links { links.push(link.clone()) }
     links
 }
-pub fn Collection.record_links(c: Collection,r: Record) -> Vec<Link> {
-    all_links(r,c.link_rules(r.names))
+pub fn Collection.record_links(c: Collection,r: Record,legacy: bool = false) -> Vec<Link> {
+    all_links(r,c.link_rules(r.names),legacy)
 }
 priv fn link_spec(rules: Vec<LinkRule>,link: Link) -> Value {
     if !link.place.is_empty() {

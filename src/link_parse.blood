@@ -31,6 +31,27 @@ pub fn Link.rewrite(link: Link, target: str) -> str {
     out.push(tail(link.raw,link.target_end))
     out
 }
+// Connect reconstructs the destination, anchor and alias. The optional
+// Markdown title and spaces around a wiki target are outside those spans.
+pub fn Link.connect_rewrite(link: Link,target: str) -> str {
+    if link.kind == .Bare { return link.rewrite(target) }
+    let out = ""
+    if link.kind == .Wiki {
+        out.push(if link.embed { "![[" } else { "[[" })
+        out.push(target)
+        let rest = link.raw.len()-2
+        if (try link.raw.find_from("#",link.target_end)) is .Ok(i) { rest = i }
+        if (try link.raw.find_from("|",link.target_end)) is .Ok(i) && i < rest { rest = i }
+        out.push(tail(link.raw,rest))
+        return out
+    }
+    out.push(link.raw[0..link.target_start])
+    out.push(if link.angle { target.clone() } else { target.replace(" ","%20") })
+    let end = link.raw.find_from(if link.angle { ">" } else { " " },link.target_end) ?? link.raw.len()-1
+    out.push(link.raw[link.target_end..end])
+    out.push(if link.angle { ">)" } else { ")" })
+    out
+}
 priv fn external_link(s: str) -> bool {
     let colon = s.find(":") ?? { return false }
     if colon == 0 || !name_start(at(s,0)) || at(s,0) == '_' { return false }
@@ -40,7 +61,7 @@ priv fn external_link(s: str) -> bool {
     }
     true
 }
-priv fn wiki_at(s: str, start: u64) -> Option<Link> {
+priv fn wiki_at(s: str, start: u64,legacy: bool) -> Option<Link> {
     let embed = at(s,start) == '!'
     let open = if embed { start+1 } else { start }
     if at(s,open) != '[' || at(s,open+1) != '[' { return .None }
@@ -56,7 +77,8 @@ priv fn wiki_at(s: str, start: u64) -> Option<Link> {
     if inside.contains("[[") || inside.contains("]]") || inside.contains("\n") || inside.contains("\r") { return .None }
     let limit = inside.find("|") ?? inside.len()
     let hash = inside.find("#") ?? inside.len()
-    let target = part(inside,0,if hash < limit { hash } else { limit }).trim()
+    let raw = part(inside,0,if hash < limit { hash } else { limit })
+    let target = if legacy { raw.trim() } else { trim_unicode(raw) }
     if target.is_empty() { return .None }
     let from = (inside.find(target) ?? 0)+begin-start
     .Some(Link {kind:.Wiki,raw:part(s,start,end+2),target:target.clone(),embed,start,end:end+2,
@@ -86,13 +108,13 @@ priv fn markdown_at(s: str, start: u64) -> Option<Link> {
     if !angle { target = target.replace("%20"," ") }
     .Some(Link {kind:.Markdown,raw:part(s,start,end),target:move target,embed,angle,start,end,target_start:a-start,target_end:b-start})
 }
-priv fn link_at(s: str, i: u64) -> Option<Link> {
-    if wiki_at(s,i) is .Some(w) { return .Some(move w) }
+priv fn link_at(s: str, i: u64,legacy: bool) -> Option<Link> {
+    if wiki_at(s,i,legacy) is .Some(w) { return .Some(move w) }
     markdown_at(s,i)
 }
-pub fn parse_link(text: str, bare: bool) -> Option<Link> {
+pub fn parse_link(text: str, bare: bool,legacy: bool = false) -> Option<Link> {
     let s = text.trim()
-    if link_at(s,0) is .Some(link) { if link.end == s.len() { return .Some(move link) } }
+    if link_at(s,0,legacy) is .Some(link) { if link.end == s.len() { return .Some(move link) } }
     if !bare || s.is_empty() || s.contains("[") || s.contains("]") || s.contains("\n") || external_link(s) { return .None }
     let b = s.find("#") ?? s.len()
     if b == 0 { return .None }
@@ -106,7 +128,7 @@ priv fn run_length(s: str, i: u64, b: u8) -> u64 {
     j-i
 }
 
-priv fn scan_markdown(mut facts: BodyFacts, s: str, offset: u64) {
+priv fn scan_markdown(mut facts: BodyFacts, s: str, offset: u64,legacy: bool) {
     let i = 0u64
     let space = true
     let skip = 0u64
@@ -129,7 +151,7 @@ priv fn scan_markdown(mut facts: BodyFacts, s: str, offset: u64) {
             continue
         }
         if (c == '[' || c == '!') && i >= skip {
-            if link_at(s,i) is .Some(l) {
+            if link_at(s,i,legacy) is .Some(l) {
                 skip = l.end
                 l.start += offset
                 l.end += offset
@@ -152,7 +174,7 @@ priv fn scan_markdown(mut facts: BodyFacts, s: str, offset: u64) {
         i += ch.len
     }
 }
-pub fn body_facts(body: str) -> BodyFacts {
+pub fn body_facts(body: str,legacy: bool = false) -> BodyFacts {
     let facts = BodyFacts {}
     if !body.contains("[") && !body.contains("#") { return facts }
     let fence = 0u8
@@ -166,7 +188,7 @@ pub fn body_facts(body: str) -> BodyFacts {
             if indent < 4 && ch == fence && run >= width && tail(line,indent+run).trim().is_empty() { width = 0 }
         } else if indent < 4 && run >= 3 {
             if ch != 96 || !tail(line,indent+run).contains("\u{60}") { fence = ch; width = run }
-        } else { scan_markdown(mut facts,line,pos) }
+        } else { scan_markdown(mut facts,line,pos,legacy) }
         pos += line.len()
     }
     facts

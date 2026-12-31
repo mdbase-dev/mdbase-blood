@@ -104,6 +104,14 @@ A trusted host selects `synced` (the default) or `local` when opening a history.
 
 `preview`, `append` and `extend` apply the policy when the selected stage is `submit`. Their other stages allow trusted callers to model history and recovery. Do not accept arbitrary stages or policies from an untrusted caller. The `record_writes` engine operation takes a host-selected `policy` and applies it to submissions in a batch. `write_admission` checks a single `path` and `document`. Raw `record_history`, `history_log` and `RecordHistory.replay` reproduce the recorded decisions without applying a new policy. A replayed history uses the host's current policy for subsequent submissions. This choice is independent of archive contents.
 
+## Replaying link edits
+
+A [reference edit](files.md#link-spelling-on-moves) changes the record bytes in a receipt. When reading a verified archive, Blood first tries the current planner. If that fails to reproduce a receipt, it can retry the whole mutation using the previous spelling rules. Only an exact receipt is accepted. Portable archives do not pin the host's local or synced policy, so the reader checks both spellings. An SQLite log has a fixed admission policy and checks only its own. Plain mutation lists without receipts always use the current rules.
+
+The SQLite adapter uses `history_replay` with an equal-length `mutations` and `entries` array. Each mutation is checked before it can affect later entries. On a rejection the session restores every holder, alias, asset and retained body touched by that batch and leaves its version alone. Use `history_append` for new submissions. Keep older binaries available until all devices have upgraded. An older build can reject a new link rewrite.
+
+[Cross-version tests](../test/link-replay.test.mjs) use unchanged decisions from build `8bc5d55`. They cover both admission policies, a late mismatch after cache eviction, an old SQLite log and a new save after restart.
+
 ## Plan application edits
 
 [The planner example](../examples/planner.json) creates a task from the bundled type, changes a tag and an emoji, moves the task and rewrites a link. The last edit came from an older view of the task. It marks the task complete while keeping the earlier priority of 1. The conflict records the incoming 4 and the fact that the base had no stored priority.

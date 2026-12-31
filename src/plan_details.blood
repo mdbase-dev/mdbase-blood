@@ -119,7 +119,7 @@ pub fn RecordHistory.before_links(h: RecordHistory,op: Value,mode: HistoryMode) 
         let pos = index.paths.get(path) ?? { continue }
         let rid = h.by_path.get(path_key(path)) ?? { continue }
         let record = c.record(path,c.files.items[pos].text)
-        let links = c.record_links(record)
+        let links = c.record_links(record,mode.links.legacy())
         for link in move links {
             if c.resolve_in(link,path,index).path == target.path {
                 incoming.push(PendingLink {id:h.records[rid].id.clone(),link:move link})

@@ -196,6 +196,8 @@ The log's acknowledgment alone never removes a pending request. Only reading bac
 
 Use this exchange among trusted local processes with small histories. The JSON format belongs to this experiment. It is independent of Connect's network protocol, production stores and identity system. Checksums identify inconsistent bytes or different planning results. They cannot establish who wrote an edit or prevent an authoritative log from serving different histories to disconnected participants. Store the files and archives as sensitive plaintext. Ordinary file descriptors carry metadata only. No attachment transport runs here.
 
+Old page and archive entries with [link edits](files.md#link-spelling-on-moves) are accepted only if replaying one complete planner decision reproduces the original result digest and the full entry checks out. This includes the earlier spelling rules. A new proposal always has to match the current planner. Reading old entries never rewrites them. Upgrade all peers before issuing new renames, since older builds can reject a new spelling on replay.
+
 The self-contained archive stores the seed, ordered requests, pending queue and local rejection receipts. Opening it rebuilds confirmed state from the start and verifies each entry. The synchronous archive client and SQLite host repeat that step for planner calls. A resident session reuses its verified prefix between calls. Use the indexed or resident collection APIs for large query workloads. There is no history pruning, cross-device authentication, background retry service or client for a hosted collection.
 
 ## Measurements

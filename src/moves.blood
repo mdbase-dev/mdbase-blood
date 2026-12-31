@@ -26,22 +26,6 @@ pub fn basename(path: str) -> str {
     if (try path.rfind("/")) is .Ok(i) { return tail(path,i+1) }
     path.clone()
 }
-// str.trim() omits non-ASCII spaces. Similarity uses Unicode White_Space.
-priv fn line_value(s: str) -> str {
-    let start = s.len()
-    let end = 0u64
-    let i = 0u64
-    while i < s.len() {
-        let ch = std.text.decode_char(s,i)
-        if !std.text.is_whitespace(ch.c) {
-            if start == s.len() { start = i }
-            end = i+ch.len
-        }
-        i += ch.len
-    }
-    if end == 0 { return "" }
-    part(s,start,end)
-}
 priv fn observed(input: Value, field: Value) -> Option<Vec<Observation>> {
     let out: Vec<Observation> = []
     if input.kind != .List { return .Some(move out) }
@@ -52,7 +36,7 @@ priv fn observed(input: Value, field: Value) -> Option<Vec<Observation>> {
         let id = if field.kind is .Text { parse_document(path,content).fields.field(field.text) } else { "" }
         let lines: Set<str> = Set.new()
         for line in content.lines() {
-            let s = line_value(line)
+            let s = trim_unicode(line)
             if !s.is_empty() { let _ = lines.insert(s) }
         }
         let name = basename(path)

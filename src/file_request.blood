@@ -3,7 +3,7 @@ namespace mdbase
 @derive(Copy)
 pub struct HistoryMode {
     api: bool = false
-    local_files: bool = false
+    links: LinkStyle = .Connect
     recover: bool = false
     reject: bool = false
     clock: i64 = 0

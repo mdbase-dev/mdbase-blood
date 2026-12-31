@@ -103,7 +103,7 @@ pub fn Replica.receipt(s: Replica,id: str) -> Value {
 // Staging advances the tentative prefix so the next row may build on it.
 // Index publication and conflict dismissals wait until the entire page
 // has passed replay. The history journal covers all rows in the page.
-pub fn Replica.stage_row(mut s: Replica,row: Value) -> Value fails { WriteError } {
+pub fn Replica.stage_row(mut s: Replica,row: Value,proposal: bool = false) -> Value fails { WriteError } {
     if !s.head().strict(row.get("previous")) { fail rejection("wrong_predecessor") }
     let request = row.get("request")
     s.identity(request)?
@@ -111,8 +111,10 @@ pub fn Replica.stage_row(mut s: Replica,row: Value) -> Value fails { WriteError 
     if (try s.positions.get(id)) is .Ok { fail rejection("duplicate_mutation") }
     if s.rejected.has(id) { fail rejection("mutation_collision") }
     let change = request.get("mutation").with("stage",string("head"))
-    let planned = s.history.apply(change,"replica")?
-    if !row.strict(replica_entry(s.head(),request,planned)) { fail rejection("replay_mismatch") }
+    let planned = if proposal { s.history.apply(change,"replica")? }
+        else { s.history.replay_row(change,"replica",row.get("result"))? }
+    let result = if proposal { digest(planned) } else { row.field("result") }
+    if !row.strict(replica_proposal(s.head(),request,result)) { fail rejection("replay_mismatch") }
     let n = s.entries.items.len()+1
     s.positions.insert(id.clone(),n)
     s.entries.items.push(row.clone())

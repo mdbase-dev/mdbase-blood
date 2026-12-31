@@ -1,0 +1,156 @@
+{
+  "format": "mdbase-blood/replica/1",
+  "collection": "before",
+  "initial": {
+    "files": {
+      "Notes/A.md": "[[ B |See]] [[B]] [see](B.md#here \"book\") [[\u00a0Notes/B.md\u00a0]]\n![[ /photo.png |200]] ![img](</photo.png#x> \"pic\")\n",
+      "Notes/B.md": "Hi\n",
+      "Notes/New.md": "Shadow\n"
+    },
+    "ids": {
+      "a": "Notes/A.md",
+      "b": "Notes/B.md",
+      "shadow": "Notes/New.md"
+    },
+    "tombstones": {},
+    "aliases": {},
+    "objects": {
+      "f": {
+        "path": "photo.png",
+        "kind": "ordinary",
+        "content": {
+          "kind": "blob",
+          "revision": "sha256:60be9861750facbfad8758254a2f76c0cfe78d54459a3bc187d49b1401fcd8e8",
+          "size": 3,
+          "blob_id": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+          "id_epoch": 1,
+          "part_size": 8388608
+        }
+      }
+    }
+  },
+  "entries": [
+    {
+      "previous": {
+        "seq": 0,
+        "hash": "sha256:718b6e7ccb6894e74c9d29c8dc0a89dfea4ddbf79b09869b44ad5ad7b6d674a4"
+      },
+      "request": {
+        "id": "open",
+        "origin": "desk",
+        "base": {
+          "seq": 0,
+          "hash": "sha256:718b6e7ccb6894e74c9d29c8dc0a89dfea4ddbf79b09869b44ad5ad7b6d674a4"
+        },
+        "mutation": {
+          "ops": [
+            {
+              "op": "create",
+              "id": "x",
+              "path": "Old.md",
+              "document": "Memo\n"
+            }
+          ],
+          "source": "api",
+          "clock_ms": 40,
+          "seed": "2348f998744212575d85959674f9607ab26f67708a917157472832386337c904"
+        }
+      },
+      "result": "sha256:29efd8b915b837615fc42afd75f36d2ca774f1b888c0ce41ce281b40423d4339",
+      "hash": "sha256:b1b3f60f0cabeea2bc8ab0219030403eb0bb49aea3cfe93bb301f01c20d2414c"
+    },
+    {
+      "previous": {
+        "seq": 1,
+        "hash": "sha256:b1b3f60f0cabeea2bc8ab0219030403eb0bb49aea3cfe93bb301f01c20d2414c"
+      },
+      "request": {
+        "id": "rename",
+        "origin": "desk",
+        "base": {
+          "seq": 0,
+          "hash": "sha256:718b6e7ccb6894e74c9d29c8dc0a89dfea4ddbf79b09869b44ad5ad7b6d674a4"
+        },
+        "mutation": {
+          "ops": [
+            {
+              "op": "rename",
+              "id": "b",
+              "from": "Notes/B.md",
+              "to": "New.md",
+              "update_refs": true
+            }
+          ],
+          "source": "api",
+          "clock_ms": 40,
+          "seed": "9e84869d369b2a5336f6aa599b6e91116cc3d761827ef5f4b90841b8848ec35e"
+        }
+      },
+      "result": "sha256:6039bd9134f421582799746026c63b4898233a20b9f935148dd1fe8cf5d99dfc",
+      "hash": "sha256:7bdfc01605bbcd8a8070d2f3cf6336bcbc6dc3bfebed49e070ed444a456a2de2"
+    },
+    {
+      "previous": {
+        "seq": 2,
+        "hash": "sha256:7bdfc01605bbcd8a8070d2f3cf6336bcbc6dc3bfebed49e070ed444a456a2de2"
+      },
+      "request": {
+        "id": "picture",
+        "origin": "desk",
+        "base": {
+          "seq": 0,
+          "hash": "sha256:718b6e7ccb6894e74c9d29c8dc0a89dfea4ddbf79b09869b44ad5ad7b6d674a4"
+        },
+        "mutation": {
+          "ops": [
+            {
+              "op": "file_move",
+              "id": "f",
+              "from": "photo.png",
+              "to": "Art/photo.png",
+              "update_refs": true
+            }
+          ],
+          "source": "api",
+          "clock_ms": 40,
+          "seed": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97"
+        }
+      },
+      "result": "sha256:e58f56fcd0d3412a6ddbe57c67c3c3c9e910b92ea2de9b261cb2481f5e398408",
+      "hash": "sha256:31a33d72676e6d6566e7ef62996606df64a535bfc928345e455d1dd040c967e5"
+    },
+    {
+      "previous": {
+        "seq": 3,
+        "hash": "sha256:31a33d72676e6d6566e7ef62996606df64a535bfc928345e455d1dd040c967e5"
+      },
+      "request": {
+        "id": "close",
+        "origin": "desk",
+        "base": {
+          "seq": 0,
+          "hash": "sha256:718b6e7ccb6894e74c9d29c8dc0a89dfea4ddbf79b09869b44ad5ad7b6d674a4"
+        },
+        "mutation": {
+          "ops": [
+            {
+              "op": "rename",
+              "id": "x",
+              "from": "Old.md",
+              "to": "Memo.md",
+              "update_refs": true
+            }
+          ],
+          "source": "api",
+          "clock_ms": 40,
+          "seed": "310ff200149b44a32f124023d7caba19a1a890763a980606813d3a3d4a085d36"
+        }
+      },
+      "result": "sha256:c31dd7bf7841004984dafeae283222f165e66326c91d464045ceda51af5919fb",
+      "hash": "sha256:1c433c3888d1224e759e4a2c8a5fab758b5a9d86cae927c6cb092bb92844aeea"
+    }
+  ],
+  "pending": [],
+  "rejected": {},
+  "checksum": "sha256:6fcf309313c35c3d19547023c4c6142065316ef4a994c95b1dfe687a04b7cd67"
+}

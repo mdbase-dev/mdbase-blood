@@ -188,3 +188,20 @@ test "case expansions, dotted I and final sigma" {
     assert uppercase("ﬂß") == "FLSS"
     assert lowercase("İΣ ΟΣ ΟΣ́Α") == "i\u{307}ς ος οσ́α"
 }
+
+// str.trim() omits non-ASCII spaces. Link targets and similarity use Unicode White_Space.
+pub fn trim_unicode(s: str) -> str {
+    let start = s.len()
+    let end = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let ch = std.text.decode_char(s,i)
+        if !std.text.is_whitespace(ch.c) {
+            if start == s.len() { start = i }
+            end = i+ch.len
+        }
+        i += ch.len
+    }
+    if end == 0 { return "" }
+    part(s,start,end)
+}

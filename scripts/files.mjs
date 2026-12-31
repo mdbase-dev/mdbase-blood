@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {nativeEngine,wasmEngine,stringify} from '../lib/node.mjs';
 import {residentChecks} from './check-resident.mjs';
 import {rustBatch} from './rust-collection.mjs';
+import {recordLinks,fileLinks} from './link-spelling-cases.mjs';
 
 const dev=process.argv.includes('--dev');
 const native=nativeEngine(dev?'build/dev':'build/mdbase');
@@ -69,7 +70,7 @@ for (const flags of sources) {
   add('unknown-move',empty,mutate(move('f',path,'new.pdf'),flags));
   add('dismiss',empty,mutate({op:'conflict_dismiss',id:'f',mutation:'past'},flags));
 }
-const stats={traces:0,accepted:0,refused:0,mutations:0,ops:0,conflicts:0,notes:0,restarts:0};
+const stats={traces:0,accepted:0,refused:0,mutations:0,ops:0,conflicts:0,notes:0,rewrites:0,restarts:0};
 const actions={}, errors={}, diffs=[];
 function compare() {
   while(requests.length) {
@@ -84,6 +85,11 @@ function compare() {
       const received=got[i];
       const actual=received.valid?received:{valid:false,index:received.index,error:{code:received.error.code,reason:received.error.details?.reason??null}};
       stats.traces++;
+      if(label.startsWith('spelling-')) {
+        assert.equal(expected.valid,true);
+        const count=expected.entries[0].details.link_rewrites.length;
+        assert.equal(count>0,!label.endsWith('-untouched'),label+' '+request.state.files['Notes/A.md']);
+      }
       stats.mutations+=request.mutations.length;
       for (const m of request.mutations) stats.ops+=m.ops.length;
       if (expected.valid) {
@@ -91,6 +97,7 @@ function compare() {
         for (const e of expected.entries) {
           stats.conflicts+=e.conflicts.length;
           stats.notes+=e.notes?.length??0;
+          stats.rewrites+=e.details?.link_rewrites.length??0;
           for (const effect of e.effects) actions[effect.kind]=(actions[effect.kind]??0)+1;
         }
       } else {
@@ -224,6 +231,49 @@ for(const [target,held] of [[path,object(path,c)],[note,oversized.objects.f]]) {
       }
     }
   }
+}
+compare();
+
+// Compare each spelling in its own history so one difference cannot hide
+// another. The declared link fields accept Markdown as well as wiki links.
+const refs='---\nkind: mdbase.type\nname: refs\nmatch: {path_glob: "Notes/A.md"}\nschema:\n'
+  +'  dialect: json-schema-2020-12\n  value: {type: object}\ncollection:\n  links:\n    ref: {}\n    refs[]: {}\n---\n';
+for(const [kind,links,name,ext] of [['record',recordLinks,'B.md','.md'],['file',fileLinks,'photo.png','.png']]) {
+  const from='Notes/'+name;
+  const spelled=(label,text,pairs)=>{
+    const files={...config,'_types/refs.md':refs,'Notes/A.md':text};
+    const state=kind==='record'?{files:{...files,[from]:'Target\n'},ids:{a:'Notes/A.md',f:from}}
+      :{files,ids:{a:'Notes/A.md'},objects:{f:object(from,b)}};
+    for(const [to,stage] of pairs) {
+      const edit=kind==='record'?{op:'rename',id:'f',from,to,update_refs:true}:move('f',from,to,true);
+      add('spelling-'+kind+label,state,mutate(edit,{...api,stage}));
+    }
+  };
+  const moved=[['Notes/Sub/C d'+ext,'submit'],['New'+ext,'head']];
+  const every=[...moved,['Notes/Sub/C d'+ext,'head'],['New'+ext,'submit']];
+  for(const link of links.rewritten) {
+    spelled('-body','é '+link+' 🌵\n',moved);
+    const field=JSON.stringify(link);
+    spelled('-field','---\nref: '+field+' # keep\nrefs: ['+field+', other]\n---\nBody\n',moved);
+  }
+  for(const link of links.cut) {
+    spelled('-body',link+'\n',moved);
+    spelled('-untouched','---\nref: '+JSON.stringify(link)+'\n---\n',moved.slice(0,1));
+  }
+  for(const link of links.untouched) spelled('-untouched',link+'\n',moved.slice(0,1));
+  spelled('-field','---\nref: '+name+'#Part\nrefs: [./'+name+', " [[ Notes/'+name+' ]] "]\n---\n',every);
+  spelled('-body',links.rewritten.join(' ')+'\r\n'+links.untouched.join(' ')+'\r\n',every);
+}
+for(const stage of ['submit','head']) {
+  const rename=to=>mutate({op:'rename',id:'f',from:'Notes/B.md',to,update_refs:true},{...api,stage});
+  const text=recordLinks.rewritten.join('\n')+'\n';
+  // A moved record repairs its own links but keeps the others as written.
+  const self={files:{...config,'Notes/B.md':text+'[o](O.md "T") [[ Notes/O ]]\n','Notes/O.md':''},ids:{f:'Notes/B.md',o:'Notes/O.md'}};
+  // A short name taken in the referrer's folder needs a path, even at the root.
+  const shadow={files:{...config,'Notes/A.md':'[[B]] [[B|t]] [[B.md#Part]]\n','Notes/B.md':'','Notes/New.md':''},
+    ids:{a:'Notes/A.md',f:'Notes/B.md',n:'Notes/New.md'}};
+  for(const to of ['Notes/Sub/C d.md','New.md']) add('spelling-self',self,rename(to));
+  for(const to of ['Notes/Sub/New.md','New.md']) add('spelling-shadowed',shadow,rename(to));
 }
 compare();
 
