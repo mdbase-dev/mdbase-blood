@@ -8,6 +8,13 @@ export interface FolderHold {
   removed?:boolean;theirs_path?:string;
 }
 export interface HeldAttachmentVersion {revision:string;size:number}
+export interface RepairCounts {count:number;bytes:number}
+export interface RepairReport {
+  valid:boolean;applied:boolean;complete:boolean;
+  collection:string;head:Head;device_head:Head;
+  required:RepairCounts;present:RepairCounts;restored:RepairCounts;
+  recoverable:HeldAttachmentVersion[];unavailable:HeldAttachmentVersion[];
+}
 export interface FolderFileHold {
   id:string;file:string;revision:string;path:string;since:number;saves:number;
   reason:'conflict'|'deleted_elsewhere'|'not_logged';base_revision?:string;theirs_path?:string;
@@ -35,6 +42,7 @@ export interface FolderView extends View {
   attachments?:true;
   /** Attachment paths whose bytes have not arrived. The folder keeps its previous snapshot until a sync fetches them. */
   missing?:string[];
+  missing_files?:Array<{path:string;revision:string;size:number}>;
   held:HeldEdit[];
   /** The captured Markdown copies kept for review, keyed by affected path. */
   record_holds?:FolderHold[];
@@ -60,6 +68,11 @@ export class ReplicaFolder {
   private constructor();
   static create(engine:Engine,directory:string,options:FolderOptions):ReplicaFolder;
   /** Take a read-only snapshot. Unfinished checkouts require an explicit writable open. */
+  /** Verify the shared log and its file store. Only apply writes any bytes.
+   * create requires an absent destination. The checkout is always read-only. */
+  static repair(engine:Engine,directory:string,options:{
+    log:string;sharedFiles:string;create?:boolean;apply?:boolean;
+  }):RepairReport;
   static inspect(engine:Engine,directory:string):{collection:string;device:string;view:FolderView;archive:string};
   static open(engine:Engine,directory:string):ReplicaFolder;
   readonly collection:string;

@@ -8,6 +8,7 @@ priv fn checkout_usage() -> str {
     text.push("  sync      {\"log\":\"field.db\"}   To start a new log add \"create\":true\n")
     text.push("  Add \"attachments\":true on init or join to include visible ordinary files.\n")
     text.push("  Supply \"shared_files\":\"field.files\" on every mixed join or sync.\n")
+    text.push("  repair    Check logged attachments, add --apply to refill shared_files from this device\n")
     text.push("  submit    {\"id\":\"a\",\"mutation\":{\"ops\":[...]}}\n")
     text.push("  accept    {\"ids\":[\"a\"]}   Install logged files for reviewed rejections\n")
     text.push("  resolve   {\"id\":\"choice\",\"choices\":[{\"id\":\"...\",\"revision\":\"...\",\"how\":\"keep_both\"}]}\n")
@@ -49,7 +50,7 @@ priv fn checkout_server(mut folder: ReplicaFolder) needs { LibraryHost,std.sys.S
         write_host_reply(answer)?
     }
 }
-priv fn checkout_cli(args: Vec<str>,apply: bool) -> bool needs { LibraryHost,std.sys.Stdio } fails { CliError } {
+priv fn checkout_cli(args: Vec<str>,apply: bool) -> bool needs { LibraryHost,std.sys.Stdio,ExclusiveRename } fails { CliError } {
     let name = args[0]
     let path = args[1]
     let write = name == "init" || name == "join" || name == "sync" || name == "capture" ||
@@ -70,6 +71,7 @@ priv fn checkout_cli(args: Vec<str>,apply: bool) -> bool needs { LibraryHost,std
     defer close_replica_folder(move folder)
     if name == "serve" { checkout_server(mut folder)?;return true }
     let reply = if name == "sync" { folder.sync_log(input)? }
+                else if name == "repair" { folder.repair(input,apply)? }
                 else if name == "init" { checkout_details(mut folder,false)? }
                 else { folder.command(peer_cli_request(name,input))? }
     if name == "export" && reply.get("valid").yes() { write_host_reply(reply.get("state"))? }

@@ -20,7 +20,15 @@ priv fn checkout_details(mut folder: ReplicaFolder,full: bool) -> Value needs { 
     answer.put("device",folder.site.data.get("device"))
     if folder.site.attachments {
         answer.put("attachments",boolean(true))
-        answer.put("missing",absent_assets(folder.site,project_checkout(view.get("visible"),true)?)?)
+        let next = project_checkout(view.get("visible"),true)?
+        let absent = absent_assets(folder.site,next)?
+        let files = next.get("assets")
+        let details = list()
+        for name in absent.items {
+            details.items.push(files.get(name.text).with("path",name.clone()))
+        }
+        answer.put("missing",move absent)
+        answer.put("missing_files",move details)
     }
     answer.put("dirty",texts(changes.keys))
     let held = checkout_held(folder.site.data,view)

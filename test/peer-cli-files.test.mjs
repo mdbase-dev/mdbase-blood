@@ -72,7 +72,7 @@ test('two folders exchange notes and attachments through the command line',t=>{
 test('attachments need an explicit choice on every device',t=>{
   const {a,b,db,files,share,field,desk,start,root}=site(t);
   save(a,'Trip.md','plain\n');save(a,'photo.png',png);
-  assert.match(field(['init','walk','field','--shared-files',files,'--apply'],{code:2}),/Only join and sync/);
+  assert.match(field(['init','walk','field','--shared-files',files,'--apply'],{code:2}),/Only join, sync and repair/);
   assert.match(field(['init','walk','field','--attachments'],{code:2}),/--apply/);
   assert.equal(has(a,'.mdbase'),false);
   const plain=field(['init','walk','field','--apply']);
@@ -167,7 +167,9 @@ test('missing bytes are named and the previous snapshot stays until they arrive'
   assert.deepEqual(report.missing,['late.jpg']);
   assert.equal(read(b,'Trip.md').toString(),'See ![[photo.png]]\n');
   assert.equal(has(b,'late.jpg'),false);
-  assert.match(desk(['status'],{code:2}),/recovery_required.*peer recover --apply/);
+  const waiting=desk(['status'],{code:1});
+  assert.deepEqual(waiting.missing,['late.jpg']);
+  assert.deepEqual(waiting.missing_files,[{path:'late.jpg',revision:revision(theirs),size:theirs.length}]);
   assert.deepEqual(desk(['recover','--apply'],{code:1}).missing,['late.jpg']);
   assert.deepEqual(desk(['sync',db,...share]).missing,[]);
   assert.deepEqual(read(b,'late.jpg'),theirs);

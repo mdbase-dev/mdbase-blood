@@ -90,7 +90,13 @@ for(const [label,one,two] of [['native',native,wasm],['WASM',wasm,native]]){
     await assert.rejects(b.sync(log,{sharedFiles}),{code:'file_missing'});
     assert.equal(exists(right,'Trip.md'),false);
     b.close();
-    assert.throws(()=>ReplicaFolder.inspect(one,right),{code:'recovery_required'});
+    const waiting=ReplicaFolder.inspect(one,right).view;
+    assert.deepEqual(waiting.missing,['data/raw.bin','photo.png']);
+    assert.deepEqual(waiting.missing_files,[
+      {path:'data/raw.bin',revision:revision(next),size:next.length},
+      {path:'photo.png',revision:revision(png),size:png.length},
+    ]);
+    assert.equal(exists(right,'Trip.md'),false);
     const again=keep(ReplicaFolder.open(one,right));
     assert.deepEqual(await a.publishInitial(sharedFiles),{count:2,bytes:png.length+next.length});
     assert.deepEqual(await a.publishInitial(sharedFiles),{count:0,bytes:0});

@@ -1,7 +1,7 @@
 namespace mdbase
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host,std.os.Libc } {
+    provide { std.sys.Host,std.os.Libc,ExclusiveRename } {
         let args = std.os.args()
         // The Node folder host passes an already-checked lock file at
         // descriptor 3. flock belongs to the shared open file description.
@@ -11,6 +11,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
                 .Ok(_) => std.sys.Stdio.write_out("locked\n")?
                 .Err(e) => std.sys.Process.exit(if e.code == std.os.EAGAIN { 1u8 } else { 2u8 })
             }
+            return
+        }
+        if args.len() == 4 && args[0] == "--host-publish-database" && args[3] == "--apply" {
+            if (try publish_database(args[1],args[2])) is .Err { std.sys.Process.exit(1u8) }
             return
         }
         if args.len() == 2 && (args[0] == "--host-guard" || args[0] == "--host-guard-events") {

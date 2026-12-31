@@ -8,6 +8,20 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+// Observe the real no-replace rename, including the cut after publication
+// and before the containing directory is flushed.
+#if defined(__linux__)
+#include <sys/syscall.h>
+static void interrupt_after(const char *point);
+int renameat2(int src_fd,const char *src,int dst_fd,const char *dst,unsigned int flags) {
+    int publishing=strstr(src,"/.blood-database-")!=NULL;
+    if(publishing)interrupt_after("repair-before-publish");
+    int result=(int)syscall(SYS_renameat2,src_fd,src,dst_fd,dst,flags);
+    if(result==0&&publishing)interrupt_after("repair-published");
+    return result;
+}
+#endif
+static _Thread_local sqlite3 *objects;
 static _Thread_local int transaction;
 static _Thread_local int replica;
 static _Thread_local int entries;
@@ -51,7 +65,10 @@ static int observed_step(sqlite3_stmt *statement) {
     if (state) interrupt_after("peer-before-state");
     int rc = sqlite3_step(statement);
     if (rc == SQLITE_DONE) {
-        if (object) interrupt_after("peer-object");
+        if (object) {
+            if (!sqlite3_get_autocommit(sqlite3_db_handle(statement))) objects=sqlite3_db_handle(statement);
+            interrupt_after("peer-object");
+        }
         if (seed) interrupt_after("peer-seed");
         if (entry) {
             ++entries;
@@ -75,6 +92,8 @@ static int observed_step(sqlite3_stmt *statement) {
 }
 
 static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void *arg, char **message) {
+    int copying = objects==db && !strcmp(sql,"COMMIT");
+    if (copying) interrupt_after("repair-before-commit");
     int peer = replica && !strcmp(sql,"COMMIT");
     if (peer) {
         interrupt_after("peer-before-commit");
@@ -86,6 +105,10 @@ static int observed_exec(sqlite3 *db, const char *sql, sqlite3_callback f, void 
         if (groups==1) interrupt_after("batch-second-committing");
     }
     int rc = sqlite3_exec(db,sql,f,arg,message);
+    if (copying && rc==SQLITE_OK) {
+        objects=NULL;
+        interrupt_after("repair-commit");
+    }
     if (peer && rc == SQLITE_OK) {
         ++publications;
         replica=0;

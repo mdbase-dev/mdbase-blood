@@ -69,13 +69,14 @@ const help = `mdbase-blood [-C directory] [--native] [--apply] command [argument
   peer recover                      Finish an interrupted checkout (--apply)
   peer capture | edit ID INPUT      Queue file edits or a JSON mutation (--apply)
   peer sync LOG.sqlite              Exchange verified pages (--apply, --limit N)
-    --create-only                   Start a new log on the first sync or import
+  peer repair LOG.sqlite            Check or refill shared attachment bytes (--apply)
+    --create-only                   Start a new log on sync/import, or a fresh store on repair
   peer log LOG.sqlite               Write a portable log to stdout
   peer import LOG.sqlite ARCHIVE    Extend from a portable log (--apply)
   peer accept ID...                 Replace all reviewed held edits (--apply)
   peer resolve CHOICES              Settle every hold from a JSON array (--apply)
     --attachments                   Track ordinary files too, on init or join
-    --shared-files FILE.sqlite      Attachment bytes beside the log, on join or sync
+    --shared-files FILE.sqlite      Attachment bytes beside the log, on join, sync or repair
   peer attachment REVISION FILE     Save a stored version to a new file (--apply)
   history FILE [--archive]          Replay note and file edits or verify an archive
   replay                            Read a raw Blood operation log on stdin

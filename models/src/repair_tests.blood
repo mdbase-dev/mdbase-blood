@@ -1,0 +1,604 @@
+namespace mdbase
+
+// The shared bytes of a log are gone. Two checkouts put back what they can.
+// Bits name the contents: 1 was there at the start, 2 replaced it in entry
+// one, and 4 is a new file from entry two, which also deletes the photo.
+// 8 is in no entry. `a` has an unsent draft with both 8 and 4, so it holds
+// the bytes of entry two before it knows that entry. `b` joined after entry
+// one and never had version 1. Neither can repair the whole store alone.
+@derive(Copy,Eq,Hash)
+priv enum RepairOp { Grow, Read, Fetch, Refuse, Plan, CopyOne, CopyTwo, CopyFour, CopyDraft, Crash }
+@derive(Copy,Eq,Hash)
+priv struct RepairStep { alice: bool, op: RepairOp }
+@derive(Copy,Eq,Hash)
+priv struct RepairSide {
+    known: u64 = 0
+    refused: bool = false
+    files: u64 = 0
+    // The rows a running repair still has to try. A crash forgets them.
+    todo: u64 = 0
+}
+@derive(Copy,Eq,Hash)
+priv struct RepairWorld {
+    head: u64 = 1
+    shared: u64 = 0
+    a: RepairSide = RepairSide {files:13}
+    b: RepairSide = RepairSide {known:1,files:2}
+    valid: bool = true
+}
+@derive(Copy,Eq)
+priv enum RepairFault { None, ShareHeld, SharePrivate, StopShort, OwnPrefix, LiveOnly, UndoCrash, TrustDraft }
+@derive(Copy)
+priv struct RepairRules { fault: RepairFault = .None }
+
+// Written out by hand. Neither the planner nor the manifest is consulted.
+priv fn repair_logged(n: u64) -> u64 { if n == 0 { 1 } else if n == 1 { 3 } else { 7 } }
+priv fn repair_live(n: u64) -> u64 { if n == 0 { 1 } else if n == 1 { 2 } else { 4 } }
+priv fn repair_size(mask: u64) -> u64 {
+    (if (mask & 1) != 0 { 5u64 } else { 0u64 }) + (if (mask & 2) != 0 { 6u64 } else { 0u64 }) +
+        (if (mask & 4) != 0 { 8u64 } else { 0u64 })
+}
+priv fn repair_report(required: u64,allowed: u64,bytes: u64,head: u64,device: u64) -> str {
+    "required=$required allowed=$allowed bytes=$bytes head=$head device=$device"
+}
+priv fn repair_bit(op: RepairOp) -> u64 {
+    match op { .CopyOne => 1, .CopyTwo => 2, .CopyFour => 4, .CopyDraft => 8, _ => 0 }
+}
+priv fn repair_lowest(mask: u64) -> u64 {
+    for bit in [1u64,2,4,8] { if (mask & bit) != 0 { return bit } }
+    0
+}
+priv fn repair_effect(m: RepairRules,before: RepairWorld,step: RepairStep) -> Option<(RepairWorld,str)> {
+    let s = before
+    let d = if step.alice { s.a } else { s.b }
+    let reply = "done"
+    // One process at a time owns a checkout.
+    if d.todo != 0 && step.op is .Read | .Fetch | .Refuse | .Plan { return .None }
+    match step.op {
+        .Grow => {
+            // Another writer appends. Its upload is lost with the rest.
+            if !step.alice || s.head != 1 { return .None }
+            s.head = 2
+            return .Some((s,"applied"))
+        }
+        .Read => {
+            reply = if d.known == s.head { "unchanged" } else { "applied" }
+            if d.known < s.head { d.known += 1 }
+        }
+        .Fetch => {
+            let item = repair_live(d.known)
+            reply = if (d.files & item) != 0 { "idle" } else if (s.shared & item) == 0 { "file_missing" } else { "copied" }
+            if reply == "copied" { d.files = d.files | item }
+        }
+        .Refuse => {
+            if !step.alice || d.refused || d.known != 2 { return .None }
+            d.refused = true
+            reply = "rejected"
+        }
+        .Plan => {
+            let required = repair_logged(s.head)
+            let allowed = repair_logged(d.known)
+            d.todo = match m.fault { .ShareHeld => required, .SharePrivate => d.files, _ => allowed }
+            reply = repair_report(required,allowed,repair_size(required),s.head,d.known)
+        }
+        .Crash => { d.todo = 0; reply = "restored" }
+        .CopyOne | .CopyTwo | .CopyFour | .CopyDraft => {
+            let item = repair_bit(step.op)
+            if d.todo == 0 || repair_lowest(d.todo) != item { return .None }
+            d.todo = d.todo & ~item
+            if (s.shared & item) != 0 { reply = "present" }
+            else if (d.files & item) != 0 { s.shared = s.shared | item; reply = "copied" }
+            else { reply = "unavailable"; if m.fault is .StopShort { d.todo = 0 } }
+        }
+    }
+    if step.alice { s.a = d } else { s.b = d }
+    .Some((s,reply))
+}
+priv fn repair_steps(m: RepairRules) -> Vec<RepairStep> {
+    let result: Vec<RepairStep> = [RepairStep {alice:true,op:.Grow},RepairStep {alice:true,op:.Refuse}]
+    for alice in [true,false] {
+        for op in [RepairOp.Read,.Fetch,.Plan,.CopyOne,.CopyTwo,.CopyFour,.Crash] { result.push(RepairStep {alice,op}) }
+    }
+    if m.fault is .SharePrivate { result.push(RepairStep {alice:true,op:.CopyDraft}) }
+    result
+}
+impl verify.Model<RepairWorld,RepairStep> for RepairRules {
+    fn init(_m: Self,mut out: Vec<RepairWorld>) { out.push(RepairWorld {}) }
+    fn actions(m: Self,_s: RepairWorld,mut out: Vec<RepairStep>) { for step in repair_steps(m) { out.push(step) } }
+    fn step(m: Self,s: RepairWorld,step: RepairStep) -> Option<RepairWorld> {
+        let .Some((next,_)) = repair_effect(m,s,step) else { return .None }
+        .Some(next)
+    }
+    fn check(_m: Self,s: RepairWorld,mut broken: Vec<verify.FailureId>) {
+        if !s.valid || s.a.known > s.head || s.b.known > s.head {
+            broken.push(verify.FailureId.invariant("log",.Custom("inconsistent-prefix")))
+        }
+        // The store starts empty. Any row was put there by a device that
+        // had confirmed it, not just by one that happened to hold it.
+        let reach = if s.a.known > s.b.known { s.a.known } else { s.b.known }
+        if (s.shared & ~repair_logged(reach)) != 0 {
+            broken.push(verify.FailureId.invariant("shared",.Custom("unconfirmed-bytes")))
+        }
+        if (s.a.files & 13) != 13 || (s.b.files & 2) != 2 || (s.b.files & ~(2|repair_logged(s.b.known))) != 0 {
+            broken.push(verify.FailureId.invariant("device",.Custom("changed-source")))
+        }
+    }
+}
+impl verify.Named<RepairStep> for RepairRules {
+    fn action_name(_m: Self,step: RepairStep) -> str {
+        let who = if step.alice { "a" } else { "b" }
+        let name = match step.op {
+            .Grow => return "grow", .Read => "read", .Fetch => "fetch", .Refuse => "refuse", .Plan => "plan",
+            .CopyOne => "copy-1", .CopyTwo => "copy-2", .CopyFour => "copy-4", .CopyDraft => "copy-8", .Crash => "crash",
+        }
+        "$name-$who"
+    }
+}
+@derive(Copy,Eq)
+priv enum RepairGoal { Complete, HasTwo }
+impl verify.Temporal<RepairWorld,RepairStep,RepairGoal,RepairStep> for RepairRules {
+    fn holds(_m: Self,goal: RepairGoal,s: RepairWorld) -> bool {
+        match goal { .Complete => s.head == 2 && s.shared == 7, .HasTwo => (s.shared & 2) != 0 }
+    }
+    fn law(_m: Self,step: RepairStep) -> Option<RepairStep> { if step.op is .Crash { .None } else { .Some(step) } }
+    fn law_bit(_m: Self,step: RepairStep) -> u8 {
+        let bit: u8 = match step.op {
+            .Grow => 0, .Read => 1, .Fetch => 2, .Refuse => 3, .Plan => 4, .CopyOne => 5, .CopyTwo => 6, .CopyFour => 7, _ => 8,
+        }
+        if step.alice { bit } else { bit+16 }
+    }
+}
+priv fn repair_path(steps: Vec<RepairStep>) -> str {
+    let names: Vec<str> = []
+    for step in steps { names.push(verify.Named.action_name(RepairRules {},step)) }
+    join_text(names," -> ")
+}
+
+// The real archives and planners, with a small stand-in for byte stores.
+priv fn repair_text(bit: u64) -> str {
+    match bit { 1 => "ridge", 2 => "cloudy", 4 => "creek 12", 8 => "a draft", _ => "old ember" }
+}
+priv fn repair_blob(bit: u64) -> Value {
+    let text = repair_text(bit)
+    let key = revision(text)
+    single("kind",string("blob")).with("revision",string(key)).with("size",integer(text.len().to_i64()))
+        .with("blob_id",string(tail(key,7))).with("part_size",integer(1048576)).with("id_epoch",integer(0))
+}
+priv fn repair_put(id: str,path: str,bit: u64) -> Value {
+    single("op",string("file_put")).with("id",string(id)).with("path",string(path)).with("content",repair_blob(bit))
+}
+priv fn repair_holder(path: str,bit: u64) -> Value {
+    single("path",string(path)).with("kind",string("ordinary")).with("content",repair_blob(bit))
+}
+priv fn repair_edit(n: u64) -> Value {
+    let ops = list()
+    let old = string(revision(repair_text(n)))
+    if n == 1 { ops.items.push(repair_put("photo","photo.bin",2).with("if_revision",move old)) }
+    else {
+        ops.items.push(single("op",string("file_delete")).with("id",string("photo")).with("if_revision",move old))
+        ops.items.push(repair_put("new","new.bin",4))
+    }
+    single("ops",move ops)
+}
+priv fn repair_draft() -> Value {
+    let ops = list()
+    ops.items.push(repair_put("mine","new.bin",8))
+    ops.items.push(repair_put("again","again.bin",4))
+    single("ops",move ops)
+}
+priv fn repair_names(rows: Value) -> u64 fails { WriteError } {
+    let result = 0u64
+    for row in rows.items {
+        let found = 0u64
+        for bit in [1u64,2,4,8,16] { if revision(repair_text(bit)) == row.text { found = bit } }
+        // Report a repeated or unknown name instead of folding it away.
+        checked_arg(found != 0 && (result & found) == 0)?
+        result = result | found
+    }
+    result
+}
+priv fn repair_required(report: Value) -> u64 fails { WriteError } {
+    let names = list()
+    let last = ""
+    for row in report.get("attachments").items {
+        let key = row.field("revision")
+        checked_arg(last < key)?
+        last = key.clone()
+        names.items.push(string(key))
+    }
+    let mask = repair_names(names)?
+    for bit in [1u64,2,4,8,16] {
+        for row in report.get("attachments").items {
+            if row.field("revision") == revision(repair_text(bit)) { checked_arg(row.get("size").u() == repair_text(bit).len())? }
+        }
+    }
+    checked_arg(report.get("required").get("count").u() == names.items.len())?
+    mask
+}
+priv struct RepairDisk { peer: Value = obj(), files: Value = obj(), todo: Value = list() }
+priv struct RepairHost {
+    fault: RepairFault = .None
+    log: Value = obj()
+    shared: Value = obj()
+    a: RepairDisk = RepairDisk {}
+    b: RepairDisk = RepairDisk {}
+    reply: str = ""
+}
+@derive(Eq)
+priv struct RepairSnap { log: str, shared: str, a: str, b: str, files_a: str, files_b: str, todo_a: str, todo_b: str }
+
+priv fn repair_mask(files: Value) -> u64 fails { WriteError } {
+    let names = list()
+    for i in 0..files.keys.len() {
+        checked_arg(revision(files.items[i].text) == files.keys[i])?
+        names.items.push(string(files.keys[i]))
+    }
+    repair_names(names)?
+}
+priv fn repair_plan(h: RepairHost,disk: RepairDisk) -> (str,Value) fails { WriteError } {
+    let input = single("op",string("replica_repair")).with("peer",disk.peer.clone())
+    if h.fault is .OwnPrefix {
+        // Ask about the part this device has read, not the current log.
+        let short = new_replica("field","",h.log.get("initial"))?
+        for n in 1..disk.peer.get("entries").items.len()+1 { backup_edit(mut short,"writer","m$n",repair_edit(n))? }
+        input.put("log",short.archive())
+    } else { input.put("log",h.log.clone()) }
+    let report = dispatch(input)
+    checked_arg(report.get("valid").yes() && report.field("collection") == "field")?
+    let required = repair_required(report)?
+    let allowed = repair_names(report.get("allowed"))?
+    let head = report.get("head")
+    let device = report.get("device_head")
+    for place in [report.get("head"),report.get("device_head")] {
+        let n = place.get("seq").u()
+        if n != 0 { checked_arg(h.log.get("entries").items[n-1].field("hash") == place.field("hash"))? }
+    }
+    let todo = report.get("allowed")
+    match h.fault {
+        .ShareHeld => { todo = list(); for row in report.get("attachments").items { todo.items.push(row.get("revision")) } }
+        .SharePrivate => { todo = list(); for bit in [1u64,2,4,8] {
+            let key = revision(repair_text(bit))
+            if disk.files.has(key) { todo.items.push(string(key)) }
+        } }
+        .LiveOnly => {
+            todo = list()
+            let view = replica_request(exchange_command("view",disk.peer))
+            for item in view.get("confirmed").get("objects").items { todo.items.push(item.get("content").get("revision")) }
+        }
+        .TrustDraft => {
+            for request in disk.peer.get("pending").items {
+                for op in request.get("mutation").get("ops").items { todo.items.push(op.get("content").get("revision")) }
+            }
+        }
+        _ => {}
+    }
+    (repair_report(required,allowed,report.get("required").get("bytes").u(),head.get("seq").u(),device.get("seq").u()),todo)
+}
+priv fn repair_run(h: RepairHost,mut shared: Value,mut disk: RepairDisk,step: RepairStep) -> str fails { WriteError } {
+    let busy = !disk.todo.items.is_empty()
+    if busy && step.op is .Read | .Fetch | .Refuse | .Plan { fail rejection("not_enabled") }
+    match step.op {
+        .Grow => fail rejection("not_enabled")
+        .Crash => {
+            if h.fault is .UndoCrash && busy { shared = obj() }
+            disk.todo = list()
+            "restored"
+        }
+        .Read => {
+            let head = replica_request(exchange_command("verify",disk.peer)).get("head")
+            let page = replica_request(exchange_command("read",h.log).with("after",move head).with("limit",integer(1)))
+            let got = replica_request(exchange_command("receive",disk.peer).with("packet",page.get("packet")))
+            checked_arg(got.get("valid").yes())?
+            disk.peer = got.get("state")
+            got.field("status")
+        }
+        .Fetch => {
+            let view = replica_request(exchange_command("view",disk.peer))
+            for item in view.get("confirmed").get("objects").items {
+                let key = item.get("content").field("revision")
+                if disk.files.has(key) { continue }
+                if !shared.has(key) { return "file_missing" }
+                disk.files.put(key,shared.get(key))
+                return "copied"
+            }
+            "idle"
+        }
+        .Refuse => {
+            if !step.alice || disk.peer.get("pending").items.is_empty() || disk.peer.get("entries").items.len() != 2 { fail rejection("not_enabled") }
+            let out = replica_request(exchange_command("offer",disk.peer))
+            disk.peer = out.get("state")
+            if out.get("rejected").items.len() == 1 { "rejected" } else { "offered" }
+        }
+        .Plan => {
+            let (reply,todo) = repair_plan(h,disk)?
+            disk.todo = move todo
+            reply
+        }
+        .CopyOne | .CopyTwo | .CopyFour | .CopyDraft => {
+            let key = revision(repair_text(repair_bit(step.op)))
+            if !busy || disk.todo.items[0].text != key { fail rejection("not_enabled") }
+            let rest = list()
+            for i in 1..disk.todo.items.len() { rest.items.push(disk.todo.items[i].clone()) }
+            disk.todo = move rest
+            if shared.has(key) { return "present" }
+            if !disk.files.has(key) {
+                if h.fault is .StopShort { disk.todo = list() }
+                return "unavailable"
+            }
+            shared.put(key,disk.files.get(key))
+            "copied"
+        }
+    }
+}
+priv fn repair_observe_side(h: RepairHost,alice: bool) -> RepairSide fails { WriteError } {
+    let disk = if alice { h.a } else { h.b }
+    let rows = disk.peer.get("entries")
+    let logged = h.log.get("entries")
+    checked_arg(rows.items.len() <= logged.items.len())?
+    for i in 0..rows.items.len() { checked_arg(rows.items[i].strict(logged.items[i]))? }
+    let d = RepairSide {known:rows.items.len(),files:repair_mask(disk.files)?,todo:repair_names(disk.todo)?}
+    let pending = disk.peer.get("pending")
+    let rejected = disk.peer.get("rejected")
+    d.refused = rejected.has("draft")
+    if !alice { checked_arg(pending.items.is_empty() && rejected.keys.is_empty())?; return d }
+    // The exact draft stays queued, or is retained with its refusal.
+    checked_arg(pending.items.len() == (if d.refused { 0u64 } else { 1u64 }))?
+    let request = if d.refused { rejected.get("draft").get("request") } else { pending.items[0].clone() }
+    checked_arg(request.get("mutation").without("source").strict(repair_draft()))?
+    d
+}
+priv fn repair_observe(h: RepairHost) -> RepairWorld fails { WriteError } {
+    let entries = h.log.get("entries")
+    for i in 0..entries.items.len() {
+        checked_arg(entries.items[i].get("request").get("mutation").without("source").strict(repair_edit(i+1)))?
+    }
+    RepairWorld {head:entries.items.len(),shared:repair_mask(h.shared)?,a:repair_observe_side(h,true)?,b:repair_observe_side(h,false)?}
+}
+priv fn repair_reset(mut h: RepairHost) fails { WriteError } {
+    let initial = single("files",obj()).with("objects",single("photo",repair_holder("photo.bin",1)))
+    let log = new_replica("field","",initial)?
+    let a = new_replica("field","a",initial)?
+    let kept = a.capture(single("id",string("draft")).with("mutation",repair_draft()))?
+    checked_arg(kept.get("receipt").field("state") == "pending")?
+    backup_edit(mut log,"writer","m1",repair_edit(1))?
+    h.log = log.archive()
+    h.shared = obj()
+    h.a = RepairDisk {peer:a.archive()}
+    for bit in [1u64,4,8] { h.a.files.put(revision(repair_text(bit)),string(repair_text(bit))) }
+    h.b = RepairDisk {peer:log.fork_peer(single("device",string("b")))?.get("state")}
+    h.b.files.put(revision(repair_text(2)),string(repair_text(2)))
+    h.reply = ""
+}
+priv fn repair_grow(mut h: RepairHost) fails { WriteError } {
+    let log = open_replica(h.log)?
+    if log.entries.items.len() != 1 { fail rejection("not_enabled") }
+    backup_edit(mut log,"writer","m2",repair_edit(2))?
+    h.log = log.archive()
+}
+impl verify.Sut<RepairWorld,RepairStep> for RepairHost {
+    fn reset(mut h: Self) { if (try repair_reset(mut h)) is .Err { h.log = missing() } }
+    fn observe(h: Self) -> RepairWorld { repair_observe(h) ?? RepairWorld {valid:false} }
+    fn apply(mut h: Self,step: RepairStep) fails { verify.Refused } {
+        if step.op is .Grow {
+            match try repair_grow(mut h) {
+                .Ok(_) => h.reply = "applied"
+                .Err(e) => {
+                    if e.error.field("code") == "not_enabled" { fail verify.Refused {} }
+                    h.reply = "error"
+                }
+            }
+            return
+        }
+        let shared = h.shared.clone()
+        let disk = if step.alice { RepairDisk {peer:h.a.peer.clone(),files:h.a.files.clone(),todo:h.a.todo.clone()} }
+            else { RepairDisk {peer:h.b.peer.clone(),files:h.b.files.clone(),todo:h.b.todo.clone()} }
+        match try repair_run(h,mut shared,mut disk,step) {
+            .Ok(reply) => h.reply = reply
+            .Err(e) => {
+                if e.error.field("code") == "not_enabled" { fail verify.Refused {} }
+                h.reply = "error"
+            }
+        }
+        h.shared = move shared
+        if step.alice { h.a = move disk } else { h.b = move disk }
+    }
+}
+// Every edge also round-trips all archives and stores through JSON.
+impl verify.Snapshot<RepairSnap> for RepairHost {
+    fn save(h: Self) -> RepairSnap {
+        RepairSnap {log:h.log.json(),shared:h.shared.json(),a:h.a.peer.json(),b:h.b.peer.json(),files_a:h.a.files.json(),
+            files_b:h.b.files.json(),todo_a:h.a.todo.json(),todo_b:h.b.todo.json()}
+    }
+    fn restore(mut h: Self,move snap: RepairSnap) {
+        h.log = strict_json(snap.log) ?? missing()
+        h.shared = strict_json(snap.shared) ?? missing()
+        h.a = RepairDisk {peer:strict_json(snap.a) ?? missing(),files:strict_json(snap.files_a) ?? missing(),todo:strict_json(snap.todo_a) ?? missing()}
+        h.b = RepairDisk {peer:strict_json(snap.b) ?? missing(),files:strict_json(snap.files_b) ?? missing(),todo:strict_json(snap.todo_b) ?? missing()}
+        h.reply = ""
+    }
+}
+priv fn repair_expected(s: RepairWorld,step: RepairStep) -> str {
+    let .Some((_,reply)) = repair_effect(RepairRules {},s,step) else { return "refused" }
+    reply
+}
+
+test "model: repair of lost attachments shares only confirmed bytes across interruptions" {
+    // Copies follow the manifest, which is sorted by revision.
+    assert revision(repair_text(1)) < revision(repair_text(2)) && revision(repair_text(2)) < revision(repair_text(4))
+    let spec = verify.spec<RepairRules,RepairWorld,RepairStep>(RepairRules {})
+    let g = spec.explore(.{name:"repair",max_states:.Some(4096u64)})
+    let host = RepairHost {}
+    let verdict = spec.try_refine_out(g,mut host,.{name:"repair"},
+        |s:RepairWorld| -> RepairWorld { s },
+        |s:RepairWorld,step:RepairStep,h:RepairHost| -> bool { h.reply == repair_expected(s,step) })
+    verdict.assert_proved()
+    if verdict is .Proved {stats} && stats is .Graph {states,edges,depth,..} {
+        let abstract = g.states_len()
+        let transitions = g.generated_edges()
+        assert (abstract,transitions) == (709,3878) && (states,edges) == (1165,6277) && depth == 22
+        provide { std.sys.SystemStdio } {
+            std.sys.Stdio.write_out("repair model=$abstract/$transitions concrete=$states/$edges depth=$depth\n")?
+        }
+    } else { assert false }
+}
+
+test "model: repair rules reject sharing by possession" {
+    for (fault,wanted) in [
+        (RepairFault.ShareHeld,"grow -> plan-a -> copy-1-a -> copy-2-a -> copy-4-a"),
+        (RepairFault.SharePrivate,"plan-a -> copy-1-a -> copy-4-a"),
+    ] {
+        let verdict = verify.spec<RepairRules,RepairWorld,RepairStep>(RepairRules {fault}).try_explore(.{name:"unsafe repair",max_states:.Some(8192u64)}).verdict
+        if verdict is .Violated {id,witness,..} && witness is .Trace {steps,..} {
+            let path = repair_path(steps)
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("repair unsafe rule: $path\n")? }
+            assert id.op == "shared" && path == wanted
+        } else { assert false }
+    }
+}
+
+test "model: repair drivers with one mistake have short counterexamples" {
+    let spec = verify.spec<RepairRules,RepairWorld,RepairStep>(RepairRules {})
+    let g = spec.explore(.{name:"repair",max_states:.Some(4096u64)})
+    for (fault,wanted) in [
+        (RepairFault.ShareHeld,"plan-a"), (RepairFault.SharePrivate,"plan-a"), (RepairFault.TrustDraft,"plan-a"),
+        (RepairFault.OwnPrefix,"plan-a"), (RepairFault.LiveOnly,"plan-b"), (RepairFault.StopShort,"copy-1-b"),
+        (RepairFault.UndoCrash,"crash-a"),
+    ] {
+        let host = RepairHost {fault}
+        let verdict = spec.try_refine_out(g,mut host,.{name:"broken repair"},
+            |s:RepairWorld| -> RepairWorld { s },
+            |s:RepairWorld,step:RepairStep,h:RepairHost| -> bool { h.reply == repair_expected(s,step) })
+        if verdict is .Violated {id,witness,..} && witness is .Edge {steps,..} {
+            let path = repair_path(steps)
+            let op = id.op
+            provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("repair counterexample ($op): $path\n")? }
+            assert op == wanted
+        } else { assert false }
+    }
+}
+
+priv fn repair_fair(without: Option<RepairStep>,alice: bool) -> Vec<verify.Fairness<RepairStep>> {
+    let result: Vec<verify.Fairness<RepairStep>> = []
+    for step in repair_steps(RepairRules {}) {
+        if step.op is .Crash || (!alice && step.alice) { continue }
+        if without is .Some(skip) && skip == step { continue }
+        result.push(.Strong {law:step})
+    }
+    result
+}
+test "model: repair completes from two partial copies despite unlimited crashes" {
+    let spec = verify.spec<RepairRules,RepairWorld,RepairStep>(RepairRules {})
+    let g = spec.explore(.{name:"repair",max_states:.Some(4096u64)})
+    let complete: Vec<verify.Property<RepairGoal>> = [.EventuallyAlways {pred:.Complete}]
+    spec.liveness_of(g,complete,repair_fair(.None,true),.{name:"repair completes"})
+    let needed: Vec<str> = []
+    for step in repair_steps(RepairRules {}) {
+        if step.op is .Crash { continue }
+        let verdict = spec.try_liveness_of(g,complete,repair_fair(.Some(step),true),.{})
+        if verdict is .Violated {witness,..} {
+            assert witness is .Lasso {..}
+            needed.push(verify.Named.action_name(RepairRules {},step))
+        } else { assert verdict is .Proved }
+    }
+    let names = join_text(needed," ")
+    provide { std.sys.SystemStdio } { std.sys.Stdio.write_out("repair needs: $names\n")? }
+    // Rows are tried in order, so each device must also get past the row it
+    // cannot supply. Neither `b` reading on nor any fetch is needed.
+    assert names == "grow read-a plan-a copy-1-a copy-2-a copy-4-a plan-b copy-1-b copy-2-b"
+    // While `a` is away, `b` cannot finish but must still give what it has.
+    assert spec.try_liveness_of(g,complete,repair_fair(.None,false),.{}) is .Violated
+    let partial: Vec<verify.Property<RepairGoal>> = [.EventuallyAlways {pred:.HasTwo}]
+    spec.liveness_of(g,partial,repair_fair(.None,false),.{name:"partial repair"})
+    let short = verify.spec<RepairRules,RepairWorld,RepairStep>(RepairRules {fault:.StopShort})
+    let blocked = short.explore(.{name:"stop short",max_states:.Some(4096u64)})
+    assert short.try_liveness_of(blocked,partial,repair_fair(.None,false),.{}) is .Violated
+}
+
+// All ordered histories of up to two of three independent entries. The
+// second and third carry equal bytes, so contents cannot identify a fork.
+priv fn repair_histories() -> Vec<Vec<u64>> {
+    let none: Vec<u64> = []
+    let result: Vec<Vec<u64>> = [none]
+    for i in [1u64,2,3] { result.push([i]) }
+    for i in [1u64,2,3] { for j in [1u64,2,3] { if i != j { result.push([i,j]) } } }
+    result
+}
+priv fn repair_carries(entries: Vec<u64>) -> u64 {
+    // The starting state has a live file and a deleted one.
+    let result = 17u64
+    for entry in entries { result = result | (if entry == 1 { 2u64 } else { 4u64 }) }
+    result
+}
+priv fn repair_log(collection: str,initial: Value,entries: Vec<u64>) -> Replica fails { WriteError } {
+    let log = new_replica(collection,"",initial)?
+    for entry in entries {
+        let ops = list()
+        ops.items.push(repair_put("f$entry","f$entry.bin",if entry == 1 { 2 } else { 4 }))
+        if entry == 1 {
+            // A revision written in a note is not a descriptor.
+            let note = single("op",string("create")).with("id",string("note")).with("path",string("Note.md"))
+            ops.items.push(note.with("document",string("---\ncover: ".concat(revision(repair_text(8))).concat("\n---\n"))))
+        }
+        backup_edit(mut log,"writer","e$entry",single("ops",move ops))?
+    }
+    log
+}
+priv fn repair_problem(peer: Replica,log: Replica) -> str {
+    match try repair_inventory(peer,log) { .Ok(_) => "", .Err(e) => e.error.field("code") }
+}
+test "model: repair inventory agrees with every pair of short histories" {
+    let initial = single("files",obj()).with("objects",single("photo",repair_holder("photo.bin",1)))
+        .with("file_tombstones",single("gone",repair_holder("gone.bin",16)))
+    let histories = repair_histories()
+    let logs: Vec<Replica> = []
+    let peers: Vec<Replica> = []
+    for entries in histories {
+        let log = repair_log("field",initial,entries)?
+        let peer = open_replica(log.fork_peer(single("device",string("a")))?.get("state"))?
+        let ops = list()
+        for bit in [2u64,4,8] { ops.items.push(repair_put("d$bit","d$bit.bin",bit)) }
+        let kept = peer.capture(single("id",string("draft")).with("mutation",single("ops",move ops)))?
+        assert kept.get("receipt").field("state") == "pending"
+        logs.push(move log)
+        peers.push(move peer)
+    }
+    let accepted = 0u64
+    let refused = 0u64
+    let by_length = 0u64
+    let by_contents = 0u64
+    for i in 0..histories.len() {
+        for j in 0..histories.len() {
+            let mine = histories[i]
+            let theirs = histories[j]
+            let prefix = mine.len() <= theirs.len()
+            if prefix { for k in 0..mine.len() { if mine[k] != theirs[k] { prefix = false } } }
+            let (a,b) = (repair_carries(mine),repair_carries(theirs))
+            if !prefix {
+                assert repair_problem(peers[i],logs[j]) == "diverged"
+                refused += 1
+                if mine.len() <= theirs.len() { by_length += 1 }
+                if (a & ~b) == 0 { by_contents += 1 }
+                continue
+            }
+            let report = repair_inventory(peers[i],logs[j])?
+            let bytes = repair_size(b)+9
+            assert repair_required(report)? == b && repair_names(report.get("allowed"))? == a
+            assert report.get("required").get("bytes").u() == bytes
+            assert report.get("head").strict(logs[j].head()) && report.get("device_head").strict(peers[i].head())
+            accepted += 1
+        }
+    }
+    provide { std.sys.SystemStdio } {
+        std.sys.Stdio.write_out("repair pairs accepted=$accepted refused=$refused weaker length=$by_length contents=$by_contents\n")?
+    }
+    // Comparing only lengths or only contents would accept real forks.
+    assert accepted == 25 && refused == 75 && by_length == 48 && by_contents > 0
+    // Neither another collection nor another starting state is a prefix.
+    let none: Vec<u64> = []
+    let elsewhere = repair_log("other",initial,none)?
+    let changed = repair_log("field",initial.without("file_tombstones"),none)?
+    assert repair_problem(peers[0],elsewhere) == "wrong_collection"
+    assert repair_problem(peers[0],changed) == "diverged"
+    assert repair_problem(logs[0],logs[0]) == "wrong_endpoint"
+    assert repair_problem(peers[0],peers[0]) == "wrong_endpoint"
+}

@@ -45,9 +45,26 @@ For a checkout with attachments, `status` and each writing command add:
 | --- | --- |
 | `attachments` | Path, revision and size by file ID |
 | `missing` | Attachments whose bytes haven't arrived |
+| `missing_files` | Each missing path with its revision and size |
 | `dirty` | Changed notes and files that aren't captured yet |
 
-If the log arrives before its bytes, `sync` exits with status 1, `error: "file_missing"` and the missing paths. The folder keeps its previous complete snapshot. Sync again once the shared file has the bytes. Until then the read-only `status` stops with `recovery_required`. Use `peer recover --apply` to see the list.
+If the log arrives before its bytes, `sync` exits with status 1, `error: "file_missing"` and the missing paths. The folder keeps its previous complete snapshot. Sync again once the shared file has the bytes. Read-only `status` also shows which versions are missing and exits 1 while waiting. A pending capture or interrupted filesystem transaction still needs `peer recover --apply` before inspection.
+
+## Restore lost shared bytes
+
+Keep the verified log. A device can restore the versions it has already confirmed in that history, including earlier versions of replaced and deleted files. A preview leaves all files alone. For the example above, use the following commands if `files.sqlite` has gone missing.
+
+```sh
+camp repair fieldwork/log.sqlite --shared-files fieldwork/files.sqlite --create-only
+camp repair fieldwork/log.sqlite --shared-files fieldwork/files.sqlite --create-only --apply
+desk repair fieldwork/log.sqlite --shared-files fieldwork/files.sqlite
+```
+
+If the store still exists, omit `--create-only`. To finish a partial repair, repeat the last command with `--apply` from another device that has kept the older versions. Then run `sync` on any waiting devices.
+
+The report names the log `head` and the device's `device_head`. `required` counts unique versions across the entire log. `present` counts the ones already verified in the store. `recoverable` and `unavailable` list the other revisions and sizes before copying. `restored` counts the bytes and versions actually copied. A preview succeeds even with gaps. An incomplete apply commits what the device can supply, reports `complete:false` and exits 1. Check the report before taking a [backup](native-checkouts.md).
+
+The source folder and log remain read-only. The command never scans a working file for a match, queues an edit, publishes a draft or overwrites a damaged row. If a required row has the wrong hash or length, repair stops before committing any insert. An unrelated nonempty store, a divergent log, a log older than the device, aliases and private stores are refused. If a process dies while creating a store, check the final name before retrying. A private `.blood-database-*.tmp` file may remain next to it. A successful publication is a single no-replace rename. Treat incomplete staging files as private data.
 
 ## Review held edits
 
@@ -86,7 +103,7 @@ You can repeat the same `resolve` command after a lost reply. The CLI derives it
 
 - `peer export` and `peer log` write metadata and note text, without attachment bytes. `peer import` doesn't accept archives with attachments.
 - A folder can have 64 MiB of attachments in up to 16,384 files. The shared file only grows. Old versions are never removed.
-- There's no command to rebuild a lost shared file. Back it up together with the log.
+- A late joiner may only have the current versions. If no device has an old version, repair cannot recreate it. Keep an independent backup of the log and file store together.
 - Add or replace attachments by changing the files, then `capture` or `sync`. `peer edit` accepts `file_move` and `file_delete` with an ID from `attachments`. Use `file_put` only for bytes already held locally.
 
 Run the tests with `node --no-warnings --test test/peer-cli-files.test.mjs`. They start the real command for each step, with one folder on the native engine and the other on WebAssembly.

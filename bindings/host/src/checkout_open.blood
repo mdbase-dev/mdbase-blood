@@ -89,9 +89,14 @@ priv fn open_checkout_store(mut site: CheckoutData,reader: bool) -> ReplicaStore
     if reader {
         if journal_stat("${site.root}/.mdbase-blood-txn")? is .Some { fail peer_fault("foreign_journal") }
         let view = checkout_view(mut store)?
-        if !checkout_blocked(site.data,view) &&
-            !same_sources(project_checkout(view.get("visible"),site.attachments)?,site.data.get("disk")) {
-            fail peer_fault("recovery_required")
+        if !checkout_blocked(site.data,view) {
+            let next = project_checkout(view.get("visible"),site.attachments)?
+            // A durable receive can be complete before a download is
+            // possible. Inspection names missing content without applying
+            // any portion of the snapshot or finishing a pending journal.
+            if !same_sources(next,site.data.get("disk")) && absent_assets(site,next)?.items.is_empty() {
+                fail peer_fault("recovery_required")
+            }
         }
     } else {
         recover_checkout(mut site,mut store)?

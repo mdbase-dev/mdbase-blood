@@ -10,7 +10,7 @@ dst="$root/build/current-helpers"
 mkdir -p "$dst/src"
 rm -f "$dst/src/"*.blood
 cp src/*.blood "$dst/src/"
-rm "$dst/src/"{main,session_abi,core_abi,helper_abi}.blood
+rm "$dst/src/"{main,session_abi,core_abi,helper_abi,database_publish}.blood
 cp bindings/wasm/current/{package,helper_abi}.blood bindings/wasm/helpers.c .blood-version "$dst/"
 cd "$dst"
 "$compiler" check

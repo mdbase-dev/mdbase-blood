@@ -142,7 +142,11 @@ test('an absent byte store leaves the previous folder intact and can be refilled
   assert.throws(()=>sync(b,{shared_files:empty}),{code:'file_missing'});
   assert.equal(String(read(b,source)),note);
   assert.deepEqual(read(b,photo),before);
-  assert.throws(()=>checkout(b,'view'),{code:'recovery_required'});
+  const waiting=checkout(b,'view');
+  assert.deepEqual(waiting.missing,[photo]);
+  assert.deepEqual(waiting.missing_files,[{path:photo,revision:digest(after),size:after.length}]);
+  assert.deepEqual(waiting.head,remote);
+  assert.equal(String(read(b,source)),note);
   assert.throws(()=>sync(b,{shared_files:empty}),{code:'file_missing'});
   assert.equal(fs.existsSync(shared),true);
   const recovered=sync(b);

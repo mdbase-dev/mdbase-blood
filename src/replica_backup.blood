@@ -52,9 +52,7 @@ priv fn ContentIndex.manifest(mut b: ContentIndex) -> Value fails { WriteError }
     valid_result(true).with("bytes",integer(b.total.to_i64())).with("attachments",move attachments)
 }
 
-pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
-    if !s.device.is_empty() { fail rejection("wrong_endpoint") }
-    let b = ContentIndex {}
+priv fn ContentIndex.confirmed(mut b: ContentIndex,s: Replica) fails { WriteError } {
     for key in ["objects","file_tombstones"] {
         if s.initial.peek(key) is .Some(group) {
             for item in group.items { b.include(item.get("content"))? }
@@ -63,7 +61,51 @@ pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
     // Include old uploads and recoverable conflict versions even when
     // nothing in the current folder refers to those bytes any longer.
     b.changes(s.entries)?
+}
+
+pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
+    if !s.device.is_empty() { fail rejection("wrong_endpoint") }
+    let b = ContentIndex {}
+    b.confirmed(s)?
     b.manifest()?.with("collection",string(s.collection))
+}
+
+// A log is a list of descriptors, not permission to read an arbitrary
+// object out of this device. Authorize only revisions that the device has
+// independently confirmed in the very same history. Do not consult local
+// drafts, optimistic state, rejections, revision guards or user fields.
+pub fn repair_inventory(peer: Replica,log: Replica) -> Value fails { WriteError } {
+    if peer.device.is_empty() || !log.device.is_empty() { fail rejection("wrong_endpoint") }
+    if peer.collection != log.collection { fail rejection("wrong_collection") }
+    if !log.includes(peer.head()) { fail rejection("diverged") }
+
+    let files = ContentIndex {transfer:true}
+    files.confirmed(peer)?
+    let known: Set<str> = Set.new()
+    for key in files.keys { known.insert(key.clone()) }
+    // The shared log can be ahead. Include the suffix in the damage
+    // report, without authorizing reads of its new keys from this peer.
+    if peer.entries.items.len() < log.entries.items.len() { files.changes(log.entries)? }
+    let manifest = files.manifest()?
+    let rows = manifest.get("attachments")
+    let allowed = list()
+    for item in rows.items {
+        if known.contains(item.field("revision")) { allowed.items.push(item.get("revision")) }
+    }
+    let totals = single("count",integer(rows.items.len().to_i64())).with("bytes",manifest.get("bytes"))
+    let result = valid_result(true).with("collection",string(log.collection)).with("head",log.head())
+    result.put("device_head",peer.head())
+    result.put("required",move totals)
+    result.put("attachments",move rows)
+    result.put("allowed",move allowed)
+    move result
+}
+
+priv fn repair_from_archives(input: Value) -> Value fails { WriteError } {
+    history_fields(input,["op","peer","log"])?
+    let peer = open_replica(input.get("peer"))?
+    let log = open_replica(input.get("log"))?
+    repair_inventory(peer,log)?
 }
 
 // Outbound uses only the device's proposal. Inbound uses only live objects
@@ -133,4 +175,31 @@ test "device transfers name only new proposal content and currently live files" 
     assert (try c.include(blob)) is .Err
     assert (try c.include(blob.with("kind",string("attachment_v1")))) is .Err
     assert c.total == 67108864 && c.keys.len() == 1
+}
+
+test "repair excludes private content and the suffix of a different device" {
+    let initial = single("files",obj())
+    let log = new_replica("field","",initial)?
+    let desk = new_replica("field","desk",initial)?
+    let key = revision("hello")
+    let content = single("kind",string("blob")).with("revision",string(key)).with("size",integer(5))
+        .with("blob_id",string(tail(key,7))).with("part_size",integer(1048576)).with("id_epoch",integer(0))
+    let ops = list()
+    ops.items.push(flow("{op:file_put,id:image,path:photo.png}")?.with("content",move content))
+    let edit = single("ops",move ops)
+    let reply = desk.capture(single("id",string("draft")).with("mutation",edit.clone()))?
+    assert reply.get("receipt").field("state") == "pending"
+    assert repair_inventory(desk,log)?.get("attachments").items.is_empty()
+    backup_edit(mut log,"field","share",edit)?
+    let later = repair_inventory(desk,log)?
+    assert later.get("required").get("count").i() == 1 && later.get("allowed").items.is_empty()
+    let other = open_replica(log.fork_peer(single("device",string("friend")))?.get("state"))?
+    let own = repair_inventory(other,log)?
+    assert own.get("allowed").items[0].text == key && own.get("required").get("bytes").i() == 5
+    let fork = new_replica("field","",initial)?
+    assert (try repair_inventory(other,fork)) is .Err
+    assert (try repair_inventory(desk,other)) is .Err
+    assert (try repair_inventory(log,log)) is .Err
+    let unrelated = new_replica("elsewhere","",initial)?
+    assert (try repair_inventory(desk,unrelated)) is .Err
 }

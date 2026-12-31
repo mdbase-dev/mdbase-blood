@@ -1,0 +1,40 @@
+namespace mdbase
+
+// Publishing a closed SQLite file with link + unlink can strand it with
+// two names after a process exit. Both hosts refuse hard-linked stores.
+// Use one no-replace rename in the containing directory, or fail closed.
+extern service ExclusiveRename {
+    fn linux(src_fd: i32,src: std.ffi.CStr,dst_fd: i32,dst: std.ffi.CStr,flags: u32) -> i32 = "renameat2"
+    fn apple(src: std.ffi.CStr,dst: std.ffi.CStr,flags: u32) -> i32 = "renamex_np"
+}
+priv fn no_replace(from: str,to: str) needs { ExclusiveRename } fails { CliError } {
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(from) ?? { fail journal_conflict(from) }
+        let b = std.ffi.CStr.from_str(to) ?? { fail journal_conflict(to) }
+        let result = if std.os.linux() {
+            // AT_FDCWD, RENAME_NOREPLACE.
+            ExclusiveRename.linux(-100,a,-100,b,1)
+        } else if std.os.macos() {
+            // RENAME_EXCL.
+            ExclusiveRename.apple(a,b,4)
+        } else { -1 }
+        if result != 0 { fail journal_conflict(to) }
+    }
+}
+
+priv fn publish_database(temp: str,path: str) needs { std.sys.Fs,ExclusiveRename } fails { CliError } {
+    let dir = std.path.parent(path) ?? { fail journal_conflict(path) }
+    let name = std.path.file_name(temp) ?? { fail journal_conflict(temp) }
+    if !path.starts_with("/") || !temp.starts_with("/") || dir != (std.path.parent(temp) ?? "") ||
+       !name.starts_with(".blood-database-") || !name.ends_with(".tmp") || name.len() != 56 ||
+       !uuid_text(part(name,16,52)) { fail journal_conflict(temp) }
+    let prior = journal_stat(temp)? ?? { fail journal_conflict(temp) }
+    if !(prior.kind is .File) || prior.nlink != 1 || prior.len == 0 { fail journal_conflict(temp) }
+    for suffix in ["-journal","-wal","-shm"] {
+        if journal_stat("$temp$suffix")?.is_some() || journal_stat("$path$suffix")?.is_some() { fail journal_conflict(path) }
+    }
+    no_replace(temp,path)?
+    let now = journal_stat(path)? ?? { fail journal_conflict(path) }
+    if !journal_same(now,prior) || now.nlink != 1 { fail journal_conflict(path) }
+    journal_sync(dir)?
+}

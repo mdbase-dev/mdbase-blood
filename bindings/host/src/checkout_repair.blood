@@ -1,0 +1,144 @@
+namespace mdbase
+
+// Repair has two read-only inputs. A missing private store is normal for
+// a new device, as is an absent destination during a create-only preview.
+priv linear enum RepairStore {
+    Absent
+    Files(AttachmentStore)
+}
+priv fn finish_repair_store(move files: RepairStore) needs { LocalSql } {
+    match move files {
+        .Absent => {}
+        .Files(db) => close_attachments(move db)
+    }
+}
+priv fn repair_contains(files: RepairStore,item: Value) -> bool needs { std.sys.Fs,LocalSql } fails { CliError } {
+    if files is .Files(actual) && actual.get(item.field("revision"))? is .Some(data) {
+        if data.len() != item.get("size").u() { fail peer_fault("file_mismatch") }
+        return true
+    }
+    false
+}
+
+priv fn check_repair_path(path: str) needs { std.sys.Fs } fails { CliError } {
+    let _ = backup_destination(path)?
+    let dir = std.path.parent(path) ?? { fail unsafe_host_path(path) }
+    while dir != "/" && !dir.is_empty() {
+        if journal_stat("$dir/.mdbase/blood-replica")?.is_some() { fail peer_fault("managed_checkout") }
+        dir = std.path.parent(dir) ?? { break }
+    }
+}
+
+priv fn fresh_destination(path: str) needs { std.sys.Fs } fails { CliError } {
+    for suffix in ["","-journal","-wal","-shm"] {
+        if journal_stat("$path$suffix")?.is_some() { fail peer_fault("store_exists") }
+    }
+}
+
+// Do not read private bytes just because they occur somewhere in the log.
+// The engine computes the allowed revisions from the verified common prefix.
+priv fn restore_inventory(folder: ReplicaFolder,log: ReplicaStore,plan: Value,local: RepairStore,
+                          target: RepairStore,apply: bool) -> Value needs { LibraryHost } fails { CliError } {
+    if target is .Files(db) {
+        db.db.execute(if apply { "BEGIN IMMEDIATE" } else { "BEGIN" })?
+        validate_bytes(db.db,false)?
+    }
+    let allowed: Set<str> = Set.new()
+    let keys = plan.get("allowed")
+    for key in keys.items { allowed.insert(key.text.clone()) }
+    let present = CopyCount {}
+    let restored = CopyCount {}
+    let recoverable = list()
+    let unavailable = list()
+    let items = plan.get("attachments")
+    for item in items.items {
+        if repair_contains(target,item)? {
+            present.count += 1
+            present.bytes += item.get("size").i()
+        } else if allowed.contains(item.field("revision")) && repair_contains(local,item)? {
+            recoverable.items.push(item.clone())
+        } else { unavailable.items.push(item.clone()) }
+    }
+    if target is .Files(db) && present.count == 0 &&
+       db.db.one("SELECT 1 FROM mdb_file_bytes LIMIT 1",[])?.kind != .Missing {
+        fail peer_fault("wrong_store")
+    }
+    if apply && !recoverable.items.is_empty() {
+        if local is .Files(a) && target is .Files(b) {
+            copy_objects(a,b,recoverable,mut restored)?
+        } else { fail peer_fault("file_store_required") }
+    }
+    checkout_check(folder.site)?
+    check_store(folder.store.file)?
+    check_store(log.file)?
+    check_repair_path(log.file.path)?
+    if local is .Files(a) { check_store(a.file)? }
+    if target is .Files(b) {
+        check_store(b.file)?
+        check_repair_path(b.file.path)?
+        b.db.execute("COMMIT")?
+    }
+    let complete = unavailable.items.is_empty() && (apply || recoverable.items.is_empty())
+    let report = plan.only(["collection","head","device_head","required"])
+    report.put("valid",boolean(!apply || complete))
+    report.put("applied",boolean(apply))
+    report.put("complete",boolean(complete))
+    report.put("present",copy_report(present))
+    report.put("restored",copy_report(restored))
+    report.put("recoverable",move recoverable)
+    report.put("unavailable",move unavailable)
+    move report
+}
+
+priv fn fill_repairs(folder: ReplicaFolder,log: ReplicaStore,plan: Value,local: RepairStore,
+                     path: str,create: bool,apply: bool) -> Value needs { LibraryHost } fails { CliError } {
+    let target = if create && !apply { RepairStore.Absent }
+                 else { RepairStore.Files(open_bytes(path,apply,create)?) }
+    defer finish_repair_store(move target)
+    restore_inventory(folder,log,plan,local,target,apply)?
+}
+
+pub fn ReplicaFolder.repair(mut folder: ReplicaFolder,input: Value,apply: bool) -> Value needs { LibraryHost,ExclusiveRename } fails { CliError } {
+    if !folder.store.reader { fail peer_fault("inspection_required") }
+    if !folder.site.attachments { fail peer_fault("attachments_disabled") }
+    if (try history_fields(input,["log","shared_files","create"])) is .Err ||
+       (input.has("create") && input.get("create").kind != .Bool) { fail peer_fault("invalid_request") }
+    current_checkout(mut folder)?
+    let create = input.get("create").yes()
+    let path = checkout_log_path(folder.site.root,input.field("log"))?
+    let shared = checkout_shared(folder.site.root,path,input,true)?
+    check_repair_path(path)?
+    check_repair_path(shared)?
+    if create { fresh_destination(shared)? }
+    else if require_regular(shared)? is .None { fail peer_fault("missing_store") }
+    else if require_regular(shared)? is .Some(info) && info.len == 0 { fail peer_fault("wrong_store") }
+    let log = ReplicaStore.open(path,single("read_only",boolean(true)))?
+    defer close_replica_store(move log)
+    let .Some(peer) = folder.store.resident.replica else { fail peer_fault("corrupt_store") }
+    let .Some(source) = log.resident.replica else { fail peer_fault("corrupt_store") }
+    let plan = match try repair_inventory(peer,source) {
+        .Ok(value) => move value
+        .Err(e) => fail peer_stored_error(e)
+    }
+    let private = asset_file(folder.site)
+    let local = if require_regular(private)?.is_some() { RepairStore.Files(AttachmentStore.open(private,false)?) }
+                else { RepairStore.Absent }
+    defer finish_repair_store(move local)
+    if !create || !apply { return fill_repairs(folder,log,plan,local,shared,create,apply)? }
+
+    // Set the final name only after the verified SQLite transaction has
+    // committed and closed. Never overwrite a competing initializer.
+    let dir = std.path.parent(shared) ?? { fail unsafe_host_path(shared) }
+    let before = journal_stat(dir)? ?? { fail unsafe_host_path(dir) }
+    let token = journal_id()?
+    let temp = "$dir/.blood-database-$token.tmp"
+    journal_file(temp,"",384)?
+    errdefer { let _ = try journal_unlink(temp) }
+    let report = fill_repairs(folder,log,plan,local,temp,true,true)?
+    check_repair_path(shared)?
+    fresh_destination(shared)?
+    let after = journal_stat(dir)? ?? { fail unsafe_host_path(dir) }
+    if !same_directory(before,after) { fail journal_conflict(dir) }
+    publish_database(temp,shared)?
+    move report
+}

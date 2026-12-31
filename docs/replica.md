@@ -86,6 +86,19 @@ try {
 
 Run `publishInitial` on the origin **before** creating the log. Later, pass `sharedFiles` to every sync. The initial snapshot and log contain descriptors. The bytes live in a dedicated plaintext store. After a failed fetch, `view().missing` lists the paths waiting for data. Retry sync with the complete store to install the new snapshot. `attachment(revision)` retrieves a local copy, including a rejected draft. Resolve `file_holds` and `record_holds` together with `resolveHolds`. A [standalone checkout](native-checkouts.md#bring-photos-and-other-files) can continue an interrupted operation in this folder and vice versa.
 
+`ReplicaFolder.inspect(engine,directory).view.missing_files` names missing paths, revisions and lengths without changing the folder. To restore a damaged or lost shared store with the original log, close the folder first and call the static repair method. The engine checks the device's confirmed prefix against the full history, including replaced and deleted objects.
+
+```js
+const paths = {log: 'log.sqlite', sharedFiles: 'files.sqlite'}
+const check = ReplicaFolder.repair(engine, 'camp', paths)
+if (!check.complete && check.recoverable.length) {
+  const result = ReplicaFolder.repair(engine, 'camp', {...paths, apply: true})
+  console.log(result.restored, result.unavailable)
+}
+```
+
+Pass `create:true` only when the store is absent, also on the preview. See the [repair report](peer-cli-files.md#restore-lost-shared-bytes) and [bounded checks](repair-model.md).
+
 ### Folder scope
 
 Use trusted local directories on Linux, dedicated to this experiment. The initial scan reads the directory host's selected UTF-8 sources, including Markdown, configuration, type and contract sources, JSON, Bases and configured record extensions. It skips hidden files, symlinks and dependency directories. Check the seed before sharing it. The folder host exchanges document edits against this initial catalog. It stops for an outside catalog or other tracked asset change. Keep those files fixed. Do not join arbitrary peers that change schema resources. Attachments require an explicit opt-in when creating each checkout. The mixed format adds up to 16,384 ordinary files with at most 64 MiB of content within the file count below. Avoid nested collections and hard links. Folder snapshots are capped at 16 MiB of selected sources and 50,000 files, with up to 1,000 document edits in a single scan. Serialized operations and accumulated history can reach the engine input limit earlier. Use small, disposable copies.

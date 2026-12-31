@@ -59,7 +59,16 @@ cmp survey/camp/bridge.png survey/desk/bridge.png
 build/mdbase-local peer backup survey/log.db '{"files":"survey/bytes.db"}' >survey/full.blood
 ```
 
-Here `bridge.png` contains a few test bytes. The first device copies its initial bytes to `shared_files` **before** creating the log. Every join and sync uses that shared byte store. The private copy lives in `.mdbase/blood-replica/files.sqlite`. A `file_missing` error can leave the history ahead of the visible folder. Supply the missing bytes and repeat `sync`, even at an unchanged head. The old snapshot stays on disk until every file needed for the new one is available. If read-only inspection returns `recovery_required`, a writable `recover` can report outstanding `missing` paths.
+Here `bridge.png` contains a few test bytes. The first device copies its initial bytes to `shared_files` **before** creating the log. Every join and sync uses that shared byte store. The private copy lives in `.mdbase/blood-replica/files.sqlite`. A `file_missing` error can leave the history ahead of the visible folder. Supply the missing bytes and repeat `sync`, even at an unchanged head. The old snapshot stays on disk until every file needed for the new one is available. Read-only `view` reports `missing` paths and `missing_files` with the required revision and size, even while waiting. A pending journal or unfinished capture still needs `recover --apply`.
+
+Use `repair` to check or refill an existing shared file store from a device's private copies. The source checkout and log stay read-only. When the entire file store is lost, include `"create":true` in both commands. Creating a store requires the name and its SQLite sidecar names to be free.
+
+```sh
+survey_checkout repair survey/camp '{"log":"survey/log.db","shared_files":"survey/bytes.db"}'
+survey_checkout repair survey/camp '{"log":"survey/log.db","shared_files":"survey/bytes.db"}' --apply
+```
+
+The [report and retry rules](peer-cli-files.md#restore-lost-shared-bytes) match the Node command. Completion covers every logged version through the reported head. The check can run again on a later head. An incomplete apply exits 1 and keeps the verified rows, allowing a second device to contribute the rest.
 
 A capture can include a note and a photo in the same request. When moving and editing a photo, capture the move first, then edit and capture again. Blood refuses `attachment_move_with_edit` when it identifies both changes to one file in a scan. Without identity evidence a move and replacement can look like a deletion and a new file. Outside moves leave note links alone. For embedded images prefer `![Bridge](bridge.png)` or `![[./bridge.png]]`. A bare `![[bridge.png]]` is treated as a record name for link resolution, even when a viewer displays the image. Use `submit` with `file_move` and `update_refs:true` for a planned move with reference updates. A direct `file_put` may only reuse a version already stored locally. For new contents, save a file and run `capture`.
 

@@ -1,6 +1,6 @@
 # Finite models of the running engine
 
-Run `make models` from this checkout. It builds seven small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
+Run `make models` from this checkout. It builds eight small specifications in Blood and compares them with the actual native engine using [Blood's verify library](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify). It also sends every complete editor schedule and every edge of the two exchange graphs and the scanner graph through both shipped JavaScript clients.
 
 The ordinary engine has no dependency on verify. The optional models use [a separate package lock](../models/package.lock) and the same compiler as the engine. Their first run outside the offline kit needs access to the pinned upstream package. `python3 scripts/models.py --offline --release` runs just the Blood checks with optimizations on a primed cache or from the offline kit.
 
@@ -17,8 +17,13 @@ The ordinary engine has no dependency on verify. The optional models use [a sepa
 | Review of two rejected drafts | 19 | 190 | 19 | 190 |
 | Folder notifications and retries | 16 | 208 | 56 | 728 |
 | Attachment transfer across seven cases | 1,025 | 8,348 | 1,451 | 11,890 |
+| Repair from two incomplete devices | 709 | 3,878 | 1,165 | 6,277 |
 
-Together these fifteen configurations reach 2,580 implementation states and 19,376 transitions.
+Together these sixteen configurations reach 3,745 implementation states and 25,653 transitions.
+
+## Repair from offline devices
+
+[The repair model](repair-model.md) checks who can supply a missing logged version, including the case where a private draft matches a future log entry. It compares 100 pairs of histories and checks progress with two incomplete sources.
 
 ## Attachment transfer
 

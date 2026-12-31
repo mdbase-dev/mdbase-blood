@@ -10,7 +10,8 @@ interface Durable {
 
 /** A separate immutable SQLite attachment database. */
 export class SQLiteFileStore {
-  constructor(filename:string|URL,options?:{readOnly?:boolean});
+  constructor(filename:string|URL,options?:{readOnly?:boolean;existing?:boolean});
+  readonly empty:boolean;
   has(revision:string):boolean;
   get(revision:string):Uint8Array|undefined;
   put(revision:string,bytes:Uint8Array):void;

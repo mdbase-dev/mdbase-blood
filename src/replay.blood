@@ -77,6 +77,10 @@ pub fn dispatch(args: Value) -> Value {
             .Ok(plan) => plan
             .Err(e) => e.result()
         }
+        "replica_repair" => match try repair_from_archives(args) {
+            .Ok(plan) => plan
+            .Err(e) => e.result()
+        }
         "replica_transfers" => match try transfer_manifest(args) {
             .Ok(plan) => plan
             .Err(e) => e.result()

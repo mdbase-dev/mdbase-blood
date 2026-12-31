@@ -1,1 +1,1 @@
-Package { name: "mdbase", test_deps: [Dep { name: "verify", source: .Blood }], ffi: Ffi { symbols: ["mdbase_replay", "mdbase_backup_zip", "mdbase_session_*", "mdbase_helper"], common: Link { c_sources: ["bindings/wasm/helpers.c"] } } }
+Package { name: "mdbase", test_deps: [Dep { name: "verify", source: .Blood }], ffi: Ffi { symbols: ["mdbase_replay", "mdbase_backup_zip", "mdbase_session_*", "mdbase_helper", "renameat2", "renamex_np"], common: Link { c_sources: ["bindings/wasm/helpers.c"] } } }

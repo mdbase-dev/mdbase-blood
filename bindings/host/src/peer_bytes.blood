@@ -25,10 +25,16 @@ pub fn close_attachments(move store: AttachmentStore) needs { LocalSql } {
 }
 pub fn AttachmentStore.open(path: str,create: bool) -> AttachmentStore
     needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
+    open_bytes(path,create,create)?
+}
+
+// A repair may write an existing store but never initialize it implicitly.
+priv fn open_bytes(path: str,write: bool,create: bool) -> AttachmentStore
+    needs { std.sys.Fs,std.os.Libc,LocalSql } fails { CliError } {
     if path.ends_with("-wal") || path.ends_with("-shm") || path.ends_with("-journal") { fail peer_fault("invalid_path") }
     let file = peer_file(path,create,true)?
-    let db = sql_connection(file.path,!create)?
-    let store = AttachmentStore {db:move db,file:move file,reader:!create}
+    let db = sql_connection(file.path,!write)?
+    let store = AttachmentStore {db:move db,file:move file,reader:!write}
     errdefer close_attachments(move store)
     check_store(store.file)?
     store.db.execute("PRAGMA busy_timeout=15000;PRAGMA synchronous=FULL;PRAGMA trusted_schema=OFF")?
