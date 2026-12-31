@@ -320,3 +320,35 @@ test('missing notifications and an overflowing batch force a full comparison',{
   fs.writeFileSync(join(root,'notes/8.md'),'outside\n');
   assert.equal(await guard.check(disk,'visit'),false);
 });
+
+test('after a layout change a retained guard checks every byte and renews coverage',{
+  skip:process.platform!=='linux'
+},async t=>{
+  const root=fixture(t);
+  const instance=await startGuard(root,limits,true);
+  if(!instance?.guard){t.skip('guard unavailable');return;}
+  const {disk,guard}=instance;
+  let view=disk;
+  t.after(()=>guard.close());
+  async function check(id){
+    const staging=join(root,'.mdbase-blood-preparing-'+id),journal=join(root,'.mdbase-blood-txn');
+    fs.mkdirSync(staging);
+    fs.renameSync(staging,journal);
+    try{return await guard.check(view,id);}
+    finally{fs.rmdirSync(journal);}
+  }
+  assert.equal(await check('before'),true);
+  const active=guard.lastCheck==='events';
+  fs.mkdirSync(join(root,'added'));
+  fs.renameSync(join(root,'notes/0.md'),join(root,'added/moved.md'));
+  fs.writeFileSync(join(root,'notes/12.md'),'observed');
+  const updated=initialView(root,limits);
+  assert.equal(guard.rebase(view,updated),true);
+  view=updated;
+  assert.equal(await check('rearm'),true);
+  assert.equal(guard.lastCheck,'folder');
+  assert.equal(await check('clean'),true);
+  if(active)assert.equal(guard.lastCheck,'events');
+  fs.writeFileSync(join(root,'added/moved.md'),'outside');
+  assert.equal(await check('retry'),false);
+});
