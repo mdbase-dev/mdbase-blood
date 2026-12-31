@@ -1,0 +1,120 @@
+namespace mdbase
+
+// Optional Linux accelerator for existing-file updates. Register the complete
+// directory tree before observing it, including directories with no notes.
+// inotify cannot see every kind of write (notably writable mappings).
+// Only the explicit events policy may use this shortcut.
+priv struct FolderEvents {
+    ifd: i32 = -1
+    ep: i32 = -1
+    prefixes: Map<u64,str> = Map.new()
+    ready: bool = false
+}
+priv fn stop_listening(move w: FolderEvents) needs { std.sys.Fs } {
+    if w.ifd >= 0 { std.sys.pal_watch_linux_close(w.ifd,w.ep) }
+}
+priv fn FolderEvents.register(mut w: FolderEvents,root: str) -> bool needs { std.sys.Fs } {
+    // ONLYDIR, DONT_FOLLOW, MODIFY, ATTRIB, CLOSE_WRITE, MOVED_FROM/TO,
+    // CREATE, DELETE, DELETE_SELF, MOVE_SELF.
+    let mask = 0x03000fceu32
+    let todo: Vec<str> = [""]
+    let dirs: Vec<std.bytes.Bytes> = []
+    while !todo.is_empty() {
+        let prefix = todo.try_pop() ?? { return false }
+        let path = if prefix.is_empty() { root.clone() } else { "$root/${prefix[0..prefix.len()-1]}" }
+        let wd = std.sys.pal_watch_linux_add_watch(w.ifd,path,mask)
+        if wd < 0 || w.prefixes.contains(wd.to_u64()) { return false }
+        w.prefixes.insert(wd.to_u64(),prefix.clone())
+        if !std.sys.pal_watch_linux_list_subdirs(path,false,mut dirs) { return false }
+        for raw in dirs {
+            let name = raw.to_str() ?? { return false }
+            if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
+            if w.prefixes.len()+todo.len() >= 4096 { return false }
+            todo.push("$prefix$name/")
+        }
+    }
+    true
+}
+priv fn listen_for_writes(root: str,enabled: bool) -> FolderEvents needs { std.sys.Fs } {
+    if !enabled || !std.os.linux() || !std.sys.allows_native_watch() { return FolderEvents {} }
+    let handles = std.sys.pal_watch_linux_open() ?? { return FolderEvents {} }
+    let events = FolderEvents {ifd:handles.ifd,ep:handles.ep}
+    if !events.register(root) {
+        stop_listening(move events)
+        return FolderEvents {}
+    }
+    events.ready = true
+    move events
+}
+
+// Start a new observation before the full check. The caller marks it
+// usable only after comparing the whole folder without error.
+priv fn resume_listening(mut w: FolderEvents,root: str) needs { std.sys.Fs } {
+    if w.ifd < 0 { return }
+    let old = std.mem.replace(mut w,FolderEvents {})
+    stop_listening(move old)
+    w = listen_for_writes(root,true)
+    w.ready = false
+}
+
+priv fn check_observed_file(root: str,path: str,expected: str) needs { std.sys.Fs } fails { CliError } {
+    if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
+    let file = journal_stat("$root/$path")? ?? { fail journal_conflict(path) }
+    if file.kind != .File || file.nlink != 1 || file.len != expected.len() ||
+       journal_read("$root/$path",file.len)? != expected { fail journal_conflict(path) }
+}
+
+// The commit publishes a uniquely named staging directory with rename(2).
+// Require both halves in order on the root watch, including the same nonzero
+// cookie. An empty or truncated read never tells the caller that it can save.
+priv fn FolderEvents.affected(w: FolderEvents,bytes: [u8],id: str) -> Option<Vec<str>> {
+    if id.is_empty() { return .None }
+    let stage = ".mdbase-blood-preparing-$id"
+    let cookie = 0u32
+    let published = false
+    let changed: Vec<str> = []
+    let at = 0u64
+    while at < bytes.len() {
+        if bytes.len()-at < 16 { return .None }
+        let wd = std.bytes.load_u32_le(bytes,at).to_u64()
+        let mask = std.bytes.load_u32_le(bytes,at+4)
+        let pair = std.bytes.load_u32_le(bytes,at+8)
+        let len = std.bytes.load_u32_le(bytes,at+12).to_u64()
+        at += 16
+        // No self events, overflow, unmount, revoked watches or unknown bits.
+        if len == 0 || len > bytes.len()-at || len > 256 || len%4 != 0 ||
+           (mask & 0x400003ceu32) != mask || (mask & 0x3ceu32) == 0 { return .None }
+        let .Some(prefix) = w.prefixes.get_view(wd) else { return .None }
+        let end = at
+        while end < at+len && bytes[end] != 0 { end += 1 }
+        if end == at || end == at+len { return .None }
+        let name = std.text.from_utf8_slice(bytes[at..end]) ?? { return .None }
+        at += len
+        if name.contains("/") { return .None }
+        if prefix.is_empty() && name == stage && mask == 0x40000040u32 {
+            if pair == 0 || cookie != 0 || published { return .None }
+            cookie = pair
+        } else if prefix.is_empty() && name == ".mdbase-blood-txn" && mask == 0x40000080u32 {
+            if cookie == 0 || pair != cookie || published { return .None }
+            published = true
+        } else if !name.starts_with(".") {
+            // A directory appearing, leaving or moving can change coverage.
+            // The caller must also recheck every named file against its view.
+            if (mask & 0x40000000u32) != 0 || changed.len() >= 256 { return .None }
+            add_unique(mut changed,"$prefix$name")
+        }
+    }
+    if published { .Some(move changed) } else { .None }
+}
+
+// Consuming notifications invalidates the shortcut until the caller has
+// compared every affected input. A failed save must not forget an event.
+priv fn observed_writes(mut w: FolderEvents,id: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if !w.ready || w.ifd < 0 { return .None }
+    w.ready = false
+    let buf = std.bytes.Bytes.new()
+    buf.resize(65536,0u8)
+    let n = std.sys.pal_watch_linux_read(w.ifd,mut buf.slice_mut(0,65536))
+    if n <= 0 || (std.sys.pal_watch_linux_wait(w.ep,0) ?? true) { return .None }
+    w.affected(buf.view_range(0,n.to_u64()),id)
+}

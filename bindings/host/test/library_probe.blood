@@ -6,7 +6,11 @@ priv fn issue(args: Vec<str>) needs { mdbase.LibraryHost,std.sys.Stdio } fails {
     if !args.is_empty() && (args[0] == "peer" || args[0] == "checkout") { let _ = mdbase.peer_cli(args)?;return }
     if args.len() != 3 { std.sys.Process.exit(96) }
     let input = mdbase.strict_json(args[2]) ?? { std.sys.Process.exit(95);return }
-    let folder = mdbase.LocalFolder.open(args[0],mdbase.obj())?
+    let options = mdbase.obj()
+    if (std.sys.Env.var("MDBASE_TEST_WRITE_CHECK") ?? "") == "events" {
+        options.put("write_check",mdbase.string("events"))
+    }
+    let folder = mdbase.LocalFolder.open(args[0],options)?
     defer mdbase.close_folder(move folder)
     let answer = folder.call(args[1],input)
     std.sys.Stdio.eprintln(answer.reply_json())
@@ -16,6 +20,15 @@ pub fn main() {
         let cut = std.sys.Env.var("MDBASE_TEST_KILL_AFTER") ?? ""
         let deny = std.sys.Env.var("MDBASE_TEST_FAIL_BEFORE") ?? ""
         let pause = std.sys.Env.var("MDBASE_TEST_PAUSE") ?? ""
+        // Native watch tokens are issued only under std.sys.SystemFs.
+        // Use SQLite's interruption points with the real filesystem.
+        if (std.sys.Env.var("MDBASE_TEST_WRITE_CHECK") ?? "") == "events" {
+            if (try issue(std.os.args())) is .Err(e) {
+                std.sys.Stdio.eprintln(e.message)
+                std.sys.Process.exit(98)
+            }
+            return
+        }
         provide { mdbase.journal_probe.JournalProbe(move cut,move deny,move pause) } {
             if (try issue(std.os.args())) is .Err(e) {
                 std.sys.Stdio.eprintln(e.message)

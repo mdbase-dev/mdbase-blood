@@ -90,9 +90,12 @@ export interface OpenOptions {
   timezone?:string;
   /** Use lower limits on the snapshot size. */
   constrained?:boolean;
-  /** 'targets' checks edited records and known resources against disk, using
-   * the last scan for other records. Structural writes always recheck the folder. */
-  writeCheck?:'folder'|'targets';
+  /** Defaults to full folder verification. For existing records, 'events' adds
+   * Linux change notifications to target and resource checks. Notifications can
+   * miss writes through shared mappings, other mounts or external hard links.
+   * 'targets' relies on your last scan for other records. Structural writes
+   * and disputed views require a full check under all three policies. */
+  writeCheck?:'folder'|'events'|'targets';
   /** Override a leftover host descriptor. Cannot override an OS lock. */
   takeOver?:boolean;
   client?:[name:string,version:string];

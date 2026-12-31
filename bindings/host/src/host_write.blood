@@ -62,11 +62,11 @@ priv fn compare_live(old: HostScan,current: HostScan,except: str) fails { CliErr
     }
 }
 
-// The optional target policy permits an editor to save against its last
-// scan. Never use it for a creation, rename, removal or disputed view.
+// Both optional policies require an undisputed view and existing-file
+// updates. Event mode also checks the journal and all names it observed.
 priv fn check_only_targets(folder: LocalFolder,input: Value,changes: Value,resolving: bool) -> bool {
     let state = folder.state
-    if !folder.targets || resolving || !state.holds.items.is_empty() || !state.missing.is_empty() ||
+    if (!folder.targets && folder.events.ifd < 0) || resolving || !state.holds.items.is_empty() || !state.missing.is_empty() ||
         !state.live.skipped.is_empty() || state.issues.kind is .List { return false }
     let ops = input.get("ops")
     if ops.items.is_empty() { return false }
@@ -78,13 +78,31 @@ priv fn check_only_targets(folder: LocalFolder,input: Value,changes: Value,resol
 }
 priv fn verify_host_target(root: str,disk: FolderView,path: str) needs { std.sys.Fs } fails { CliError } {
     let .Some(old) = view_file(disk,path) else { fail journal_conflict(path) }
-    if !journal_parent_exists(root,path)? { fail journal_conflict(path) }
-    let file = journal_stat("$root/$path")? ?? { fail journal_conflict(path) }
-    if file.kind != .File || file.nlink != 1 || file.len != old.text.len() || journal_read("$root/$path",file.len)? != old.text {
-        fail journal_conflict(path)
-    }
+    check_observed_file(root,path,old.text)?
 }
-priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str>,changes: Value,delta: Value,
+priv fn check_observed(mut folder: LocalFolder,id: str,changes: Value,eligible: bool) needs { LibraryHost }
+    fails { CliError } {
+    let root = folder.lease.root
+    let reduced = eligible && folder.targets
+    if eligible && !folder.targets {
+        if observed_writes(mut folder.events,id) is .Some(paths) {
+            reduced = true
+            for path in paths {
+                if view_file(folder.state.live.disk,path).is_none() { reduced = false; break }
+                verify_host_target(root,folder.state.live.disk,path)?
+            }
+        }
+    }
+    if reduced {
+        for path in folder.state.resources { verify_host_target(root,folder.state.live.disk,path)? }
+        for path in changes.keys { verify_host_target(root,folder.state.live.disk,path)? }
+    } else {
+        resume_listening(mut folder.events,root)
+        confirm_published(folder.lease,folder.db,folder.state.live)?
+    }
+    if folder.events.ifd >= 0 { folder.events.ready = true }
+}
+priv fn install_hosted(mut tx: DirectoryWrite,mut folder: LocalFolder,names: Vec<str>,changes: Value,delta: Value,
                        targets: bool,mut prepared: bool,data: std.bytes.Bytes,moves: AssetMoves) needs { LibraryHost } fails { CliError } {
     stage_documents(mut tx,names,folder.state.live.disk.files,changes)?
     let group = asset_group(delta.get("asset"))
@@ -102,13 +120,7 @@ priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str
     pending_identities(folder.db,tx.journal,delta)?
     prepared = true
     publish_staged(mut tx)?
-    if targets {
-        let root = folder.lease.root
-        for path in folder.state.resources { verify_host_target(root,folder.state.live.disk,path)? }
-        for path in changes.keys { verify_host_target(root,folder.state.live.disk,path)? }
-    } else {
-        confirm_published(folder.lease,folder.db,folder.state.live)?
-    }
+    check_observed(mut folder,tx.journal.id,changes,targets)?
     assert_ownership(folder)?
     if !group.items.is_empty() {
         let binding = asset_index(folder)?.binding
@@ -118,7 +130,7 @@ priv fn install_hosted(mut tx: DirectoryWrite,folder: LocalFolder,names: Vec<str
     assert_ownership(folder)?
     mark_commit(mut tx)?
 }
-priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool,data: std.bytes.Bytes,moves: AssetMoves) -> str
+priv fn write_hosted(mut folder: LocalFolder,changes: Value,delta: Value,resolving: bool,targets: bool,data: std.bytes.Bytes,moves: AssetMoves) -> str
     needs { LibraryHost } fails { CliError } {
     let names = changed_paths(folder.state.live.disk.files,changes,100000)?
     if names.is_empty() && !delta.has("asset") {
@@ -132,7 +144,7 @@ priv fn write_hosted(folder: LocalFolder,changes: Value,delta: Value,resolving: 
     }
     let tx = begin_staging(folder.lease.root,missing(),folder.lease.held)?
     let prepared = false
-    if (try install_hosted(mut tx,folder,names,changes,delta,targets,mut prepared,data,moves)) is .Err(e) {
+    if (try install_hosted(mut tx,mut folder,names,changes,delta,targets,mut prepared,data,moves)) is .Err(e) {
         if tx.journal.committed { fail store_failure("Commit recorded. Reopen the folder to finish recovery") }
         if (try rollback_staged(tx)) is .Err(problem) {
             fail store_failure("Rollback stopped. Inspect the file journal. ${problem.message}")
@@ -247,7 +259,7 @@ priv fn commit_hosted(mut folder: LocalFolder,reply: Value,resolution: Value,inp
     if resolving { delta.put("release",resolution.get("id")) }
     assert_ownership(folder)?
     let targets = !delta.has("asset") && check_only_targets(folder,input,changes,resolving)
-    let id = write_hosted(folder,changes,delta,resolving,targets,data,moves)?
+    let id = write_hosted(mut folder,changes,delta,resolving,targets,data,moves)?
     bind_installed_asset(folder.lease.root,mut delta)?
     let times = update_installed(mut folder.state,folder.lease.root,changes)?
     assign_file_ids(mut delta,folder.state.live.disk)

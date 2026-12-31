@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,lstatSync,utimesSync,mkdirSync,appendFileSync,unlinkSync} from 'node:fs';
+import {readFileSync,existsSync,mkdtempSync,rmSync,writeFileSync,readdirSync,lstatSync,utimesSync,mkdirSync,appendFileSync,unlinkSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -27,7 +27,8 @@ const open=(root,backend)=>launch(root,backend);
 const identityCuts=backend=>backend==='standalone'?['during-identity','before-commit']:[];
 function kill(root,phase,backend,op='local',id) {
   const hosted=backend==='standalone';
-  const input=op==='resolve'?{id,how:'take_theirs'}:{ops:[
+  const input=op==='resolve'?{id,how:'take_theirs'}:
+    op==='events'?{ops:[{op:'update',target:'A.md',body:'saved\n'}]}:{ops:[
     {op:'rename',target:'A.md',to:'C.md'},
     {op:'delete',target:'D.md'},
   ]};
@@ -35,7 +36,7 @@ function kill(root,phase,backend,op='local',id) {
     :['--no-warnings',child,root,phase,op,backend];
   const result=spawnSync(hosted?probe:process.execPath,args,{
     cwd:writer,
-    encoding:'utf8',timeout:30000,env:{...process.env,MDBASE_TEST_KILL_AFTER:phase},
+    encoding:'utf8',timeout:30000,env:{...process.env,MDBASE_TEST_KILL_AFTER:phase,MDBASE_TEST_WRITE_CHECK:op==='events'?'events':'folder'},
   });
   assert.equal(result.error,undefined);
   assert.equal(result.signal,'SIGKILL',phase+' '+result.stderr);
@@ -206,4 +207,84 @@ if(process.env.MDBASE_TEST_STANDALONE) {
       } finally {rmSync(root,{recursive:true,force:true});}
     }
   });
+}
+
+function addWatchedNotes(root) {
+  mkdirSync(join(root,'Notes'));
+  for(let i=0;i<156;i++)writeFileSync(join(root,'Notes',i+'.md'),'body\n');
+}
+
+// The native host needs SystemFs for inotify. Cut the process at the real
+// SQLite transitions there. The JS writers can also stop on journal steps
+// without changing the filesystem provider in their separate guard child.
+if(process.platform==='linux'&&!process.env.MDBASE_TEST_WRITER_ROOT){
+  for(const [backend,other] of pairs) {
+    const hosted=backend==='standalone';
+    const pre=hosted?['before-prepare','prepared']:
+      ['before-prepare','prepared','published','backup-0','install-0'];
+    const post=hosted?['before-identity','during-identity','before-commit','identity']:after;
+    test(backend+' event policy interruption recovers on '+other,async t=>{
+      for(const phase of [...pre,...post]){
+        const root=folder();
+        try {
+          const [a,b]=await initial(root,other);
+          addWatchedNotes(root);
+          kill(root,phase,backend,'events');
+          const committed=post.includes(phase);
+          assert.equal(inspect(root).length,['before-prepare','identity'].includes(phase)?0:1,phase);
+          for(const host of [other,backend]){
+            const db=await open(root,host);
+            try {
+              const result=await db.call('get',{target:'A.md'});
+              assert.equal(result.ok.id,a.id,phase);
+              assert.equal(result.ok.body,committed?'saved\n':'original\n',phase);
+              assert.equal(result.ok.revision===a.revision,!committed,phase);
+              assert.equal((await db.call('get',{target:b})).ok.body,b.body);
+              assert.equal(readFileSync(join(root,'A.md'),'utf8'),result.ok.body,phase);
+              assert.equal(lstatSync(join(root,'A.md')).nlink,1);
+              assert.equal(existsSync(join(root,'.mdbase-blood-txn')),false);
+              assert.deepEqual(inspect(root),[]);
+            }finally{await db.close();}
+          }
+        }finally{rmSync(root,{recursive:true,force:true});}
+      }
+      t.diagnostic((pre.length+post.length)+' interruptions with event checks requested');
+    });
+  }
+  if(process.env.MDBASE_TEST_STANDALONE){
+    test('native event check catches an unrelated edit after preparing the identity transaction',async t=>{
+      const root=folder();
+      try{
+        const [a]=await initial(root,'native');
+        addWatchedNotes(root);
+        const other=join(root,'Notes','20.md');
+        const operation=JSON.stringify({ops:[{op:'update',target:'A.md',body:'not installed\n'}]});
+        const worker=spawn(probe,[root,'batch',operation],{cwd:writer,timeout:30000,
+          env:{...process.env,MDBASE_TEST_PAUSE:'prepared',MDBASE_TEST_WRITE_CHECK:'events'}});
+        worker.stdin.on('error',()=>{});
+        const close=once(worker,'close');
+        let log='';
+        worker.stderr.setEncoding('utf8').on('data',chunk=>log+=chunk);
+        try{
+          const [message]=await Promise.race([once(worker.stdout,'data'),close]);
+          assert.equal(String(message),'paused\n',log);
+          const info='/proc/'+worker.pid+'/fdinfo';
+          if(existsSync(info)){
+            const watched=readdirSync(info).some(fd=>readFileSync(join(info,fd),'utf8').includes('inotify wd:'));
+            t.diagnostic(watched?'verified active Linux watches':'watch unavailable, verifying full fallback');
+          }
+          writeFileSync(other,'edit\n');
+        }finally{
+          worker.stdin.end('check\n');
+          await close;
+        }
+        assert.equal(worker.exitCode,0,log);
+        assert.equal(JSON.parse(log).error.code,'conflict');
+        assert.equal(readFileSync(other,'utf8'),'edit\n');
+        assert.equal(readFileSync(join(root,'A.md'),'utf8'),a.body);
+        assert.deepEqual(inspect(root),[]);
+        assert.equal(existsSync(join(root,'.mdbase-blood-txn')),false);
+      }finally{rmSync(root,{recursive:true,force:true});}
+    });
+  }
 }

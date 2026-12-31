@@ -45,7 +45,7 @@ The worker observes the folder at open, on `rescan()` and after certain conflict
 
 `changes()` starts a cursor at the current point. Pass it to `changes(cursor)` for pages of up to 1,000 record notifications. Keep the returned cursor, and if `reset` is true, rebuild from a query. The in-memory window holds up to 10,000 notifications, and cursors expire across reopen. This is a change feed for a local client. Use [the durable history store](store.md) for recorded transactions and keyed retries.
 
-For an ordinary save the default `writeCheck: 'folder'` rechecks all relevant file bytes. [Targeted checking](recovery.md#hosted-folder-save-checks) is an opt-in tradeoff for an editor with its own refresh schedule. Untouched notes and newly discovered definitions can stay stale until your next scan. Even in this mode a structural write still uses a full check.
+For an ordinary save the default `writeCheck: 'folder'` rechecks all relevant file bytes. Linux editors can opt into [notification checks](recovery.md#hosted-folder-save-checks) with `writeCheck: 'events'`. This still checks the files being saved and known resources. It can miss outside writes through memory mappings, external hard links or network mounts. [Targeted checking](recovery.md#hosted-folder-save-checks) is an opt-in tradeoff for an editor with its own refresh schedule. Untouched notes and newly discovered definitions can stay stale until your next scan. Even in this mode a structural write still uses a full check.
 
 ### Two people save the same record
 

@@ -3,6 +3,7 @@
 // rollback of an uncommitted replacement of identity rows.
 #include <sqlite3.h>
 #include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -15,6 +16,12 @@ static int starts_with(const char *sql,const char *start) {
     return sql && !strncmp(sql,start,strlen(start));
 }
 static void interrupt_after(const char *point) {
+    const char *pause = getenv("MDBASE_TEST_PAUSE");
+    if (pause && !strcmp(pause,point)) {
+        fputs("paused\n",stdout);
+        fflush(stdout);
+        if (fgetc(stdin)==EOF) abort();
+    }
     const char *cut = getenv("MDBASE_TEST_KILL_AFTER");
     if (cut && !strcmp(cut,point)) raise(SIGKILL);
 }

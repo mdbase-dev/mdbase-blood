@@ -167,3 +167,80 @@ for(const backend of process.env.MDBASE_TEST_STANDALONE?['standalone']:['native'
     assert.equal((await db.get(copy)).body,'fresh\n');
   });
 }
+
+for(const backend of process.env.MDBASE_TEST_STANDALONE?['standalone']:['native','wasm']){
+  for(const kind of ['edited','added','removed','renamed','directory','boundary','config','target','batch']){
+    test(backend+' event checks protect against an outside change to '+kind,async t=>{
+      const {path,root}=fixture(t);
+      fs.mkdirSync(path('empty'));
+      const a='inside/0.md',b='inside/1.md',elsewhere='inside/23.md';
+      const db=await Collection.open(root,{backend,writeCheck:'events'});
+      t.after(()=>db.close());
+      let row=await db.get(a);
+      for(let i=0;i<3;i++)row=await db.update(row,{body:'saved '+i+'\n'});
+      const original=fs.readFileSync(path(a),'utf8');
+      switch(kind){
+        case 'edited':{
+          const old=fs.statSync(path(elsewhere));
+          fs.writeFileSync(path(elsewhere),'other 23\n');
+          fs.utimesSync(path(elsewhere),old.atime,old.mtime);
+          break;
+        }
+        case 'added':fs.writeFileSync(path('empty/é.md'),'new');break;
+        case 'removed':fs.unlinkSync(path(elsewhere));break;
+        case 'renamed':fs.renameSync(path(elsewhere),path('empty/moved.md'));break;
+        case 'directory':
+          fs.mkdirSync(path('.import'));
+          fs.writeFileSync(path('.import/late.md'),'late');
+          fs.renameSync(path('.import'),path('import'));
+          break;
+        case 'boundary':fs.writeFileSync(path('inside/mdbase.yaml'),'spec_version: "0.3.0"\n');break;
+        case 'config':fs.appendFileSync(path('mdbase.yaml'),'\n# local settings\n');break;
+        case 'target':fs.writeFileSync(path(a),'outside');break;
+        case 'batch':fs.writeFileSync(path(b),'outside');break;
+      }
+      const before=fs.readFileSync(path(b),'utf8');
+      const change=kind==='batch'?db.batch([{op:'update',target:row,body:'rejected'},
+        {op:'replace',target:b,document:'also rejected'}]):db.update(row,{body:'rejected'});
+      if(kind==='target'){
+        // A single disputed draft is recoverable. Its edit is held in the
+        // database while the non-cooperating writer keeps the disk file.
+        await change;
+        assert.equal((await db.holds()).length,1);
+        assert.equal((await db.get(row)).body,'rejected');
+      }else{
+        await assert.rejects(change,{code:'conflict'});
+        assert.deepEqual(await db.holds(),[]);
+      }
+      assert.equal(fs.readFileSync(path(a),'utf8'),kind==='target'?'outside':original);
+      assert.equal(fs.readFileSync(path(b),'utf8'),before);
+      assert.equal(fs.existsSync(path('.mdbase-blood-txn')),false);
+      if(kind==='edited'){
+        assert.equal(fs.readFileSync(path(elsewhere),'utf8'),'other 23\n');
+        assert.equal((await db.get(elsewhere)).body,'other 23\n');
+        await db.update(a,{body:'after conflict\n'});
+        assert.equal(fs.readFileSync(path(a),'utf8'),'after conflict\n');
+      }
+    });
+  }
+  test(backend+' event policy handles structural writes, aliases and reopen',async t=>{
+    const {path,root}=fixture(t);
+    const options={backend,writeCheck:'events'};
+    const db=await Collection.open(root,options);
+    let row;
+    try{
+      row=await db.create({path:'Added/first.md',body:'created\n'});
+      await db.rename(row,'Added/second.md');
+      await db.update(row,{body:'saved\n'});
+      await db.update(row,{body:'last\n'});
+      fs.writeFileSync(path('Added/other.md'),'external');
+      await assert.rejects(db.delete(row),{code:'conflict'});
+    }finally{await db.close();}
+    const reopened=await Collection.open(root,options);
+    t.after(()=>reopened.close());
+    const note=await reopened.get('Added/second.md');
+    assert.equal(note.id,row.id);
+    assert.equal(note.body,'last\n');
+    assert.equal((await reopened.get('Added/other.md')).body,'external');
+  });
+}

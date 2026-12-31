@@ -2,9 +2,9 @@ namespace mdbase
 
 // Read-only child of one local folder worker. Send the observation with raw
 // UTF-8 bodies, then keep that exact reference for later journal checks.
-// The writer sends only its committed changes. Each new comparison still
-// discovers every name and reads the bytes, including files whose size,
-// inode, ctime and mtime match. A failed comparison retires this guard.
+// By default each comparison discovers every name and reads the bytes,
+// including files whose size, inode, ctime and mtime match. A failed
+// comparison retires this guard. The events policy requires explicit opt-in.
 priv struct FolderGuard {
     files: Map<str,str> = Map.new()
     size: u64 = 0
@@ -103,8 +103,22 @@ priv fn begin_guard(root: str) -> FolderGuard needs { std.sys.Fs,std.os.Libc,std
     std.sys.Stdio.write_out(raw) ?? { fail cli_error("Writing guard snapshot") }
     move guard
 }
-priv fn guard_folder(directory: str) needs { std.sys.Fs,std.os.Libc,std.sys.Stdio } fails { CliError } {
+priv fn guard_notifications(g: FolderGuard,root: str,mut events: FolderEvents,id: str) -> bool
+    needs { std.sys.Fs } fails { CliError } {
+    if id.is_empty() { return false }
+    let .Some(paths) = observed_writes(mut events,id) else { return false }
+    for path in paths {
+        let .Some(text) = g.files.get_view(path) else { return false }
+        check_observed_file(root,path,text)?
+    }
+    events.ready = true
+    true
+}
+
+priv fn guard_folder(directory: str,notify: bool) needs { std.sys.Fs,std.os.Libc,std.sys.Stdio } fails { CliError } {
     let root = directory_root(directory)?
+    let events = listen_for_writes(root,notify)
+    defer stop_listening(move events)
     let g = begin_guard(root)?
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
@@ -118,15 +132,27 @@ priv fn guard_folder(directory: str) needs { std.sys.Fs,std.os.Libc,std.sys.Stdi
             continue
         }
         line.push_bytes(chunk.view_range(0,n-1))
+        let id = ""
         if !line.is_empty() {
-            let delta = strict_json(line.to_str() ?? "") ?? { fail cli_error("Invalid guard request") }
-            g.amend(delta)?
+            let request = strict_json(line.to_str() ?? "") ?? { fail cli_error("Invalid guard request") }
+            if notify {
+                g.amend(request.get("changes"))?
+                id = request.field("id")
+            } else { g.amend(request)? }
             line.clear()
+        }
+        if notify {
+            if guard_notifications(g,root,mut events,id)? {
+                std.sys.Stdio.write_out("2") ?? { fail cli_error("Writing guard result") }
+                continue
+            }
+            resume_listening(mut events,root)
         }
         if !g.compare(root)? {
             std.sys.Stdio.write_out("0") ?? { fail cli_error("Writing guard result") }
             return
         }
+        if events.ifd >= 0 { events.ready = true }
         std.sys.Stdio.write_out("1") ?? { fail cli_error("Writing guard result") }
     }
 }

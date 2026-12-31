@@ -127,10 +127,11 @@ pub linear struct LocalFolder {
     priv preserve_order: bool = false
     priv state: FolderState
     priv targets: bool
+    priv events: FolderEvents
 }
 pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { LibraryHost } fails { CliError } {
     let policy = options.get("write_check")
-    if policy.kind != .Missing && policy.text != "folder" && policy.text != "targets" {
+    if policy.kind != .Missing && policy.text != "folder" && policy.text != "targets" && policy.text != "events" {
         fail host_failure("invalid_input","Unknown write check policy")
     }
     let init = options.get("init")
@@ -156,12 +157,15 @@ pub fn LocalFolder.open(directory: str,options: Value) -> LocalFolder needs { Li
     verify_lease(lease)?
     recover_host(lease,file,db)?
     let state = FolderState {feed:FolderFeed {epoch:feed_epoch()?}}
+    let events = listen_for_writes(root,policy.text == "events")
+    errdefer stop_listening(move events)
     refresh_host(mut state,lease,file,db,false)?
-    LocalFolder {state:move state,targets:policy.text == "targets",fd:move fd,db:move db,lease:move lease,file:move file,
+    LocalFolder {state:move state,targets:policy.text == "targets",events:move events,fd:move fd,db:move db,lease:move lease,file:move file,
                 timezone:options.field("timezone"),preserve_order:options.get("preserve_order").yes()}
 }
 pub fn close_folder(move folder: LocalFolder) needs { std.sys.Fs,LocalSql } {
-    let LocalFolder {fd,db,lease,..} = move folder
+    let LocalFolder {fd,db,lease,events,..} = move folder
+    stop_listening(move events)
     close_identities(move db)
     relinquish(lease)
     unlock_writer(move fd)

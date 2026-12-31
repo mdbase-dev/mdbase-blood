@@ -13,8 +13,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             }
             return
         }
-        if args.len() == 2 && args[0] == "--host-guard" {
-            if (try guard_folder(args[1])) is .Err { std.sys.Process.exit(1u8) }
+        if args.len() == 2 && (args[0] == "--host-guard" || args[0] == "--host-guard-events") {
+            if (try guard_folder(args[1],args[0] == "--host-guard-events")) is .Err { std.sys.Process.exit(1u8) }
             return
         }
         if args.len() == 2 && args[0] == "--host-stamps" {

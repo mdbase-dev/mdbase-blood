@@ -45,7 +45,7 @@ if(phase==='replica'){
   await interruptReplica(root,process.argv[5],process.argv[6],stop);
   throw Error('Missing replica crash point '+cut);
 }
-if(phase==='local'||phase==='resolve') {
+if(phase==='local'||phase==='resolve'||phase==='events') {
   const {LocalFolder}=await import('../lib/local-folder.mjs');
   const {LocalState}=await import('../lib/local-state.mjs');
   const {prepare,finish}=LocalState.prototype;
@@ -59,10 +59,11 @@ if(phase==='local'||phase==='resolve') {
     finish.call(this,id,delta,cache);
     if(id)stop('identity');
   };
-  const folder=await LocalFolder.open(root,null,{backend:process.argv[5]});
+  const folder=await LocalFolder.open(root,null,{backend:process.argv[5],writeCheck:phase==='events'?'events':'folder'});
   try {
     const result=phase==='resolve'
       ?await folder.call('resolve_hold',{id:(await folder.call('holds',{})).ok[0].id,how:'take_theirs'})
+      :phase==='events'?await folder.call('batch',{ops:[{op:'update',target:'A.md',body:'saved\n'}]})
       :await folder.call('batch',{ops:[
       {op:'rename',target:'A.md',to:'C.md'},
       {op:'delete',target:'D.md'},

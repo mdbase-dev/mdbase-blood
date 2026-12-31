@@ -17,7 +17,12 @@ const {values,positionals}=parseArgs({allowPositionals:true,options:{
 const n=Number(values.rounds);
 assert(Number.isSafeInteger(n)&&n>0&&n<=100);
 const arms=positionals.map(spec=>{
-  const [label,backend,dir='.',width,...extra]=spec.split(':');
+  const [label,variant,dir='.',width,...extra]=spec.split(':');
+  const [backend,policy,...rest]=(variant??'').split('+');
+  if(policy!==undefined) {
+    assert(!rest.length&&!values.targets&&['events','targets'].includes(policy)&&
+      ['native','wasm','standalone'].includes(backend),'Expected a Blood backend with +events or +targets');
+  }
   assert(!extra.length&&(width===undefined||backend==='standalone'&&['1','2','4'].includes(width)),
     'Expected label:backend[:directory[:readers]], with readers limited to standalone at 1, 2 or 4');
   assert(label&&backend&&/^[\w-]+$/.test(label),'Expected label:backend[:directory]');
@@ -29,7 +34,7 @@ const arms=positionals.map(spec=>{
   if(backend==='rust')files.push('.reference/node/rust.node');
   if(backend==='standalone')files.push('build/mdbase-local');
   if(backend.startsWith('hybrid'))files.push('build/hybrid.node','build/libmdbase.so');
-  return {label,backend,root,files,...(backend==='standalone'?{readers:width??'1'}:{})};
+  return {label,backend,...(policy?{policy}:{}),root,files,...(backend==='standalone'?{readers:width??'1'}:{})};
 });
 assert(arms.length && new Set(arms.map(a=>a.label)).size===arms.length);
 const stamp=arm=>arm.files.map(f=>createHash('sha256').update(readFileSync(join(arm.root,f))).digest('hex'));
@@ -70,7 +75,7 @@ for(let r=results.length/arms.length;r<n;r++){
   for(const arm of order(r)){
     const start=new Date().toISOString(),load=loadavg();
     const childEnv=arm.readers?{...env,BLOOD_THREADS:arm.readers}:env;
-    const run=spawnSync(process.execPath,[...args,'--backend',arm.backend],{env:childEnv,cwd:arm.root,
+    const run=spawnSync(process.execPath,[...args,'--backend',arm.backend,...(arm.policy?['--'+arm.policy]:[])],{env:childEnv,cwd:arm.root,
       encoding:'utf8',maxBuffer:1024*1024});
     if(run.error)throw run.error;
     assert.equal(run.status,0,[arm.label,run.signal,run.stdout,run.stderr].join('\n'));
@@ -79,6 +84,7 @@ for(let r=results.length/arms.length;r<n;r++){
     const [row]=rows;
     assert(row.proof&&row.loads.length&&row.measurements.reopen.length===Number(values.reopens));
     assert.equal(row.backend,arm.backend);
+    if(arm.policy)assert.equal(row.writeCheck,arm.policy);
     if(results.length)assert.equal(row.proof,results[0].proof,'record, query, edit, external or reopened result mismatch');
     const data={type:'sample',round:r+1,label:arm.label,start,load,...row};
     print(data);

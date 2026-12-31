@@ -55,7 +55,7 @@ JSON
 | `settle` | `{"maxWaitMs":5000}` to allow pending disappearances to settle after a rescan. |
 | `resolve_hold` | `{"id":"...","how":"use","text":"..."}` or a [resolution](local.md#editors-and-moves). |
 
-Use `--init '{"timezone":"UTC"}'` with `serve` to initialize a missing collection on startup. Direct initialization defaults to UTC. `--timezone` controls the time zone for calls. `--state-dir` selects the identity directory. `--constrained` reduces the collection budget to 10,000 files and 16 MiB. The default is 100,000 files and 64 MiB. `--write-check targets` opts into the narrower [write comparison](local.md#ingestion-and-local-state). `--take-over` can replace an announcement if the kernel lock is free, even for a host that only advertises itself through the descriptor. Confirm the other application is closed first.
+Use `--init '{"timezone":"UTC"}'` with `serve` to initialize a missing collection on startup. Direct initialization defaults to UTC. `--timezone` controls the time zone for calls. `--state-dir` selects the identity directory. `--constrained` reduces the collection budget to 10,000 files and 16 MiB. The default is 100,000 files and 64 MiB. The default checks the complete observed folder. `--write-check events` enables [notification checks](recovery.md#hosted-folder-save-checks) on Linux. `--write-check targets` checks the edited files and known resources. `--take-over` can replace an announcement if the kernel lock is free, even for a host that only advertises itself through the descriptor. Confirm the other application is closed first.
 
 ## Link it into a Blood application
 

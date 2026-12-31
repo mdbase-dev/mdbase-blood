@@ -11,11 +11,12 @@ import {Collection} from 'mdbase-blood/local';
 import {fixture} from './folder-fixture.mjs';
 
 const {values}=parseArgs({options:{
-  vault:{type:'boolean'},targets:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
+  vault:{type:'boolean'},targets:{type:'boolean'},events:{type:'boolean'},reference:{type:'boolean'},backend:{type:'string'},
   reopens:{type:'string',default:'1'},samples:{type:'boolean'},
   'query-runs':{type:'string'},warmups:{type:'string',default:'0'},
   size:{type:'string',default:'1000'},runs:{type:'string',default:'5'},
 }});
+assert(!(values.targets&&values.events),'Choose a single write policy');
 const privateFolder=process.env.MDBASE_TEST_DIR??process.env.BLOOD_CACHE_DIR??'build';
 const runs=Number(values.runs),reopens=Number(values.reopens);
 const queryRuns=Number(values['query-runs']??runs),warmups=Number(values.warmups);
@@ -33,7 +34,7 @@ const median=xs=>xs.toSorted((a,b)=>a-b)[Math.floor(xs.length/2)];
 console.log('Fixture',values.vault?'migrated':'synthetic',Object.keys(files).length,'files,',tasks,'tasks,',runs,'samples');
 for(const backend of targets) {
   assert.ok(['native','wasm','standalone','rust','hybrid','hybrid-control'].includes(backend));
-  let api=Collection,options={backend,writeCheck:values.targets?'targets':'folder'};
+  let api=Collection,options={backend,writeCheck:values.events?'events':values.targets?'targets':'folder'};
   const hybrid=backend.startsWith('hybrid');
   let trace;
   if(hybrid){

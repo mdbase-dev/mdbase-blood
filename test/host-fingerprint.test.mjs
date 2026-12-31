@@ -262,3 +262,61 @@ for(const backend of ['native','wasm']){
     assert.equal(fs.readFileSync(join(root,'notes/0.md'),'utf8'),'outside');
   });
 }
+
+test('Linux journal checks require the current rename and cover all visible directories',{
+  skip:process.platform!=='linux'
+},async t=>{
+  const root=fixture(t);
+  fs.mkdirSync(join(root,'empty'));
+  const instance=await startGuard(root,limits,true);
+  if(!instance?.guard){t.skip('guard unavailable');return;}
+  const {disk,guard}=instance;
+  t.after(()=>guard.close());
+  const journal=join(root,'.mdbase-blood-txn');
+  const check=async(id,requested=id)=>{
+    const staging=join(root,'.mdbase-blood-preparing-'+id);
+    fs.mkdirSync(staging);
+    fs.renameSync(staging,journal);
+    try{return await guard.check(disk,requested);}
+    finally{fs.rmdirSync(journal);}
+  };
+  assert.equal(await check('first'),true);
+  if(guard.lastCheck!=='events'){t.skip('native notifications unavailable');return;}
+  assert.equal(await check('second','first'),true);
+  assert.equal(guard.lastCheck,'folder');
+  assert.equal(await guard.check(disk,'second'),true);
+  assert.equal(guard.lastCheck,'folder');
+  const name='notes/36.md';
+  fs.writeFileSync(join(root,name),disk.files[name]);
+  assert.equal(await check('third'),true);
+  assert.equal(guard.lastCheck,'events');
+  fs.mkdirSync(join(root,'new-directory'));
+  assert.equal(await check('fourth'),true);
+  assert.equal(guard.lastCheck,'folder');
+  assert.equal(await check('fifth'),true);
+  assert.equal(guard.lastCheck,'events');
+  fs.writeFileSync(join(root,'new-directory','edited.md'),'outside\n');
+  assert.equal(await check('sixth'),false);
+  assert.equal(guard.lastCheck,undefined);
+});
+
+test('missing notifications and an overflowing batch force a full comparison',{
+  skip:process.platform!=='linux'
+},async t=>{
+  const root=fixture(t);
+  const instance=await startGuard(root,limits,true);
+  if(!instance?.guard){t.skip('guard unavailable');return;}
+  const {disk,guard}=instance;
+  t.after(()=>guard.close());
+  const staged=join(root,'.mdbase-blood-preparing-visit'),published=join(root,'.mdbase-blood-txn');
+  // More than one 64 KiB read, irrespective of coalescing. The notes
+  // themselves are unchanged, so the ordinary comparison still succeeds.
+  for(let n=0;n<1400;n++)fs.writeFileSync(join(root,'.ignored-'+n),'');
+  fs.mkdirSync(staged);
+  fs.renameSync(staged,published);
+  assert.equal(await guard.check(disk,'visit'),true);
+  assert.equal(guard.lastCheck,'folder');
+  fs.rmdirSync(published);
+  fs.writeFileSync(join(root,'notes/8.md'),'outside\n');
+  assert.equal(await guard.check(disk,'visit'),false);
+});

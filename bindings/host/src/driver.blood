@@ -13,7 +13,7 @@ priv fn library_usage() -> str {
     out.push("Pass input as a JSON object or - to read it from stdin.\n")
     out.push("Add --apply to enable apply, batch and resolve_hold, including in serve.\n")
     out.push("Options: --state-dir DIRECTORY, --timezone ZONE, --name NAME (init).\n")
-    out.push("         --write-check folder|targets, --constrained, --init JSON (serve).\n")
+    out.push("         --write-check folder|events|targets, --constrained, --init JSON (serve).\n")
     out.push("         --take-over replaces a stale host announcement only if the OS lock is free.\n")
     out.push("Run mdbase-local peer --help or checkout --help for offline exchange.\n")
     out
