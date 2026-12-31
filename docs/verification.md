@@ -74,6 +74,8 @@ The [runtime harness](connect-planner.md#upstream-runtime-tests) passed 610 upst
 
 ## Offline peers
 
+[Attachment exchange](sdk.md#exchange-bytes-between-independent-devices) passed 22 SDK file checks across native and Wasm, plus 28 process kills with recovery on the opposite backend. An eight-page Chrome run used separate IndexedDB stores. Download recovery at an unchanged head, offline reads, a return edit with a move, backlinks and both historical byte versions passed. No external requests or page errors occurred. This covers trusted plaintext stores, not remote authentication or power loss.
+
 Use `make replica-demo` for [two live Markdown folders](replica.md#two-markdown-folders), `make replica-interrupt` for process interruption, and `make replica-race` for four competing processes. `make replica-oracle` builds the pinned Rust reference used by `make replica-parity`. See [scope and measurement details](replica.md#evidence).
 
 The [native SQLite peer](native-peers.md) tests run standalone Blood, Node and WASM on the same stores. They check a rename with link maintenance, a late reply, a conflicting title, an atomic refusal, explicit dismissal, a 68-entry continuation and an alternate history. Textual IDs `11` and `2` reproduce a key ordering difference between JavaScript and Blood. The [interruption executable](../bindings/host/test/host_probe.h) delivered 26 SIGKILLs during archive installation, queueing, refusal, append and acknowledgement. Reopening after each cut preserved a complete prefix. Each of two proposed creates appeared exactly once after retry.

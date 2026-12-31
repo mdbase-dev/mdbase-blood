@@ -6,6 +6,8 @@ This is a local experiment with optimistic editing and a single ordered log. Two
 
 [Use the native Blood client](native-peers.md) to create, query and sync SQLite peers without Node. You can alternate clients on the same database and import or export the browser's portable archives.
 
+Use [SDK attachment exchange](sdk.md#exchange-bytes-between-independent-devices) to keep independent copies of file bytes alongside these metadata replicas. It is opt-in and only for trusted local peers.
+
 ## Two browser copies
 
 Open `build/exchange.html` after `make playground`. [Creek survey](../examples/browser/exchange/README.md) runs two independently persisted WebAssembly peers plus a log. Download a JSON archive for any endpoint. [The standalone exchange command](exchange.md) can synchronize these archives without a JavaScript host. The native peer and log APIs can open it with `{backend:'native',archive:text}`. The [browser library](browser.md#saved-offline-peers) also works independently of this example.

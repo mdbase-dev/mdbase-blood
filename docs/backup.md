@@ -35,6 +35,8 @@ New records created through Editor generally have UUIDs. For imported files, the
 
 ## Carry attachment bytes through an exchange
 
+For live peers, [sharedFiles](sdk.md#exchange-bytes-between-independent-devices) can copy current attachment bytes into each device on sync. Seed its shared store with `backup.restoreFiles(sharedFiles)` when starting from an existing backup. A receiver that has only current revisions may be missing files required for a full historical backup. Keep the shared store with the log.
+
 `backup pack LOG [BLOBS]` replays a log and looks up its required objects in `BLOBS`. Each filename consists of the 64 lowercase hexadecimal digits of the SHA-256 revision. The command reads regular files only and verifies every length and digest. The directory can contain other objects. Only content descriptors admitted by Blood can select a file. Paths and frontmatter inside user documents never select host files.
 
 `backup advance ORIGINAL LOG [BLOBS]` verifies that the new log extends the exact original head, then reuses every available object in the original backup. Supply `BLOBS` only when the new log introduces additional bytes. Older or divergent logs are refused. The corresponding Node and Wasm module works with in-memory, SQLite and IndexedDB stores.

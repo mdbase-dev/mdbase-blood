@@ -346,6 +346,9 @@ tasknotes-compare: data-cli wasm reference-stdio
 workspace: editor tasknotes-app
 	node scripts/combine-apps.mjs
 
+.PHONY: sdk-file-interrupt
+sdk-file-interrupt: all
+	scripts/sdk-tests file-interrupt
 .PHONY: sdk-tests sdk-stdio sdk-stdio-bench sdk-editor sdk-demo sdk-client sdk-bench sdk-views-bench
 sdk-views-bench: all
 	scripts/sdk-tests views $(BENCH_ARGS)

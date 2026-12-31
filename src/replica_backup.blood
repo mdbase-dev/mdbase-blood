@@ -1,40 +1,38 @@
 namespace mdbase
 
-// A portable backup consists of one replayed log and a deterministic
-// sequence of plaintext objects. Only descriptors admitted by the planner
-// can name bytes. User metadata containing a "revision" is never followed.
-priv struct BackupIndex {
+// Only file descriptors admitted by the planner can name bytes. Neither a
+// revision in a record's frontmatter nor a prior/expected field in an edit
+// is authority to copy a file out of the device.
+priv struct ContentIndex {
     lengths: Map<str,u64> = Map.new()
     keys: Vec<str> = []
     total: u64 = 0
+    transfer: bool = false
 }
-priv fn BackupIndex.include(mut b: BackupIndex,content: Value) fails { WriteError } {
+priv fn ContentIndex.include(mut b: ContentIndex,content: Value) fails { WriteError } {
     if content.field("kind") != "blob" { fail rejection("unsupported_attachment") }
+    if b.transfer { file_descriptor(content,"blob")? }
     let revision = content.field("revision")
     let size = content.get("size").u()
     if (try b.lengths.get(revision)) is .Ok(old) {
         if old != size { fail rejection("inconsistent_size") }
         return
     }
-    if b.keys.len() >= 16384 || size > 67108864 - b.total { fail rejection("backup_too_large") }
+    if b.transfer {
+        // The host copies one file at a time. A backup is one buffer.
+        if b.keys.len() >= 16384 || size > 67108864 { fail rejection("transfer_too_large") }
+    } else if b.keys.len() >= 16384 || size > 67108864 - b.total { fail rejection("backup_too_large") }
     b.total += size
     b.keys.push(revision.clone())
     b.lengths.insert(move revision,size)
 }
-pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
-    if !s.device.is_empty() { fail rejection("wrong_endpoint") }
-    let b = BackupIndex {}
-    for key in ["objects","file_tombstones"] {
-        if s.initial.peek(key) is .Some(group) {
-            for item in group.items { b.include(item.get("content"))? }
-        }
-    }
-    // Include old uploads and recoverable conflict versions even when
-    // nothing in the current folder refers to those bytes any longer.
-    for entry in s.entries.items {
+priv fn ContentIndex.changes(mut b: ContentIndex,entries: Value) fails { WriteError } {
+    checked_arg(entries.kind is .List)?
+    for entry in entries.items {
         let .Some(request) = entry.peek("request") else { fail rejection("invalid_archive") }
         let .Some(mutation) = request.peek("mutation") else { fail rejection("invalid_archive") }
         let .Some(ops) = mutation.peek("ops") else { fail rejection("invalid_archive") }
+        checked_arg(ops.kind is .List)?
         for op in ops.items {
             match op.field("op") {
                 "file_put" | "file_attach" | "ordinary_attachment_continuation" |
@@ -43,18 +41,54 @@ pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
             }
         }
     }
+}
+priv fn ContentIndex.manifest(mut b: ContentIndex) -> Value fails { WriteError } {
     b.keys.sort()
     let attachments = list()
     for key in b.keys {
         let n = b.lengths.get(key) ?? { fail rejection("invalid_archive") }
         attachments.items.push(single("revision",string(key)).with("size",integer(n.to_i64())))
     }
-    valid_result(true).with("collection",string(s.collection)).with("bytes",integer(b.total.to_i64()))
-        .with("attachments",move attachments)
+    valid_result(true).with("bytes",integer(b.total.to_i64())).with("attachments",move attachments)
+}
+
+pub fn Replica.backup_manifest(s: Replica) -> Value fails { WriteError } {
+    if !s.device.is_empty() { fail rejection("wrong_endpoint") }
+    let b = ContentIndex {}
+    for key in ["objects","file_tombstones"] {
+        if s.initial.peek(key) is .Some(group) {
+            for item in group.items { b.include(item.get("content"))? }
+        }
+    }
+    // Include old uploads and recoverable conflict versions even when
+    // nothing in the current folder refers to those bytes any longer.
+    b.changes(s.entries)?
+    b.manifest()?.with("collection",string(s.collection))
+}
+
+// Outbound uses only the device's proposal. Inbound uses only live objects
+// from a confirmed view after replay, even on a retry with no new entries.
+pub fn transfer_manifest(args: Value) -> Value fails { WriteError } {
+    let b = ContentIndex { transfer: true }
+    match args.field("direction") {
+        "publish" => {
+            history_fields(args,["op","direction","entries"])?
+            let .Some(entries) = args.peek("entries") else { fail rejection("invalid_request") }
+            b.changes(entries)?
+        }
+        "fetch" => {
+            history_fields(args,["op","direction","objects"])?
+            let .Some(group) = args.peek("objects") else { fail rejection("invalid_request") }
+            checked_arg(group.kind is .Object)?
+            for item in group.items { b.include(item.get("content"))? }
+        }
+        _ => fail rejection("invalid_request")
+    }
+    b.manifest()?
 }
 
 test "backups use the unique, sorted plaintext revisions of admitted attachments" {
-    let b = BackupIndex {}
+    let b = ContentIndex {}
     let content = single("kind",string("blob")).with("revision",string(revision("123"))).with("size",integer(3))
     b.include(content)?
     b.include(content)?
@@ -68,4 +102,35 @@ test "backups use the unique, sorted plaintext revisions of admitted attachments
     assert log.backup_manifest()?.get("bytes").i() == 0
     let peer = new_replica("local","person",initial)?
     assert (try peer.backup_manifest()) is .Err
+}
+
+test "device transfers name only new proposal content and currently live files" {
+    let key = revision("hello")
+    let blob = single("kind",string("blob")).with("revision",string(key)).with("size",integer(5))
+        .with("blob_id",string(tail(key,7))).with("part_size",integer(1048576)).with("id_epoch",integer(0))
+    let put = single("op",string("file_put")).with("content",blob.clone())
+    let ops = list()
+    ops.items.push(put.clone())
+    ops.items.push(put.with("op",string("unindexed_markdown_put")))
+    ops.items.push(single("op",string("update")).with("fields",put.clone()))
+    ops.items.push(single("op",string("file_delete")).with("prior",obj()))
+    let entries = list()
+    entries.items.push(single("request",single("mutation",single("ops",move ops))))
+    let offer = single("direction",string("publish")).with("entries",move entries)
+    let publish = transfer_manifest(offer)?
+    assert publish.get("bytes").i() == 5 && publish.get("attachments").items.len() == 1
+    let file = single("content",blob.clone())
+    let receive = single("direction",string("fetch")).with("objects",single("id",file.clone()))
+    assert transfer_manifest(receive)?.strict(publish)
+    assert transfer_manifest(receive.with("objects",obj()))?.get("bytes").i() == 0
+    assert (try transfer_manifest(offer.with("objects",obj()))) is .Err
+    let bad = single("content",blob.with("revision",string("sha256:a")))
+    assert (try transfer_manifest(receive.with("objects",single("id",move bad)))) is .Err
+    let c = ContentIndex { transfer: true }
+    c.include(blob.with("size",integer(67108864)))?
+    let too_big = blob.with("size",integer(67108865)).with("revision",string(revision("other")))
+    assert (try c.include(too_big)) is .Err
+    assert (try c.include(blob)) is .Err
+    assert (try c.include(blob.with("kind",string("attachment_v1")))) is .Err
+    assert c.total == 67108864 && c.keys.len() == 1
 }

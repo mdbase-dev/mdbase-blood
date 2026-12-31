@@ -37,6 +37,7 @@ export RAYON_NUM_THREADS=1 VITEST_MAX_THREADS=1
 export MDBASE_TEST_DIR=${MDBASE_TEST_DIR:-"$root/build"}
 case "$mode" in
   setup) exit 0 ;;
+  file-interrupt) exec node --no-warnings --test --test-concurrency=1 file-interrupt.mjs ;;
   installed) exec node --no-warnings --test installed.mjs ;;
   stdio)
     node_modules/.bin/tsc -p tsconfig.json
@@ -67,7 +68,7 @@ case "$mode" in
     exec node --no-warnings bench-folder.mjs "$@" ;;
   bench) shift;exec node --no-warnings bench.mjs "$@" ;;
   test|client|editor|demo) ;;
-  *) echo 'Usage: scripts/sdk-tests [test|setup|installed|stdio|receipts|client|editor|demo|bench|folder-bench|storage-bench|views]' >&2;exit 2 ;;
+  *) echo 'Usage: scripts/sdk-tests [test|setup|installed|file-interrupt|stdio|receipts|client|editor|demo|bench|folder-bench|storage-bench|views]' >&2;exit 2 ;;
 esac
 if [[ "$mode" == client || "$mode" == test ]]; then
   node_modules/.bin/tsc -p tsconfig.json

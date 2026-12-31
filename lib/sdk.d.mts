@@ -15,9 +15,17 @@ export class MemoryFileStore implements FileStore {
   get(revision:string):Uint8Array|undefined;
   put(revision:string,bytes:Uint8Array):void;
 }
+export interface TransferCount {count:number;bytes:number}
+export interface LocalSyncResult extends SyncResult {
+  /** Successful store writes in this sync. Absent when sharedFiles is omitted. */
+  files?:{published:TransferCount;fetched:TransferCount};
+}
 export interface LocalOptions {
   /** A file store is required for uploads. Omit for remote-only metadata. */
   files?:FileStore;
+  /** Opt in to exchanging plaintext attachment bytes with a trusted store
+   * dedicated to this log. Requires log and files. No background polling. */
+  sharedFiles?:FileStore;
   /** Live rooms and presence for clients on this host only. */
   rooms?:boolean;
   /** Caller-owned local log. Without one all writes stay pending. */
@@ -38,7 +46,7 @@ export type LocalHost<Options extends {connector:object},Client> =
     /** Re-read the peer after out-of-band edits, issuing change notifications. */
     refresh():Promise<void>;
     goOffline():Promise<void>;
-    sync(options?:SyncOptions):Promise<SyncResult>;
+    sync(options?:SyncOptions):Promise<LocalSyncResult>;
     /** Close active ports, allowing SDK reconnect. */
     disconnect():void;
     /** Close all ports permanently. The caller retains the engine, peer and log. */

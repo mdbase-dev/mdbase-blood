@@ -27,12 +27,213 @@ for(const backend of (process.env.MDBASE_SDK_BACKENDS??'wasm native').split(' ')
     const collection=sdk.uuidv7(),device=sdk.uuidv7();
     const options={initial,collection};
     async function open({runtime=engine,peer=new Replica(runtime,{...options,device}),
-                         log=new ReplicaLog(runtime,options),online=true,files=new MemoryFileStore()}={}){
-      const host=keep(await openSdkHost(sdk,runtime,peer,{log,online,files}));
+                         log=new ReplicaLog(runtime,options),online=true,files=new MemoryFileStore(),sharedFiles}={}){
+      const host=keep(await openSdkHost(sdk,runtime,peer,{log,online,files,sharedFiles}));
       const client=keep(await host.client());
       return {peer,log,host,client,files:client.files,store:files};
     }
     await work({root,keep,close,collection,device,open,options});
+  });
+
+  run('transfers a live file once, survives a lost byte-store acknowledgement and reopens offline',async ctx=>{
+    const {root,keep,open,options,device,collection,close}=ctx;
+    const logPath=join(root,'history.sqlite'),branch=join(root,'sender.sqlite'),remote=join(root,'reader.sqlite');
+    const owner=join(root,'a-files.sqlite'),viewer=join(root,'b-files.sqlite'),shared=join(root,'exchange.sqlite');
+    const reader=sdk.uuidv7(),key=hash(sample);
+    const log=keep(new StoredReplicaLog(engine,logPath,options)),sharedFiles=keep(new SQLiteFileStore(shared));
+    const writes=[],reads=[];
+    const send=await open({log,files:keep(new SQLiteFileStore(owner)),online:false,
+      peer:keep(new StoredReplica(engine,branch,{...options,device})),sharedFiles:{
+        async has(k){reads.push(k);return sharedFiles.has(k);},
+        async get(k){reads.push(k);return sharedFiles.get(k);},
+        async put(k,bytes){writes.push(k);sharedFiles.put(k,bytes);throw Error('lost shared reply');},
+      }});
+    const one=await send.files.upload(path,sample);
+    const two=await send.files.upload('river.png',sample);
+    assert.deepEqual([...reads,...writes],[]);
+    assert.equal((await send.files.get(one.fileId)).state,'pending_upload');
+    await assert.rejects(()=>send.host.sync(),/lost shared reply/);
+    assert.deepEqual(writes,[key]);
+    assert.equal(log.head.seq,0);
+    assert.equal(send.peer.pending,2);
+    assert.equal(send.host.online,false);
+    assert.match(send.host.lastSyncError.message,/lost shared reply/);
+    await close();
+
+    const other=await loadEngine(backend==='wasm'?'native':'wasm');
+    const bytes=keep(new SQLiteFileStore(shared));
+    const history=keep(StoredReplicaLog.open(other,logPath));
+    const retry=await open({runtime:other,log:history,files:keep(new SQLiteFileStore(owner)),sharedFiles:bytes,
+      peer:keep(StoredReplica.open(other,branch,{collection,device}))});
+    const outcome=await retry.host.sync();
+    assert.deepEqual(outcome.files.published,{count:0,bytes:0});
+    assert.equal(outcome.head.seq,2);
+    assert.equal(outcome.pending,0);
+    const gets=[];
+    const recipient=await open({log:history,files:keep(new SQLiteFileStore(viewer)),
+      peer:keep(new StoredReplica(engine,remote,{...options,device:reader})),sharedFiles:{
+        has:k=>bytes.has(k),put(){throw Error('no outgoing proposals');},
+        async get(k){gets.push(k);return bytes.get(k);}
+      }});
+    assert.deepEqual((await recipient.host.sync({limit:1})).files,
+      {published:{count:0,bytes:0},fetched:{count:1,bytes:sample.length}});
+    assert.equal((await recipient.files.get(two.fileId)).state,'materialized');
+    assert.deepEqual(await recipient.files.download(one.fileId),sample);
+    assert.equal((await recipient.host.sync()).files.fetched.count,0);
+    assert.deepEqual(gets,[key]);
+    await close();
+
+    const offline=await open({runtime:other,online:false,log:null,files:keep(new SQLiteFileStore(viewer)),
+      peer:keep(StoredReplica.open(other,remote,{collection,device:reader}))});
+    assert.deepEqual(await offline.files.download(two.fileId),sample);
+    assert.equal((await offline.files.get(one.fileId)).state,'materialized');
+    assert.equal(offline.peer.head.seq,2);
+  });
+
+  run('only fetches live revisions, with no upload or remote reads prompted by older metadata',async ({open,options})=>{
+    const sharedFiles=new MemoryFileStore();
+    const first=await open({sharedFiles});
+    const {files,log}=first;
+    const one=await files.upload(path,sample);
+    await one.confirmed;
+    const two=await files.upload('other.jpg',sample);
+    await two.confirmed;
+    const replacement=await files.upload(path,sample.slice(1),{fileId:one.fileId,ifRevision:hash(sample)});
+    await replacement.confirmed;
+    await (await files.delete(two.fileId)).confirmed;
+    await (await files.move(await files.get(one.fileId),'moved.jpg',{updateRefs:true})).confirmed;
+    const zero=await files.upload('empty.txt',new Uint8Array());
+    await zero.confirmed;
+    const old=hash(sample);
+    assert.equal(sharedFiles.has(old),true);
+    const reads=[],receive=await open({peer:new Replica(engine,{...options,device:sdk.uuidv7()}),log,sharedFiles:{
+      has(){throw Error('no outgoing writes');},put(){throw Error('unexpected upload');},
+      get(k){reads.push(k);assert.notEqual(k,old);return sharedFiles.get(k);}
+    }});
+    assert.deepEqual((await receive.host.sync({limit:1})).files.fetched,{count:2,bytes:sample.length-1});
+    assert.equal(reads.length,2);
+    assert.equal(receive.store.has(old),false);
+    assert.deepEqual(await receive.files.download(await receive.files.get({path:'moved.jpg'})),sample.slice(1));
+    assert.deepEqual(await receive.files.download(zero.fileId),new Uint8Array());
+    assert.equal((await receive.client.get({path:'A.md'},{include:{body:true}})).body,'Photo ![River](moved.jpg)\n');
+  });
+
+  run('verifies both sides before publishing and tolerates a lost log acknowledgement',async ({open,options})=>{
+    const log=new ReplicaLog(engine,options),repo=new MemoryFileStore(),files=new MemoryFileStore();
+    let bad=true,puts=0,appendCount=0;
+    const controller=new AbortController();
+    const sharedFiles={
+      has:k=>repo.has(k),
+      async put(k,bytes){puts++;repo.put(k,bytes);controller.abort(Error('paused'));},
+      get:k=>bad?new Uint8Array(sample.length):repo.get(k)
+    };
+    const target=await open({files,sharedFiles,online:false,log:{
+      read:(...args)=>log.read(...args),
+      async append(packet){
+        appendCount++;
+        assert.deepEqual(repo.get(hash(sample)),sample);
+        await log.append(packet);
+        throw Error('lost append response');
+      }
+    }});
+    const claim=await target.files.upload(path,sample);
+    const original=files.get.bind(files);
+    files.get=()=>undefined;
+    await assert.rejects(()=>target.host.sync(),{code:'file_missing'});
+    files.get=()=>sample.slice(1);
+    await assert.rejects(()=>target.host.sync(),{code:'file_mismatch'});
+    assert.equal(puts,0);
+    files.get=original;
+    await assert.rejects(()=>target.host.sync({signal:controller.signal}),/paused/);
+    await assert.rejects(()=>target.host.sync(),{code:'file_mismatch'});
+    assert.equal(log.head.seq,0);
+    assert.equal(target.peer.pending,1);
+    bad=false;
+    await assert.rejects(()=>target.host.sync(),/lost append response/);
+    assert.equal(log.head.seq,1);
+    assert.equal(target.peer.pending,1);
+    assert.deepEqual((await target.host.sync()).files.published,{count:0,bytes:0});
+    assert.equal((await claim.confirmed).seq,1);
+    assert.equal(target.peer.pending,0);
+    assert.equal(appendCount,1);
+    assert.equal(puts,1);
+    assert.equal(target.host.lastSyncError,undefined);
+    assert.equal(target.host.online,true);
+  });
+
+  run('retries missing and corrupted downloads at the same head without inventing an upload',async ({open,options})=>{
+    const first=await open();
+    const uploaded=await first.files.upload(path,sample);
+    await uploaded.confirmed;
+    const id=uploaded.fileId;
+    const files=new MemoryFileStore();
+    let source,reads=0,puts=0;
+    const sharedFiles={
+      async get(k){assert.equal(k,hash(sample));reads++;return source;},
+      has(){throw Error('unexpected inventory');},
+      put(){throw Error('a missing remote object must not cause a local upload');}
+    };
+    const target=await open({log:first.log,files,sharedFiles,
+      peer:new Replica(engine,{...options,device:sdk.uuidv7()})});
+    const {host}=target;
+    await assert.rejects(()=>host.sync(),{code:'file_missing'});
+    assert.equal(target.peer.head.seq,1);
+    assert.equal(host.online,false);
+    assert.equal((await target.files.get(id)).state,'remote');
+    source=new Uint8Array(sample.length);
+    await assert.rejects(()=>host.sync(),{code:'file_mismatch'});
+    assert.equal(files.has(hash(sample)),false);
+    await assert.rejects(()=>target.files.download(id),{reason:'file_not_materialized'});
+    assert.equal(reads,2);
+    source=sample;
+    const save=files.put.bind(files);
+    files.put=async()=>{puts++;};
+    await assert.rejects(()=>host.sync(),{code:'file_missing'});
+    assert.equal(puts,1);
+    assert.equal(host.lastSyncError.code,'file_missing');
+    assert.equal((await target.files.get(id)).state,'remote');
+    files.put=save;
+    const result=await host.sync();
+    assert.deepEqual(result.files.fetched,{count:1,bytes:sample.length});
+    assert.equal(result.head.seq,1);
+    assert.deepEqual(result.receipts,[]);
+    assert.equal(host.online,true);
+    assert.equal((await target.files.get(id)).state,'materialized');
+    await host.goOffline();
+    assert.deepEqual(await target.files.download(id),sample);
+    assert.equal(reads,4);
+    assert.equal(first.log.head.seq,1);
+  });
+
+  run('keeps stale offline replacements distinct from the accepted revision',async ({open,options})=>{
+    const sharedFiles=new MemoryFileStore();
+    const first=await open({sharedFiles});
+    const original=await first.files.upload(path,sample);
+    await original.confirmed;
+    const {log}=first;
+    const second=await open({sharedFiles,log,peer:new Replica(engine,{...options,device:sdk.uuidv7()})});
+    await second.host.sync();
+    await second.host.goOffline();
+    const fileId=original.fileId,guard={fileId,ifRevision:hash(sample)};
+    const draft=await second.files.upload(path,sample.slice(2),guard);
+    const winner=await first.files.upload(path,sample.slice(1),guard);
+    await winner.confirmed;
+    assert.deepEqual(await second.files.download(fileId),sample.slice(2));
+    const report=await second.host.sync();
+    assert.equal(report.pending,0);
+    assert.equal(report.files.fetched.count,1);
+    assert.deepEqual(await second.files.download(fileId),sample.slice(1));
+    assert.deepEqual(second.store.get(hash(sample.slice(2))),sample.slice(2));
+    assert.equal(second.peer.view().receipts[draft.mutationId]?.state,'rejected');
+    assert.equal(log.head.seq,2);
+    assert.equal(sharedFiles.has(hash(sample.slice(2))),false);
+  });
+
+  run('requires a log and a separate local store for optional sharing',async ({open})=>{
+    const sharedFiles=new MemoryFileStore();
+    await assert.rejects(()=>open({sharedFiles,log:undefined,files:null}),/sharedFiles requires/);
+    await assert.rejects(()=>open({sharedFiles,log:null}),/sharedFiles requires/);
+    await assert.rejects(()=>open({sharedFiles:{put(){}}}),/sharedFiles requires/);
   });
 
   run('persists file bytes before queueing, reconnects across engines and replays a lost upload reply',async ctx=>{

@@ -12,7 +12,9 @@ export async function folderTypes(path:string) {
 }
 
 export async function typecheck(engine:Engine,peer:Replica|ReplicaSession,log:Transport) {
-  const host=await openSdkHost(sdk,engine,peer,{log,online:false,files:new MemoryFileStore()});
+  const host=await openSdkHost(sdk,engine,peer,{log,online:false,files:new MemoryFileStore(),sharedFiles:new MemoryFileStore()});
+  const copied:number|undefined=(await host.sync()).files?.fetched.bytes;
+  void copied;
   const connector:sdk.Connector=host;
   const client=await sdk.connect({connector,app:{name:'studio',version:'1'}});
   const other:typeof client=await host.client({reconnect:false});

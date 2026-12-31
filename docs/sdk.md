@@ -165,7 +165,39 @@ await (await client.files.move(map, 'maps/key.txt', {updateRefs:true})).confirme
 
 The connector stores and verifies bytes before admitting a file descriptor. Blood validates the path, inclusion policy, namespace, replacement revision, link rewrites and deletion. It also derives media classes, extension types and sorted pages. A move preserves identity across replicas. The transport accepts uploads and downloads up to 64 MiB, uses Connect's 1 MiB upload fragments, handles chunk retries, checks the full digest before returning ranges, and bounds unacknowledged data. A retry with the original mutation ID, file, path and bytes recovers the same identity.
 
-The log contains descriptors. Each collection owner chooses where to keep the **plaintext** bytes. Peers can share a trusted store. A peer with only the metadata reports `remote` and refuses downloads until the object is copied into its store. Retain the database with the collection and its backups. Stores are append-only, including old versions and objects left by failed submissions. There is no garbage collector, access control, encrypted transfer, Internet fetch or directory mirroring of attachment content. The ordinary Markdown checkout API still refuses file operations. Use standalone, stored or browser replicas for mixed content.
+The log contains descriptors. A peer with only metadata reports `remote` and refuses downloads until the object is copied into its store. Two local clients may use the same store, or use the transfer option below. All three stores contain **plaintext**. Keep a separate store per collection, protect it as you would the original files and retain it with your backups. Stores are append-only, including old versions and objects left by failed submissions. There is no garbage collector, access control, encrypted transfer or Internet fetch. The ordinary Markdown checkout API still refuses file operations. Use standalone, stored or browser replicas for mixed content.
+
+### Exchange bytes between independent devices
+
+Supply `sharedFiles` alongside the shared `log`. Give each peer a separate `files` store. The three stores can use different implementations. The example assumes two open replicas with the same initial collection and different device IDs. It leaves lifecycle management of all stores and endpoints to the caller.
+
+```js
+const sharedFiles = new SQLiteFileStore('history-attachments.sqlite');
+const deskFiles = new SQLiteFileStore('desk-attachments.sqlite');
+const fieldFiles = new SQLiteFileStore('field-attachments.sqlite');
+const field = await openSdkHost(sdk, engine, a,
+  {log, files:fieldFiles, sharedFiles, online:false});
+const desk = await openSdkHost(sdk, engine, b,
+  {log, files:deskFiles, sharedFiles, online:false});
+const sender = await field.client();
+const reader = await desk.client();
+const ticket = await sender.files.upload('maps/river.bin', new Uint8Array([0, 255]));
+await field.sync();
+await ticket.confirmed;
+const report = await desk.sync();
+await desk.goOffline();
+const bytes = await reader.files.download(ticket.fileId);
+// report.files.fetched is {count:1, bytes:2}. Both local copies now work offline.
+```
+
+- A successful local upload queues a descriptor only after storing and checking its bytes. When offline, the host never contacts `sharedFiles`. Explicit `host.sync()` attempts to reconnect. Online submissions also schedule exchange.
+- Before appending metadata, [Blood](../src/replica_backup.blood) lists the content introduced by the local proposal. [The host](../lib/sdk/shared-files.mjs) checks length and SHA-256, copies missing objects one at a time and verifies the destination. An already published object is checked before reuse. If a reply is lost, the next sync reads the log before proposing again. A failed or superseded proposal can leave unreferenced bytes.
+- The receiver replays the log first, then fetches only **live, confirmed** objects. Identical bytes at several paths transfer once. A prior version, a rejected draft, a deletion or a hash in frontmatter never asks a peer to publish private bytes. Incoming metadata cannot request an upload. Reads of existing immutable content are checked on first sync and downloads are verified again. Each later sync checks local presence.
+- If a fetch fails after metadata commits, the SDK can still report a confirmed write. The host goes offline and records `lastSyncError`. A missing file stays `remote`. Restore access to the bytes and retry `host.sync()`. This works even with no new entries. `file_missing` and `file_mismatch` distinguish absent bytes and invalid contents. Stores can throw their own I/O errors. Never replace existing immutable objects on a mismatch.
+- `report.files.published` and `report.files.fetched` count successful put operations and bytes during this call. It may take zero puts to confirm an edit. Aborted work can leave an immutable object behind for the next run. With `sharedFiles` omitted, `report.files` is absent.
+- Only local plaintext `blob` descriptors are accepted. Limit each inventory to 16,384 distinct revisions of at most 64 MiB each. Preload the shared store for existing data, for example using `backup.restoreFiles(sharedFiles)` from [a full backup](backup.md). There is **no automatic upload of older material**. Pack full backups from the log and shared store, since a device may have skipped old versions.
+
+Run `make sdk-client sdk-file-interrupt editor-storage`. The [forced interruption test](../test/sdk/file-interrupt.mjs) kills the process before and after each of seven durable steps in both directions between native and Wasm. The [IndexedDB scenario](../test/editor/shared-files.mjs) uses three databases, a 2 MiB file, connection loss, offline reading, replacement, move, backlink updates and historical backup. To repeat in a disposable Chrome profile after `make editor-storage`, set `CDP` and `MDBASE_IDB_DISPOSABLE=1`, then run `node scripts/test-file-browser.mjs`. Set `PLAYWRIGHT_PATH` if Playwright is installed elsewhere. Each phase gets a new page and all requests are intercepted.
 
 ## Evidence and limits
 

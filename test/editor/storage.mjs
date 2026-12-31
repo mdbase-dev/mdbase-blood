@@ -217,3 +217,11 @@ test('the same Wasm policy handles custom extensions, oversized notes, unsafe pa
   assert.deepEqual(Object.keys(exported).sort(),['Big.todo','X.todo','mdbase.yaml']);
   assert.deepEqual(exported['Big.todo'],large);
 });
+
+import {ids,phase,phases} from './shared-files.mjs';
+test('two IndexedDB replicas exchange files, resume and preserve both historical versions',async()=>{
+  const keys=ids(),heads=[];
+  const wasm=await WebAssembly.compile(bytes);
+  for(const step of phases)heads.push((await phase(wasm,keys,step)).seq);
+  assert.deepEqual(heads,[0,1,1,1,1,3,3,3]);
+});

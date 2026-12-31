@@ -73,6 +73,10 @@ pub fn dispatch(args: Value) -> Value {
             .Ok(plan) => plan
             .Err(e) => e.result()
         }
+        "replica_transfers" => match try transfer_manifest(args) {
+            .Ok(plan) => plan
+            .Err(e) => e.result()
+        }
         "replica" => replica_request(args)
         "replica_scan" => replica_scan(args)
         "replica_review" => checkout_review(args,args.get("visible"),args.get("held"),args)
