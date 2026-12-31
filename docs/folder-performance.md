@@ -2,7 +2,7 @@
 
 ## How soon can I use the folder?
 
-For an app that **edits one task at a time**, keep Connect's Rust storage. A protected title edit on this machine took 7.25 ms with stock Connect and 11.81 ms with Blood planning the same operation over that store. The split took longer in all eight rounds. The timers inside the Blood planner adapter accounted for 5.25 ms of the 11.81 ms. The difference between the two host times is smaller because the stock host also has to plan the edit.
+For an app that **edits one task at a time** and needs default write protection, keep Connect's Rust storage. On Linux, [notification checks](#linux-notification-checks) can change that choice if all writers generate local events. A protected title edit on this machine took 7.25 ms with stock Connect and 11.81 ms with Blood planning the same operation over that store. The split took longer in all eight rounds. The timers inside the Blood planner adapter accounted for 5.25 ms of the 11.81 ms. The difference between the two host times is smaller because the stock host also has to plan the edit.
 
 For an app that **opens a document and makes many queries**, the standalone Blood host is worth testing. It could open the existing collection and find a specific note sooner than Connect in all eight rounds. Asking for the first sorted page changed the result. Standalone paid roughly 200 ms to make more of the collection queryable, then served the same page in about 1.6 ms. Connect took about 14 ms for each repeat but returned the first page sooner. No UI, process launch of the parent Node program or rendering was timed.
 
@@ -28,6 +28,37 @@ MDBASE_TEST_DIR=/dev/shm node --no-warnings scripts/bench-pair.mjs \
   native:native standalone:standalone:.:1 four:standalone:.:4 \
   wasm:wasm storage:hybrid rust:rust
 ```
+
+## Linux notification checks
+
+For an editor on a local Linux filesystem with known writers, `writeCheck: 'events'` is almost as fast as checking the targets alone. It caught ordinary edits elsewhere in the folder during the [interruption and outside-edit tests](recovery.md#hosted-folder-save-checks). **Keep the default if missing a change is unacceptable.** Linux can omit events for mapped writes, remote updates, mount changes or edits made through an outside hard link. A missing journal rename, overflow indication, directory change or uncertain coverage causes a full check. These shortcuts apply only to ordinary updates and replacements. The file journal, SQLite recovery, checks of targets and checks of known schema files stay in place.
+
+[Eight rounds](measurements/events-rounds.csv), 31 December 2026, `83f8802` with [these binaries](measurements/events-digests.csv). The same 10,000-task collection, public API, Node 22.22.0, Blood 0.0.28 and RAM filesystem as above. Each process did 13 updates after initial queries and rescans. The first edit is separated from the median of the next twelve because the cost of initializing a write path matters to an editor. Each cell is a median across eight visits, in milliseconds. The first and repeat columns need not average to the overall median.
+
+| Host | Check | Save | First edit | Repeat edit | Reopen | Through sorted page | Warm page |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standalone | Full folder | 71.48 | 76.63 | 71.26 | 291 | 423 | 1.44 |
+| Standalone | Notifications | 2.53 | 2.99 | 2.47 | 304 | 449 | 1.29 |
+| Standalone | Targets | 2.45 | 2.72 | 2.45 | 270 | 402 | 1.17 |
+| Node native | Full folder | 59.98 | 63.55 | 60.17 | 575 | 695 | 1.32 |
+| Node native | Notifications | 5.24 | 10.44 | 5.08 | 565 | 700 | 1.25 |
+| Node Wasm | Full folder | 59.57 | 74.83 | 58.84 | 616 | 810 | 1.15 |
+| Node Wasm | Notifications | 4.77 | 22.08 | 4.76 | 697 | 896 | 1.18 |
+| Blood with Connect storage | Connect | 7.71 | 10.05 | 7.57 | 300 | 311 | 9.68 |
+| Stock Connect | Connect | 5.48 | 7.26 | 5.45 | 309 | 322 | 9.38 |
+
+All 72 result checks agreed. The direction reversed every round. The one-minute load ranged from 8.86 to 14.46 on 16 logical CPUs. Notifications saved time in all 24 within-host comparisons. Standalone with notifications finished the save sooner than stock Connect eight times and reached the first sorted page sooner only once. Reopen and query timings moved in both directions. The Blood planner with Connect storage accounted for 3.45 ms per save in its two planning calls. The results compare distinct protection policies. Only compare the two Connect rows to isolate the planner on the same storage.
+
+```sh
+MDBASE_TEST_DIR=/dev/shm node --no-warnings scripts/bench-pair.mjs \
+  --rounds 8 --runs 13 --reopens 3 --query-runs 51 --warmups 9 \
+  native:native native-events:native+events wasm:wasm wasm-events:wasm+events \
+  standalone:standalone local-events:standalone+events local-targets:standalone+targets \
+  storage:hybrid rust:rust > build/compare-events.log
+node scripts/bench-report.mjs build/compare-events.log build/events
+```
+
+The report checks the input digests, alternating order, sample counts, medians, planner counts and matching result proofs before writing the round and digest tables.
 
 ## One SDK client across four processes
 

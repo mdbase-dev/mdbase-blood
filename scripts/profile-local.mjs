@@ -44,13 +44,16 @@ registerHooks({load(url,context,nextLoad){
       after('previous??=this.#state.load();','load previous');
       after('let {view,holds}=this.#state.heldView(disk,this.#limits());','held view');
       before('const session=await openSession(state.files,options);','prepare session');
+      after('const session=await openSession(state.files,options);','opened session');
+      after('const paths=priorPaths(live,previous.prior);','assemble prior paths');
+      after('const bindings=reply.rebound?observedBindings(live,previous.prior):reply.bindings;','recompute revisions');
       after('assertOk(reply,\'local_attach\');','admission result');
       before('this.#state.sync(previous,candidate.bindings,candidate.aliases,view,candidate.resources);','before sync');
       after('this.#state.sync(previous,candidate.bindings,candidate.aliases,view,candidate.resources);','sync');
       after('await old?.close();','index identities');
       after('const reply=await this.#session.send(request);','local reply');
       before('await commit(this.#engine,root,files,changes,async()=>{','prepare commit');
-      before('if(await this.#guard.check(this.#live))return files;','journal prepared');
+      before("if(await this.#guard.check(this.#live,reduced?prepared:''))return files;",'journal prepared');
       before('const times=Object.create(null);','observed changes');
       after('try { await this.#commit(reply,resolution,input);','commit done');
       break;
