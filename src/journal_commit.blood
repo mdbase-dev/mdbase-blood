@@ -122,7 +122,8 @@ priv fn seal_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.os.Libc } fails {
     journal_file("$staging/manifest.json",data,384)?
     journal_sync(staging)?
 }
-priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<str>) needs { std.sys.Fs } fails { CliError } {
+priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<str>,
+                        ordered: bool,mut parents: Set<str>) needs { std.sys.Fs } fails { CliError } {
     let name = entry.name
     let i = entry.index
     let dest = "$root/$name"
@@ -133,14 +134,16 @@ priv fn journal_install(root: str,dir: str,entry: JournalEntry,mut created: Vec<
         let backup = "$dir/$i.old"
         if journal_stat(backup)?.is_some() { fail journal_conflict(name) }
         journal_move(dest,backup)?
+        // The old bytes must be recoverable before installing a replacement.
         journal_sync(dir)?
-        journal_sync(directory(dest))?
+        if ordered { journal_sync(directory(dest))? }
         if !journal_same(before,journal_verify(backup,entry.original)?) { fail journal_conflict(name) }
     } else if journal_stat(dest)?.is_some() { fail journal_conflict(name) }
     if entry.next.kind != .Null {
         journal_link("$dir/$i.new",dest)?
-        journal_sync(directory(dest))?
+        if ordered { journal_sync(directory(dest))? }
     }
+    if !ordered { let _ = parents.insert(directory(dest)) }
 }
 priv fn publish_staged(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliError } {
     let dir = tx.journal.dir
@@ -157,19 +160,26 @@ priv fn install_staged(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliE
     check_host(root,tx.held)?
     tx.touched = true
     let changed = !tx.journal.layout.rows.is_empty()
+    // A migration needs its backup first. A layout change can move a
+    // parent before the next entry, so both keep immediate directory syncs.
+    let ordered = changed || tx.verification.kind is .Object
+    let parents: Set<str> = Set.new()
     if changed {
         for entry in tx.journal.entries {
-            if entry.next.kind is .Null { journal_install(root,dir,entry,mut tx.created)? }
+            if entry.next.kind is .Null { journal_install(root,dir,entry,mut tx.created,true,mut parents)? }
         }
         move_folders(tx.journal,false)?
     }
     for entry in tx.journal.entries {
         if changed && entry.next.kind is .Null { continue }
-        journal_install(root,dir,entry,mut tx.created)?
+        journal_install(root,dir,entry,mut tx.created,ordered,mut parents)?
         if entry.name == tx.verification.field("backup") {
             let _ = journal_verify("$root/${entry.name}",entry.next)?
         }
     }
+    // Flush each directory's renames, links and deletions together. Until
+    // all succeed the journal still authorizes only rollback.
+    for path in parents.items_view() { journal_sync(path)? }
 }
 priv fn mark_commit(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliError } {
     let dir = tx.journal.dir

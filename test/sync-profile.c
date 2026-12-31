@@ -4,6 +4,12 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#ifdef MDBASE_INJECT_SYNC
+#include <signal.h>
+#include <stdatomic.h>
+static atomic_uint calls;
+static unsigned int fail_call, stop_call;
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +26,12 @@ __attribute__((constructor)) static void prepare_trace(void) {
     do_data = dlsym(RTLD_NEXT, "fdatasync");
     const char *file = getenv("MDBASE_SYNC_TRACE");
     if (!file || !*file || !do_data || !do_full) _exit(125);
+#ifdef MDBASE_INJECT_SYNC
+    const char *fail = getenv("MDBASE_TEST_SYNC_EIO");
+    const char *stop = getenv("MDBASE_TEST_SYNC_KILL");
+    if (fail) fail_call = (unsigned int)strtoul(fail, NULL, 10);
+    if (stop) stop_call = (unsigned int)strtoul(stop, NULL, 10);
+#endif
     output = open(file, O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC|O_NOFOLLOW, 0600);
     if (output < 0) _exit(125);
 }
@@ -58,7 +70,12 @@ static const char *file_class(int fd) {
 
 static int timed(int fd,int data) {
     const long long start = now_ns();
+#ifdef MDBASE_INJECT_SYNC
+    const unsigned int call = atomic_fetch_add(&calls,1)+1;
+    const int rc = call == fail_call ? (errno = EIO, -1) : (data ? do_data(fd) : do_full(fd));
+#else
     const int rc = data ? do_data(fd) : do_full(fd);
+#endif
     const int saved = errno;
     const long long stop = now_ns();
     if (output >= 0) {
@@ -66,6 +83,12 @@ static int timed(int fd,int data) {
         const int n=snprintf(buf,sizeof buf,"%lld %lld %s %d %d\n",start,stop,file_class(fd),data,rc);
         if (n<=0 || n>=(int)sizeof buf || write(output,buf,n)!=n) _exit(125);
     }
+#ifdef MDBASE_INJECT_SYNC
+    if (call == stop_call) {
+        kill(getpid(),SIGKILL);
+        _exit(124);
+    }
+#endif
     errno=saved;
     return rc;
 }

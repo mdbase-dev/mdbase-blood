@@ -146,6 +146,17 @@ build/journal-probe: $(SOURCES) test/journal_probe.blood | build
 	$(BLOOD) build mdbase.journal_probe.main --dev -o $@
 journal-interrupt: all build/journal-probe
 	node --test --test-concurrency=1 test/journal-native.mjs
+# Linux fault injection. Only this test library can interrupt fsync.
+.PHONY: journal-flush
+ifeq ($(shell uname -s),Linux)
+build/journal-sync.so: test/sync-profile.c | build
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC -DMDBASE_INJECT_SYNC $< -o $@ -ldl
+journal-flush: all build/journal-sync.so
+	node --no-warnings --test test/journal-flush.mjs
+else
+journal-flush:
+	@echo 'Journal flush injection requires Linux.'
+endif
 journal-model: all
 	node scripts/journal-model.mjs
 	node scripts/journal-model.mjs --layout
@@ -163,7 +174,7 @@ replica-interrupt: all
 	node --no-warnings --test --test-concurrency=1 test/replica-interrupt.mjs test/replica-folder-interrupt.mjs
 local-race: all
 	node --no-warnings scripts/local-race.mjs
-conformance: offline embedding journal-model store-race local-race replica-race
+conformance: offline embedding journal-model journal-flush store-race local-race replica-race
 	@test -x build/mdbase-oracle && test -d .reference/runtime/conformance/spec || { echo 'Run make oracle with CONNECT pointing at the reference checkout' >&2; exit 1; }
 	$(MAKE) helpers
 	node scripts/replays.mjs
