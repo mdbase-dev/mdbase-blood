@@ -118,7 +118,7 @@ test('guard body table rejects truncated, trailing, repeated or invalid source b
   assert.throws(()=>read([row],[255]),/not valid/i);
   assert.equal(read([row,['bar.md',...row.slice(1)]],'é'),undefined);
 });
-test('cold native observation agrees with the per-file scan on permissions, times, paths and content',t=>{
+test('cold native observation agrees with the per-file scan on permissions, times, paths and content',async t=>{
   const root=fixture(t);
   fs.writeFileSync(join(root,'😀.MD'),'\ufeffÄ\r\n💚\0');
   fs.writeFileSync(join(root,'notes/empty.md'),'');
@@ -140,6 +140,10 @@ test('cold native observation agrees with the per-file scan on permissions, time
     return;
   }
   assert.deepEqual(native,ordinary);
+  const observed=await startGuard(root,limits);
+  t.after(()=>observed?.guard?.close());
+  assert.deepEqual(observed?.disk,ordinary);
+  assert.equal(observed.frame[0].toString('ascii',0,4),'MDF1');
   const warmed=observeDirectory(engine,root,limits,native,new LocalInputs());
   assert.ok(sameInputs(native,warmed));
   assert.equal(initialView(root,{...limits,maxBytes:64}),undefined);
@@ -147,10 +151,12 @@ test('cold native observation agrees with the per-file scan on permissions, time
   for(const bytes of [Buffer.of(254,255),'é'.repeat(524289)]){
     fs.writeFileSync(join(root,'broken.md'),bytes);
     assert.equal(initialView(root,limits),undefined);
+    assert.equal(await startGuard(root,limits),undefined);
   }
   fs.unlinkSync(join(root,'broken.md'));
   fs.writeFileSync(join(root,'nul.md'),'unportable');
   assert.equal(initialView(root,limits),undefined);
+  assert.equal(await startGuard(root,limits),undefined);
 });
 
 test('warm native observation reuses only identical sources and rereads every change',{skip:process.platform!=='linux'},t=>{

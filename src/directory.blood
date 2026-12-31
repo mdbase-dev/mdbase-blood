@@ -76,7 +76,7 @@ priv fn root_idle(entries: Vec<std.sys.DirEntry>) fails { CliError } {
         }
     }
 }
-priv fn DirectoryCut.account(mut cut: DirectoryCut,relative: str,size: u64) fails { CliError } {
+priv fn account_input(mut cut: DirectoryCut,relative: str,size: u64) fails { CliError } {
     if cut.count >= 50000 { fail cli_error("Collection exceeds the 50000-file limit") }
     if cut.purpose == .Admit && check_path(relative) != "ok" { fail cli_error("Unsupported collection path: $relative") }
     if size > cut.remaining { fail cli_error("Collection exceeds the 64 MiB limit") }
@@ -84,7 +84,7 @@ priv fn DirectoryCut.account(mut cut: DirectoryCut,relative: str,size: u64) fail
     cut.count += 1
 }
 priv fn DirectoryCut.add(mut cut: DirectoryCut,relative: str,move text: str) fails { CliError } {
-    cut.account(relative,text.len())?
+    account_input(mut cut,relative,text.len())?
     cut.files.keys.push(relative.clone())
     cut.files.items.push(Value {kind:.Text,text:move text})
 }
@@ -105,7 +105,7 @@ priv fn FileStamp.write_key(stamp: FileStamp,mut out: str) {
     std.text.push_i64(mut out,stamp.modified)
 }
 priv fn DirectoryCut.observe(mut cut: DirectoryCut,path: str,stamp: FileStamp) fails { CliError } {
-    cut.account(path,stamp.bytes)?
+    account_input(mut cut,path,stamp.bytes)?
     cut.observations.push(path)
     cut.observations.push("\u{0}")
     stamp.write_key(mut cut.observations)
@@ -123,7 +123,7 @@ priv fn DirectoryCut.read_file(mut cut: DirectoryCut,root: str,relative: str,cac
         cut.stamps.insert(relative.clone(),stamp)
         // Always read the root config before choosing extensions and folders.
         if relative != "mdbase.yaml" && (try cache.get(relative)) is .Ok(last) && last == stamp {
-            cut.account(relative,stamp.bytes)?
+            account_input(mut cut,relative,stamp.bytes)?
             return
         }
     }
@@ -227,7 +227,9 @@ priv fn host_birth(dir: std.os.DirFd,name: str,stamp: FileStamp) -> i64 needs { 
     host_ns(st.btime_sec,st.btime_nsec)?
 }
 priv fn host_entry(dir: std.os.DirFd,name: str,stamp: FileStamp) -> str needs { std.os.Libc } fails { CliError } {
-    let birth = host_birth(dir,name,stamp)?
+    observation_fields(stamp,host_birth(dir,name,stamp)?)
+}
+priv fn observation_fields(stamp: FileStamp,birth: i64) -> str {
     let id = "${stamp.dev}:${stamp.lo}"
     let signature = ""
     stamp.write_key(mut signature)

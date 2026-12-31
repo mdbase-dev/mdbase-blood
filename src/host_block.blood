@@ -1,0 +1,29 @@
+namespace mdbase
+
+@derive(Copy)
+priv struct HostBlock {
+    stamp: FileStamp
+    birth: i64
+}
+// A pinned descriptor supplies the opening stamp. Check the name against
+// that descriptor *after* the read, while the descriptor is still open.
+// host_birth uses no-follow statx for the inode, device, size, ctime,
+// mtime and birth time. Its result is also the identity needed on reopen.
+// A limit miss lets admission check the larger-file digest rules first.
+priv fn read_host_block(dir: std.os.DirFd,path: str,limit: u64,mut bytes: std.bytes.Bytes)
+    -> Option<HostBlock> needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(path,flags,0) ?? { return .None }
+    defer std.os.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd) ?? { fail journal_conflict(path) }
+    if !(st.kind is .File) { fail journal_conflict(path) }
+    if st.len > limit { return .None }
+    let stamp = FileStamp {regular:true,bytes:st.len,dev:st.dev,lo:st.inode,hi:st.inode_hi,
+        modified:st.modified.ns,changed:st.changed.ns}
+    let n = st.len+1
+    if bytes.len() < n { bytes.resize(n,0u8) }
+    let got = fd.pread(mut bytes.slice_mut(0,n),0) ?? { fail journal_conflict(path) }
+    if got != st.len { fail journal_conflict(path) }
+    let birth = host_birth(dir,path,stamp) ?? { fail journal_conflict(path) }
+    .Some(HostBlock {stamp,birth})
+}

@@ -43,12 +43,41 @@ priv fn guard_bytes(dir: std.os.DirFd,name: str,text: str,mut scratch: std.bytes
     read == text.len() && std.bytes.eq(scratch.view_range(0,read),text)
 }
 
-priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs,std.os.Libc } fails { CliError } {
-    let config = g.files.get("mdbase.yaml") ?? { return false }
-    let rules = open_collection(single("files",single("mdbase.yaml",string(config)))).discovery()
+// On open, gather the bytes, stamps and birth times through the same pinned
+// descriptor reader as the standalone host. Keep one walk for both capture
+// and subsequent comparisons so that collection boundaries cannot diverge.
+priv struct GuardCapture {
+    opening: bool = false
+    rows: str = ""
+    raw: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn GuardCapture.read(mut out: GuardCapture,mut g: FolderGuard,mut cut: DirectoryCut,dir: std.os.DirFd,
+                          name: str,path: str,marker: bool,mut scratch: std.bytes.Bytes)
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    if cut.count > 0 { out.rows.push(",") }
+    out.rows.push("[")
+    out.rows.push(std.json.encode(path))
+    let text = ""
+    if !marker {
+        let .Some(block) = read_host_block(dir,name,1048576,mut scratch)? else { fail journal_conflict(path) }
+        let st = block.stamp
+        text = std.text.from_utf8_slice(scratch.view_range(0,st.bytes)) ?? { fail cli_error("Expected UTF-8 in $path") }
+        out.rows.push(",")
+        std.text.push_u64(mut out.rows,st.bytes)
+        out.rows.push(",")
+        out.rows.push(observation_fields(st,block.birth))
+    }
+    account_input(mut cut,path,text.len())?
+    out.raw.push_bytes(text)
+    g.files.insert(path.clone(),move text)
+    out.rows.push("]")
+    if out.rows.len() > 67108864 { fail cli_error("Snapshot header too large") }
+}
+
+priv fn scan_guard(mut g: FolderGuard,root: str,mut out: GuardCapture) -> bool
+    needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let cut = DirectoryCut {}
-    for ext in rules.extensions { add_unique(mut cut.extensions,ext) }
-    cut.definitions = ["${rules.types_folder}/","${rules.contracts_folder}/"]
     let root_before = root_stat(root)?
     let pending: Vec<(str,str)> = [("",root.clone())]
     let visited: Set<str> = Set.new()
@@ -58,23 +87,54 @@ priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs
         let before = root_stat(folder)?
         let dir = std.os.DirFd.open_dir_nofollow(folder) ?? { return false }
         defer dir.close_quiet()
-        let entries = entries_in(folder,!prefix.is_empty(),false)?
+        let entries = entries_in(folder,!prefix.is_empty(),out.opening)?
+        if prefix.is_empty() {
+            if out.opening {
+                root_idle(entries)?
+                for entry in entries {
+                    if entry.name != "mdbase.yaml" { continue }
+                    if !(entry.kind is .File) { return false }
+                    out.read(mut g,mut cut,dir,entry.name,entry.name,false,mut scratch)?
+                    if !visited.insert(entry.name.clone()) { return false }
+                }
+            }
+            let config = g.files.get("mdbase.yaml") ?? { return false }
+            let rules = open_collection(single("files",single("mdbase.yaml",string(config)))).discovery()
+            for ext in rules.extensions { add_unique(mut cut.extensions,ext) }
+            cut.definitions = ["${rules.types_folder}/","${rules.contracts_folder}/"]
+        }
         for entry in entries {
             let name = entry.name
             if name.starts_with(".") || std.text.ascii_lower_str(name) == "node_modules" { continue }
             let path = "$prefix$name"
             if name == "mdbase.yaml" && !prefix.is_empty() {
                 // entries_in returns only the collection marker in this case.
+                if out.opening { out.read(mut g,mut cut,dir,name,path,true,mut scratch)? }
                 if !g.files.contains(path) || !visited.insert(move path) { return false }
                 break
             }
             if entry.kind is .Dir { pending.push(("$path/","$root/$path")); continue }
-            if !(entry.kind is .File) || (path != "mdbase.yaml" && !discovered_path(cut,path)) { continue }
-            let .Some(bytes) = g.files.get_view(path) else { return false }
-            if !guard_bytes(dir,name,bytes,mut scratch) || !visited.insert(move path) { return false }
+            if !(entry.kind is .File) { continue }
+            if path == "mdbase.yaml" {
+                if out.opening { continue }
+            } else if !discovered_path(cut,path) { continue }
+            if out.opening {
+                out.read(mut g,mut cut,dir,name,path,false,mut scratch)?
+            } else {
+                let .Some(bytes) = g.files.get_view(path) else { return false }
+                if !guard_bytes(dir,name,bytes,mut scratch) { return false }
+            }
+            if !visited.insert(move path) { return false }
         }
         let after = root_stat(folder)?
         if before.changed.ns != after.changed.ns || before.inode != after.inode || before.dev != after.dev { return false }
+    }
+    if out.opening {
+        root_idle(entries_in(root,false,false)?)?
+        g.size = out.raw.len()
+        let extensions = texts(cut.extensions).json()
+        let definitions = texts(cut.definitions).json()
+        out.rows = "[$extensions,$definitions,[${out.rows}]]"
     }
     let root_after = root_stat(root)?
     visited.len() == g.files.len() && root_before.changed.ns == root_after.changed.ns &&
@@ -83,24 +143,16 @@ priv fn FolderGuard.compare(g: FolderGuard,root: str) -> bool needs { std.sys.Fs
 
 priv fn begin_guard(root: str) -> FolderGuard needs { std.sys.Fs,std.os.Libc,std.sys.Stdio } fails { CliError } {
     if !std.os.linux() { fail cli_error("statx unavailable") }
-    let cut = scan_directory(root,false,true,Map.new<str,FileStamp>())?
-    let rows = snapshot_rows(root,cut,true)?
-    if rows.len() > 67108864 { fail cli_error("Snapshot header too large") }
     let guard = FolderGuard {}
-    let raw: Vec<u8> = []
-    raw.reserve_u8(67108864-cut.remaining)
-    for i in 0..cut.files.keys.len() {
-        let text = cut.files.items[i].text
-        guard.remember(cut.files.keys[i],text)?
-        raw.push_str(text)
-    }
-    if guard.files.len() != cut.files.keys.len() { fail cli_error("Repeated filename") }
+    let out = GuardCapture {opening:true}
+    if !scan_guard(mut guard,root,mut out)? { fail cli_error("Folder changed during capture") }
+    if out.rows.len() > 67108864 { fail cli_error("Snapshot header too large") }
     let header: Vec<u8> = []
-    header.push_u32_be(rows.len().to_u32())
-    header.push_u32_be(raw.len().to_u32())
+    header.push_u32_be(out.rows.len().to_u32())
+    header.push_u32_be(out.raw.len().to_u32())
     std.sys.Stdio.write_out(header) ?? { fail cli_error("Writing guard header") }
-    std.sys.Stdio.write_out(rows) ?? { fail cli_error("Writing guard rows") }
-    std.sys.Stdio.write_out(raw) ?? { fail cli_error("Writing guard snapshot") }
+    std.sys.Stdio.write_out(out.rows) ?? { fail cli_error("Writing guard rows") }
+    std.sys.Stdio.write_out(out.raw.view_of()) ?? { fail cli_error("Writing guard snapshot") }
     move guard
 }
 priv fn guard_notifications(g: FolderGuard,root: str,mut events: FolderEvents,id: str) -> bool
@@ -148,7 +200,8 @@ priv fn guard_folder(directory: str,notify: bool) needs { std.sys.Fs,std.os.Libc
             }
             resume_listening(mut events,root)
         }
-        if !g.compare(root)? {
+        let compare = GuardCapture {}
+        if !scan_guard(mut g,root,mut compare)? {
             std.sys.Stdio.write_out("0") ?? { fail cli_error("Writing guard result") }
             return
         }
