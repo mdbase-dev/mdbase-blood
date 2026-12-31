@@ -1,0 +1,45 @@
+// Observe synchronization inside the SDK child only. The wrapper receives
+// the probe and destination once, before the first SDK packet.
+import assert from 'node:assert/strict';
+import {readFileSync,unlinkSync} from 'node:fs';
+import {join,dirname} from 'node:path';
+
+export async function openTraced(f,options,root){
+  const file=join(dirname(f.folder),'sync.log');
+  process.env.MDBASE_SYNC_TRACE=file;
+  process.env.MDBASE_SYNC_RUNTIME=options.binary;
+  try{
+    const session=await f.open({...options,binary:join(root,'test/trace-sync-host')});
+    return {session,file};
+  }finally{
+    delete process.env.MDBASE_SYNC_TRACE;
+    delete process.env.MDBASE_SYNC_RUNTIME;
+  }
+}
+
+// Switch only the benchmark's freshly seeded, closed duplicate.
+export async function setMode(f,mode){
+  assert(['wal','delete'].includes(mode));
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(f.folder,'.mdbase/blood/blood-v1.sqlite'));
+  try{
+    assert.equal(db.prepare('PRAGMA journal_mode='+mode).get().journal_mode,mode);
+  }finally{
+    db.close();
+  }
+}
+
+export function readTrace(file,windows){
+  const events=readFileSync(file,'utf8').trim().split('\n').map(s=>{
+    const [start,end,kind,data,rc]=s.split(' ');
+    assert.equal(rc,'0');
+    assert(['0','1'].includes(data));
+    return {start:BigInt(start),end:BigInt(end),kind,op:data==='1'?'data':'full'};
+  });
+  unlinkSync(file);
+  return windows.map(([begin,stop])=>{
+    const calls=events.filter(e=>e.start>=begin&&e.end<=stop);
+    assert(calls.length>0,'No intercepted sync calls during this publication');
+    return calls.map(e=>[e.kind,e.op,Number(e.end-e.start)]);
+  });
+}

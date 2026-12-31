@@ -28,9 +28,10 @@ assert.deepEqual(Object.keys(comparable).sort(),['Guard A','Guard B']);
 for(const hash of Object.values(comparable))assert.match(hash,rev);
 assert.notEqual(comparable['Guard A'],comparable['Guard B']);
 const alternative=h.events?'events':'workers';
-const hosts=['blood','rust',alternative,'hybrid'];
+const fourth=h.syncs?'wal':'hybrid';
+const hosts=['blood','rust',alternative,fourth];
 const binaries={blood:'mdbase-data',rust:'reference-stdio',[alternative]:'mdbase-data',
-  hybrid:'hybrid-stdio',engine:'libmdbase.'+(process.platform==='darwin'?'dylib':'so')};
+  [fourth]:h.syncs?'mdbase-data':'hybrid-stdio',engine:'libmdbase.'+(process.platform==='darwin'?'dylib':'so')};
 for(const [name,file] of Object.entries(binaries)){
   assert.match(h.sha256[name],sha);
   if(values.build)assert.equal(h.sha256[name],createHash('sha256').update(
@@ -49,6 +50,17 @@ for(const [i,s] of samples.entries()){
   assert.equal(s.round,r);
   assert.equal(s.name,host);
   assert.equal(s.saves.length,writes);
+  if(h.syncs&&r){
+    assert.equal(s.syncs.length,writes);
+    for(const events of s.syncs){
+      assert(events.length>0);
+      for(const [file,op,ns] of events){
+        assert.match(file,/^[a-z-]+$/);
+        assert(['data','full'].includes(op));
+        assert(Number.isSafeInteger(ns)&&ns>=0);
+      }
+    }
+  }
   assert.equal(s.pages.length,5);
   assert.equal(s.save,median(s.saves));
   assert.equal(s.firstSave,s.saves[0]);
@@ -64,7 +76,20 @@ console.log('Rounds',rounds,'load',Math.min(...loads),Math.max(...loads),'saves'
 const entries=name=>timed.filter(s=>s.name===name);
 console.log('Host',...metric);
 for(const name of hosts)console.log(name,...metric.map(k=>median(entries(name).map(s=>s[k])).toFixed(2)));
-for(const [left,right] of [[alternative,'blood'],[alternative,'rust'],['hybrid','rust'],['hybrid','blood']]){
+if(h.syncs){
+  assert.equal(h.sha256.wal,h.sha256.blood);
+  console.log('Host edits minCalls medianCalls maxCalls medianEdit medianSync totalSyncOverWallPct');
+  for(const name of hosts){
+    const edits=entries(name).flatMap(s=>s.saves);
+    const calls=entries(name).flatMap(s=>s.syncs);
+    const time=calls.map(a=>a.reduce((n,item)=>n+item[2],0)/1e6);
+    const counts=calls.map(a=>a.length);
+    const sum=a=>a.reduce((a,b)=>a+b,0);
+    console.log(name,edits.length,Math.min(...counts),median(counts),Math.max(...counts),
+      median(edits).toFixed(2),median(time).toFixed(2),(100*sum(time)/sum(edits)).toFixed(2));
+  }
+}
+for(const [left,right] of [[alternative,'blood'],[alternative,'rust'],[fourth,'rust'],[fourth,alternative]]){
   const a=entries(left),b=entries(right);
   console.log(left,'faster than',right,...metric.map(k=>a.filter((s,i)=>s[k]<b[i][k]).length));
 }

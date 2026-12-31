@@ -55,6 +55,10 @@ case "$mode" in
   storage-bench)
     shift
     unset MDBASE_PLANNER_LOG MDBASE_PLANNER_TARGET
+    if [[ ${4:-} == --syncs ]]; then
+      [[ $(uname -s) == Linux ]] || { echo 'The sync probe requires Linux' >&2;exit 1; }
+      "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -shared -fPIC "$root/test/sync-profile.c" -o "$root/build/sync-profile.so" -ldl
+    fi
     export MDBASE_TEST_VAULT=${MDBASE_TEST_VAULT:-"$root/../mdbase-test-vault"}
     exec node --no-warnings bench-storage.mjs "$@" ;;
   folder-bench)

@@ -14,8 +14,10 @@ import {fixture} from '../../scripts/folder-fixture.mjs';
 
 const root=resolve(import.meta.dirname,'../..');
 process.chdir(root);
-const profile=process.argv[5]==='--profile',events=process.argv[5]==='--events';
-if(process.argv.length>(profile||events?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile|--events]');
+const syncs=process.argv[5]==='--syncs';
+const probe=syncs?await import('./trace-sync.mjs'):undefined;
+const profile=process.argv[5]==='--profile',events=syncs||process.argv[5]==='--events';
+if(process.argv.length>(profile||events?6:5))throw Error('Expected [vault|COUNT] [ROUNDS] [WRITES] [--profile|--events|--syncs]');
 const vault=(process.argv[2]??'vault')==='vault';
 const size=vault?10000:Number(process.argv[2]);
 const rounds=Number(process.argv[3]??8),writes=Number(process.argv[4]??5);
@@ -83,7 +85,11 @@ function comparableRevision(text,before){
 
 async function visit({name,folder,binary,threads,writeCheck},round,edits){
   const load=loadavg()[0],start=performance.now();
-  const session=await folder.f.open({apply:true,binary,threads,writeCheck});
+  const options={apply:true,binary,threads,writeCheck};
+  const tracing=syncs&&round>0&&edits>0;
+  const windows=[];
+  const {session,file}=tracing?await probe.openTraced(folder.f,options,root):
+    {session:await folder.f.open(options)};
   const open=ms(start);
   try{
     const c=session.client;
@@ -112,10 +118,12 @@ async function visit({name,folder,binary,threads,writeCheck},round,edits){
     }
     for(let i=0;i<edits;i++){
       const title=row.frontmatter.title==='Guard A'?'Guard B':'Guard A';
+      const begin=tracing?process.hrtime.bigint():0n;
       const before=Date.now(),t=performance.now();
       const write=await c.update(row,{ifRevision:row.revision,patch:{title}},{wait:'published'});
       const publication=await write.published;
       saves.push(ms(t));
+      if(tracing)windows.push([begin,process.hrtime.bigint()]);
       // Publication may precede confirmation on a fresh local replica.
       // Time to the file boundary stays independent of that packet order.
       const receipt=await write.confirmed;
@@ -142,7 +150,8 @@ async function visit({name,folder,binary,threads,writeCheck},round,edits){
     const switched=folder.previous!==undefined&&folder.previous!==name;
     folder.previous=name;
     if(edits)return {type:'sample',round,name,switched,load,open,throughPage,page:median(pages),firstSave:saves[0],
-      repeatedSave:edits>1?median(saves.slice(1)):null,save:median(saves),saves,pages,revision:folder.revision};
+      repeatedSave:edits>1?median(saves.slice(1)):null,save:median(saves),saves,pages,revision:folder.revision,
+      ...(tracing?{syncs:probe.readTrace(file,windows)}:{})};
   }finally{
     await session.close();
   }
@@ -186,14 +195,15 @@ async function benchmark(){
     {name:'rust',folder:connect,binary:join(root,'build/reference-stdio'),threads:1},
     events?{name:'events',folder:local,binary,threads:1,writeCheck:'events'}:
       {name:'workers',folder:local,binary,threads:4},
-    {name:'hybrid',folder:connect,binary:join(root,'build/hybrid-stdio'),threads:1}
+    syncs?{name:'wal',folder:store(),binary,writeCheck:'events',threads:1}:
+      {name:'hybrid',folder:connect,binary:join(root,'build/hybrid-stdio'),threads:1}
   ];
   const fingerprints=()=>Object.fromEntries([...candidates,{name:'engine',binary:join(root,'build/libmdbase.'+
     (process.platform==='darwin'?'dylib':'so'))}].map(({name,binary})=>[name,hash(readFileSync(binary))]));
   const digest=fingerprints();
   const fsType=statfsSync(connect.f.folder).type;
   if(local)assert.equal(fsType,statfsSync(local.f.folder).type);
-  emit({type:'settings',profile,events,vault,size,tasks,rounds,writes,version:process.version,
+  emit({type:'settings',profile,events,syncs,vault,size,tasks,rounds,writes,version:process.version,
     fsType:'0x'+fsType.toString(16),start:new Date().toISOString(),sha256:digest});
   if(profile){
     await profilePlanner(candidates[1],candidates[3]);
@@ -205,6 +215,10 @@ async function benchmark(){
   // One complete warm-up cycle. Counterbalance position and previous
   // driver within successive rounds on the same machine.
   for(const candidate of candidates)emit(await visit(candidate,0,writes));
+  if(syncs){
+    await probe.setMode(local.f,'delete');
+    await probe.setMode(candidates[3].folder.f,'wal');
+  }
   for(let round=1;round<=rounds;round++){
     for(const j of [0,1,3,2]){
       emit(await visit(candidates[(round-1+j)%4],round,writes));
