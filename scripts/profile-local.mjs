@@ -38,14 +38,14 @@ registerHooks({load(url,context,nextLoad){
       break;
     case 'lib/local-folder.mjs':
       before('const folder=new LocalFolder();','load worker modules');
-      after('await loadEngine(options.backend);','load engine');
+      after('await folderRuntime(options.backend);','load engine');
       after('folder.#state.recover(folder.#host,folder.#engine,files=>folder.#observe(files));','lease and recover');
       after('const disk=this.#observe(undefined,changed,discard,initial?.disk);','observe');
       after('previous??=this.#state.load();','load previous');
       after('let {view,holds}=this.#state.heldView(disk,this.#limits());','held view');
-      before('const session=await openSession(state.files,options);','prepare session');
-      after('const session=await openSession(state.files,options);','opened session');
-      after('const paths=priorPaths(live,previous.prior);','assemble prior paths');
+      after('knownPaths=priorPaths(previous.prior);','assemble prior paths');
+      before('const session=await this.#open(state.files,options);','prepare session');
+      after('const session=await this.#open(state.files,options);','opened session');
       after('const bindings=reply.rebound?observedBindings(live,previous.prior):reply.bindings;','recompute revisions');
       after('assertOk(reply,\'local_attach\');','admission result');
       before('this.#state.sync(previous,candidate.bindings,candidate.aliases,view,candidate.resources);','before sync');
@@ -69,6 +69,7 @@ registerHooks({load(url,context,nextLoad){
       after('const rows=JSON.parse(decoder.decode(await reader.take(length)));','parse snapshot');
       after('const bodies=await reader.take(total);','receive bodies');
       after('let view=snapshotView(rows,limits,bodies);','join bodies');
+      before('return {disk:view,guard,frame:folderFrame(rows,bodies)};','prepare header');
       break;
     case 'lib/session.mjs':
       before('const message = request[folderColumns] ? JSON.stringify(request) : stringify(request);','params');
