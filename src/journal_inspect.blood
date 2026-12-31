@@ -1,6 +1,6 @@
 namespace mdbase
 
-// Version 2 is shared with lib/journal.mjs. A pin is the extra hard link
+// The portable file journal is shared with lib/journal.mjs. A pin is the extra hard link
 // remaining in the transaction directory while a user file is installed.
 pub struct JournalEntry {
     index: u64
@@ -14,6 +14,7 @@ pub struct NativeJournal {
     id: str
     owner: Value
     entries: Vec<JournalEntry> = []
+    layout: JournalLayout = JournalLayout {}
     claims: Vec<Value> = []
     steps: Vec<str> = []
     digest: str = ""
@@ -41,8 +42,11 @@ priv fn JournalEntry.json_value(entry: JournalEntry) -> Value {
 pub fn NativeJournal.encode(j: NativeJournal) -> str {
     let rows = list()
     for entry in j.entries { rows.items.push(entry.json_value()) }
-    let manifest = single("version",integer(2)).with("id",string(j.id)).with("owner",j.owner.clone())
-    manifest.with("entries",move rows).json()
+    let changed = !j.layout.rows.is_empty()
+    let manifest = single("version",integer(if changed { 3 } else { 2 })).with("id",string(j.id)).with("owner",j.owner.clone())
+    manifest.put("entries",move rows)
+    if changed { manifest.put("directories",encode_folders(j.layout)) }
+    manifest.json()
 }
 pub fn NativeJournal.plan(j: NativeJournal) -> Value {
     let steps = list()
@@ -50,7 +54,9 @@ pub fn NativeJournal.plan(j: NativeJournal) -> Value {
         steps.items.push(single("name",string(j.entries[i].name)).with("action",string(j.steps[i])))
     }
     let state = if j.committed { "committed" } else { "interrupted" }
-    single("status",string(state)).with("id",string(j.id)).with("steps",move steps).with("applied",boolean(false))
+    let result = single("status",string(state)).with("id",string(j.id)).with("steps",move steps).with("applied",boolean(false))
+    if !j.layout.rows.is_empty() { result.put("directories",encode_folders(j.layout)) }
+    move result
 }
 pub fn NativeJournal.require_dead(j: NativeJournal) needs { std.sys.Process } fails { CliError } {
     journal_dead(j.owner)?
@@ -69,9 +75,7 @@ pub fn NativeJournal.action(j: NativeJournal,entry: JournalEntry) -> str needs {
     let staged = "$dir/$index.new"
     let existed = entry.original.kind != .Null
     let replacement = entry.next.kind != .Null
-    let parent = journal_parent_exists(root,name)?
-    if existed && !parent { fail journal_conflict(name) }
-    let current: Option<std.sys.Stat> = if parent { journal_stat(dest)? } else { .None }
+    let current = journal_location(j,name,existed)?
     let old = journal_stat(backup)?
     let pin: Option<std.sys.Stat> = if replacement && (!j.committed || journal_stat(staged)?.is_some()) {
         .Some(journal_verify(staged,entry.next)?)
@@ -131,7 +135,8 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
     let manifest = strict_json(data) ?? { fail journal_invalid("bad manifest JSON") }
     let id = manifest.field("id")
     let owner = manifest.get("owner")
-    if !manifest.get("version").strict(integer(2)) || !uuid_text(id) { fail journal_invalid("unknown manifest version") }
+    let changed = manifest.get("version").strict(integer(3))
+    if (!changed && !manifest.get("version").strict(integer(2))) || !uuid_text(id) { fail journal_invalid("unknown manifest version") }
     if !journal_owner_matches(owner,host) { fail journal_invalid("unknown writer or different host") }
     let j = NativeJournal {root:root.clone(),dir:dir.clone(),id:move id,owner:move owner,digest:journal_hash(data)}
     if journal_stat("$dir/committed")? is .Some(marker) {
@@ -158,9 +163,15 @@ priv fn journal_inspect(root: str,host: str) -> NativeJournal needs { std.sys.Fs
         if original.kind != .Null { allowed.insert("$i.old") }
         if next.kind != .Null { allowed.insert("$i.new") }
         let entry = JournalEntry {index:i,name:move name,original:move original,next:move next}
+        j.entries.push(move entry)
+    }
+    if changed {
+        j.layout = parse_folders(j.entries,manifest.get("directories"),mut allowed)?
+        inspect_folders(j)?
+    }
+    for entry in j.entries {
         let action = j.action(entry)?
         j.steps.push(move action)
-        j.entries.push(move entry)
     }
     j.read_claims(allowed,host)?
     j

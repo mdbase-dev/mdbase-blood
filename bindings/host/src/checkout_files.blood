@@ -64,18 +64,30 @@ priv fn checkout_observe(root: str,locked: bool) -> Value needs { std.sys.Fs,std
     move live
 }
 priv fn confirm_missing(root: str,disk: Value,after: Value) needs { std.sys.Fs } fails { CliError } {
-    let present: Set<str> = Set.new()
-    for name in after.keys { let _ = present.insert(name.clone()) }
-    for name in disk.keys {
-        if present.contains(name) { continue }
-        let path = root.clone()
-        let absent = for part in name.split("/") {
-            path.push("/")
-            path.push(part)
-            let .Some(st) = journal_stat(path)? else { break true }
-            if !(st.kind is .Dir) { fail unsafe_host_path(path) }
-        } else { false }
-        if !absent { fail unsafe_host_path(path) }
+    // A tracked descendant or a tracked file at an ancestor establishes
+    // a change of layout. Symlinks and skipped content never prove one.
+    let present: Map<str,str> = Map.new()
+    let branches: Set<str> = Set.new()
+    for field in ["files","assets"] {
+        for name in after.get(field).keys {
+            present.insert(name.clone(),field.clone())
+            let at = directory(name)
+            while !at.is_empty() && branches.insert(at.clone()) { at = directory(at) }
+        }
+    }
+    for field in ["files","assets"] {
+        for name in disk.get(field).keys {
+            if (present.get(name) ?? "") == field { continue }
+            let prefix = ""
+            let absent = for part in name.split("/") {
+                prefix = join_path(prefix,part)
+                let path = "$root/$prefix"
+                let .Some(st) = journal_stat(path)? else { break true }
+                if prefix != name && st.kind == .File && st.nlink == 1 && present.contains(prefix) { break true }
+                if st.kind != .Dir { fail unsafe_host_path(path) }
+            } else { branches.contains(name) }
+            if !absent { fail unsafe_host_path("$root/$name") }
+        }
     }
 }
 

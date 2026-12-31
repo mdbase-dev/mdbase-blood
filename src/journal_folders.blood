@@ -1,0 +1,117 @@
+namespace mdbase
+
+// During staging or recovery a parent can still be the original file
+// or can already have become the new file. Only the other manifest
+// entries authorize that obstruction. Never descend through a symlink.
+priv fn layout_visible(root: str,name: str,layout: JournalLayout)
+    -> Option<std.sys.Stat> needs { std.sys.Fs } fails { CliError } {
+    let prefix = ""
+    let parts = name.split("/")
+    for i in 0..parts.len()-1 {
+        prefix = join_path(prefix,parts[i])
+        let path = "$root/$prefix"
+        let .Some(st) = journal_stat(path)? else { return .None }
+        if st.kind == .File && layout.indexes.contains(prefix) { return .None }
+        if st.kind != .Dir || journal_stat("$path/mdbase.yaml")?.is_some() { fail journal_conflict(name) }
+    }
+    journal_stat("$root/$name")?
+}
+
+priv fn journal_location(j: NativeJournal,name: str,required: bool = false)
+    -> Option<std.sys.Stat> needs { std.sys.Fs } fails { CliError } {
+    let root = j.root
+    if j.layout.rows.is_empty() {
+        if !journal_parent_exists(root,name)? {
+            if required { fail journal_conflict(name) }
+            return .None
+        }
+        return journal_stat("$root/$name")?
+    }
+    let current = layout_visible(root,name,j.layout)?
+    if current is .Some(info) && info.kind == .Dir && j.layout.indexes.contains(name) { return .None }
+    current
+}
+
+priv enum FolderLocation { Live, Parked, Gone }
+priv fn folder_position(j: NativeJournal,i: u64) -> FolderLocation needs { std.sys.Fs } fails { CliError } {
+    let row = j.layout.rows[i]
+    let name = row.name
+    let pin = journal_stat("${j.dir}/$i.dir")?
+    let live = layout_visible(j.root,name,j.layout)?
+    if live is .Some(current) && current.kind == .Dir {
+        if pin.is_some() || folder_key(current) != row.identity { fail journal_conflict(name) }
+        return .Live
+    }
+    if pin is .Some(parked) {
+        if parked.kind != .Dir || folder_key(parked) != row.identity { fail journal_conflict(name) }
+        return .Parked
+    }
+    .Gone
+}
+
+priv fn inspect_folders(j: NativeJournal) needs { std.sys.Fs } fails { CliError } {
+    let additions: Set<str> = Set.new()
+    for entry in j.entries {
+        if entry.original.kind is .Null { let _ = additions.insert(entry.name.clone()) }
+    }
+    for i in 0..j.layout.rows.len() {
+        let row = j.layout.rows[i]
+        let at = folder_position(j,i)?
+        // Detect outside saves before taking a recovery claim or
+        // removing any installed file. Another host can retry once the
+        // user has moved the obstruction somewhere safe.
+        if at is .Parked && !entries_in("${j.dir}/$i.dir",false,false)?.is_empty() { fail journal_conflict(row.name) }
+        if !j.committed && !row.original && at is .Live {
+            for item in entries_in("${j.root}/${row.name}",false,false)? {
+                let name = "${row.name}/${item.name}"
+                if additions.contains(name) { continue }
+                let index = j.layout.indexes.get(name) ?? { fail journal_conflict(name) }
+                if j.layout.rows[index].original { fail journal_conflict(name) }
+            }
+        }
+        // Empty pins may already have been removed during retirement.
+        if j.committed {
+            if (at is .Live) == row.original { fail journal_conflict(row.name) }
+        } else if row.original && at is .Gone { fail journal_conflict(row.name) }
+    }
+}
+
+priv fn move_folders(j: NativeJournal,undo: bool) needs { std.sys.Fs } fails { CliError } {
+    let count = j.layout.rows.len()
+    for n in 0..count {
+        let i = if undo { count-1-n } else { n }
+        let row = j.layout.rows[i]
+        let name = row.name
+        let at = folder_position(j,i)?
+        let park = row.original != undo
+        if undo && ((park && !(at is .Live)) || (!park && at is .Live)) { continue }
+        if (park && !(at is .Live)) || (!park && !(at is .Parked)) ||
+           !journal_parent_exists(j.root,name)? { fail journal_conflict(name) }
+        let live = "${j.root}/$name"
+        let pin = "${j.dir}/$i.dir"
+        let from = if park { live.clone() } else { pin.clone() }
+        let to = if park { pin.clone() } else { live.clone() }
+        if journal_stat(to)?.is_some() || !entries_in(from,false,false)?.is_empty() { fail journal_conflict(name) }
+        journal_move(from,to)?
+        journal_sync(j.dir)?
+        journal_sync(directory(live))?
+        let current = journal_stat(to)? ?? { fail journal_conflict(name) }
+        if current.kind != .Dir || folder_key(current) != row.identity || !entries_in(to,false,false)?.is_empty() {
+            fail journal_conflict(name)
+        }
+    }
+}
+
+priv fn release_folders(j: NativeJournal) needs { std.sys.Fs,std.os.Libc } fails { CliError } {
+    for i in 0..j.layout.rows.len() {
+        let row = j.layout.rows[i]
+        let path = "${j.dir}/$i.dir"
+        let .Some(pin) = journal_stat(path)? else { continue }
+        if row.original != j.committed || pin.kind != .Dir || folder_key(pin) != row.identity {
+            fail journal_conflict(row.name)
+        }
+        // An outside writer can still have an open directory handle.
+        // Leave the whole journal intact if it has saved a file there.
+        std.os.rmdir(path) ?? { fail journal_conflict(row.name) }
+    }
+}

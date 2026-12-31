@@ -5,6 +5,7 @@ namespace mdbase
 // reopen and compare the selected sources before making a commit durable.
 priv fn write_projection(mut site: CheckoutData,store: ReplicaStore,mut tx: DirectoryWrite,
                          prior: Value,next: Value,patch: Value,names: Vec<str>,assets: Value) needs { LibraryHost } fails { CliError } {
+    stage_layout(mut tx,prior,patch,site.data.get("disk").get("assets"),assets)?
     stage_documents(mut tx,names,prior,patch)?
     stage_checkout_assets(mut tx,site,assets)?
     seal_staged(tx)?

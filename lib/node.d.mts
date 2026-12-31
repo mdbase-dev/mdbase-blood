@@ -55,6 +55,7 @@ export function watchDirectory(directory: string, options?: WatchOptions): Promi
 export interface Recovery {
   status: 'clean' | 'committed' | 'interrupted';
   id?: string;
+  directories?: { name: string; original: boolean; identity: string }[];
   steps: { name: string; action: 'keep' | 'unchanged' | 'restore' | 'replace' | 'remove' }[];
   applied: boolean;
 }

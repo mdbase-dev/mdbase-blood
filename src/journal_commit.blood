@@ -94,11 +94,9 @@ priv fn staged_mode(tx: DirectoryWrite,path: str,mode: u32) -> u32 needs { std.s
 priv fn stage_documents(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,changes: Value)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let staging = tx.staging
-    let root = tx.journal.root
     for i in 0..names.len() {
         let name = names[i]
-        let parent = journal_parent_exists(root,name)?
-        let info: Option<std.sys.Stat> = if parent { journal_stat("$root/$name")? } else { .None }
+        let info = journal_location(tx.journal,name)?
         let original = nil()
         let mode = 384u32
         if prior.peek(name) is .Some(old) {
@@ -158,7 +156,15 @@ priv fn install_staged(mut tx: DirectoryWrite) needs { std.sys.Fs } fails { CliE
     let dir = tx.journal.dir
     check_host(root,tx.held)?
     tx.touched = true
+    let changed = !tx.journal.layout.rows.is_empty()
+    if changed {
+        for entry in tx.journal.entries {
+            if entry.next.kind is .Null { journal_install(root,dir,entry,mut tx.created)? }
+        }
+        move_folders(tx.journal,false)?
+    }
     for entry in tx.journal.entries {
+        if changed && entry.next.kind is .Null { continue }
         journal_install(root,dir,entry,mut tx.created)?
         if entry.name == tx.verification.field("backup") {
             let _ = journal_verify("$root/${entry.name}",entry.next)?
@@ -191,7 +197,7 @@ priv fn DirectoryWrite.run(mut tx: DirectoryWrite,names: Vec<str>,prior: Value,c
     }
     mark_commit(mut tx)?
 }
-priv fn rollback_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
+priv fn rollback_staged(tx: DirectoryWrite) needs { std.sys.Fs,std.sys.Random,std.os.Libc } fails { CliError } {
     if !tx.published {
         std.sys.Fs.remove_tree(tx.staging) ?? { fail cli_error("Cannot remove staging directory") }
         return

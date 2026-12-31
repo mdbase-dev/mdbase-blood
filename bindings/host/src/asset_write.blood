@@ -10,7 +10,7 @@ priv struct AssetMoves {
 priv fn asset_entry(mut tx: DirectoryWrite,asset: Value,path: str,data: std.bytes.Bytes,mut mode: u32)
     needs { std.sys.Fs,std.os.Libc } fails { CliError } {
     let root = tx.journal.root
-    let prior: Option<std.sys.Stat> = if journal_parent_exists(root,path)? { journal_stat("$root/$path")? } else { .None }
+    let prior = journal_location(tx.journal,path)?
     let original = nil()
     if path == asset.field("from") {
         let st = prior ?? { fail journal_conflict(path) }

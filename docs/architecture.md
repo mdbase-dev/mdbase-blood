@@ -2,7 +2,7 @@
 
 ## Boundary
 
-All database decisions in the engine run in Blood. A host owns storage, time, entropy and authentication. The replay and session operations have no ambient directory or network access. The Node and native CLIs read snapshots and call the same operation runner as the browser. Both local hosts implement the same version 2 journal. The [Blood directory adapter](../src/directory.blood) and [writer](../src/journal_commit.blood) use explicit filesystem effects. Only the test executable adds a layer to interrupt those operations. The optional Rust executable in `build/` is only a reference for tests.
+All database decisions in the engine run in Blood. A host owns storage, time, entropy and authentication. The replay and session operations have no ambient directory or network access. The Node and native CLIs read snapshots and call the same operation runner as the browser. Both local hosts use the [same journal](recovery.md), including the directory changes in version 3. The [Blood directory adapter](../src/directory.blood) and [writer](../src/journal_commit.blood) use explicit filesystem effects. Only the test executable adds a layer to interrupt those operations. The optional Rust executable in `build/` is only a reference for tests.
 
 The low-level replay format is UTF-8. Each nonblank line is an independent object. Lines starting with `#` are ignored. The outer response has `entries`, `rejected`, `digest` and `results`. The digest covers the exact serialized results and is useful for byte-for-byte comparison. It provides no authentication. A rejected envelope and a validly executed operation that reports an application error are different outcomes.
 

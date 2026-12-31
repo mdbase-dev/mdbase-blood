@@ -244,6 +244,90 @@ for(const [near,far] of [['standalone','wasm'],['wasm','standalone']]){
     });
   }
 
+  for(const [label,from,to] of [
+    ['expanded attachment','data','data/raw.bin'],
+    ['collapsed attachment','data/raw.bin','data'],
+    ['expanded note','story.md','story.md/info.md'],
+    ['collapsed note','story.md/info.md','story.md'],
+  ]){
+    test(near+' captures the '+label+' in one scan, then applies it on '+far,async t=>{
+      const initial=from.endsWith('.md')?'old note\n':before;
+      const current=to.endsWith('.md')?'a revised note\n':extra;
+      const ctx=workspace(t,{[source]:'Start\n',[from]:initial}),{a,b}=ctx;
+      fs.unlinkSync(join(a,from));
+      if(from.includes('/'))fs.rmdirSync(dirname(join(a,from)));
+      put(a,to,current);
+      const result=await hosts[near].sync(ctx,a);
+      assert.deepEqual(result.held,[]);
+      await hosts[far].sync(ctx,b);
+      for(const root of [a,b]){
+        assert.deepEqual(read(root,to),Buffer.from(current));
+        await clean(root,near);
+      }
+    });
+  }
+
+  test(near+' installs a directory where an old folder still has a file',async t=>{
+    const ctx=workspace(t,{[source]:'Start\n',data:before}),{a,b}=ctx;
+    fs.unlinkSync(join(a,'data'));
+    await hosts[far].capture(ctx,a);
+    put(a,'data/raw.bin',extra);
+    await hosts[far].sync(ctx,a);
+    await hosts[near].sync(ctx,b);
+    assert.deepEqual(read(b,'data/raw.bin'),extra);
+    assert.deepEqual(Object.keys(marker(b).disk.assets),['data/raw.bin']);
+    await clean(b,near);
+    await clean(b,far);
+  });
+
+  async function fileForDirectory(ctx){
+    const {a}=ctx;
+    fs.unlinkSync(join(a,'data/raw.bin'));
+    await hosts[far].capture(ctx,a);
+    fs.rmdirSync(join(a,'data'));
+    put(a,'data',extra);
+    await hosts[far].sync(ctx,a);
+  }
+  test(near+' installs a file where an old folder still has a directory',async t=>{
+    const ctx=workspace(t,{[source]:'Start\n','data/raw.bin':before}),{b}=ctx;
+    await fileForDirectory(ctx);
+    await hosts[near].sync(ctx,b);
+    assert.deepEqual(read(b,'data'),extra);
+    assert.deepEqual(Object.keys(marker(b).disk.assets),['data']);
+    await clean(b,near);
+    await clean(b,far);
+  });
+  test(near+' replaces the empty directory left behind by an earlier sync',async t=>{
+    const ctx=workspace(t,{[source]:'Start\n','data/raw.bin':before}),{a,b}=ctx;
+    fs.unlinkSync(join(a,'data/raw.bin'));
+    await hosts[far].sync(ctx,a);
+    await hosts[near].sync(ctx,b);
+    assert.deepEqual(fs.readdirSync(join(b,'data')),[]);
+    fs.rmdirSync(join(a,'data'));
+    put(a,'data',extra);
+    await hosts[far].sync(ctx,a);
+    await hosts[near].sync(ctx,b);
+    assert.deepEqual(read(b,'data'),extra);
+    await clean(b,far);
+  });
+  test(near+' refuses to replace a directory with untracked content, then finishes once it is moved',async t=>{
+    const ctx=workspace(t,{[source]:'Start\n','data/raw.bin':before}),{b}=ctx;
+    put(b,'data/.private','not tracked');
+    await fileForDirectory(ctx);
+    for(const name of [near,far]){
+      await assert.rejects(hosts[name].sync(ctx,b));
+      assert.equal(String(read(b,'data/.private')),'not tracked');
+      assert.deepEqual(read(b,'data/raw.bin'),before);
+      assert.equal(String(read(b,source)),'Start\n');
+      assert.equal(has(b,'.mdbase-blood-txn'),false);
+    }
+    fs.renameSync(join(b,'data/.private'),join(b,'.private'));
+    await hosts[near].sync(ctx,b);
+    assert.deepEqual(read(b,'data'),extra);
+    assert.equal(String(read(b,'.private')),'not tracked');
+    await clean(b,near);
+  });
+
   // A byte edit wins over a remote deletion, but a move of a deleted file
   // does not. It gives a real deletion to compare with the unsent file.
   for(const deletion of [false,true]){

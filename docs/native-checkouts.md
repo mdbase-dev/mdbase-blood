@@ -65,6 +65,10 @@ A capture can include a note and a photo in the same request. When moving and ed
 
 `view` returns `file_holds` alongside `record_holds` on a reviewable rejection. Each file row identifies the local and remote versions by digest and length when present. Send the current `id` and `revision` for every row together to `resolve`. The file options are `keep_mine`, `take_theirs`, `delete` and `keep_both`. The last requires a local copy. Only notes accept `use` with replacement text. Review both the file and the note after keeping two copies, since a note can still refer to the original name.
 
+If the log advances while you edit the previous photo, the next capture may find that its base revision is already stale. The whole refused batch stays on disk for review, including notes saved alongside the photo. A row with no `theirs` can mean `deleted_elsewhere` or `not_logged`. The second describes a new item that was never published. In both cases `take_theirs` removes the local item.
+
+A file may become a directory of tracked items, or the reverse, in a single scan. The other checkout applies the change through the [directory journal](recovery.md#files-replacing-directories). Move unrelated contents out of the way first. A file moving onto a vacated name retains its local mode. Permissions are local to each device.
+
 The [full backup](backup.md) includes logged versions of attachments and can be opened in the [offline Editor](offline-editor.md). A checkout JSON export does **not** include the bytes. A log backup does not include drafts that are only in a device queue or local rejected copies. Keep those folders and their private stores until the work is confirmed.
 
 ## Submit, inspect and review

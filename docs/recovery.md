@@ -1,6 +1,6 @@
 # Recover a local edit
 
-Both the native executable and the Node CLI use version 2 of the on-disk journal. Either can inspect and recover a transaction begun by the other on the same machine. If a writer stops during a commit, each directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
+The native executable and Node CLI share two journal versions. Ordinary file transactions use version 2. A replica checkout uses version 3 when a file and a directory exchange names or one replaces the other. Either can inspect and recover a transaction begun by the other on the same machine. If a writer stops during a commit, each directory host refuses to open the collection while `.mdbase-blood-txn` is present. Leave the journal in place. Stop other editors of the same directory and make a copy, including hidden files, before attempting recovery on valuable data.
 
 ```sh
 build/mdbase -C /path/to/collection recover
@@ -29,6 +29,16 @@ A crash before publication or after retirement can leave private directories nam
 
 This protocol assumes a local POSIX filesystem with reliable rename, hard links and directory sync. Tests exercise actual process kills during commits and recovery on Linux. They do not simulate controller failures or physical power loss. The lock coordinates cooperating hosts only. Other programs can observe a partially applied transaction or race filesystem calls. Mode bits are preserved on replaced files. Ownership, ACLs and extended attributes can change. Avoid writing to shared network volumes or directories controlled by untrusted users.
 
+## Files replacing directories
+
+For example, one peer may remove `data/raw.bin` and create a file called `data` while another peer is offline. Both changes belong to the same checkout transaction. Its version 3 manifest adds `directories` to the ordinary file entries. Each row gives the relative `name`, whether the directory belongs to the `original` snapshot and its local device and inode in `identity`. The read-only recovery preview reports those rows too. Older readers reject this manifest. Use an updated reader on the same filesystem.
+
+The host first moves deleted files into the journal. It moves emptied directories into numbered `.dir` slots, deepest first, then puts new directories in place, parents first. Finally it installs files. Rollback runs in reverse order. An emptied directory keeps its inode and permissions if restored. A tracked file moving onto an occupied name keeps its own mode even when the two contents match. New file identities start private.
+
+The host only replaces empty directories or those containing exactly the tracked children being removed. An unrelated child, including a hidden file, blocks the change. Preserve any outside edits before retrying. A program can still save into a moved directory through an open handle. Cleanup uses `rmdir` on each slot so such a save leaves the journal in place for investigation.
+
+`make native-checkout-tests` runs [layout changes](../test/mixed-folder-races.mjs) and [interruption tests](../test/mixed-layout-interrupt.mjs). The tests interrupt each directory move, interrupt recovery itself and hand the same checkout to the other host. They also check outside writes during recovery and a replaced directory with the right name and mode but a different inode.
+
 ## Process exit checks
 
 Run `make journal-model` on a local filesystem. For a disposable test location, set `MDBASE_TEST_DIR` to a private directory on that filesystem.
@@ -41,7 +51,9 @@ The [migration checks](../test/journal-native.mjs) add 11 interruptions during a
 
 The expected result comes from the initial files, the specified edits and whether the commit marker was linked. Every state with the lock released must expose all old files or all new files as appropriate. The check includes permissions, an unrelated record and the absence of hard links to live files. Empty directories and hidden retired or preparing files can remain.
 
-The model covers one create, save or delete and the six possible installation orders of all three. It treats exited recovery claims of length two or more as one class and retains the set of pending file stages, ignoring random names and multiplicities. On Linux the nine scenarios produced 1,940 active states, comprising 1,480 pre-commit states and 460 committed states. The explorer reached all five recovery actions. Counts can vary with the way Node implements recursive removal.
+The version 2 model covers one create, save or delete and the six possible installation orders of all three. It treats exited recovery claims of length two or more as one class and retains the set of pending file stages, ignoring random names and multiplicities. On Linux the nine scenarios produced 1,940 active states, comprising 1,480 pre-commit states and 460 committed states. The explorer reached all five recovery actions. Counts can vary with the way Node implements recursive removal.
+
+The second run (`node scripts/journal-model.mjs --layout`) exercises nested expansion and collapse, both at once, and an empty destination directory. The combined case also moves a file onto an identically named destination with different permissions and identical bytes. On Linux with Node 22 this produced 1,332 active states (992 before commit and 340 after) and 26,264 interruption points during recovery. Both readers agreed on all directory previews and restored the expected directory identities, file modes and bytes. There were 45 additional refusals for outside writes and directory substitutions. These counts use a Node writer on tmpfs. Restoring a model state remaps its directory inode numbers on the test filesystem. Separate process tests exercise both writers without that remapping.
 
 This is bounded evidence for process interruption. It assumes completed filesystem calls and no other editors. It does not simulate torn writes, reordered persistent storage, disk failures, device power loss or all possible interleavings of live processes.
 

@@ -48,7 +48,6 @@ priv fn capture_checkout(mut site: CheckoutData,mut store: ReplicaStore) -> Valu
     if checkout_blocked(site.data,view) { fail peer_fault("checkout_held") }
     let live = checkout_live(site)?
     let prior = site.data.get("disk")
-    let files = prior.get("files")
     if same_sources(prior,live) {
         if !checkout_equal(prior.get("file_ids"),live.get("file_ids")) {
             adopt_checkout_ids(mut live,prior)
@@ -57,8 +56,7 @@ priv fn capture_checkout(mut site: CheckoutData,mut store: ReplicaStore) -> Valu
         }
         return missing()
     }
-    confirm_missing(site.root,files,live.get("files"))?
-    if site.attachments { confirm_missing(site.root,prior.get("assets"),live.get("assets"))? }
+    confirm_missing(site.root,prior,live)?
     let changes = checkout_scan(capture_input(live)?.with("before",prior.clone()))?
     let ops = changes.get("ops")
     if ops.items.is_empty() { fail peer_fault("untracked_change") }

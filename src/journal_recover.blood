@@ -2,10 +2,18 @@ namespace mdbase
 
 pub fn NativeJournal.repair(j: NativeJournal) needs { std.sys.Fs } fails { CliError } {
     if j.committed { return }
+    undo_files(j,false)?
+    if !j.layout.rows.is_empty() {
+        move_folders(j,true)?
+        undo_files(j,true)?
+    }
+}
+priv fn undo_files(j: NativeJournal,deletions: bool) needs { std.sys.Fs } fails { CliError } {
     let remaining = j.entries.len()
     while remaining > 0 {
         remaining -= 1
         let entry = j.entries[remaining]
+        if !j.layout.rows.is_empty() && ((entry.next.kind is .Null) != deletions) { continue }
         let todo = j.action(entry)?
         let name = entry.name
         if todo != j.steps[remaining] { fail journal_conflict(name) }
@@ -27,7 +35,8 @@ pub fn NativeJournal.repair(j: NativeJournal) needs { std.sys.Fs } fails { CliEr
 
 // Drop links to the live files before releasing the lock. Retirement is a
 // single rename, so a stopped cleanup never exposes a partial active journal.
-pub fn NativeJournal.retire(j: NativeJournal) needs { std.sys.Fs,std.sys.Random } fails { CliError } {
+pub fn NativeJournal.retire(j: NativeJournal) needs { std.sys.Fs,std.sys.Random,std.os.Libc } fails { CliError } {
+    release_folders(j)?
     let root = j.root
     let dir = j.dir
     for entry in j.entries {

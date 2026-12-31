@@ -1,0 +1,143 @@
+namespace mdbase
+
+// Version 3 adds flat pins for directories whose names become files
+// (or vice versa). Every rename moves an empty directory. A rollback
+// returns the exact directory inodes instead of guessing their modes.
+pub struct JournalFolder {
+    name: str
+    original: bool
+    identity: str = ""
+}
+pub struct JournalLayout {
+    rows: Vec<JournalFolder> = []
+    indexes: Map<str,u64> = Map.new()
+}
+
+priv fn layout_error() -> CliError { journal_invalid("invalid directory plan") }
+priv fn folder_key(info: std.sys.Stat) -> str { "${info.dev}:${info.inode}" }
+priv fn layout_order(a: JournalFolder,b: JournalFolder) -> std.Ordering {
+    if a.original != b.original { return if a.original { .Less } else { .Greater } }
+    if a.original { b.name.cmp(a.name) } else { a.name.cmp(b.name) }
+}
+
+// A manifest can authorize only a path which is itself an added file,
+// or a parent between a deleted file and an added one. The first permits
+// replacing an empty directory left over from an earlier deletion.
+priv struct DirectoryShape {
+    paths: Map<str,bool> = Map.new()
+    possible: Set<str> = Set.new()
+}
+priv fn directory_shape(changes: Map<str,bool>) -> DirectoryShape fails { CliError } {
+    let shape = DirectoryShape {}
+    for name in changes.keys_view() {
+        let original = changes.get(name) ?? { fail layout_error() }
+        let at = directory(name)
+        while !at.is_empty() && !changes.contains(at) { at = directory(at) }
+        if !at.is_empty() {
+            if (changes.get(at) ?? original) == original { fail layout_error() }
+            shape.paths.insert(at.clone(),original)
+            let p = directory(name)
+            while p != at {
+                shape.paths.insert(p.clone(),original)
+                p = directory(p)
+            }
+        } else if !original { let _ = shape.possible.insert(name.clone()) }
+        if shape.paths.len() > 100000 { fail layout_error() }
+    }
+    move shape
+}
+
+priv fn collect_swaps(mut changes: Map<str,bool>,prior: Value,delta: Value) {
+    if delta.keys.is_empty() { return }
+    let known: Set<str> = Set.new()
+    for name in prior.keys { let _ = known.insert(name.clone()) }
+    for i in 0..delta.keys.len() {
+        let name = delta.keys[i]
+        if delta.items[i].kind is .Null { changes.insert(name.clone(),true) }
+        else if !known.contains(name) { changes.insert(name.clone(),false) }
+    }
+}
+priv fn stage_layout(mut tx: DirectoryWrite,prior: Value,patch: Value,old: Value,assets: Value)
+    needs { std.sys.Fs } fails { CliError } {
+    let changes: Map<str,bool> = Map.new()
+    collect_swaps(mut changes,prior,patch)
+    collect_swaps(mut changes,old,assets)
+    if changes.len() == 0 { return }
+    let shape = directory_shape(changes)?
+    let root = tx.journal.root
+    for name in shape.possible.items_view() {
+        if journal_parent_exists(root,name)? && journal_stat("$root/$name")? is .Some(info) && info.kind == .Dir {
+            shape.paths.insert(name.clone(),true)
+        }
+    }
+    if shape.paths.len() > 100000 { fail layout_error() }
+    let layout = JournalLayout {}
+    for name in shape.paths.keys_view() {
+        let old_dir = shape.paths.get(name) ?? { fail layout_error() }
+        layout.rows.push(JournalFolder {name:name.clone(),original:old_dir})
+    }
+    layout.rows.sort_by(layout_order)
+    for i in 0..layout.rows.len() {
+        let name = layout.rows[i].name.clone()
+        let original = layout.rows[i].original
+        let path = if original { "$root/$name" } else { "${tx.staging}/$i.dir" }
+        if original {
+            if !journal_parent_exists(root,name)? { fail journal_conflict(name) }
+        } else { journal_mkdir(path)? }
+        let st = journal_stat(path)? ?? { fail journal_conflict(name) }
+        if st.kind != .Dir { fail journal_conflict(name) }
+        if original {
+            for entry in entries_in(path,false,false)? {
+                let child = "$name/${entry.name}"
+                if !(changes.get(child) ?? false) && !(shape.paths.get(child) ?? false) { fail journal_conflict(child) }
+            }
+        }
+        layout.rows[i].identity = folder_key(st)
+        layout.indexes.insert(move name,i)
+    }
+    tx.journal.layout = move layout
+}
+
+priv fn encode_folders(layout: JournalLayout) -> Value {
+    let out = list()
+    for row in layout.rows {
+        let item = single("name",string(row.name)).with("original",boolean(row.original))
+        out.items.push(item.with("identity",string(row.identity)))
+    }
+    move out
+}
+priv fn parse_folders(entries: Vec<JournalEntry>,rows: Value,mut allowed: Set<str>) -> JournalLayout fails { CliError } {
+    if rows.kind != .List || rows.items.is_empty() || rows.items.len() > 100000 { fail layout_error() }
+    let changes: Map<str,bool> = Map.new()
+    for entry in entries {
+        if entry.next.kind is .Null { changes.insert(entry.name.clone(),true) }
+        else if entry.original.kind is .Null { changes.insert(entry.name.clone(),false) }
+    }
+    let shape = directory_shape(changes)?
+    let layout = JournalLayout {}
+    for i in 0..rows.items.len() {
+        let row = rows.items[i]
+        let name = row.field("name")
+        let original = row.get("original")
+        let id = row.field("identity")
+        if layout.indexes.contains(name) || original.kind != .Bool || !host_filename(name) { fail layout_error() }
+        let parts = id.split(":")
+        if parts.len() != 2 { fail layout_error() }
+        let _ = std.num.parse_u64(parts[0]) ?? { fail layout_error() }
+        let _ = std.num.parse_u64(parts[1]) ?? { fail layout_error() }
+        if shape.possible.contains(name) { shape.paths.insert(name.clone(),true) }
+        let expected = shape.paths.get(name) ?? { fail layout_error() }
+        if original.yes() != expected { fail layout_error() }
+        layout.indexes.insert(name.clone(),i)
+        layout.rows.push(JournalFolder {name:move name,original:expected,identity:move id})
+        let _ = allowed.insert("$i.dir")
+    }
+    if layout.rows.len() != shape.paths.len() { fail layout_error() }
+    for i in 0..layout.rows.len() {
+        let row = layout.rows[i]
+        if (try layout.indexes.get(directory(row.name))) is .Ok(parent) {
+            if ((parent < i) == row.original) || layout.rows[parent].original != row.original { fail layout_error() }
+        }
+    }
+    move layout
+}
